@@ -39,6 +39,8 @@ is in the git history of this file.
 ### Fixed
 
 - A planar TIFF now raises a clear decode error instead of an internal error.
+- Progressive JPEGs that use restart markers decode correctly; they came out
+  garbled.
 
 ## [0.42.0] — 2026-11-15
 
