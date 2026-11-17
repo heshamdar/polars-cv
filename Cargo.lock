@@ -4790,6 +4790,7 @@ dependencies = [
  "i_overlay",
  "image",
  "image_hasher",
+ "jpeg-decoder",
  "ndarray",
  "num-traits",
  "png",
@@ -4803,6 +4804,7 @@ dependencies = [
  "smallvec",
  "thiserror",
  "tiff",
+ "zune-jpeg 0.5.8",
  "zune-png",
 ]
 
