@@ -29,6 +29,9 @@ is in the git history of this file.
 - Contour `offset()`, `stroke()`, `union()`, `intersection()`, `difference()`
   and `symmetric_difference()`, in pipelines and on `.contour`, may place
   vertices slightly differently.
+- A pipeline that starts with a literal `crop` decodes a PNG only down to the
+  crop's last row, so damage in the image data below it no longer fails the
+  row.
 
 ### Fixed
 
