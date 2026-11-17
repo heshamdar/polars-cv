@@ -20,6 +20,9 @@ is in the git history of this file.
   repeated, alpha dropped, as `PIL.Image.convert("RGB")`), so one pipeline
   reads a column mixing grayscale and colour images; for `image_bytes`,
   `file_path` and `auto`.
+- `decode_from_plan="approximate"` on image sources lets a JPEG decode at a
+  reduced scale before a leading `resize`, or as luma only before a leading
+  `grayscale`; approximate, off by default.
 
 ### Changed
 
