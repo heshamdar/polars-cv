@@ -2853,6 +2853,7 @@ dependencies = [
  "thiserror",
  "url",
  "view-buffer",
+ "zune-jpeg 0.5.8",
 ]
 
 [[package]]
