@@ -27,6 +27,10 @@ if TYPE_CHECKING:
 # Mark all tests in this module as requiring network access
 pytestmark = pytest.mark.network
 
+# A path column reads nothing until its roots are allowed: these are the hosts
+# the tests below name.
+ALLOWED_ROOTS = ["https://httpbin.org/", "http://not-a-valid-url-12345.invalid/"]
+
 
 # ============================================================
 # Fixtures
@@ -58,7 +62,7 @@ class TestHttpSources:
         """Basic HTTP URL should load and decode as image."""
         df = pl.DataFrame({"url": [placeholder_url]})
 
-        pipe = Pipeline().source("file_path")
+        pipe = Pipeline().source("file_path", allowed_roots=ALLOWED_ROOTS)
         result = df.with_columns(out=pl.col("url").cv.pipe(pipe).sink("tensor"))
 
         # Should produce a valid image array
@@ -71,7 +75,7 @@ class TestHttpSources:
         """HTTPS URL should work (most common case)."""
         df = pl.DataFrame({"url": [placeholder_url]})
 
-        pipe = Pipeline().source("file_path").grayscale()
+        pipe = Pipeline().source("file_path", allowed_roots=ALLOWED_ROOTS).grayscale()
         result = df.with_columns(out=pl.col("url").cv.pipe(pipe).sink("tensor"))
 
         # Should produce grayscale output
@@ -82,7 +86,12 @@ class TestHttpSources:
         """HTTP URL source should work with pipeline operations."""
         df = pl.DataFrame({"url": [placeholder_url]})
 
-        pipe = Pipeline().source("file_path").resize(width=5, height=5).grayscale()
+        pipe = (
+            Pipeline()
+            .source("file_path", allowed_roots=ALLOWED_ROOTS)
+            .resize(width=5, height=5)
+            .grayscale()
+        )
         result = df.with_columns(out=pl.col("url").cv.pipe(pipe).sink("png"))
 
         # Should produce PNG bytes
@@ -97,7 +106,7 @@ class TestHttpSources:
         # Use same URL twice to test batch processing
         df = pl.DataFrame({"url": [placeholder_url, placeholder_url]})
 
-        pipe = Pipeline().source("file_path")
+        pipe = Pipeline().source("file_path", allowed_roots=ALLOWED_ROOTS)
         result = df.with_columns(out=pl.col("url").cv.pipe(pipe).sink("tensor"))
 
         assert len(result) == 2
@@ -109,7 +118,7 @@ class TestHttpSources:
         """DataFrame with null URL should handle gracefully."""
         df = pl.DataFrame({"url": [placeholder_url, None]})
 
-        pipe = Pipeline().source("file_path")
+        pipe = Pipeline().source("file_path", allowed_roots=ALLOWED_ROOTS)
         result = df.with_columns(out=pl.col("url").cv.pipe(pipe).sink("png"))
 
         # First row should have data
@@ -132,17 +141,17 @@ class TestHttpErrorHandling:
         """Invalid URL should produce an error (not crash)."""
         df = pl.DataFrame({"url": ["http://not-a-valid-url-12345.invalid/image.png"]})
 
-        pipe = Pipeline().source("file_path")
+        pipe = Pipeline().source("file_path", allowed_roots=ALLOWED_ROOTS)
 
         # Should raise an error during execution, not crash
-        with pytest.raises(pl.exceptions.ComputeError):
+        with pytest.raises(pl.exceptions.ComputeError, match="HTTP request failed"):
             df.with_columns(out=pl.col("url").cv.pipe(pipe).sink("png"))
 
     def test_404_url(self) -> None:
         """404 URL should produce a meaningful error."""
         df = pl.DataFrame({"url": ["https://httpbin.org/status/404"]})
 
-        pipe = Pipeline().source("file_path")
+        pipe = Pipeline().source("file_path", allowed_roots=ALLOWED_ROOTS)
 
         # Should raise an error with meaningful message
         with pytest.raises(pl.exceptions.ComputeError) as exc_info:
@@ -150,7 +159,7 @@ class TestHttpErrorHandling:
 
         # Error message should mention HTTP status or the URL
         error_msg = str(exc_info.value).lower()
-        assert "404" in error_msg or "http" in error_msg or "failed" in error_msg
+        assert "404" in error_msg
 
 
 # ============================================================
