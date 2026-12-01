@@ -139,8 +139,22 @@ crops = df.with_columns(
 ).explode("crop", "labels")
 ```
 
-`sink("tensor")` gives each row's stack as one array instead
-(`numpy_from_column`).
+For throughput, prefer `sink("tensor")`: it hands each row's stack back as
+one array (`numpy_from_column`) without building a nested list per pixel row,
+which for thousands of crops costs more than cropping them.
+
+```python
+from polars_cv import numpy_from_column
+
+out = df.select(
+    crops=pl.col("image").cv.pipe(
+        Pipeline().source("image_bytes", dtype="u8").crops(
+            regions=pl.col("boxes"), height=128, width=128, filter="bilinear"
+        )
+    ).sink("tensor")
+)
+stacks = numpy_from_column(out["crops"])  # one (K, 128, 128, C) array per row
+```
 
 ## Rotate
 
