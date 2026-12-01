@@ -49,7 +49,7 @@ jobs:
             python-version: "3.13"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -60,7 +60,7 @@ jobs:
       # below depends on which Python this resolves to.
       - name: Install Python
         id: setup_python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -102,7 +102,7 @@ jobs:
           cargo check -p view-buffer
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.2.0
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
           version-file: .tool-versions
@@ -177,14 +177,14 @@ jobs:
     name: Test declared dependency floors
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install Python
         id: setup_python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -195,7 +195,7 @@ jobs:
           key: floors-py-${{ steps.setup_python.outputs.python-version }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.2.0
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
           version-file: .tool-versions
@@ -219,7 +219,7 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -232,7 +232,7 @@ jobs:
           workspaces: ". -> target"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.2.0
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
           version-file: .tool-versions
@@ -261,15 +261,15 @@ jobs:
     # else is one it cannot see.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.2.0
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
           version-file: .tool-versions
@@ -292,15 +292,15 @@ jobs:
     # resolution) but no compiled extension.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.2.0
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
           version-file: .tool-versions
@@ -318,7 +318,7 @@ jobs:
     # transports pull in a large tree). Config in deny.toml at the repo root.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # A `uses:` step, deliberately not `run: cargo install`: an install line
       # would be an unclassified command the verify-script parity guard rejects.
       - uses: taiki-e/install-action@cargo-deny
@@ -333,7 +333,7 @@ jobs:
     # streaming across every Python; this pins the in-memory half and the gate.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -342,7 +342,7 @@ jobs:
 
       - name: Install Python
         id: setup_python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
@@ -353,7 +353,7 @@ jobs:
           key: py-${{ steps.setup_python.outputs.python-version }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.2.0
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
           version-file: .tool-versions
@@ -408,7 +408,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -419,7 +419,7 @@ jobs:
       # fail; it caches Python-dependent build-script output all the same.
       - name: Install Python
         id: setup_python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
@@ -430,7 +430,7 @@ jobs:
           key: py-${{ steps.setup_python.outputs.python-version }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.2.0
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
           version-file: .tool-versions
