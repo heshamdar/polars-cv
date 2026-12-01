@@ -12,7 +12,12 @@ in-process check would depend on which test read a URL first.
 
 Threads are counted by tokio's default worker name: ``tokio-rt-worker`` from
 tokio 1.50, ``tokio-runtime-worker`` before it, which Linux shortens to 15
-characters. Blocking-pool threads share it. The child
+characters. Blocking-pool threads share it, and so does the *host* polars'
+own async runtime (also sized by ``POLARS_ASYNC_THREAD_COUNT``, and on tokio
+1.50+ since polars 1.44): the name cannot tell the two copies of polars apart.
+The child therefore starts the host's runtime first, with a read of host
+polars' own (``pl.read_csv`` over http, which needs HEAD and range requests),
+and counts only the threads started after it. The child
 therefore reads IP-literal URLs only: no DNS lookup, so no blocking thread.
 """
 
@@ -49,14 +54,34 @@ def tokio_threads():
     return sum(name in ("tokio-rt-worker", "tokio-runtime-w") for name in names)
 
 
+# BODY, whole or by a byte range (host polars reads http that way).
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def do_HEAD(self):
+        self._reply(send_body=False)
+
     def do_GET(self):
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(BODY)))
+        self._reply(send_body=True)
+
+    def _reply(self, send_body):
+        start, end = 0, len(BODY) - 1
+        ranged = self.headers.get("Range", "").startswith("bytes=")
+        if ranged:
+            first, _, last = self.headers["Range"][6:].partition("-")
+            if first:
+                start, end = int(first), min(int(last), end) if last else end
+            else:
+                start = max(0, len(BODY) - int(last))
+        body = BODY[start : end + 1]
+        self.send_response(206 if ranged else 200)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(len(body)))
+        if ranged:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(BODY)}")
         self.end_headers()
-        self.wfile.write(BODY)
+        if send_body:
+            self.wfile.write(body)
 
     def log_message(self, *a):
         pass
@@ -66,6 +91,10 @@ server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 server.daemon_threads = True
 threading.Thread(target=server.serve_forever, daemon=True).start()
 port = server.server_address[1]
+
+# Host polars' own async runtime, started before the baseline: its threads
+# carry the same name as the plugin's.
+pl.read_csv(f"http://127.0.0.1:{port}/warm.csv", has_header=False)
 
 before = tokio_threads()
 http_read = pl.DataFrame({"p": [f"http://127.0.0.1:{port}/a.bin"]}).select(
