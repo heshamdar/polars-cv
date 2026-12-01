@@ -184,7 +184,7 @@ class TestImageDtype:
         from PIL import Image
 
         arr = np.zeros((10, 10), dtype=np.uint16)
-        img = Image.fromarray(arr, mode="I;16")
+        img = Image.fromarray(arr)
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         png = buf.getvalue()
