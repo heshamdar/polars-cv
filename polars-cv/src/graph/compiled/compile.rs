@@ -329,7 +329,12 @@ pub(crate) fn planned_node_states(
             NodeInput::Decode { column, source } => {
                 let state = crate::plan::source_state(source);
                 match input_dtypes.get(*column) {
-                    Some(dt) if source.resolves_from_column() => refine_by_column(state, dt),
+                    Some(dt) if source.resolves_from_column() => {
+                        source
+                            .check_column(dt)
+                            .map_err(|e| polars_err!(ComputeError: "node '{}': {}", node_id, e))?;
+                        refine_by_column(state, dt)
+                    }
                     _ => state,
                 }
             }

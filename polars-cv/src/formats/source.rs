@@ -9,6 +9,7 @@ use view_buffer::DType;
 
 use crate::catalog::Literal;
 use crate::fetch::FetchErrorPolicy;
+use crate::formats::Format as _;
 
 /// Define the input source format.
 ///
@@ -54,6 +55,16 @@ use crate::fetch::FetchErrorPolicy;
 /// and a transpose: views, not a copy. A file with no tag, or one that does
 /// not parse, decodes the same either way.
 ///
+/// ``channels`` fixes the channel layout an image decodes to, so one pipeline
+/// can read a column that mixes grayscale and colour files. ``"stored"``, the
+/// default, keeps the file's own channels (gray ``[H, W, 1]``, RGBA
+/// ``[H, W, 4]``, ...). ``"rgb"`` decodes every image to ``[H, W, 3]`` in its
+/// own dtype, as ``PIL.Image.convert("RGB")``, torchvision's
+/// ``ImageReadMode.RGB`` and ``cv2.IMREAD_COLOR`` (in RGB order) do: a gray
+/// channel is repeated in all three and an alpha channel is dropped, not
+/// composited. An ``"auto"`` source with ``"rgb"`` refuses a column that does
+/// not route to an image decode.
+///
 /// ``allowed_roots`` names which locations a path column may read from, and a
 /// path column reads nothing without it: reading is default-deny, and the
 /// query fails naming this option (under every ``on_error``). An entry that
@@ -98,6 +109,21 @@ view_buffer::naming::named_variants!(Orientation: "Which way up an image source 
     "exif" => Exif,
 });
 
+/// The channel layout an image source decodes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChannelLayout {
+    /// The channels the file stores.
+    #[default]
+    Stored,
+    /// Three RGB channels: gray repeated, alpha dropped.
+    Rgb,
+}
+
+view_buffer::naming::named_variants!(ChannelLayout: "The channel layout an image source decodes to.\n\n- STORED: the channels the file stores (gray ``[H, W, 1]``, RGBA ``[H, W, 4]``, ...; the default).\n- RGB: ``[H, W, 3]``, as ``PIL.Image.convert(\"RGB\")`` gives it: a gray channel repeated in all three, an alpha channel dropped." {
+    "stored" => Stored,
+    "rgb" => Rgb,
+});
+
 #[derive(Debug, Clone, PartialEq, Ops)]
 pub enum Source {
     /// A Polars fixed-size `Array` column, one nesting level per axis.
@@ -135,6 +161,10 @@ pub enum Source {
         /// above).
         #[param(default = "stored")]
         orientation: Literal<Orientation>,
+        /// "stored" (default) keeps the file's channels; "rgb" decodes every
+        /// image to ``[H, W, 3]``: gray repeated in all three, alpha dropped.
+        #[param(default = "stored")]
+        channels: Literal<ChannelLayout>,
         /// "raise" or "null": what a row that cannot be decoded does.
         #[param(default = "raise")]
         on_error: Literal<FetchErrorPolicy>,
@@ -177,12 +207,16 @@ pub enum Source {
         /// above).
         #[param(default = "stored")]
         orientation: Literal<Orientation>,
+        /// "stored" (default) keeps the file's channels; "rgb" decodes every
+        /// image to ``[H, W, 3]``: gray repeated in all three, alpha dropped.
+        #[param(default = "stored")]
+        channels: Literal<ChannelLayout>,
         /// "raise" or "null": what a row that cannot be read or decoded does.
         #[param(default = "raise")]
         on_error: Literal<FetchErrorPolicy>,
     },
     /// Encoded image bytes (PNG/JPEG/TIFF/...), always decoded to `[H, W, C]`.
-    #[op(name = "image_bytes", sample = {"decode_max_size": 64})]
+    #[op(name = "image_bytes", sample = {"decode_max_size": 64, "channels": "rgb"})]
     ImageBytes {
         /// Asserted element dtype: a decoded image with another dtype is cast.
         dtype: Option<Literal<DType>>,
@@ -194,6 +228,10 @@ pub enum Source {
         /// above).
         #[param(default = "stored")]
         orientation: Literal<Orientation>,
+        /// "stored" (default) keeps the file's channels; "rgb" decodes every
+        /// image to ``[H, W, 3]``: gray repeated in all three, alpha dropped.
+        #[param(default = "stored")]
+        channels: Literal<ChannelLayout>,
         /// "raise" or "null": what a row that cannot be decoded does.
         #[param(default = "raise")]
         on_error: Literal<FetchErrorPolicy>,
@@ -264,7 +302,32 @@ impl Source {
     /// self-describing blobs apart from encoded image bytes (the image decoder
     /// auto-detects PNG/JPEG/TIFF internally, so `image_bytes` covers all
     /// non-VIEW binary).
+    ///
+    /// A channel layout other than the stored one is refused over a column
+    /// that routes to no image decode.
     pub fn route(&self, column: &Series) -> Option<Result<Source, String>> {
+        Some(
+            self.route_by_column(column)?
+                .and_then(|routed| self.keeps_channels(routed)),
+        )
+    }
+
+    /// `routed`, unless this source asks for a channel layout other than the
+    /// stored one and `routed` decodes no image.
+    fn keeps_channels(&self, routed: Source) -> Result<Source, String> {
+        match (self.channel_layout(), routed.channel_layout()) {
+            (Some(layout), None) if layout != ChannelLayout::Stored => Err(format!(
+                "channels=\"{}\" applies to an image decode, but the auto source \
+                 reads this column as '{}'; drop channels= or pass encoded images or paths",
+                layout.spelling(),
+                routed.name()
+            )),
+            _ => Ok(routed),
+        }
+    }
+
+    /// [`route`](Self::route) without the channel-layout check.
+    fn route_by_column(&self, column: &Series) -> Option<Result<Source, String>> {
         let Source::Auto {
             dtype,
             require_contiguous,
@@ -272,25 +335,28 @@ impl Source {
             allowed_roots,
             decode_max_size,
             orientation,
+            channels,
             on_error,
         } = self
         else {
             return None;
         };
-        let (dtype, require_contiguous, decode_max_size, orientation, on_error) = (
+        let (dtype, require_contiguous, decode_max_size, orientation, channels, on_error) = (
             *dtype,
             *require_contiguous,
             *decode_max_size,
             *orientation,
+            *channels,
             *on_error,
         );
-        Some(match column.dtype() {
+        let routed = match column.dtype() {
             DataType::String => Ok(Source::FilePath {
                 dtype,
                 cloud_options: cloud_options.clone(),
                 allowed_roots: allowed_roots.clone(),
                 decode_max_size,
                 orientation,
+                channels,
                 on_error,
             }),
             DataType::List(_) => Ok(Source::List {
@@ -318,6 +384,7 @@ impl Source {
                         dtype,
                         decode_max_size,
                         orientation,
+                        channels,
                         on_error,
                     }
                 })
@@ -332,7 +399,22 @@ impl Source {
                  specify an explicit source format (e.g. source(\"image_bytes\"), \
                  source(\"list\"), source(\"blob\"))."
             )),
-        })
+        };
+        Some(routed)
+    }
+
+    /// What the planner can refuse of an `auto` source from its column's
+    /// dtype alone: a channel layout other than the stored one over a column
+    /// that routes to no image decode. [`route`](Self::route) refuses it per
+    /// batch too, including over the binary column holding VIEW blobs, which
+    /// only its bytes reveal.
+    pub fn check_column(&self, column: &DataType) -> Result<(), String> {
+        let empty = Series::new_empty(polars::prelude::PlSmallStr::EMPTY, column);
+        match self.route_by_column(&empty) {
+            Some(Ok(routed)) => self.keeps_channels(routed).map(drop),
+            // An unroutable column is each batch's error, under `on_error`.
+            Some(Err(_)) | None => Ok(()),
+        }
     }
 
     /// Whether the element dtype and rank are resolved from the input column's
@@ -454,6 +536,22 @@ impl Source {
         }
     }
 
+    /// The channel layout an image decode produces; `None` for a source that
+    /// decodes no image.
+    pub fn channel_layout(&self) -> Option<ChannelLayout> {
+        match self {
+            Source::Auto { channels, .. }
+            | Source::FilePath { channels, .. }
+            | Source::ImageBytes { channels, .. } => Some(channels.get()),
+            Source::Array { .. }
+            | Source::Blob { .. }
+            | Source::Contour { .. }
+            | Source::List { .. }
+            | Source::Raw { .. }
+            | Source::Tensor { .. } => None,
+        }
+    }
+
     /// Cloud credentials and the path sandbox, for a source that reads paths.
     pub fn path_settings(&self) -> (Option<&HashMap<String, String>>, Option<&[String]>) {
         match self {
@@ -481,7 +579,6 @@ impl Source {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::formats::Format as _;
 
     fn parse(v: serde_json::Value) -> Result<Source, String> {
         serde_json::from_value(v).map_err(|e| e.to_string())
@@ -523,6 +620,45 @@ mod tests {
         assert!(err.contains("cannot infer a decode path"), "{err}");
         let concrete = parse(serde_json::json!({"format": "raw", "dtype": "u8"})).unwrap();
         assert!(concrete.route(&Series::new("b".into(), [1i32])).is_none());
+    }
+
+    /// An auto source asking for a channel layout keeps it on an image
+    /// route and refuses every other route: per batch, and from the column's
+    /// dtype alone where the dtype decides it.
+    #[test]
+    fn a_channel_layout_routes_only_to_an_image_decode() {
+        use polars::prelude::*;
+        let auto = parse(serde_json::json!({"format": "auto", "channels": "rgb"})).unwrap();
+        let route = |s: Series| auto.route(&s).unwrap();
+        let image = route(Series::new("b".into(), [Some(&b"\x89PNG"[..])])).unwrap();
+        assert_eq!(image.channel_layout(), Some(ChannelLayout::Rgb));
+        let path = route(Series::new("p".into(), ["/a.png"])).unwrap();
+        assert_eq!(path.channel_layout(), Some(ChannelLayout::Rgb));
+        let blob = view_buffer::ViewBuffer::from_vec(vec![1u8, 2]).to_blob();
+        let err = route(Series::new("b".into(), [&blob[..]])).unwrap_err();
+        assert!(
+            err.contains("channels=\"rgb\" applies to an image decode")
+                && err.contains("as 'blob'"),
+            "{err}"
+        );
+        let list = DataType::List(Box::new(DataType::UInt8));
+        let err = auto.check_column(&list).unwrap_err();
+        assert!(err.contains("as 'list'"), "{err}");
+        assert!(auto.check_column(&DataType::Binary).is_ok());
+        assert!(auto.check_column(&DataType::String).is_ok());
+        // An unroutable column stays each batch's error, as without it.
+        assert!(auto.check_column(&DataType::Int32).is_ok());
+        // The stored layout routes anywhere, as before.
+        let stored = parse(serde_json::json!({"format": "auto"})).unwrap();
+        assert!(stored.check_column(&list).is_ok());
+        assert_eq!(
+            stored
+                .route(&Series::new("b".into(), [&blob[..]]))
+                .unwrap()
+                .unwrap()
+                .name(),
+            "blob"
+        );
     }
 
     /// A decode scale of zero pixels is no size: refused by the field's

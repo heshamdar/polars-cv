@@ -622,7 +622,7 @@ impl State {
 /// Exhaustive over the formats: what each decodes to is a fact about the
 /// format.
 pub(crate) fn source_state(source: &crate::formats::source::Source) -> State {
-    use crate::formats::source::Source;
+    use crate::formats::source::{ChannelLayout, Source};
 
     let buffer = |dtype: Option<view_buffer::DType>, ndim: Option<usize>| {
         let dtype = dtype.map_or(PlannedDType::Unknown, PlannedDType::Known);
@@ -633,7 +633,20 @@ pub(crate) fn source_state(source: &crate::formats::source::Source) -> State {
         // Raw bytes decode to a flat 1-D buffer of the declared dtype.
         Source::Raw { .. } => buffer(dtype, Some(1)),
         // Decoded images are always `[H, W, C]`; the dtype is the caller's
-        // assertion or unknown until decode (PNG u8, 16-bit PNG u16, TIFF ...).
+        // assertion or unknown until decode (PNG u8, 16-bit PNG u16, TIFF ...),
+        // and `C` the file's unless the source fixes the layout. An `auto`
+        // source that fixes it routes only to an image decode
+        // (`Source::route`), so it plans the same.
+        Source::ImageBytes { .. } | Source::FilePath { .. } | Source::Auto { .. }
+            if source.channel_layout() == Some(ChannelLayout::Rgb) =>
+        {
+            let dtype = dtype.map_or(PlannedDType::Unknown, PlannedDType::Known);
+            State::new(
+                Domain::Buffer,
+                dtype,
+                PlannedShape::Ranked(vec![None, None, Some(3)]),
+            )
+        }
         Source::ImageBytes { .. } | Source::FilePath { .. } => buffer(dtype, Some(3)),
         // Rank follows the column (nesting depth, blob header, or the path the
         // column's dtype routes to), known only with the input.
@@ -1622,6 +1635,18 @@ mod tests {
             buffer("f32", Some(3))
         );
         assert_eq!(plan(json!({"format": "auto"})), buffer("auto", None));
+        // A fixed channel layout fixes `C`, for every image source.
+        let rgb = |dtype| ("buffer", dtype, Some(3), [None, None, Some(3)]);
+        for format in ["image_bytes", "file_path", "auto"] {
+            assert_eq!(
+                plan(json!({"format": format, "channels": "rgb"})),
+                rgb("auto")
+            );
+        }
+        assert_eq!(
+            plan(json!({"format": "image_bytes", "channels": "rgb", "dtype": "u16"})),
+            rgb("u16")
+        );
         assert_eq!(
             plan(json!({"format": "list", "dtype": "f32"})),
             buffer("f32", None)

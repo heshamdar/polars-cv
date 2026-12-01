@@ -16,6 +16,10 @@ is in the git history of this file.
 
 - `Pipeline.crops(regions=, height=, width=)` crops every bbox or contour of a
   row from one decode, each resized, as a `[K, height, width, C]` stack per row.
+- `source(channels="rgb")` decodes every image to three channels (gray
+  repeated, alpha dropped, as `PIL.Image.convert("RGB")`), so one pipeline
+  reads a column mixing grayscale and colour images; for `image_bytes`,
+  `file_path` and `auto`.
 
 ### Changed
 

@@ -52,6 +52,14 @@
     ]
   },
   {
+    "name": "ChannelLayout",
+    "doc": "The channel layout an image source decodes to.\n\n- STORED: the channels the file stores (gray ``[H, W, 1]``, RGBA ``[H, W, 4]``, ...; the default).\n- RGB: ``[H, W, 3]``, as ``PIL.Image.convert(\"RGB\")`` gives it: a gray channel repeated in all three, an alpha channel dropped.",
+    "variants": [
+      "stored",
+      "rgb"
+    ]
+  },
+  {
     "name": "ColorSpace",
     "doc": "Supported color spaces for ``convert_color``.",
     "variants": [

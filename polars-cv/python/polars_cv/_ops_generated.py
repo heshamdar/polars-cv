@@ -36,6 +36,7 @@ __all__ = [
     "BorderArc",
     "BorderMode",
     "BoxFormat",
+    "ChannelLayout",
     "ColorSpace",
     "CoordOrder",
     "DType",
@@ -116,6 +117,17 @@ class BoxFormat(str, Enum):
     XYXY = "xyxy"
     XYWH = "xywh"
     CXCYWH = "cxcywh"
+
+
+class ChannelLayout(str, Enum):
+    """The channel layout an image source decodes to.
+
+    - STORED: the channels the file stores (gray ``[H, W, 1]``, RGBA ``[H, W, 4]``, ...; the default).
+    - RGB: ``[H, W, 3]``, as ``PIL.Image.convert("RGB")`` gives it: a gray channel repeated in all three, an alpha channel dropped.
+    """
+
+    STORED = "stored"
+    RGB = "rgb"
 
 
 class ColorSpace(str, Enum):
@@ -1880,6 +1892,13 @@ SOURCE_FIELDS: dict[str, dict[str, Any]] = {
         "kind": "list",
         "inner": {"kind": "scalar", "per_row": False, "py": "str", "this": False},
     },
+    "channels": {
+        "kind": "scalar",
+        "per_row": False,
+        "py": "ChannelLayout",
+        "this": False,
+        "variants": ["stored", "rgb"],
+    },
     "cloud_options": {"kind": "map"},
     "decode_max_size": {"kind": "scalar", "per_row": False, "py": "int", "this": False},
     "dtype": {
@@ -2102,6 +2121,7 @@ class _OpsMixin:
         format: str = "auto",
         *,
         allowed_roots: Sequence[str] | None = None,
+        channels: str | None = None,
         cloud_options: CloudOptions | dict[str, Any] | None = None,
         decode_max_size: int | None = None,
         dtype: str | None = None,
@@ -2126,6 +2146,9 @@ class _OpsMixin:
             lies at its own shape, strides and offset. A `float16` row reads as f32.
         allowed_roots: ``auto``, ``file_path``: Locations a path column may read
             from; required to read one (``["*"]`` for any; see above).
+        channels: ``auto``, ``file_path``, ``image_bytes``: "stored" (default) keeps
+            the file's channels; "rgb" decodes every image to ``[H, W, 3]``: gray
+            repeated in all three, alpha dropped.
         cloud_options: ``auto``, ``file_path``: Cloud-storage credentials: a
             ``CloudOptions`` or a dict.
         decode_max_size: ``auto``, ``file_path``, ``image_bytes``: Decode only
@@ -2154,6 +2177,7 @@ class _OpsMixin:
             format,
             {
                 "allowed_roots": allowed_roots,
+                "channels": channels,
                 "cloud_options": cloud_options,
                 "decode_max_size": decode_max_size,
                 "dtype": dtype,
