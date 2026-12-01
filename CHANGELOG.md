@@ -17,6 +17,9 @@ is in the git history of this file.
 - A TIFF with an unspecified extra sample (such as RGB plus an unlabelled band)
   now decodes to its colour channels alone; the extra sample was read as a
   fourth channel.
+- Contour `offset()`, `stroke()`, `union()`, `intersection()`, `difference()`
+  and `symmetric_difference()`, in pipelines and on `.contour`, may place
+  vertices slightly differently.
 
 ### Fixed
 
