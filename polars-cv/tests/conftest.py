@@ -186,7 +186,7 @@ def make_image_png(
     if sixteen_bit:
         rng = np.random.default_rng(seed)
         arr = rng.integers(0, 65535, size=(height, width), dtype=np.uint16)
-        Image.fromarray(arr, mode="I;16").save(buf, format="PNG")
+        Image.fromarray(arr).save(buf, format="PNG")
         return buf.getvalue()
 
     mode = _MODE_FOR_CHANNELS.get(channels)

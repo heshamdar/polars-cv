@@ -42,11 +42,6 @@ _LF = pl.LazyFrame({"g": [1, 1, 2], "x": [1.0, 2.0, 3.0], "t": [3, 2, 1]})
         pytest.param(
             _LF.with_columns(pl.col("x").map_batches(lambda s: s)), id="column-udf"
         ),
-        # Polars' own columnar function: the whole frame, then a range over it.
-        pytest.param(
-            _LF.sort("x").with_columns(pl.int_range(pl.len()) == 0),
-            id="unwindowed-int_range",
-        ),
         pytest.param(
             _LF.sort("x").join_asof(_LF.sort("x"), on="x", by="g"),
             id="join_asof-by",

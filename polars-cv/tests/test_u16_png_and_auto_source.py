@@ -39,7 +39,7 @@ def _make_u16_png(width: int = 4, height: int = 4) -> tuple[bytes, np.ndarray]:
     # Pin a couple of high values that would collapse under an 8-bit downscale.
     arr[0, 0] = 65535
     arr[0, 1] = 30000
-    img = Image.fromarray(arr, mode="I;16")
+    img = Image.fromarray(arr)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue(), arr
