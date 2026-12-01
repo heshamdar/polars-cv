@@ -966,8 +966,8 @@ fn stroke_path(points: &[Point], closed: bool, style: &Stroke) -> Vec<Contour> {
     if closed {
         // geo strokes every line string as an open path, capping where a loop
         // starts; `i_overlay` (under it) strokes a closed path, joined there.
-        use i_overlay::mesh::stroke::offset::StrokeOffset;
-        use i_overlay::mesh::style::StrokeStyle;
+        use i_overlay::mesh::float::stroke::offset::StrokeOffset;
+        use i_overlay::mesh::float::style::StrokeStyle;
         let path: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
         let shapes = path.stroke(
             StrokeStyle::new(style.width).line_join(geo_join(style.join, radius)),
