@@ -74,14 +74,28 @@ def _normalise_hwc_u8(a: np.ndarray) -> np.ndarray:
 # --- polars-cv --------------------------------------------------------------------
 
 
+def has_rgb_decode() -> bool:
+    """Whether the installed polars-cv decodes to RGB itself
+    (``source(channels="rgb")``, after 0.42.0)."""
+    import inspect
+
+    from polars_cv import Pipeline
+
+    return "channels" in inspect.signature(Pipeline.source).parameters
+
+
 def polars_cv_job(source: str, items: list | Path, engine: str) -> Job:
     """A lazy query: header sizes, then one pipeline per row, stacked.
 
-    polars-cv 0.42 decodes an image as it is stored and has no "decode as
-    RGB", so grayscale rows take a second pipeline that converts gray to RGB
-    first, picked by the channel count read from the header.
+    With ``source(channels="rgb")`` every row decodes to RGB in the one
+    pipeline. polars-cv 0.42 has no such decode, so there grayscale rows take
+    a second pipeline that converts gray to RGB first, picked by the channel
+    count read from the header, and the two results are concatenated and
+    re-sorted.
     """
     from polars_cv import Pipeline
+
+    rgb_decode = has_rgb_decode()
 
     if source == "parquet":
         fmt, roots = "image_bytes", {}
@@ -105,7 +119,10 @@ def polars_cv_job(source: str, items: list | Path, engine: str) -> Job:
         return ((side - CROP) / 2).round(mode="half_to_even").cast(pl.Int64)
 
     def pipeline(gray: bool) -> Pipeline:
-        p = Pipeline().source(fmt, **roots)
+        if rgb_decode:
+            p = Pipeline().source(fmt, channels="rgb", **roots)
+        else:
+            p = Pipeline().source(fmt, **roots)
         if gray:
             p = p.convert_color(from_space="gray", to_space="rgb")
         return (
@@ -126,6 +143,8 @@ def polars_cv_job(source: str, items: list | Path, engine: str) -> Job:
         lf = frame().with_columns(
             w=info.struct["width"], h=info.struct["height"], c=info.struct["channels"]
         )
+        if rgb_decode:
+            return tensors(lf, gray=False).collect(engine=engine)["x"].to_numpy()
         query = pl.concat(
             [
                 tensors(lf.filter(pl.col("c") != 1), gray=False),

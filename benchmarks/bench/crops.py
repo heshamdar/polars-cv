@@ -12,10 +12,11 @@ category, in annotation order:
 The crop boxes are integer pixel boxes, already expanded and clamped to the
 image (``bench.data.crops_set``), so every library crops the same pixels.
 
-polars-cv 0.42 has no "many crops from one decode" operation, so its query
-runs one pipeline per annotation and decodes the image once per object (on
-average four times per image); the per-image libraries decode each image once
-and crop all of its boxes.
+The per-image libraries decode each image once and crop all of its boxes.
+polars-cv does the same with ``crops()`` (after 0.42.0): one row per image,
+its boxes as a bbox list. polars-cv 0.42 has no such operation, so there its
+query runs one pipeline per annotation and decodes the image once per object
+(on average four times per image).
 """
 
 from __future__ import annotations
@@ -56,6 +57,83 @@ def _gather(rows: list[int], crops: list[np.ndarray], n: int) -> np.ndarray:
 
 
 def polars_cv_job(source: str, m: pl.DataFrame, engine: str) -> Job:
+    """``crops()`` where the installed polars-cv has it, else one pipeline per
+    annotation (0.42)."""
+    from polars_cv import Pipeline
+
+    if hasattr(Pipeline, "crops"):
+        return _polars_cv_crops(source, m, engine)
+    return _polars_cv_per_object(source, m, engine)
+
+
+def _image_sources(source: str, paths: list[str]) -> tuple[list, str, dict]:
+    """Each image's input, its source format and its path policy."""
+    if source == "bytes":
+        return [Path(p).read_bytes() for p in paths], "image_bytes", {}
+    return paths, "file_path", {"allowed_roots": ["*"]}
+
+
+def _polars_cv_crops(source: str, m: pl.DataFrame, engine: str) -> Job:
+    """One row per image with its boxes as a bbox list: ``crops()`` decodes it
+    once and returns its ``[K, 128, 128, 3]`` stack (``tensor`` sink), placed
+    in annotation order. RGB comes from ``source(channels="rgb")`` where the
+    installed polars-cv has it; otherwise grayscale images take a second
+    pipeline that converts gray to RGB first."""
+    from polars_cv import Pipeline, numpy_from_column
+
+    from bench.prep import has_rgb_decode
+
+    rgb_decode = has_rgb_decode()
+    x0, y0, x1, y1 = (pl.col(c) for c in BOX)
+    images = (
+        m.with_row_index("row")
+        .with_columns(
+            box=pl.struct(
+                x=x0.cast(pl.Float64),
+                y=y0.cast(pl.Float64),
+                width=(x1 - x0).cast(pl.Float64),
+                height=(y1 - y0).cast(pl.Float64),
+            )
+        )
+        .group_by("image_id", maintain_order=True)
+        .agg(pl.col("path").first(), "row", "box")
+    )
+    items, fmt, roots = _image_sources(source, images["path"].to_list())
+    frame = images.select("row", "box").with_columns(
+        src=pl.Series(items, dtype=pl.Binary if source == "bytes" else pl.String)
+    )
+    labels = m["category_id"].to_numpy()
+
+    def stack(gray: bool) -> pl.Expr:
+        p = Pipeline().source(
+            fmt, dtype="u8", **({"channels": "rgb"} if rgb_decode else {}), **roots
+        )
+        if gray:
+            p = p.convert_color(from_space="gray", to_space="rgb")
+        p = p.crops(regions=pl.col("box"), height=SIZE, width=SIZE, filter="bilinear")
+        return pl.col("src").cv.pipe(p).sink("tensor")
+
+    def job() -> tuple[np.ndarray, np.ndarray]:
+        lf = frame.lazy()
+        if rgb_decode:
+            parts = [lf.select("row", c=stack(gray=False))]
+        else:
+            lf = lf.with_columns(c=pl.col("src").cv.channels(**roots))
+            parts = [
+                lf.filter(pl.col("c") != 1).select("row", c=stack(gray=False)),
+                lf.filter(pl.col("c") == 1).select("row", c=stack(gray=True)),
+            ]
+        out = np.empty((m.height, SIZE, SIZE, 3), np.uint8)
+        for part in pl.collect_all(parts, engine=engine):
+            stacks = numpy_from_column(part["c"])
+            for rows, crops in zip(part["row"].to_list(), stacks, strict=True):
+                out[rows] = crops
+        return out, labels.copy()
+
+    return job
+
+
+def _polars_cv_per_object(source: str, m: pl.DataFrame, engine: str) -> Job:
     """A lazy query over the annotation rows: one crop-and-resize pipeline
     each, reading the image named in the row. Grayscale images take a second
     pipeline that converts gray to RGB first (no "decode as RGB" in 0.42)."""
