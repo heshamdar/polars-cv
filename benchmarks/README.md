@@ -12,7 +12,7 @@ This directory is its own uv project. It benchmarks the **published**
 not the local checkout. The regression suite that measures the checkout lives
 in [`polars-cv/benchmarks/`](../polars-cv/benchmarks/).
 
-The pin is polars-cv 0.42.0, with every competitor at its current release. The
+The pin is polars-cv `0.42.0`, with every competitor at its current release. The
 workflow results are from that pin. The single-operation results (w1–w4) were
 measured earlier, before 0.38.0 reached PyPI, with a wheel built from the 0.38.0
 release commit by `maturin build --release`, the profile the published wheels
