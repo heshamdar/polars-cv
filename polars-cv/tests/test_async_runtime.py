@@ -10,8 +10,9 @@ result at the user-facing entry point.
 Checked in a subprocess: a runtime lives for the life of the process, so an
 in-process check would depend on which test read a URL first.
 
-Threads are counted by tokio's default name (``tokio-runtime-worker``, which
-Linux shortens to 15 characters), which blocking-pool threads share. The child
+Threads are counted by tokio's default worker name: ``tokio-rt-worker`` from
+tokio 1.50, ``tokio-runtime-worker`` before it, which Linux shortens to 15
+characters. Blocking-pool threads share it. The child
 therefore reads IP-literal URLs only: no DNS lookup, so no blocking thread.
 """
 
@@ -45,7 +46,7 @@ def tokio_threads():
                 names.append(f.read().strip())
         except FileNotFoundError:
             pass
-    return sum(name.startswith("tokio-runtime-w") for name in names)
+    return sum(name in ("tokio-rt-worker", "tokio-runtime-w") for name in names)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
