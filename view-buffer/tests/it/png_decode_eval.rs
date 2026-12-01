@@ -73,7 +73,7 @@ fn decode_image_crate(png: &[u8]) -> (Vec<u8>, u32, u32) {
 }
 
 fn decode_zune(png: &[u8]) -> Vec<u8> {
-    let mut decoder = zune_png::PngDecoder::new(png);
+    let mut decoder = zune_png::PngDecoder::new(zune_png::zune_core::bytestream::ZCursor::new(png));
     decoder.decode_raw().expect("zune decode")
 }
 
