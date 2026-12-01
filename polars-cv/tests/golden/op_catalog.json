@@ -1340,6 +1340,66 @@
     ]
   },
   {
+    "name": "crops",
+    "python": "crops",
+    "visibility": "public",
+    "doc": "Crop every region of the row from this image, each resized to\n``height`` x ``width``, and stack the crops: ``[H, W, C]`` becomes\n``[K, height, width, C]`` (``[K, height, width]`` from ``[H, W]``),\n``K`` being that row's number of regions. The image is decoded once\nfor all of them.\n\nA region is a bbox (``{x, y, width, height}``) or a contour (a region\nor a line, cropped by its bounding box), one per row or a list per row.\nIts edges are rounded outwards to whole pixels and clipped to the\nimage; a region with no pixel inside the image is the row's error. A\nnull row has no crops (``K = 0``).\n\nOne row per crop: ``sink(\"list\")`` and ``explode``, or\n``sink(\"tensor\")`` and ``numpy_from_column``.",
+    "fields": [
+      {
+        "name": "regions",
+        "doc": "The regions to crop: a bbox or contour expression, one or a list\nper row (``polars_cv.bbox``, ``polars_cv.contour``, or their sets).",
+        "type": {
+          "kind": "column"
+        }
+      },
+      {
+        "name": "height",
+        "doc": "Height of every crop.",
+        "type": {
+          "kind": "scalar",
+          "per_row": true,
+          "py": "int",
+          "this": true
+        }
+      },
+      {
+        "name": "width",
+        "doc": "Width of every crop.",
+        "type": {
+          "kind": "scalar",
+          "per_row": true,
+          "py": "int",
+          "this": true
+        }
+      },
+      {
+        "name": "filter",
+        "doc": "Interpolation, as ``resize``'s: \"nearest\", \"bilinear\", \"lanczos3\"\n(default).",
+        "default": "lanczos3",
+        "type": {
+          "kind": "scalar",
+          "per_row": true,
+          "py": "FilterType",
+          "this": false,
+          "variants": [
+            "nearest",
+            "bilinear",
+            "catmullrom",
+            "gaussian",
+            "lanczos3",
+            "area"
+          ]
+        }
+      }
+    ],
+    "domains": [
+      {
+        "input": "buffer",
+        "output": "buffer"
+      }
+    ]
+  },
+  {
     "name": "cvt_color",
     "python": "convert_color",
     "visibility": "public",

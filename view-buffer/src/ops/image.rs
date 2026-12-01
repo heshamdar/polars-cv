@@ -1042,9 +1042,134 @@ fn apply_image_dispatch(work_buf: ViewBuffer, op: ImageOp) -> ViewBuffer {
     }
 }
 
+/// Many crops of one image, each resized to `height` x `width` and stacked:
+/// `[H, W]` gives `[K, height, width]` and `[H, W, C]` gives
+/// `[K, height, width, C]`, one per window `[top, left, bottom, right]`
+/// (pixel bounds, `bottom` and `right` exclusive). Each window is a view of
+/// the image, so the image is read once for all of them, and each is resized
+/// by the engine's resize ([`ImageOpKind::Resize`]), under its contract. The
+/// shape is [`OpShape::Stack`]'s.
+pub fn crop_resize_stack(
+    image: &ViewBuffer,
+    windows: &[[usize; 4]],
+    height: u32,
+    width: u32,
+    filter: FilterType,
+) -> Result<ViewBuffer, String> {
+    let shape = image.shape().to_vec();
+    if !matches!(shape.len(), 2 | 3) {
+        return Err(format!(
+            "expects an [H, W] or [H, W, C] image, got shape {shape:?}"
+        ));
+    }
+    let mut out_shape = vec![windows.len(), height as usize, width as usize];
+    out_shape.extend_from_slice(&shape[2..]);
+    let resize = crate::ops::ViewDto::Image(ImageOp {
+        kind: ImageOpKind::Resize {
+            height,
+            width,
+            filter,
+        },
+    });
+    with_dtype!(image.dtype(), T => {
+        let each: usize = out_shape[1..].iter().product();
+        let mut data: Vec<T> = Vec::with_capacity(each * windows.len());
+        for &[top, left, bottom, right] in windows {
+            if !(top < bottom && left < right && bottom <= shape[0] && right <= shape[1]) {
+                return Err(format!(
+                    "window [{top}, {left}, {bottom}, {right}] is not inside the \
+                     {}x{} image",
+                    shape[0], shape[1]
+                ));
+            }
+            let mut start = vec![top, left];
+            let mut end = vec![bottom, right];
+            if let Some(&c) = shape.get(2) {
+                start.push(0);
+                end.push(c);
+            }
+            let resized = crate::expr::ViewExpr::new_source(image.slice(&start, &end))
+                .try_apply_op(resize.clone())
+                .map_err(|e| e.to_string())?
+                .plan()
+                .execute();
+            data.extend_from_slice(resized.to_contiguous().as_slice::<T>());
+        }
+        Ok(ViewBuffer::from_vec_with_shape(data, out_shape))
+    })
+}
+
 #[cfg(test)]
 mod rule_tests {
     use super::*;
+
+    /// `[H, W, C]` u8 test image whose every value names its own position.
+    fn ramp(h: usize, w: usize, c: usize) -> ViewBuffer {
+        let data: Vec<u8> = (0..h * w * c).map(|v| (v % 251) as u8).collect();
+        ViewBuffer::from_vec_with_shape(data, vec![h, w, c])
+    }
+
+    fn pixels(buf: &ViewBuffer) -> Vec<u8> {
+        buf.to_contiguous().as_slice::<u8>().to_vec()
+    }
+
+    /// Each window resized to its own size (nearest: no resampling) is the
+    /// window itself, stacked in the order given.
+    #[test]
+    fn crop_resize_stack_stacks_each_window_in_order() {
+        let image = ramp(6, 8, 3);
+        let windows = [[1, 2, 3, 4], [4, 5, 6, 7], [0, 0, 2, 2]];
+        let out = crop_resize_stack(&image, &windows, 2, 2, FilterType::Nearest).unwrap();
+        assert_eq!(out.shape(), &[3, 2, 2, 3]);
+        let expected: Vec<u8> = windows
+            .iter()
+            .flat_map(|&[t, l, b, r]| pixels(&image.slice(&[t, l, 0], &[b, r, 3])))
+            .collect();
+        assert_eq!(pixels(&out), expected);
+    }
+
+    /// Each crop is the engine's resize of its window, so a resize through
+    /// the stack equals the same resize run on its own.
+    #[test]
+    fn crop_resize_stack_resizes_as_the_engine_does() {
+        let image = ramp(20, 30, 3);
+        let window = [3, 4, 17, 25];
+        let out = crop_resize_stack(&image, &[window], 7, 5, FilterType::Triangle).unwrap();
+        let alone = crate::expr::ViewExpr::new_source(image.slice(&[3, 4, 0], &[17, 25, 3]))
+            .try_apply_op(crate::ops::ViewDto::Image(ImageOp {
+                kind: ImageOpKind::Resize {
+                    height: 7,
+                    width: 5,
+                    filter: FilterType::Triangle,
+                },
+            }))
+            .unwrap()
+            .plan()
+            .execute();
+        assert_eq!(out.shape(), &[1, 7, 5, 3]);
+        assert_eq!(pixels(&out), pixels(&alone));
+    }
+
+    #[test]
+    fn crop_resize_stack_takes_a_2d_image_and_no_windows() {
+        let gray = ViewBuffer::from_vec_with_shape(vec![7u8; 4 * 4], vec![4, 4]);
+        let out = crop_resize_stack(&gray, &[[0, 0, 4, 4]], 2, 3, FilterType::Triangle).unwrap();
+        assert_eq!(out.shape(), &[1, 2, 3]);
+        assert_eq!(pixels(&out), vec![7; 6]);
+        let none = crop_resize_stack(&gray, &[], 2, 3, FilterType::Triangle).unwrap();
+        assert_eq!(none.shape(), &[0, 2, 3]);
+    }
+
+    #[test]
+    fn crop_resize_stack_refuses_a_window_outside_the_image() {
+        let image = ramp(6, 8, 3);
+        for window in [[0, 0, 7, 2], [2, 2, 2, 4], [0, 5, 3, 9]] {
+            let err = crop_resize_stack(&image, &[window], 2, 2, FilterType::Nearest);
+            assert!(err.unwrap_err().contains("not inside"), "{window:?}");
+        }
+        let cube = ViewBuffer::from_vec_with_shape(vec![0u8; 8], vec![2, 2, 2, 1]);
+        assert!(crop_resize_stack(&cube, &[[0, 0, 1, 1]], 1, 1, FilterType::Nearest).is_err());
+    }
     use crate::mode::{Param, Wire};
     use crate::ops::spatial_rule::NeighborhoodSupport;
 

@@ -47,7 +47,7 @@ pub use compute::{ComputeOp, NormalizeMethod};
 pub use dto::ViewDto;
 pub use filter::{BorderMode, ConvolveOp};
 pub use histogram::{HistogramOp, HistogramOutput};
-pub use image::{FilterType, Footprint, ImageOp, ImageOpKind};
+pub use image::{crop_resize_stack, FilterType, Footprint, ImageOp, ImageOpKind};
 pub use lut::LutOp;
 pub use mask::{apply_mask, validate_mask};
 pub use pad::{PadMode, PadPosition};

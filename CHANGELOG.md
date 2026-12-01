@@ -12,6 +12,11 @@ is in the git history of this file.
 
 ## [Unreleased]
 
+### Added
+
+- `Pipeline.crops(regions=, height=, width=)` crops every bbox or contour of a
+  row from one decode, each resized, as a `[K, height, width, C]` stack per row.
+
 ### Changed
 
 - A TIFF with an unspecified extra sample (such as RGB plus an unlabelled band)

@@ -218,6 +218,10 @@ pub enum OpShape {
     /// another node's grid): `[H_of, W_of, rest of input 0]`. No output when
     /// either has fewer than two axes.
     HwOf { of: usize },
+    /// A stack of `h` x `w` images taken from an `[H, W]` or `[H, W, C]`
+    /// input, as many as the row asks for: `[K, h, w]` or `[K, h, w, C]`, K
+    /// known only per row. No other rank has an output.
+    Stack { h: Sym<usize>, w: Sym<usize> },
 }
 
 /// One axis of a window that may reach past its input: `origin` (which may
@@ -492,6 +496,11 @@ impl OpShape {
             },
             OpShape::Canvas { of, channels } => match inputs.get(*of) {
                 Some([h, w, ..]) => vec![*h, *w, Dim::Known(*channels)],
+                _ => return None,
+            },
+            OpShape::Stack { h, w } => match input {
+                [_, _] => vec![Dim::Unknown, h.dim(), w.dim()],
+                [_, _, c] => vec![Dim::Unknown, h.dim(), w.dim(), *c],
                 _ => return None,
             },
             // Operands of different shapes have no output: `validate` refuses
@@ -935,6 +944,11 @@ mod symbolic_tests {
             OpShape::Canvas { of: 1, channels: 1 },
             OpShape::Canvas { of: 0, channels: 2 },
             OpShape::ExpandChannels(3),
+            OpShape::Stack { h: k(4), w: k(5) },
+            OpShape::Stack {
+                h: Sym::PerRow,
+                w: k(5),
+            },
         ];
         for shape in &samples {
             match shape {
@@ -967,7 +981,8 @@ mod symbolic_tests {
                 | OpShape::JoinChannels
                 | OpShape::InputRank
                 | OpShape::Canvas { .. }
-                | OpShape::ExpandChannels(_) => {}
+                | OpShape::ExpandChannels(_)
+                | OpShape::Stack { .. } => {}
             }
         }
         samples

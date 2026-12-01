@@ -342,6 +342,24 @@ class _LazyForwardersMixin:
             )
         )
 
+    def crops(
+        self,
+        *,
+        regions: pl.Expr,
+        height: IntOrThisOrExpr,
+        width: IntOrThisOrExpr,
+        filter: str | pl.Expr = "lanczos3",
+    ) -> LazyPipelineExpr:
+        """Crop every region of the row from this image, each resized to
+
+        Lazy form of :meth:`Pipeline.crops` on this expression's output.
+        """
+        return self.pipe(
+            self._continuation().crops(
+                regions=regions, height=height, width=width, filter=filter
+            )
+        )
+
     def densify(self, max_segment_length: FloatOrExpr) -> LazyPipelineExpr:
         """Add points so no edge is longer than *max_segment_length*: each edge is
 

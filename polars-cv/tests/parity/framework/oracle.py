@@ -2693,6 +2693,11 @@ EXEMPT: dict[str, str] = {
         "(test_expression_op_params.py covers it)"
     ),
     "on_error": "a graph policy, not an operation (test_on_error.py)",
+    "crops": (
+        "reads a region column, a second input the single-column harness does "
+        "not build; test_crops.py holds each crop to a NumPy slice of its "
+        "window and to the engine's own crop and resize"
+    ),
     "crop_box": (
         "reads a box column, a second input the single-column harness does not "
         "build; it lowers to crop_clip (covered here), and "

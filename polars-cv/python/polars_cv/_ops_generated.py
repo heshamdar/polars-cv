@@ -556,6 +556,7 @@ TYPED_OPS: frozenset[str] = frozenset(
         "crop",
         "crop_clip",
         "crop_pad",
+        "crops",
         "cvt_color",
         "difference",
         "dilate",
@@ -936,6 +937,25 @@ OP_FIELDS: dict[str, dict[str, Any]] = {
         "height": {"kind": "scalar", "per_row": True, "py": "int", "this": True},
         "width": {"kind": "scalar", "per_row": True, "py": "int", "this": True},
         "value": {"kind": "scalar", "per_row": True, "py": "float", "this": True},
+    },
+    "crops": {
+        "regions": {"kind": "column"},
+        "height": {"kind": "scalar", "per_row": True, "py": "int", "this": True},
+        "width": {"kind": "scalar", "per_row": True, "py": "int", "this": True},
+        "filter": {
+            "kind": "scalar",
+            "per_row": True,
+            "py": "FilterType",
+            "this": False,
+            "variants": [
+                "nearest",
+                "bilinear",
+                "catmullrom",
+                "gaussian",
+                "lanczos3",
+                "area",
+            ],
+        },
     },
     "cvt_color": {
         "from_space": {
@@ -1619,6 +1639,7 @@ OP_DEFAULTS: dict[str, dict[str, Any]] = {
     "crop": {"top": 0, "left": 0},
     "crop_clip": {"top": 0, "left": 0},
     "crop_pad": {"top": 0, "left": 0, "value": 0.0},
+    "crops": {"filter": "lanczos3"},
     "dilate": {"ksize": 3, "iterations": 1, "footprint": "square"},
     "distance_transform": {"signed": False},
     "erode": {"ksize": 3, "iterations": 1, "footprint": "square"},
@@ -1723,6 +1744,7 @@ OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
     "crop": [{"input": "buffer", "output": "buffer"}],
     "crop_clip": [{"input": "buffer", "output": "buffer"}],
     "crop_pad": [{"input": "buffer", "output": "buffer"}],
+    "crops": [{"input": "buffer", "output": "buffer"}],
     "cvt_color": [{"input": "buffer", "output": "buffer"}],
     "difference": [{"input": "contour", "output": "contour"}],
     "dilate": [{"input": "buffer", "output": "buffer"}],
@@ -2747,6 +2769,44 @@ class _OpsMixin:
                 "width": width,
                 "value": value,
             },
+        )
+
+    def crops(
+        self,
+        *,
+        regions: pl.Expr,
+        height: IntOrThisOrExpr,
+        width: IntOrThisOrExpr,
+        filter: str | pl.Expr = "lanczos3",
+    ) -> Pipeline:
+        """Crop every region of the row from this image, each resized to
+        ``height`` x ``width``, and stack the crops: ``[H, W, C]`` becomes
+        ``[K, height, width, C]`` (``[K, height, width]`` from ``[H, W]``),
+        ``K`` being that row's number of regions. The image is decoded once
+        for all of them.
+
+        A region is a bbox (``{x, y, width, height}``) or a contour (a region
+        or a line, cropped by its bounding box), one per row or a list per row.
+        Its edges are rounded outwards to whole pixels and clipped to the
+        image; a region with no pixel inside the image is the row's error. A
+        null row has no crops (``K = 0``).
+
+        One row per crop: ``sink("list")`` and ``explode``, or
+        ``sink("tensor")`` and ``numpy_from_column``.
+
+        Domain: buffer → buffer
+
+        Args:
+            regions: The regions to crop: a bbox or contour expression, one or a list
+                per row (``polars_cv.bbox``, ``polars_cv.contour``, or their sets).
+            height: Height of every crop.
+            width: Width of every crop.
+            filter: Interpolation, as ``resize``'s: "nearest", "bilinear", "lanczos3"
+                (default).
+        """
+        return self._append_typed(
+            "crops",
+            {"regions": regions, "height": height, "width": width, "filter": filter},
         )
 
     def convert_color(self, *, from_space: str, to_space: str) -> Pipeline:
