@@ -223,10 +223,10 @@ from PIL (0–255 levels, or hash bits):
 
 | Workload (40 COCO images) | Unit | polars-cv | OpenCV | torchvision | Daft |
 |---|---|---:|---:|---:|---:|
-| decode → bilinear 224² → gray | levels | 0.17 / 2 | 4.18 / 127 | 0.66 / 2 | 1.19 / 23 |
-| thumbnail → JPEG, re-decoded | levels | 2.00 / 4.32 | 5.70 / 12.27 | 0.03 / 0.44 | n/a |
+| decode → bilinear 224² → gray | levels | 0.15 / 2 | 4.19 / 126 | 0.66 / 2 | 1.19 / 23 |
+| thumbnail → JPEG, re-decoded | levels | 2.00 / 4.32 | 5.71 / 12.27 | 0.03 / 0.44 | n/a |
 | 64-bit pHash | bits | 0.15 / 2 | 33.62 / 44 | n/a | 0.50 / 2 |
-| per-row crop + bilinear resize | levels | 0.16 / 2 | 4.78 / 136 | 0.00 / 1 | n/a |
+| per-row crop + bilinear resize | levels | 0.15 / 2 | 4.79 / 136 | 0.02 / 1 | n/a |
 
 OpenCV's larger gap is its `INTER_LINEAR` resize, which doesn't antialias when
 downscaling, not a bug. polars-cv and Daft decode JPEGs with pure-Rust
