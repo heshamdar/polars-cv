@@ -1356,6 +1356,33 @@
     "0.0"
    ]
   ],
+  "crops": [
+   [
+    "self",
+    "POSITIONAL_OR_KEYWORD",
+    ""
+   ],
+   [
+    "regions",
+    "KEYWORD_ONLY",
+    ""
+   ],
+   [
+    "height",
+    "KEYWORD_ONLY",
+    ""
+   ],
+   [
+    "width",
+    "KEYWORD_ONLY",
+    ""
+   ],
+   [
+    "filter",
+    "KEYWORD_ONLY",
+    "'lanczos3'"
+   ]
+  ],
   "current_domain": [
    [
     "self",
@@ -3426,6 +3453,33 @@
     "value",
     "KEYWORD_ONLY",
     "0.0"
+   ]
+  ],
+  "crops": [
+   [
+    "self",
+    "POSITIONAL_OR_KEYWORD",
+    ""
+   ],
+   [
+    "regions",
+    "KEYWORD_ONLY",
+    ""
+   ],
+   [
+    "height",
+    "KEYWORD_ONLY",
+    ""
+   ],
+   [
+    "width",
+    "KEYWORD_ONLY",
+    ""
+   ],
+   [
+    "filter",
+    "KEYWORD_ONLY",
+    "'lanczos3'"
    ]
   ],
   "current_domain": [

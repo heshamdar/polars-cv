@@ -433,6 +433,35 @@ pub enum GraphOp<M: Mode = Exec> {
         #[param(default = "interior")]
         region_mode: M::V<LabelRegionMode>,
     },
+    /// Crop every region of the row from this image, each resized to
+    /// ``height`` x ``width``, and stack the crops: ``[H, W, C]`` becomes
+    /// ``[K, height, width, C]`` (``[K, height, width]`` from ``[H, W]``),
+    /// ``K`` being that row's number of regions. The image is decoded once
+    /// for all of them.
+    ///
+    /// A region is a bbox (``{x, y, width, height}``) or a contour (a region
+    /// or a line, cropped by its bounding box), one per row or a list per row.
+    /// Its edges are rounded outwards to whole pixels and clipped to the
+    /// image; a region with no pixel inside the image is the row's error. A
+    /// null row has no crops (``K = 0``).
+    ///
+    /// One row per crop: ``sink("list")`` and ``explode``, or
+    /// ``sink("tensor")`` and ``numpy_from_column``.
+    #[op(name = "crops",
+         sample = {"regions": {"$slot": 1}, "height": 64, "width": 64})]
+    Crops {
+        /// The regions to crop: a bbox or contour expression, one or a list
+        /// per row (``polars_cv.bbox``, ``polars_cv.contour``, or their sets).
+        regions: ColumnRef,
+        /// Height of every crop.
+        height: M::V<u32>,
+        /// Width of every crop.
+        width: M::V<u32>,
+        /// Interpolation, as ``resize``'s: "nearest", "bilinear", "lanczos3"
+        /// (default).
+        #[param(default = "lanczos3")]
+        filter: M::V<view_buffer::ops::FilterType>,
+    },
 }
 
 impl<M: Mode> GraphOp<M> {
@@ -501,6 +530,17 @@ impl<M: Mode> GraphOp<M> {
                 reduction,
                 region_mode,
             },
+            GraphOp::Crops {
+                regions,
+                height,
+                width,
+                filter,
+            } => Role::Crops {
+                regions,
+                height,
+                width,
+                filter,
+            },
         }
     }
 
@@ -526,7 +566,8 @@ impl<M: Mode> GraphOp<M> {
             | Role::ResizeLike { .. }
             | Role::ChannelMerge { .. }
             | Role::ExtractShape
-            | Role::LabelReduce { .. } => {
+            | Role::LabelReduce { .. }
+            | Role::Crops { .. } => {
                 vec![Domain::Buffer]
             }
         }
@@ -542,7 +583,8 @@ impl<M: Mode> GraphOp<M> {
             | Role::MaskedSelect { .. }
             | Role::NormalizePercentileMasked { .. }
             | Role::ChannelMerge { .. }
-            | Role::ResizeLike { .. } => Domain::Buffer,
+            | Role::ResizeLike { .. }
+            | Role::Crops { .. } => Domain::Buffer,
             // One value, as a global reduction; a buffer along an axis.
             Role::ReduceMasked { axis: None, .. } => Domain::Scalar,
             Role::ReduceMasked { axis: Some(_), .. } => Domain::Buffer,
@@ -559,7 +601,8 @@ impl<M: Mode> GraphOp<M> {
             | Role::MaskedSelect { .. }
             | Role::ChannelMerge { .. }
             | Role::AssertShape { .. }
-            | Role::ResizeLike { .. } => OutputDTypeRule::PreserveInput,
+            | Role::ResizeLike { .. }
+            | Role::Crops { .. } => OutputDTypeRule::PreserveInput,
             // `normalize_percentile`'s, whose window this is.
             Role::NormalizePercentileMasked {
                 low,
@@ -598,6 +641,9 @@ impl<M: Mode> GraphOp<M> {
             | Role::ResizeLike { .. }
             | Role::AssertShape { .. }
             | Role::Regions(..) => SpatialDependency::Global,
+            // Each crop reads the pixels its region names, wherever the row
+            // puts them.
+            Role::Crops { .. } => SpatialDependency::Global,
         }
     }
 
@@ -617,7 +663,8 @@ impl<M: Mode> GraphOp<M> {
             | Role::ExtractShape
             | Role::LabelReduce { .. }
             | Role::AssertShape { .. }
-            | Role::Regions(..) => IdentityRule::Never,
+            | Role::Regions(..)
+            | Role::Crops { .. } => IdentityRule::Never,
         }
     }
 
@@ -665,6 +712,12 @@ impl<M: Mode> GraphOp<M> {
                 Ok(())
             }
             Role::ChannelMerge { .. } => view_buffer::validate_channel_merge(inputs, dtypes),
+            // An image; each crop's resize is checked by its own contract
+            // when the row runs it.
+            Role::Crops { .. } => match inputs {
+                [image, ..] => view_buffer::ops::validation::require_hw_or_hwc(image),
+                _ => Ok(()),
+            },
             // A declaration is applied by the planner and checked per row;
             // the others read no size.
             Role::AssertShape { .. }
@@ -685,7 +738,10 @@ impl<M: Mode> GraphOp<M> {
             | Role::NormalizePercentileMasked { mask, .. } => vec![mask],
             Role::ResizeLike { like, .. } => vec![like],
             Role::ChannelMerge { others } => others.iter().collect(),
-            Role::AssertShape { .. } | Role::ExtractShape | Role::LabelReduce { .. } => Vec::new(),
+            Role::AssertShape { .. }
+            | Role::ExtractShape
+            | Role::LabelReduce { .. }
+            | Role::Crops { .. } => Vec::new(),
         }
     }
 
@@ -715,9 +771,10 @@ impl<M: Mode> GraphOp<M> {
             | GraphOp::NormalizePercentileMasked { mask, .. } => vec![mask],
             GraphOp::ResizeLike { like, .. } => vec![like],
             GraphOp::ChannelMerge { others } => others.iter_mut().collect(),
-            GraphOp::AssertShape { .. } | GraphOp::ExtractShape | GraphOp::LabelReduce { .. } => {
-                Vec::new()
-            }
+            GraphOp::AssertShape { .. }
+            | GraphOp::ExtractShape
+            | GraphOp::LabelReduce { .. }
+            | GraphOp::Crops { .. } => Vec::new(),
         }
     }
 
@@ -744,6 +801,11 @@ impl<M: Mode> GraphOp<M> {
             Role::Regions(..) => OpShape::Dynamic,
             // A declaration's sizes are applied by the planner (`plan::declare`).
             Role::AssertShape { .. } => OpShape::Preserve,
+            // As many crops as the row has regions, each `height` x `width`.
+            Role::Crops { height, width, .. } => OpShape::Stack {
+                h: view_buffer::mode::size::<M>(height),
+                w: view_buffer::mode::size::<M>(width),
+            },
         }
     }
 
@@ -778,6 +840,16 @@ impl<M: Mode> GraphOp<M> {
                 out_dtype,
                 ..
             } => whole_window::<M>(low, high, out_dtype).check(),
+            GraphOp::Crops { height, width, .. } => {
+                for (name, size) in [("height", height), ("width", width)] {
+                    if view_buffer::mode::known::<M, u32>(size) == Some(0) {
+                        return Err(format!(
+                            "crops: {name}=0, but a crop must be at least 1 pixel"
+                        ));
+                    }
+                }
+                Ok(())
+            }
             GraphOp::ReduceMasked { axis, .. } => {
                 if let Some(axis) = axis.as_ref().map(M::lit).filter(|&a| a > 1) {
                     return Err(format!(
@@ -833,6 +905,12 @@ pub enum Role<'a, M: Mode> {
         contours: &'a ColumnRef,
         reduction: &'a M::V<Reduction>,
         region_mode: &'a M::V<LabelRegionMode>,
+    },
+    Crops {
+        regions: &'a ColumnRef,
+        height: &'a M::V<u32>,
+        width: &'a M::V<u32>,
+        filter: &'a M::V<view_buffer::ops::FilterType>,
     },
 }
 

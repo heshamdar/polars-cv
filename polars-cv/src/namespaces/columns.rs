@@ -625,6 +625,54 @@ impl<'a> BBoxColumn<'a> {
     }
 }
 
+/// A column of regions: bboxes or contours (regions or lines), one or a list
+/// per row, each read as the box it occupies — a bbox as it is, a contour as
+/// its bounding box. Which it holds is read from the dtype (a struct with the
+/// bbox fields is a bbox; anything else is read as contours), as every
+/// geometry column's layout is.
+pub(crate) enum RegionColumn<'a> {
+    BBoxes(BBoxColumn<'a>),
+    Contours(ContourColumn<'a>),
+}
+
+impl<'a> RegionColumn<'a> {
+    /// Resolve `series`'s layout. Reads no rows.
+    pub(crate) fn new(series: &'a Series) -> Self {
+        let elem = match series.dtype() {
+            DataType::List(inner) => inner.as_ref(),
+            dtype => dtype,
+        };
+        if crate::namespaces::arity::is_bbox_dtype(elem) {
+            RegionColumn::BBoxes(BBoxColumn::new(series))
+        } else {
+            RegionColumn::Contours(ContourColumn::new(series))
+        }
+    }
+
+    /// Row `row`'s boxes, in order, or `None` for a null row. A contour with
+    /// no point has no box and is refused.
+    pub(crate) fn row(&self, row: usize) -> PolarsResult<Option<Vec<BoundingBox>>> {
+        match self {
+            RegionColumn::BBoxes(column) => column.row(row),
+            RegionColumn::Contours(column) => {
+                let Some(outlines) = column.outlines(row)? else {
+                    return Ok(None);
+                };
+                outlines
+                    .iter()
+                    .enumerate()
+                    .map(|(k, outline)| {
+                        outline.bounding_box().ok_or_else(
+                            || polars_err!(ComputeError: "region {k} is a contour with no points"),
+                        )
+                    })
+                    .collect::<PolarsResult<_>>()
+                    .map(Some)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use polars::prelude::*;

@@ -117,6 +117,31 @@ Pipeline().source("image_bytes").crop_pad(top=0, left=8, height=12, width=24, va
 takes any window, even one entirely outside (all fill), and its size is known
 to the lazy schema.
 
+### Many crops from one decode
+
+`crops(regions=, height=, width=)` crops every region of a row and resizes
+each to `height` x `width`, decoding the image once for all of them. The
+regions are a bbox or contour column, one or a list per row (a contour is
+cropped by its bounding box), placed as `crop_box` places a box: edges rounded
+outwards to whole pixels and clipped to the image. A row gets one
+`[K, height, width, C]` buffer, `K` being its number of regions (0 for a null
+row); a region with no pixel inside the image is that row's error.
+
+```python
+# One 128 x 128 crop per annotated object, with its label: `boxes` and
+# `labels` are list columns with one entry per object.
+crops = df.with_columns(
+    crop=pl.col("image").cv.pipe(
+        Pipeline()
+        .source("image_bytes", dtype="u8")
+        .crops(regions=pl.col("boxes"), height=128, width=128, filter="bilinear")
+    ).sink("list")
+).explode("crop", "labels")
+```
+
+`sink("tensor")` gives each row's stack as one array instead
+(`numpy_from_column`).
+
 ## Rotate
 
 Rotate by an angle in degrees. Part of the [affine transform family](#affine-transforms).

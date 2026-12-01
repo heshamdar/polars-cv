@@ -318,6 +318,38 @@ pub(crate) fn run_step(
                     &buf, &found, *reduction,
                 )))
             }
+            Role::Crops {
+                regions,
+                height,
+                width,
+                filter,
+            } => {
+                let [image] = exactly(name, buffers()?)?;
+                let column = ctx.col(regions.0).map_err(|e| e.to_string())?;
+                let (series, row) = column.at(row_idx);
+                let boxes = crate::namespaces::columns::RegionColumn::new(series)
+                    .row(row)
+                    .map_err(|e| named(format!("reading the regions: {e}")))?
+                    .unwrap_or_default();
+                // `validate` has held the image to [H, W] or [H, W, C].
+                let (h, w) = (image.shape()[0], image.shape()[1]);
+                let windows = boxes
+                    .iter()
+                    .enumerate()
+                    .map(|(k, b)| {
+                        b.pixel_window(h, w).ok_or_else(|| {
+                            named(format!(
+                                "region {k} ({{x: {}, y: {}, width: {}, height: {}}}) has \
+                                 no pixel inside the {h}x{w} image",
+                                b.x, b.y, b.width, b.height
+                            ))
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                view_buffer::ops::crop_resize_stack(&image, &windows, *height, *width, *filter)
+                    .map(NodeOutput::from_buffer)
+                    .map_err(named)
+            }
         },
     }
 }
@@ -416,7 +448,8 @@ fn vector_reads_as_buffer(step: &GraphStep) -> bool {
             | Role::ChannelMerge { .. }
             | Role::ExtractShape
             | Role::AssertShape { .. }
-            | Role::LabelReduce { .. } => false,
+            | Role::LabelReduce { .. }
+            | Role::Crops { .. } => false,
         },
     }
 }

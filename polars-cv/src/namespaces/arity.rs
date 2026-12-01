@@ -47,7 +47,7 @@ use view_buffer::geometry::contour::{Contour, Outline};
 
 use crate::namespaces::columns::ContourColumn;
 use crate::namespaces::params::GeomParams;
-use crate::namespaces::schema::POINT_FIELD_SPELLINGS;
+use crate::namespaces::schema::{BBOX_FIELD_NAMES, POINT_FIELD_SPELLINGS};
 
 /// Whether a geometry column holds one contour per row or a set per row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +113,17 @@ impl Arity {
             _ => Arity::Set,
         }
     }
+}
+
+/// Does this dtype describe one bbox (`{x, y, width, height}`)? Reads the
+/// field names the bbox reader reads ([`BBOX_FIELD_NAMES`]).
+pub(crate) fn is_bbox_dtype(dtype: &DataType) -> bool {
+    let DataType::Struct(fields) = dtype else {
+        return false;
+    };
+    BBOX_FIELD_NAMES
+        .iter()
+        .all(|wanted| fields.iter().any(|f| f.name() == *wanted))
 }
 
 /// Does this dtype describe a point (`{x, y}`) rather than a contour?

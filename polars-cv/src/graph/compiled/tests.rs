@@ -120,6 +120,7 @@ fn step_name(step: &GraphStep) -> &'static str {
             Role::ExtractShape => "ExtractShape",
             Role::AssertShape { .. } => "AssertShape",
             Role::LabelReduce { .. } => "LabelReduce",
+            Role::Crops { .. } => "Crops",
         },
     }
 }
@@ -476,6 +477,20 @@ fn every_graph_step_variant_executes() {
         &[Series::new("b".into(), &[mask_blob()]), cont_col.clone()],
     );
     assert_eq!(out.null_count(), 0);
+
+    // Crops: the contour's bounding box, cropped and resized to 2 x 2.
+    let out = exec(
+        r#"{
+                "version": 2,
+                "nodes": {"n0": {"input": {"decode": {"column": 0, "source": {"format": "blob"}}},
+                                  "ops": [{"op": "crops", "regions": {"$slot": 1},
+                                           "height": 2, "width": 2}]}},
+                "outputs": {"_output": {"node": "n0", "sink": {"format": "list"}}}
+            }"#,
+        &[Series::new("b".into(), &[mask_blob()]), cont_col.clone()],
+    );
+    assert_eq!(out.null_count(), 0);
+    assert_eq!(out.list().unwrap().get_as_series(0).unwrap().len(), 1);
 
     // Regions: a contour set intersected with itself is itself.
     let out = exec(

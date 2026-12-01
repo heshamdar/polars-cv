@@ -1111,6 +1111,34 @@ CASES: list[ExprCase] = [
         ),
         ("interior", "boundary", "bbox"),
     ),
+    # --- many crops ----------------------------------------------------------
+    ExprCase(
+        "crops",
+        "regions",
+        lambda v: rgb().crops(regions=v, height=6, width=6),
+        (CONTOUR_SET_A, CONTOUR_SET_B),
+        dtype=CONTOUR_SET_SCHEMA,
+        # An operand column, as `label_reduce(contours=)`: no literal spelling.
+        literal=False,
+    ),
+    ExprCase(
+        "crops",
+        "height",
+        lambda v: rgb().crops(regions=pl.col(CONTOURS), height=v, width=6),
+        (4, 6, 9),
+    ),
+    ExprCase(
+        "crops",
+        "width",
+        lambda v: rgb().crops(regions=pl.col(CONTOURS), height=6, width=v),
+        (4, 6, 9),
+    ),
+    ExprCase(
+        "crops",
+        "filter",
+        lambda v: rgb().crops(regions=pl.col(CONTOURS), height=5, width=7, filter=v),
+        ("nearest", "bilinear", "lanczos3"),
+    ),
 ]
 
 

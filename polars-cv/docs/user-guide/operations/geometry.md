@@ -546,6 +546,10 @@ crops = df.with_columns(
 )
 ```
 
+To crop every box of a row (or every contour's bounding box) from one decode,
+each resized to one size, use
+[`crops`](image-ops.md#many-crops-from-one-decode).
+
 ### Non-maximum suppression
 
 `nms(scores, iou_threshold=0.5)` runs greedy suppression over each row's box

@@ -170,6 +170,30 @@ impl BoundingBox {
         }
     }
 
+    /// The pixels this box covers in a `height` x `width` image, as
+    /// `[top, left, bottom, right]` (`bottom` and `right` exclusive): the
+    /// smallest whole-pixel window containing the box (left and top edges
+    /// rounded down, right and bottom up, as `Pipeline.crop_box` takes it),
+    /// clipped to the image by the one rule for a window past the edge
+    /// ([`place_axis`](crate::ops::shape_rule::place_axis), `crop_clip`'s).
+    /// `None` when no pixel is left: the box lies outside the image, has a
+    /// non-finite field, or has no extent on a pixel edge.
+    pub fn pixel_window(&self, height: usize, width: usize) -> Option<[usize; 4]> {
+        use crate::ops::shape_rule::place_axis;
+        let axis = |start: f64, size: f64, dim: usize| {
+            let (lo, hi) = (start.floor(), (start + size).ceil());
+            if !(lo.is_finite() && hi.is_finite()) || hi <= lo {
+                return None;
+            }
+            // `as` saturates: a box far outside the image still lies outside.
+            let (a, b, _, _) = place_axis(lo as i64, Some((hi - lo) as u64), dim);
+            (b > a).then_some((a, b))
+        };
+        let (top, bottom) = axis(self.y, self.height, height)?;
+        let (left, right) = axis(self.x, self.width, width)?;
+        Some([top, left, bottom, right])
+    }
+
     /// Computes the bounding box from a set of points.
     pub fn from_points(points: &[Point]) -> Option<Self> {
         if points.is_empty() {
@@ -606,6 +630,22 @@ impl From<Vec<(f64, f64)>> for Contour {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A box's pixels: edges rounded outwards, clipped to the image; no
+    /// pixel left is `None`.
+    #[test]
+    fn pixel_window_rounds_outwards_and_clips() {
+        let window = |x, y, w, h| BoundingBox::new(x, y, w, h).pixel_window(10, 20);
+        assert_eq!(window(2.0, 3.0, 4.0, 5.0), Some([3, 2, 8, 6]));
+        assert_eq!(window(2.5, 3.2, 4.0, 5.0), Some([3, 2, 9, 7]));
+        assert_eq!(window(-4.0, -1.5, 10.0, 4.0), Some([0, 0, 3, 6]));
+        assert_eq!(window(15.0, 8.0, 10.0, 10.0), Some([8, 15, 10, 20]));
+        assert_eq!(window(2.5, 3.5, 0.0, 0.0), Some([3, 2, 4, 3]));
+        assert_eq!(window(2.0, 3.0, 0.0, 4.0), None);
+        assert_eq!(window(20.0, 0.0, 5.0, 5.0), None);
+        assert_eq!(window(-6.0, 0.0, 5.0, 5.0), None);
+        assert_eq!(window(f64::NAN, 0.0, 5.0, 5.0), None);
+    }
 
     #[test]
     fn test_point_distance() {
