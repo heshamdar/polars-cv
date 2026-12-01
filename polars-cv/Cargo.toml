@@ -21,7 +21,6 @@ smallvec = "1.15"
 # Core library - use serde feature for pipeline serialization
 # NOTE: Do NOT enable "python" feature to avoid pyo3 version conflict
 view-buffer = { path = "../view-buffer", default-features = false, features = [
-    "arrow_interop",
     "polars_interop",
     "ndarray_interop",
     "serde",
@@ -105,7 +104,7 @@ serde_json = { version = "1.0", features = ["float_roundtrip"] }
 half = "2"
 
 # Error handling
-thiserror = "1.0"
+thiserror = "2.0"
 
 # Cloud storage support (S3, GCS, Azure)
 # NOTE: 0.13+ is required. In object_store 0.12 the GCS builder unconditionally

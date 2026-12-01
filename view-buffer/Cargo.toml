@@ -22,7 +22,7 @@ name = "view_buffer"
 crate-type = ["rlib"]
 
 [dependencies]
-thiserror = "1.0"
+thiserror = "2.0"
 num-traits = "0.2"
 # Inline layout dimensions (`core::layout::Dims`): a layout copy allocates nothing.
 smallvec = "1.15"
@@ -43,7 +43,7 @@ i_overlay = { version = "4.5.1, < 4.6.0", default-features = false }
 # is unpublished and its one consumer always used them.
 image = { workspace = true }
 tiff = { version = "0.10" }
-fast_image_resize = { version = "6.1" }
+fast_image_resize = { version = "6.2" }
 image_hasher = { version = "3.0" }
 
 # Optional dependencies
@@ -74,9 +74,9 @@ polars-buffer = "0.55"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # Benchmarks
-criterion = { version = "0.5", features = ["html_reports"] }
+criterion = { version = "0.8", features = ["html_reports"] }
 # PNG-decoder evaluation (tests/it/png_decode_eval.rs); dev-only, ships nothing.
-zune-png = "0.4"
+zune-png = "0.5"
 
 [[bench]]
 # Kernel micro-benchmarks (`benches/kernels.rs`): the base-vs-head gate for a
