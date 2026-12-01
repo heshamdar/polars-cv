@@ -26,7 +26,7 @@ from pathlib import Path
 import psutil
 
 from bench import harness
-from bench.workloads import LIBRARIES, WORKLOADS, cpu_count
+from bench.workloads import LIBRARIES, SOURCES, WORKLOADS, cpu_count
 
 ROOT = Path(__file__).resolve().parent
 TMP = ROOT / "data" / "tmp"
@@ -105,7 +105,7 @@ def main() -> None:
     p.add_argument(
         "--threads", default="max", help="comma list, e.g. 1,max; 'max' = all cores"
     )
-    p.add_argument("--source", default="bytes,path")
+    p.add_argument("--source", default="bytes,path,parquet")
     p.add_argument("--dataset", default="coco-5k")
     p.add_argument("--runs", type=int, default=5)
     p.add_argument("--warmup", type=int, default=1)
@@ -133,8 +133,9 @@ def main() -> None:
             _list(args.workload, WORKLOADS),
             _list(args.library, LIBRARIES),
             sorted(set(_threads(args.threads))),
-            _list(args.source, ("bytes", "path")),
+            _list(args.source, ("bytes", "path", "parquet")),
         )
+        if src in SOURCES[w]
     ]
     out = (
         args.out

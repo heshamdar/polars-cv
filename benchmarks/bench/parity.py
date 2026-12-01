@@ -116,6 +116,46 @@ def compare(workload: str, ref, out) -> dict:
             "groups_equal": int(rg == og),
             "groups": len(og),
         }
+    if workload == "prep":
+        if ref.shape != out.shape:
+            return {"shape_mismatch": 1}
+        # Back to 8-bit levels: a normalised value is (x / 255 - mean) / std.
+        scale = 255.0 * np.asarray(workloads.prep.STD, np.float32)[None, :, None, None]
+        d = np.abs(ref - out) * scale
+        return {
+            "shape_mismatch": 0,
+            "mean_abs": float(d.mean()),
+            "worst_image_mean_abs": float(d.reshape(len(d), -1).mean(1).max()),
+            "p99_abs": float(np.percentile(d, 99)),
+            "max_abs": float(d.max()),
+        }
+    if workload == "curate":
+        (rf, rk), (of, ok) = ref, out
+        if rf["id"].to_list() != of["id"].to_list():
+            return {"meta_mismatch": rf.height}
+        facts = ("width", "height", "file_size")
+        meta = sum(
+            r != o
+            for r, o in zip(
+                rf.select(facts).rows(), of.select(facts).rows(), strict=True
+            )
+        )
+        bright = (rf["brightness"] - of["brightness"]).abs()
+        blur = (rf["blur"] - of["blur"]).abs() / rf["blur"].clip(lower_bound=1.0)
+        ham = [(a ^ b).bit_count() for a, b in zip(rf["hash"], of["hash"], strict=True)]
+
+        def pairs(f):
+            return set(workloads.curate.near_duplicates(f.lazy()).collect().rows())
+
+        return {
+            "meta_mismatch": int(meta),
+            "brightness_max_abs": float(bright.max()),
+            "blur_max_rel": float(blur.max()),
+            "hash_mean_bits": float(np.mean(ham)),
+            "hash_max_bits": int(max(ham)),
+            "dup_pairs_symdiff": len(pairs(rf) ^ pairs(of)),
+            "kept_symdiff": len(set(rk) ^ set(ok)),
+        }
     if workload == "w4":
         if len(ref) != len(out):
             return {"shape_mismatch": len(ref)}
@@ -206,9 +246,9 @@ _PCV = tuple(
     for lib in workloads.POLARS_CV_MODES
     if (lib, "w1") not in workloads.NOT_APPLICABLE
 )
-_CV = ("opencv", "opencv-mp")
+_CV = ("opencv", "opencv-mp", "opencv-threads")
 _REF = ("pil", "pil-mp", "hf-datasets")
-for _w in ("w1", "w2", "w3", "w4"):
+for _w in workloads.WORKLOADS:
     _tol(_REF, _w, "the reference code (PIL, imagehash) itself")
 
 _tol(_PCV, "w1", _SAME_DECODER, shape_mismatch=0, mean_abs=0.5, p99_abs=2, max_abs=4)
@@ -307,6 +347,63 @@ _tol(
     groups_equal=1,
     hash_mean_bits=1.0,
     hash_max_bits=4,
+)
+
+
+_tol(
+    _PCV,
+    "prep",
+    _SAME_DECODER.replace("BT.601 gray", "crop window"),
+    shape_mismatch=0,
+    mean_abs=0.3,
+    worst_image_mean_abs=0.4,
+    p99_abs=2,
+    max_abs=4,
+)
+_tol(
+    ("torchvision",),
+    "prep",
+    "torchvision's antialiased bilinear rounds differently",
+    shape_mismatch=0,
+    mean_abs=0.05,
+    worst_image_mean_abs=0.05,
+    p99_abs=1,
+    max_abs=2,
+)
+_tol(
+    _CV,
+    "prep",
+    "INTER_AREA, OpenCV's antialiased downscale, is a box (area) filter, not "
+    "a widened bilinear, so sharp edges land a few levels apart",
+    shape_mismatch=0,
+    mean_abs=1.5,
+    worst_image_mean_abs=3.5,
+    p99_abs=15,
+)
+
+
+_tol(
+    _PCV,
+    "curate",
+    "standard pHash as imagehash computes it, from the engine's own grayscale "
+    "and resize; the same BT.601 gray, Laplacian and mean in float",
+    meta_mismatch=0,
+    brightness_max_abs=0.1,
+    blur_max_rel=0.005,
+    hash_mean_bits=HASH_MEAN_BITS,
+    hash_max_bits=HASH_MAX_BITS,
+    dup_pairs_symdiff=0,
+    kept_symdiff=0,
+)
+_tol(
+    _CV,
+    "curate",
+    "the same gray, Laplacian and mean; OpenCV's own pHash, whose bits and "
+    "so whose duplicate pairs differ (scored against the injected duplicates "
+    "instead: bench.curate.score)",
+    meta_mismatch=0,
+    brightness_max_abs=0.001,
+    blur_max_rel=0.0001,
 )
 
 

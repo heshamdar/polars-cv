@@ -17,6 +17,12 @@ Workloads (fixed parameters; see benchmarks/README.md):
   group images with the same hash (near-duplicates).
 - ``w4``: crop a per-row box, then resize to a per-row size (bilinear), the
   parameters read from the manifest's columns.
+- ``prep``: ML preprocessing to a ``(N, 3, 224, 224)`` float32 batch
+  (decode RGB, shorter side 256, centre crop 224, ImageNet normalisation);
+  see ``bench/prep.py``, which also reads the ``parquet`` source.
+- ``curate``: per-image size, brightness, blur and pHash, then drop
+  near-duplicates and low-quality images and write the manifest; see
+  ``bench/curate.py``. It runs on its own set (``coco-curate``).
 
 Each workload uses the library's idiomatic way to do it. Where a library has no
 way to do the operation, it raises ``NotApplicable`` and gives the reason; a
@@ -30,6 +36,7 @@ import multiprocessing as mp
 import os
 import tempfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -37,7 +44,19 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-WORKLOADS = ("w1", "w2", "w3", "w4")
+from bench import curate, prep
+from bench.data import images_parquet
+
+WORKLOADS = ("w1", "w2", "w3", "w4", "prep", "curate")
+#: A workload that runs on its own image set, whatever ``--dataset`` says.
+DATASETS = {"curate": "coco-curate"}
+#: Where each workload's inputs may come from. ``parquet`` is one Parquet
+#: file of encoded images, read inside the timed job.
+SOURCES: dict[str, tuple[str, ...]] = {
+    **{w: ("bytes", "path") for w in ("w1", "w2", "w3", "w4")},
+    "prep": ("bytes", "path", "parquet"),
+    "curate": ("bytes", "path"),
+}
 LIBRARIES = (
     "polars-cv-eager",
     "polars-cv-streaming",
@@ -46,14 +65,15 @@ LIBRARIES = (
     "pil-mp",
     "opencv",
     "opencv-mp",
+    "opencv-threads",
     "torchvision",
     "daft",
     "hf-datasets",
 )
 #: A plain loop is one process by construction.
 SINGLE_THREAD_ONLY = frozenset({"pil", "opencv"})
-#: A process pool of one is the loop plus overhead.
-MULTI_THREAD_ONLY = frozenset({"pil-mp", "opencv-mp"})
+#: A process or thread pool of one is the loop plus overhead.
+MULTI_THREAD_ONLY = frozenset({"pil-mp", "opencv-mp", "opencv-threads"})
 
 #: Each polars-cv library's engine, and whether the plugin splits a call's
 #: rows over its own pool. ``nopool`` turns that off
@@ -88,6 +108,19 @@ NOT_APPLICABLE: dict[tuple[str, str], str] = {
     ("daft", "w4"): (
         "daft resize() takes literal width and height; a per-row target size "
         "needs a Python UDF around PIL, which is the PIL benchmark"
+    ),
+    ("torchvision", "curate"): (
+        "torchvision has no perceptual hash; a torchvision user would call "
+        "imagehash on PIL images, which is the PIL benchmark"
+    ),
+    ("daft", "curate"): (
+        "daft has no convolution, so no Laplacian for the blur score; a Python "
+        "UDF around numpy is the PIL benchmark"
+    ),
+    ("daft", "prep"): (
+        "daft resize() takes literal width and height, so it cannot resize the "
+        "shorter side to 256 and keep the aspect ratio; a per-row size needs a "
+        "Python UDF around PIL, which is the PIL benchmark"
     ),
 }
 
@@ -296,12 +329,21 @@ def _state_call(i: int):
     return fn(items[i], params[i]) if params is not None else fn(items[i])
 
 
-def _loop_or_pool(fn, items, params, processes: int | None) -> list:
-    """Map ``fn`` over the items in this process, or in a forked pool.
+def _loop_or_pool(
+    fn, items, params, processes: int | None, threads: int | None = None
+) -> list:
+    """Map ``fn`` over the items in this process, a forked pool, or a thread pool.
 
-    The pool inherits the inputs through ``fork`` and is sent indices, so only
-    results are pickled, which is what an expert would write.
+    The process pool inherits the inputs through ``fork`` and is sent indices,
+    so only results are pickled, which is what an expert would write. The
+    thread pool is for libraries that release the GIL in their own code
+    (OpenCV), where it avoids pickling results back at all.
     """
+    if threads is not None:
+        with ThreadPoolExecutor(threads) as pool:
+            if params is None:
+                return list(pool.map(fn, items))
+            return list(pool.map(fn, items, params))
     if processes is None:
         if params is None:
             return [fn(x) for x in items]
@@ -327,15 +369,54 @@ def _params(m: pl.DataFrame) -> list[tuple[int, ...]]:
 
 
 def _per_image(library: str, fns: dict, workload: str, source: str, m, threads) -> Job:
-    items = load_items(m, source)
     processes = threads if library.endswith("-mp") else None
-    params = _params(m) if workload == "w4" else None
+    pool_threads = threads if library.endswith("-threads") else None
     fn = fns[workload]
+    if workload == "prep":
+        if source == "parquet":
+            path = images_parquet(m)
+
+            def job():
+                items = prep.read_parquet_images(path)
+                return np.stack(
+                    _loop_or_pool(fn, items, None, processes, pool_threads)
+                )
+
+            return job
+        items = load_items(m, source)
+        return lambda: np.stack(
+            _loop_or_pool(fn, items, None, processes, pool_threads)
+        )
+    items = load_items(m, source)
+    if workload == "curate":
+        ids, out = m["id"].to_list(), DATA_TMP / f"curate-{library}.parquet"
+        DATA_TMP.mkdir(parents=True, exist_ok=True)
+
+        def job():
+            rows = _loop_or_pool(fn, items, None, processes, pool_threads)
+            feats = curate.frame(rows, ids)
+            return feats, curate.select(feats, out)
+
+        return job
+    params = _params(m) if workload == "w4" else None
+    if pool_threads is not None:
+        return _per_image_threads(fn, workload, m, items, params, pool_threads)
     if workload == "w1":
         return lambda: np.stack(_loop_or_pool(fn, items, params, processes))
     if workload == "w3":
         return lambda: _w3_frames(m, _loop_or_pool(fn, items, params, processes))
     return lambda: _loop_or_pool(fn, items, params, processes)
+
+
+def _per_image_threads(fn, workload: str, m, items, params, threads: int) -> Job:
+    def run() -> list:
+        return _loop_or_pool(fn, items, params, None, threads)
+
+    if workload == "w1":
+        return lambda: np.stack(run())
+    if workload == "w3":
+        return lambda: _w3_frames(m, run())
+    return run
 
 
 # --- OpenCV -----------------------------------------------------------------------
@@ -675,8 +756,22 @@ def _hf(workload: str, source: str, m: pl.DataFrame, threads: int) -> Job:
 
 # --- Dispatch ---------------------------------------------------------------------
 
-PIL_FNS = {"w1": pil_w1, "w2": pil_w2, "w3": pil_w3, "w4": pil_w4}
-CV_FNS = {"w1": cv_w1, "w2": cv_w2, "w3": cv_w3, "w4": cv_w4}
+PIL_FNS = {
+    "w1": pil_w1,
+    "w2": pil_w2,
+    "w3": pil_w3,
+    "w4": pil_w4,
+    "prep": prep.pil_one,
+    "curate": curate.pil_one,
+}
+CV_FNS = {
+    "w1": cv_w1,
+    "w2": cv_w2,
+    "w3": cv_w3,
+    "w4": cv_w4,
+    "prep": prep.cv_one,
+    "curate": curate.cv_one,
+}
 
 
 def prepare(
@@ -684,15 +779,21 @@ def prepare(
 ) -> Job:
     if (library, workload) in NOT_APPLICABLE:
         raise NotApplicable(NOT_APPLICABLE[(library, workload)])
+    if source not in SOURCES[workload]:
+        raise NotApplicable(f"{workload} reads {', '.join(SOURCES[workload])}")
     if library in SINGLE_THREAD_ONLY and threads != 1:
         raise NotApplicable(f"{library} is a single-process loop; see {library}-mp")
     if library in MULTI_THREAD_ONLY and threads == 1:
         raise NotApplicable(f"{library} with one process is the {library[:-3]} loop")
+    if workload == "prep" and not library.startswith(("pil", "opencv")):
+        return _prep(library, source, manifest, threads)
+    if workload == "curate" and not library.startswith(("pil", "opencv")):
+        return _curate(library, source, manifest, threads)
     if library.startswith("polars-cv"):
         return _polars_cv(workload, source, manifest, library)
     if library in ("pil", "pil-mp"):
         return _per_image(library, PIL_FNS, workload, source, manifest, threads)
-    if library in ("opencv", "opencv-mp"):
+    if library in ("opencv", "opencv-mp", "opencv-threads"):
         import cv2
 
         cv2.setNumThreads(1)
@@ -704,6 +805,43 @@ def prepare(
     if library == "hf-datasets":
         return _hf(workload, source, manifest, threads)
     raise ValueError(f"unknown library {library!r}")
+
+
+def _prep(library: str, source: str, m: pl.DataFrame, threads: int) -> Job:
+    items = images_parquet(m) if source == "parquet" else load_items(m, source)
+    if library.startswith("polars-cv"):
+        engine, row_parallelism = POLARS_CV_MODES[library]
+        if not row_parallelism:
+            import polars_cv
+
+            polars_cv.set_row_parallelism(False)
+        return prep.polars_cv_job(source, items, engine)
+    if library == "torchvision":
+        return prep.torchvision_job(source, items, threads)
+    if library == "hf-datasets":
+        DATA_TMP.mkdir(parents=True, exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(dir=DATA_TMP)
+        _KEEP_ALIVE.append(tmp)
+        return prep.hf_job(source, items, threads, tmp.name)
+    raise ValueError(f"no prep implementation for {library!r}")
+
+
+def _curate(library: str, source: str, m: pl.DataFrame, threads: int) -> Job:
+    items, ids = load_items(m, source), m["id"].to_list()
+    DATA_TMP.mkdir(parents=True, exist_ok=True)
+    out = DATA_TMP / f"curate-{library}.parquet"
+    if library.startswith("polars-cv"):
+        engine, row_parallelism = POLARS_CV_MODES[library]
+        if not row_parallelism:
+            import polars_cv
+
+            polars_cv.set_row_parallelism(False)
+        return curate.polars_cv_job(source, items, ids, engine, out)
+    if library == "hf-datasets":
+        tmp = tempfile.TemporaryDirectory(dir=DATA_TMP)
+        _KEEP_ALIVE.append(tmp)
+        return curate.hf_job(items, ids, threads, tmp.name, out)
+    raise ValueError(f"no curate implementation for {library!r}")
 
 
 # --- Normalised outputs, for the parity tests ----------------------------------
@@ -761,6 +899,11 @@ def to_common(workload: str, out) -> Any:
         return frame, groups
     if workload == "w4":
         return [_as_hwc(a) for a in out]
+    if workload == "prep":
+        return np.asarray(out, dtype=np.float32)
+    if workload == "curate":
+        feats, kept = out
+        return feats.select(curate.FEATURES).sort("id"), kept["id"].sort().to_list()
     raise ValueError(workload)
 
 
