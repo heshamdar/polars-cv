@@ -30,6 +30,18 @@ from PIL import Image
 DATA = Path(__file__).resolve().parents[1] / "data"
 ARCHIVE = DATA / "val2017.zip"
 IMAGES = DATA / "val2017"
+#: Each manifest's images as one Parquet file (``id``, ``image`` bytes), keyed
+#: by its paths: the ``parquet`` source, a dataset as it is usually shipped.
+PARQUET = DATA / "parquet"
+#: Row groups of 256 images (about 40 MB): enough of them for a reader to
+#: split the file across cores.
+ROW_GROUP = 256
+#: Workload ``curate``'s set: the 5k images plus ``N_DUPES`` near-duplicates
+#: of distinct originals, each made one of ``DUPE_KINDS`` ways.
+CURATE = DATA / "curate"
+CURATE_MANIFEST = DATA / "coco-curate.parquet"
+N_DUPES = 250
+DUPE_KINDS = ("jpeg-q70", "half-size", "crop-5pct")
 URLS = (
     "http://images.cocodataset.org/zips/val2017.zip",
     "https://s3.amazonaws.com/fast-ai-coco/val2017.zip",
@@ -131,6 +143,72 @@ def scaled(base: pl.DataFrame, n: int) -> pl.DataFrame:
     return rows.with_columns(path=pl.Series(paths))
 
 
+def images_parquet(m: pl.DataFrame) -> Path:
+    """The manifest's encoded images as one Parquet file, in manifest order.
+
+    Written once per distinct manifest (untimed); the file name is a digest of
+    the manifest's ids and paths.
+    """
+    key = hashlib.sha256(
+        "\n".join(f"{i}\t{p}" for i, p in m.select("id", "path").iter_rows()).encode()
+    ).hexdigest()[:16]
+    out = PARQUET / f"{m.height}-{key}.parquet"
+    if not out.exists():
+        PARQUET.mkdir(parents=True, exist_ok=True)
+        images = [Path(p).read_bytes() for p in m["path"]]
+        part = out.with_suffix(".part")
+        pl.DataFrame(
+            {"id": m["id"], "image": images},
+            schema={"id": pl.UInt32, "image": pl.Binary},
+        ).write_parquet(part, row_group_size=ROW_GROUP, statistics=False)
+        part.rename(out)
+    return out
+
+
+def curate_set(base: pl.DataFrame) -> pl.DataFrame:
+    """The 5k images (``dup_of`` null) plus ``N_DUPES`` near-duplicates.
+
+    Each near-duplicate is a distinct original re-encoded at JPEG quality 70,
+    halved in size, or cropped by 5% on every side (and saved at quality 90),
+    cycling through ``DUPE_KINDS``. Its id is above every original's, so the
+    "drop the higher id" rule drops the copy, and ``dup_of`` names the
+    original: the ground truth duplicate detection is scored against.
+    """
+    rng = np.random.default_rng(SEED + 1)
+    picks = np.sort(rng.choice(base.height, N_DUPES, replace=False))
+    CURATE.mkdir(parents=True, exist_ok=True)
+    rows = base.sort("id").select("id", "path")
+    paths, dup_of = [], []
+    for j, i in enumerate(picks):
+        orig_id, orig = rows.row(int(i))
+        kind = DUPE_KINDS[j % len(DUPE_KINDS)]
+        out = CURATE / f"{j:04d}-{kind}.jpg"
+        if not out.exists():
+            with Image.open(orig) as im:
+                w, h = im.size
+                quality = 90
+                if kind == "jpeg-q70":
+                    quality = 70
+                elif kind == "half-size":
+                    im = im.resize((w // 2, h // 2), Image.Resampling.BILINEAR)
+                else:
+                    dx, dy = w // 20, h // 20
+                    im = im.crop((dx, dy, w - dx, h - dy))
+                im.save(out, format="JPEG", quality=quality)
+        paths.append(str(out))
+        dup_of.append(orig_id)
+    originals = rows.with_columns(dup_of=pl.lit(None, pl.Int64))
+    copies = pl.DataFrame(
+        {
+            "id": range(rows.height, rows.height + N_DUPES),
+            "path": paths,
+            "dup_of": dup_of,
+        },
+        schema={"id": pl.UInt32, "path": pl.String, "dup_of": pl.Int64},
+    )
+    return pl.concat([originals, copies])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -145,6 +223,11 @@ def main() -> None:
         base = manifest(extract())
         base.write_parquet(base_path)
     print(f"{base_path.name}: {base.height} images")
+    pq = images_parquet(base)
+    print(f"{pq.name}: {pq.stat().st_size / 2**20:.0f} MiB")
+    if not CURATE_MANIFEST.exists():
+        curate_set(base).write_parquet(CURATE_MANIFEST)
+    print(f"{CURATE_MANIFEST.name}: {pl.read_parquet(CURATE_MANIFEST).height} images")
     if args.scale:
         big = scaled(base, args.scale)
         big_path = DATA / f"coco-{args.scale // 1000}k.parquet"

@@ -22,10 +22,11 @@ from __future__ import annotations
 import json
 import re
 
+import numpy as np
 import polars as pl
 import pytest
 
-from bench import parity, workloads
+from bench import parity, prep, workloads
 from bench.workloads import LIBRARIES, NOT_APPLICABLE, WORKLOADS, NotApplicable
 
 REPORT: dict[str, dict] = {}
@@ -41,9 +42,29 @@ def sample(manifest: pl.DataFrame) -> pl.DataFrame:
 
 
 @pytest.fixture(scope="session")
-def reference(sample: pl.DataFrame) -> dict:
+def curate_sample(curate_manifest: pl.DataFrame) -> pl.DataFrame:
+    """30 injected copies (10 of each kind), their originals, and 30 images
+    with no copy: duplicates to find and images that must stay apart."""
+    copies = curate_manifest.filter(pl.col("dup_of").is_not_null()).head(30)
+    originals = pl.col("id").is_in(copies["dup_of"].implode())
+    return pl.concat(
+        [
+            curate_manifest.filter(originals),
+            curate_manifest.filter(pl.col("dup_of").is_null() & ~originals).head(30),
+            copies,
+        ]
+    ).sort("id")
+
+
+@pytest.fixture(scope="session")
+def samples(sample: pl.DataFrame, curate_sample: pl.DataFrame) -> dict:
+    return {w: curate_sample if w == "curate" else sample for w in WORKLOADS}
+
+
+@pytest.fixture(scope="session")
+def reference(samples: dict) -> dict:
     return {
-        w: workloads.to_common(w, workloads.prepare("pil", w, "path", sample, 1)())
+        w: workloads.to_common(w, workloads.prepare("pil", w, "path", samples[w], 1)())
         for w in WORKLOADS
     }
 
@@ -59,17 +80,16 @@ CASES = [
     (lib, w, src)
     for lib in LIBRARIES
     for w in WORKLOADS
-    for src in ("bytes", "path")
+    for src in workloads.SOURCES[w]
     if (lib, w) not in NOT_APPLICABLE
 ]
 
 
 @pytest.mark.parametrize(("library", "workload", "source"), CASES)
-def test_matches_reference(library, workload, source, sample, reference) -> None:
+def test_matches_reference(library, workload, source, samples, reference) -> None:
     threads = 1 if library in workloads.SINGLE_THREAD_ONLY else 2
-    out = workloads.to_common(
-        workload, workloads.prepare(library, workload, source, sample, threads)()
-    )
+    job = workloads.prepare(library, workload, source, samples[workload], threads)
+    out = workloads.to_common(workload, job())
     diff = parity.compare(workload, reference[workload], out)
     REPORT[f"{library}/{workload}/{source}"] = diff
     tol = parity.TOLERANCES[(library, workload)]
@@ -96,7 +116,7 @@ def test_every_pair_is_covered() -> None:
             )
 
 
-def test_reference_is_exact_against_itself(sample, reference) -> None:
+def test_reference_is_exact_against_itself(reference) -> None:
     """The comparison reports zero difference for identical outputs.
 
     Guards ``compare`` against a metric that is always small.
@@ -117,6 +137,29 @@ def test_comparison_detects_a_wrong_output(sample, reference) -> None:
     diff = parity.compare("w1", reference["w1"], flipped)
     assert parity.check(diff, parity.TOLERANCES[("polars-cv-eager", "w1")])
     json.dumps(diff)  # the report must serialise
+
+
+@pytest.mark.parametrize(
+    "mistake",
+    [
+        pytest.param(lambda a: a[:, ::-1], id="bgr-not-rgb"),
+        pytest.param(lambda a: np.roll(a, 1, axis=3), id="crop-one-pixel-off"),
+        pytest.param(
+            lambda a: (
+                a * np.asarray(prep.STD, np.float32)[None, :, None, None]
+                + np.asarray(prep.MEAN, np.float32)[None, :, None, None]
+            ),
+            id="not-normalised",
+        ),
+    ],
+)
+@pytest.mark.parametrize("library", ["polars-cv-eager", "opencv-threads"])
+def test_prep_comparison_detects_a_wrong_output(reference, mistake, library) -> None:
+    """Each mistake a preprocessing pipeline can make fails even the widest
+    ``prep`` tolerance (OpenCV's)."""
+    wrong = mistake(reference["prep"])
+    diff = parity.compare("prep", reference["prep"], wrong)
+    assert parity.check(diff, parity.TOLERANCES[(library, "prep")]), diff
 
 
 # --- Workload 3 on the whole set: no false duplicates ---------------------------
@@ -165,3 +208,22 @@ def test_w3_full_set_finds_no_false_duplicates(library, manifest, full_groups) -
     found = _groups(library, manifest, full_groups)
     REPORT[f"{library}/w3/full-set-false-duplicate-groups"] = {"groups": len(found)}
     assert found == reference, f"{len(found)} false duplicate groups"
+
+
+@pytest.mark.parametrize(
+    "mistake",
+    [
+        pytest.param(
+            lambda f, k: (f.with_columns(pl.col("blur").sqrt()), k), id="std-not-var"
+        ),
+        pytest.param(
+            lambda f, k: (f.with_columns(pl.col("hash") ^ 0xFF), k), id="hash-8-bits"
+        ),
+        pytest.param(lambda f, k: (f, k[1:]), id="one-image-lost"),
+    ],
+)
+def test_curate_comparison_detects_a_wrong_output(reference, mistake) -> None:
+    """Each mistake fails polars-cv's ``curate`` tolerance."""
+    wrong = mistake(*reference["curate"])
+    diff = parity.compare("curate", reference["curate"], wrong)
+    assert parity.check(diff, parity.TOLERANCES[("polars-cv-eager", "curate")]), diff
