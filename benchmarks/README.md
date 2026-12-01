@@ -45,7 +45,7 @@ and each library written the way that library is meant to be used.
   Parquet file of encoded images inside the timed job, as datasets are
   usually shipped.
 
-### Development results (not yet the published headline)
+### Results (Apple M4 Max, macOS)
 
 Apple M4 Max (14 cores), macOS, 2026-12-01. polars 2.2.0, torch 2.15.0 /
 torchvision 0.29.2, opencv-contrib 5.1.0, Pillow 13.0.0, datasets 5.2.0, daft
@@ -60,10 +60,10 @@ where the installed polars-cv has them, and 0.42.0's workarounds otherwise
 (`bench.prep.has_rgb_decode`, `Pipeline.crops`). Every library was re-run in
 the same session.
 
-macOS has no PSS, so the summed RSS of a worker pool counts shared pages once
-per worker. Memory is left out here, and the `memory-limit` rows (24 GiB of
-summed RSS) are not comparable either. The headline numbers will come from a
-Linux run.
+macOS is the reference platform for these numbers. It has no PSS, so the
+summed RSS of a worker pool counts shared pages once per worker. Memory is left
+out here, and the `memory-limit` rows (24 GiB of summed RSS) are not comparable
+either; a fair memory comparison needs a Linux run.
 
 **prep**, images/s:
 
