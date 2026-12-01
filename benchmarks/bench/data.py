@@ -42,6 +42,20 @@ CURATE = DATA / "curate"
 CURATE_MANIFEST = DATA / "coco-curate.parquet"
 N_DUPES = 250
 DUPE_KINDS = ("jpeg-q70", "half-size", "crop-5pct")
+#: Workload ``crops``: COCO's val2017 object annotations.
+ANNOTATIONS = DATA / "annotations_trainval2017.zip"
+ANNOTATIONS_URL = (
+    "http://images.cocodataset.org/annotations/annotations_trainval2017.zip"
+)
+ANNOTATIONS_MEMBER = "annotations/instances_val2017.json"
+#: MD5 from cocodataset.org's download page; SHA-256 pinned here.
+ANNOTATIONS_MD5 = "f4bbac642086de4f52a3fdda2de5fa2c"
+ANNOTATIONS_SHA256 = "113a836d90195ee1f884e704da6304dfaaecff1f023f49b6ca93c4aaae470268"
+CROPS_MANIFEST = DATA / "coco-crops.parquet"
+#: Objects smaller than this on either side are left out (COCO's "small").
+MIN_BOX = 32
+#: Context around each box, as a fraction of its width and height.
+CONTEXT = 0.1
 URLS = (
     "http://images.cocodataset.org/zips/val2017.zip",
     "https://s3.amazonaws.com/fast-ai-coco/val2017.zip",
@@ -209,6 +223,72 @@ def curate_set(base: pl.DataFrame) -> pl.DataFrame:
     return pl.concat([originals, copies])
 
 
+def download_annotations() -> None:
+    if not ANNOTATIONS.exists():
+        part = ANNOTATIONS.with_suffix(".part")
+        print(f"downloading {ANNOTATIONS_URL}")
+        with (
+            urllib.request.urlopen(ANNOTATIONS_URL, timeout=60) as r,
+            part.open("wb") as f,
+        ):
+            shutil.copyfileobj(r, f, 1 << 20)
+        part.rename(ANNOTATIONS)
+    for algo, want in (("md5", ANNOTATIONS_MD5), ("sha256", ANNOTATIONS_SHA256)):
+        got = _digest(ANNOTATIONS, algo)
+        if got != want:
+            raise SystemExit(
+                f"{ANNOTATIONS}: {algo} {got} != {want}; delete it and retry"
+            )
+    print(f"{ANNOTATIONS.name}: md5 and sha256 verified")
+
+
+def crops_set(base: pl.DataFrame) -> pl.DataFrame:
+    """One row per object to crop, in annotation-id order.
+
+    Objects that are crowd regions or smaller than ``MIN_BOX`` on a side are
+    left out. Each box gains ``CONTEXT`` of its size on every side, then is
+    rounded outwards to whole pixels and clamped to the image, so every
+    library crops exactly the same pixels.
+    """
+    import json
+
+    with zipfile.ZipFile(ANNOTATIONS) as z:
+        coco = json.loads(z.read(ANNOTATIONS_MEMBER))
+    by_file = {Path(p).name: i for i, p in base.select("id", "path").iter_rows()}
+    images = {
+        im["id"]: (by_file[im["file_name"]], im["width"], im["height"])
+        for im in coco["images"]
+    }
+    paths = dict(base.select("id", "path").iter_rows())
+    rows = []
+    for a in sorted(coco["annotations"], key=lambda a: a["id"]):
+        x, y, w, h = a["bbox"]
+        if a["iscrowd"] or w < MIN_BOX or h < MIN_BOX:
+            continue
+        image_id, width, height = images[a["image_id"]]
+        x0 = max(0, int(np.floor(x - CONTEXT * w)))
+        y0 = max(0, int(np.floor(y - CONTEXT * h)))
+        x1 = min(width, int(np.ceil(x + (1 + CONTEXT) * w)))
+        y1 = min(height, int(np.ceil(y + (1 + CONTEXT) * h)))
+        rows.append(
+            (a["id"], image_id, paths[image_id], a["category_id"], x0, y0, x1, y1)
+        )
+    return pl.DataFrame(
+        rows,
+        schema={
+            "ann_id": pl.Int64,
+            "image_id": pl.UInt32,
+            "path": pl.String,
+            "category_id": pl.Int64,
+            "x0": pl.Int64,
+            "y0": pl.Int64,
+            "x1": pl.Int64,
+            "y1": pl.Int64,
+        },
+        orient="row",
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -228,6 +308,10 @@ def main() -> None:
     if not CURATE_MANIFEST.exists():
         curate_set(base).write_parquet(CURATE_MANIFEST)
     print(f"{CURATE_MANIFEST.name}: {pl.read_parquet(CURATE_MANIFEST).height} images")
+    download_annotations()
+    if not CROPS_MANIFEST.exists():
+        crops_set(base).write_parquet(CROPS_MANIFEST)
+    print(f"{CROPS_MANIFEST.name}: {pl.read_parquet(CROPS_MANIFEST).height} objects")
     if args.scale:
         big = scaled(base, args.scale)
         big_path = DATA / f"coco-{args.scale // 1000}k.parquet"

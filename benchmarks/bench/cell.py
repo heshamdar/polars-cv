@@ -25,6 +25,8 @@ def summarize_output(workload: str, out, dup_of: dict[int, int]) -> dict:
         return {"duplicate_groups": len(dupes)}
     if workload in ("w1", "prep"):
         return {"shape": list(getattr(out, "shape", ()))}
+    if workload == "crops":
+        return {"shape": list(out[0].shape)}
     if workload == "curate":
         feats, kept = out
         return {
