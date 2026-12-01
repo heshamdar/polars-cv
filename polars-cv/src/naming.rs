@@ -21,6 +21,7 @@ registry!(
     crate::params::NullParamPolicy,
     crate::fetch::FetchErrorPolicy,
     crate::formats::source::Orientation,
+    crate::formats::source::ChannelLayout,
     crate::formats::sink_dtype::SinkDType,
     crate::passes::LogicalPass,
 );

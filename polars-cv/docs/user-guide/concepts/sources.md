@@ -117,6 +117,27 @@ result is then turned. It applies to JPEG, PNG, WebP and TIFF. To see a file's
 tag without decoding it, read
 [`image_info()`](../operations/metadata.md#orientation).
 
+### Channel layout
+
+Each image decodes with the channels its file stores: gray `[H, W, 1]`, gray
+with alpha `[H, W, 2]`, RGB `[H, W, 3]`, RGBA `[H, W, 4]`. A column that mixes
+them would need a pipeline per layout. The image sources (and `auto`) take
+`channels=` to fix the layout instead:
+
+| Value | Decodes | Like |
+|---|---|---|
+| `"stored"` (default) | The file's own channels | `PIL.Image.open`, torchvision `ImageReadMode.UNCHANGED` |
+| `"rgb"` | `[H, W, 3]`: a gray channel repeated in all three, an alpha channel dropped (not composited) | `PIL.Image.convert("RGB")`, torchvision `ImageReadMode.RGB`, `cv2.IMREAD_COLOR` (in RGB order) |
+
+```python
+pipe = Pipeline().source("image_bytes", channels="rgb").resize(height=224, width=224)
+```
+
+The dtype is kept (a 16-bit gray PNG decodes to `u16` RGB), and the planner
+knows the output has 3 channels, so with a `dtype=` and a resize the whole
+shape is known and an `array` sink needs no `shape=`. An `auto` source with
+`channels="rgb"` refuses a column that does not hold encoded images or paths.
+
 ### Error Handling
 
 `source(..., on_error="null")` turns a row that fails to decode into a null

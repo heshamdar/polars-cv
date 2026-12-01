@@ -8,7 +8,7 @@ use polars::prelude::*;
 use view_buffer::{ImageAdapter, PlannedDType, ViewBuffer};
 
 use crate::formats::sink::Sink;
-use crate::formats::source::Source;
+use crate::formats::source::{ChannelLayout, Source};
 use crate::formats::Format as _;
 
 /// Decode a JPEG at a reduced IDCT scale sufficient for `max_size` pixels on
@@ -82,6 +82,13 @@ pub fn decode_image_bytes(bytes: &[u8], source: &Source) -> PolarsResult<ViewBuf
             None => buf,
         },
         false => buf,
+    };
+    // The channel layout the source asks for, after the turn (a view either
+    // way), before the dtype cast.
+    let buf = match source.channel_layout() {
+        Some(ChannelLayout::Rgb) => ImageAdapter::to_rgb(buf)
+            .map_err(|e| polars_err!(ComputeError: "channels=\"rgb\": {}", e))?,
+        Some(ChannelLayout::Stored) | None => buf,
     };
     // If source spec declares an expected dtype, cast to it.
     // This is a no-op when the decoded dtype already matches.

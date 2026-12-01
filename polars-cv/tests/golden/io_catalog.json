@@ -158,6 +158,21 @@
           }
         },
         {
+          "name": "channels",
+          "doc": "\"stored\" (default) keeps the file's channels; \"rgb\" decodes every\nimage to ``[H, W, 3]``: gray repeated in all three, alpha dropped.",
+          "default": "stored",
+          "type": {
+            "kind": "scalar",
+            "per_row": false,
+            "py": "ChannelLayout",
+            "this": false,
+            "variants": [
+              "stored",
+              "rgb"
+            ]
+          }
+        },
+        {
           "name": "on_error",
           "doc": "\"raise\" or \"null\": what a row that cannot be decoded does.",
           "default": "raise",
@@ -331,6 +346,21 @@
           }
         },
         {
+          "name": "channels",
+          "doc": "\"stored\" (default) keeps the file's channels; \"rgb\" decodes every\nimage to ``[H, W, 3]``: gray repeated in all three, alpha dropped.",
+          "default": "stored",
+          "type": {
+            "kind": "scalar",
+            "per_row": false,
+            "py": "ChannelLayout",
+            "this": false,
+            "variants": [
+              "stored",
+              "rgb"
+            ]
+          }
+        },
+        {
           "name": "on_error",
           "doc": "\"raise\" or \"null\": what a row that cannot be read or decoded does.",
           "default": "raise",
@@ -403,6 +433,21 @@
             "variants": [
               "stored",
               "exif"
+            ]
+          }
+        },
+        {
+          "name": "channels",
+          "doc": "\"stored\" (default) keeps the file's channels; \"rgb\" decodes every\nimage to ``[H, W, 3]``: gray repeated in all three, alpha dropped.",
+          "default": "stored",
+          "type": {
+            "kind": "scalar",
+            "per_row": false,
+            "py": "ChannelLayout",
+            "this": false,
+            "variants": [
+              "stored",
+              "rgb"
             ]
           }
         },

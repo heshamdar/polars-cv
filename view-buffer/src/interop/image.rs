@@ -408,6 +408,40 @@ impl ImageAdapter {
         }
     }
 
+    /// A decoded `[H, W, C]` image as `[H, W, 3]` RGB in its own dtype, as
+    /// `PIL.Image.convert("RGB")` and torchvision's `ImageReadMode.RGB` give
+    /// it: a gray channel is repeated in all three (the `convert_color`
+    /// gray → rgb conversion) and an alpha channel is dropped, not
+    /// composited. RGB is returned as it is and RGBA as a view of its colour
+    /// channels, so neither copies. Any other channel count is refused.
+    pub fn to_rgb(buf: ViewBuffer) -> Result<ViewBuffer, String> {
+        use crate::ops::color::{apply_color_convert, color_channels, ColorConvertOp, ColorSpace};
+        let &[h, w, c] = buf.shape() else {
+            return Err(format!(
+                "a decoded image is [H, W, C], not {:?}",
+                buf.shape()
+            ));
+        };
+        let color = color_channels(c);
+        let buf = match color == c {
+            true => buf,
+            false => buf.slice(&[0, 0, 0], &[h, w, color]),
+        };
+        match color {
+            3 => Ok(buf),
+            1 => Ok(apply_color_convert(
+                &buf,
+                &ColorConvertOp {
+                    from_space: ColorSpace::Gray,
+                    to_space: ColorSpace::Rgb,
+                },
+            )),
+            _ => Err(format!(
+                "a {c}-channel image is neither gray nor RGB (with or without alpha)"
+            )),
+        }
+    }
+
     /// Decodes raw image bytes (PNG, JPEG, etc.) into a ViewBuffer [H, W, C].
     pub fn decode(encoded_bytes: &[u8]) -> Result<ViewBuffer, image::ImageError> {
         if Self::is_tiff(encoded_bytes) {
@@ -990,6 +1024,38 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every layout `to_rgb` reads: RGB unchanged, gray repeated, alpha
+    /// dropped, in the input's dtype; anything else refused.
+    #[test]
+    fn to_rgb_repeats_gray_and_drops_alpha() {
+        let image = |c: usize, px: &[u16]| {
+            ViewBuffer::from_vec_with_shape(px.to_vec(), vec![1, px.len() / c, c])
+        };
+        let rgb = |buf: ViewBuffer| {
+            let out = ImageAdapter::to_rgb(buf).unwrap().to_contiguous();
+            assert_eq!(out.dtype(), DType::U16);
+            (out.shape().to_vec(), out.as_slice::<u16>().to_vec())
+        };
+        let want = |px: &[u16]| (vec![1, px.len() / 3, 3], px.to_vec());
+        assert_eq!(rgb(image(1, &[7, 900])), want(&[7, 7, 7, 900, 900, 900]));
+        assert_eq!(
+            rgb(image(2, &[7, 1, 900, 2])),
+            want(&[7, 7, 7, 900, 900, 900])
+        );
+        assert_eq!(
+            rgb(image(3, &[1, 2, 3, 4, 5, 6])),
+            want(&[1, 2, 3, 4, 5, 6])
+        );
+        assert_eq!(
+            rgb(image(4, &[1, 2, 3, 9, 4, 5, 6, 9])),
+            want(&[1, 2, 3, 4, 5, 6])
+        );
+        let err = ImageAdapter::to_rgb(image(5, &[0; 5])).unwrap_err();
+        assert!(err.contains("5-channel"), "{err}");
+        let err = ImageAdapter::to_rgb(ViewBuffer::from_vec(vec![0u8; 3])).unwrap_err();
+        assert!(err.contains("[H, W, C]"), "{err}");
+    }
 
     /// A cropped image view ends at its last row's last pixel. The slice
     /// spanned `row_stride * height` elements, so a crop that stops short of

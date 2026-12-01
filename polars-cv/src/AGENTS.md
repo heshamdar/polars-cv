@@ -136,14 +136,14 @@ compile time (`OpResolver::Static`); the rest resolve per row.
 | Source Format | Decoding |
 |---------------|----------|
 | `auto` (the Python default) | Routed to the concrete source below, carrying the auto settings it reads, by `Source::route` (`formats/source.rs`) from the column dtype: String → `file_path`, List/Array → `list`/`array`, Binary → `blob` if the bytes start with `protocol::MAGIC_BYTES` else `image_bytes`. Routed once per batch (dtype is row-invariant), not per row; an unroutable dtype errors |
-| `image_bytes` | Decode PNG/JPEG/TIFF via `ImageAdapter` → `ViewBuffer` (alpha channels preserved) |
+| `image_bytes` | Decode PNG/JPEG/TIFF via `ImageAdapter` → `ViewBuffer` (alpha channels preserved unless `channels="rgb"`) |
 | `blob` | VIEW protocol binary (header + data) → `ViewBuffer` |
 | `raw` | Raw bytes with explicit dtype → `ViewBuffer` |
-| `file_path` | Two stages: `fetch.rs` reads the bytes from local/cloud/HTTP, then they decode as `image_bytes` (alpha channels preserved). The fetch stage is also exposed on its own as `.cv.read_bytes()` (`read_bytes.rs`) — same code, decode omitted |
+| `file_path` | Two stages: `fetch.rs` reads the bytes from local/cloud/HTTP, then they decode as `image_bytes` (alpha channels preserved unless `channels="rgb"`). The fetch stage is also exposed on its own as `.cv.read_bytes()` (`read_bytes.rs`) — same code, decode omitted |
 | `contour` | Decode geometry into `Outline`s (regions and open lines, `is_closed`), in the contour domain; a mask is the separate `rasterize` op, which fills regions (lines are drawn by `stroke` first, `transforms::stroke`); every region op (`area`, `offset`, `union_all`, …) refuses a line through `Outline::region` (the one rule and message the `.contour` accessors share). `ContourColumn` (`namespaces/columns.rs`, the plugin's one contour reader, over the column's Arrow arrays) accepts either shape the column takes — one contour per row (`Struct`) or the whole set (`List(Struct)`, what `extract_contours().sink("native")` emits) — dispatching on the list's *element dtype*, since a `List` of point structs is one contour's ring. `rasterize` paints a set as a union via `geometry::rasterize::rasterize` |
 | `list` / `array` | Zero-copy (when contiguous) or copy from Polars nested types |
 
-Alpha channels are always preserved during image decoding. RGBA → `[H, W, 4]`, GrayA → `[H, W, 2]`. Each op's `OpShape` gives its output channel count (axis 2), which the Rust planner (`plan::step`) reads for planning-time channel inference; Rust implements the corresponding behavior based on the buffer's actual channel count.
+Alpha channels are preserved during image decoding unless the source fixes the channel layout. RGBA → `[H, W, 4]`, GrayA → `[H, W, 2]`. With `channels="rgb"` (`ChannelLayout::Rgb`), `decode_image_bytes` turns every decoded image into `[H, W, 3]` after the orientation step (`ImageAdapter::to_rgb`: gray through the `convert_color` gray → rgb conversion, alpha sliced off as a view), and `plan::source_state` plans the channel axis as 3; an `auto` source refuses it over a column that routes to no image decode (`Source::route`, and at plan time `Source::check_column`). Each op's `OpShape` gives its output channel count (axis 2), which the Rust planner (`plan::step`) reads for planning-time channel inference; Rust implements the corresponding behavior based on the buffer's actual channel count.
 
 ### Sink Encoding (`graph/encode.rs`)
 

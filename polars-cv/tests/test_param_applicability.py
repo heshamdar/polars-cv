@@ -63,6 +63,7 @@ _SAMPLE_VALUES: dict[str, object] = {
     "require_contiguous": True,
     "decode_max_size": 64,
     "orientation": "exif",
+    "channels": "rgb",
     "on_error": "null",
 }
 
