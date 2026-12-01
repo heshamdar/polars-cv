@@ -75,7 +75,9 @@ TOLERANCE: dict[str, dict[str, float]] = {
         # same resize agrees to 1.
         "resize": 4,
         # An upscale, where neither antialiases: fixed-point rounding only.
-        "letterbox": 1,
+        # OpenCV 5's INTER_LINEAR rounds differently from 4.x: it differs by 2
+        # from both polars-cv and Pillow (which agree to 1) on a few values.
+        "letterbox": 2,
     },
     "pillow": {
         **_EXACT,
