@@ -12,6 +12,16 @@ is in the git history of this file.
 
 ## [Unreleased]
 
+### Changed
+
+- A TIFF with an unspecified extra sample (such as RGB plus an unlabelled band)
+  now decodes to its colour channels alone; the extra sample was read as a
+  fourth channel.
+
+### Fixed
+
+- A planar TIFF now raises a clear decode error instead of an internal error.
+
 ## [0.42.0] — 2026-11-15
 
 Graph inspection is unified under `expr.graph()`/`explain()`, the tensor sink

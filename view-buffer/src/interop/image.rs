@@ -759,28 +759,47 @@ impl ImageAdapter {
                 }
             };
 
-        // Helper: build shape from dimensions and channels.
-        // Always produces 3D [H, W, C] for consistency with PNG/JPEG decoding.
-        let make_shape =
-            |h: u32, w: u32, c: usize| -> Vec<usize> { vec![h as usize, w as usize, c] };
+        // Helper: the [H, W, C] shape of `len` decoded values — always 3D,
+        // for consistency with PNG/JPEG decoding. The values must be one
+        // sample per channel per pixel: a planar file decodes only its first
+        // plane (`read_image`), which would otherwise reach `reshape` (an
+        // assertion) a plane short.
+        let shape_of = |len: usize, c: usize| -> Result<Vec<usize>, image::ImageError> {
+            let shape = vec![height as usize, width as usize, c];
+            if shape.iter().product::<usize>() == len {
+                Ok(shape)
+            } else {
+                Err(image::ImageError::IoError(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "Unsupported TIFF sample layout: decoded {len} values for a \
+                         {height}x{width} image of {c} channels (planar TIFFs are not supported)"
+                    ),
+                )))
+            }
+        };
 
         // Convert the decoded data to ViewBuffer based on the data type
         match decoding_result {
             DecodingResult::U8(data) => {
                 let channels = channels_for(&colortype, true)?;
-                Ok(ViewBuffer::from_vec(data).reshape(make_shape(height, width, channels)))
+                let shape = shape_of(data.len(), channels)?;
+                Ok(ViewBuffer::from_vec(data).reshape(shape))
             }
             DecodingResult::U16(data) => {
                 let channels = channels_for(&colortype, true)?;
-                Ok(ViewBuffer::from_vec(data).reshape(make_shape(height, width, channels)))
+                let shape = shape_of(data.len(), channels)?;
+                Ok(ViewBuffer::from_vec(data).reshape(shape))
             }
             DecodingResult::F32(data) => {
                 let channels = channels_for(&colortype, false)?;
-                Ok(ViewBuffer::from_vec(data).reshape(make_shape(height, width, channels)))
+                let shape = shape_of(data.len(), channels)?;
+                Ok(ViewBuffer::from_vec(data).reshape(shape))
             }
             DecodingResult::F64(data) => {
                 let channels = channels_for(&colortype, false)?;
-                Ok(ViewBuffer::from_vec(data).reshape(make_shape(height, width, channels)))
+                let shape = shape_of(data.len(), channels)?;
+                Ok(ViewBuffer::from_vec(data).reshape(shape))
             }
             _ => Err(image::ImageError::IoError(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -1336,5 +1355,135 @@ mod tests {
             let buf = ImageAdapter::from_dynamic_image(img);
             assert_eq!(buf.data.as_ptr(), ptr, "{name}: decoded pixels were copied");
         }
+    }
+
+    /// A little-endian, uncompressed 8-bit TIFF of one strip per plane,
+    /// written by hand so a test can describe the layouts other writers
+    /// produce and this crate's encoder never does: planar files, extra
+    /// samples. `photometric` is 1 (BlackIsZero) or 2 (RGB); `extra` is the
+    /// ExtraSamples tag (0 unspecified, 1 associated alpha, 2 unassociated).
+    fn hand_tiff(
+        width: u32,
+        height: u32,
+        photometric: u16,
+        planar: bool,
+        extra: &[u16],
+        strips: &[Vec<u8>],
+    ) -> Vec<u8> {
+        const SHORT: u16 = 3;
+        const LONG: u16 = 4;
+        let samples = if photometric == 2 { 3 } else { 1 } + extra.len() as u16;
+        let mut data_end = 8 + strips.iter().map(|s| s.len() as u32).sum::<u32>();
+        data_end += data_end % 2;
+        let mut out = b"II\x2a\x00".to_vec();
+        out.extend_from_slice(&data_end.to_le_bytes());
+        let mut offsets = Vec::new();
+        for strip in strips {
+            offsets.push(out.len() as u32);
+            out.extend_from_slice(strip);
+        }
+        out.resize(data_end as usize, 0);
+        let shorts = |v: &[u16]| {
+            (
+                SHORT,
+                v.len() as u32,
+                v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>(),
+            )
+        };
+        let longs = |v: &[u32]| {
+            (
+                LONG,
+                v.len() as u32,
+                v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>(),
+            )
+        };
+        let counts: Vec<u32> = strips.iter().map(|s| s.len() as u32).collect();
+        let mut entries = vec![
+            (256u16, longs(&[width])),
+            (257, longs(&[height])),
+            (258, shorts(&vec![8; samples as usize])),
+            (259, shorts(&[1])),
+            (262, shorts(&[photometric])),
+            (273, longs(&offsets)),
+            (277, shorts(&[samples])),
+            (278, longs(&[height])),
+            (279, longs(&counts)),
+            (284, shorts(&[if planar { 2 } else { 1 }])),
+        ];
+        if !extra.is_empty() {
+            entries.push((338, shorts(extra)));
+        }
+        // Values wider than four bytes follow the directory.
+        let ifd_len = 2 + 12 * entries.len() as u32 + 4;
+        let mut spill = Vec::new();
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for (tag, (ty, count, bytes)) in entries {
+            out.extend_from_slice(&tag.to_le_bytes());
+            out.extend_from_slice(&ty.to_le_bytes());
+            out.extend_from_slice(&count.to_le_bytes());
+            if bytes.len() <= 4 {
+                let mut inline = bytes;
+                inline.resize(4, 0);
+                out.extend_from_slice(&inline);
+            } else {
+                let at = data_end + ifd_len + spill.len() as u32;
+                out.extend_from_slice(&at.to_le_bytes());
+                spill.extend_from_slice(&bytes);
+            }
+        }
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&spill);
+        out
+    }
+
+    fn decoded(tiff: &[u8]) -> (Vec<usize>, Vec<u8>) {
+        let buf = ImageAdapter::decode_tiff(tiff).expect("decodes");
+        (
+            buf.shape().to_vec(),
+            buf.to_contiguous().as_slice::<u8>().to_vec(),
+        )
+    }
+
+    /// The hand-written file is read as written: a plain chunky RGB image.
+    #[test]
+    fn a_hand_written_rgb_tiff_decodes_as_written() {
+        let pixels: Vec<u8> = (0..12).collect();
+        let tiff = hand_tiff(2, 2, 2, false, &[], std::slice::from_ref(&pixels));
+        assert_eq!(decoded(&tiff), (vec![2, 2, 3], pixels));
+    }
+
+    /// An alpha extra sample is a fourth channel.
+    #[test]
+    fn an_rgb_tiff_with_an_alpha_sample_decodes_as_rgba() {
+        let pixels: Vec<u8> = (0..16).collect();
+        for alpha in [1, 2] {
+            let tiff = hand_tiff(2, 2, 2, false, &[alpha], std::slice::from_ref(&pixels));
+            assert_eq!(
+                decoded(&tiff),
+                (vec![2, 2, 4], pixels.clone()),
+                "ExtraSamples={alpha}"
+            );
+        }
+    }
+
+    /// An unspecified extra sample is not alpha: the tiff crate (0.11) drops
+    /// it, and the image is its three colour channels.
+    #[test]
+    fn an_unspecified_extra_sample_is_dropped() {
+        let pixels: Vec<u8> = (0..16).collect();
+        let tiff = hand_tiff(2, 2, 2, false, &[0], std::slice::from_ref(&pixels));
+        let rgb: Vec<u8> = pixels.chunks(4).flat_map(|p| p[..3].to_vec()).collect();
+        assert_eq!(decoded(&tiff), (vec![2, 2, 3], rgb));
+    }
+
+    /// A planar file is refused with an error. The tiff crate's `read_image`
+    /// decodes only its first plane, which used to reach `reshape` a plane
+    /// short and panic there.
+    #[test]
+    fn a_planar_tiff_is_an_error_not_a_panic() {
+        let planes: Vec<Vec<u8>> = (0..3u8).map(|c| vec![c * 10; 4]).collect();
+        let tiff = hand_tiff(2, 2, 2, true, &[], &planes);
+        let err = ImageAdapter::decode_tiff(&tiff).expect_err("a planar TIFF is refused");
+        assert!(err.to_string().contains("planar"), "{err}");
     }
 }
