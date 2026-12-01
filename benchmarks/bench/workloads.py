@@ -221,7 +221,7 @@ def _polars_cv(workload: str, source: str, m: pl.DataFrame, library: str) -> Job
                 height=pl.col("target_h"), width=pl.col("target_w"), filter="bilinear"
             )
         )
-        expr = src.cv.pipe(pipe).sink("numpy")
+        expr = src.cv.pipe(pipe).sink("tensor")
         return lambda: numpy_from_column(run(lambda lf: lf.select(x=expr))["x"])
 
     raise ValueError(workload)
@@ -441,17 +441,26 @@ def _torchvision(workload: str, source: str, m: pl.DataFrame, threads: int) -> J
             return img.permute(1, 2, 0).numpy()
 
     workers = 0 if threads == 1 else threads
+    # Forked workers, as the PIL and OpenCV pools: Linux's default, and on
+    # macOS (spawn by default) the local dataset class could not be pickled.
+    ctx = mp.get_context("fork") if workers else None
     if workload == "w1":
 
         def job():
-            loader = DataLoader(Images(), batch_size=64, num_workers=workers)
+            loader = DataLoader(
+                Images(), batch_size=64, num_workers=workers, multiprocessing_context=ctx
+            )
             return torch.cat(list(loader)).numpy()
 
         return job
 
     def job():
         loader = DataLoader(
-            Images(), batch_size=64, num_workers=workers, collate_fn=list
+            Images(),
+            batch_size=64,
+            num_workers=workers,
+            collate_fn=list,
+            multiprocessing_context=ctx,
         )
         return [x for batch in loader for x in batch]
 
