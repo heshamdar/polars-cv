@@ -1,24 +1,127 @@
 # polars-cv vs PIL, OpenCV, torchvision, Daft and Hugging Face datasets
 
-A reproducible comparison on COCO val2017: four workloads, ten
-implementations, two input sources, one thread and all cores. Every
-implementation is held to the PIL reference by parity tests before anything is
-timed, and every number below comes from `results/*.json`, which also records
-the hardware and every library version.
+A reproducible comparison on COCO val2017: three whole-job workflows (ML
+preprocessing, dataset curation, object crops) and four single-operation
+workloads, eleven implementations, up to three input sources, one thread and
+all cores. Every implementation is held to the PIL reference by parity tests
+before anything is timed, and every number below comes from `results/*.json`,
+which also records the hardware and every library version.
 
 This directory is its own uv project. It benchmarks the **published**
 `polars-cv` wheel (pinned in `pyproject.toml`), which is what users install,
 not the local checkout. The regression suite that measures the checkout lives
 in [`polars-cv/benchmarks/`](../polars-cv/benchmarks/).
 
-The results below were measured before 0.38.0 reached PyPI, with a wheel built
-from the release commit by `maturin build --release`, the profile the
-published wheels use (its source hash, `51bf4cc9965f3148`, is the one
-`polars_cv.build_info()` reports for 0.38.0). Each results file records
-`polars-cv 0.38.0` as installed and `0.37.0` from `uv.lock`, since the lock can
-only name a version PyPI serves. The pin moves to 0.38.0 when it is published.
+The pin is polars-cv 0.42.0, with every competitor at its current release. The
+workflow results are from that pin. The single-operation results (w1–w4) were
+measured earlier, before 0.38.0 reached PyPI, with a wheel built from the 0.38.0
+release commit by `maturin build --release`, the profile the published wheels
+use (source hash `51bf4cc9965f3148`), and have not been re-run.
 
-## Results
+## Workflows
+
+Three jobs a polars-cv user would actually choose a tool for, each timed from
+its inputs (files, bytes in memory, or a Parquet file) to its finished output,
+and each library written the way that library is meant to be used.
+
+| | Job | Output | Data |
+|---|---|---|---|
+| **prep** | ML preprocessing, torchvision's ImageNet recipe stated exactly: decode RGB, shorter side 256 (long side floored), centre crop 224 (round-half-even offset), float32, ImageNet mean/std, channels first | one `(N, 3, 224, 224)` float32 array | COCO val2017, 5,000 images |
+| **curate** | header size, file size, brightness, blur (variance of the interior 3x3 Laplacian) and pHash per image; then drop near-duplicates (pHash within 6 bits) and low-quality images (short side < 256, blur < 50, brightness outside 16-240) | the per-image table and a Parquet manifest of what survives | val2017 + 250 injected near-duplicates (JPEG q70, half size, 5% crop), 5,250 images |
+| **crops** | every COCO object (not a crowd, at least 32x32) cropped with 10% context and resized to 128x128 | `(M, 128, 128, 3)` uint8 crops and `(M,)` labels | val2017 instances, 21,221 objects on 4,847 images |
+
+**Fair-comparison rules**:
+- **Same output.** Every library's output is held to the PIL reference by
+  `tests/test_parity.py` before anything is timed.
+- **Same specification.** Sizes, crop offsets and boxes are stated exactly,
+  because a 1-pixel difference moves a crop window. curate's collection step
+  (near-duplicate search, filters, writing the manifest) is the same Polars
+  code for every library.
+- **Every library at its best, on every core.** PIL and OpenCV run in a fork
+  pool, and OpenCV also in a thread pool (`opencv-threads`), since it releases
+  the GIL. torchvision uses a `DataLoader` with a worker per core. HF
+  `datasets` runs `map(num_proc=N)` over a memory-mapped dataset.
+- **Inputs read inside the timer.** The `parquet` source (prep) reads one
+  Parquet file of encoded images inside the timed job, as datasets are
+  usually shipped.
+
+### Development results (not yet the published headline)
+
+Apple M4 Max (14 cores), macOS, 2026-12-01: polars-cv 0.42.0 from PyPI,
+polars 2.2.0, torch 2.15.0 / torchvision 0.29.2, opencv-contrib 5.1.0, Pillow
+13.0.0, datasets 5.2.0, daft 0.7.26. Median of 3 runs after a warm-up, all 14
+threads. Files are in the page cache. Raw cells: [`results/dev/`](results/dev/).
+macOS has no PSS, so the summed RSS of a worker pool counts shared pages once
+per worker; memory is left out here, and the `memory-limit` rows (24 GiB of
+summed RSS) are not comparable either. The headline numbers will come from a
+Linux run.
+
+**prep**, images/s:
+
+| Library | path | parquet |
+|---|---:|---:|
+| polars-cv streaming | 2,945 | **3,746** |
+| polars-cv streaming, no row pool | 3,006 | 3,062 |
+| polars-cv eager | 1,613 | 2,437 |
+| torchvision `DataLoader` | **3,367** | 3,196 |
+| OpenCV, threads | 2,490 | 2,764 |
+| OpenCV, processes | 1,584 | 1,217 |
+| PIL, processes | 1,534 | 1,259 |
+| HF datasets | memory-limit | memory-limit |
+| Daft | n/a | n/a |
+
+**curate**, images/s (duplicate recall against the 250 injected copies,
+precision 1.0 for all):
+
+| Library | path | bytes | recall |
+|---|---:|---:|---:|
+| OpenCV, processes | **4,944** | **5,523** | 0.69 |
+| polars-cv streaming | 4,297 | 5,109 | 0.73 |
+| polars-cv streaming, no row pool | 4,208 | 4,882 | 0.73 |
+| OpenCV, threads | 3,925 | 4,441 | 0.69 |
+| polars-cv eager | 2,920 | 4,741 | 0.73 |
+| PIL + imagehash, processes | 2,899 | 3,220 | 0.73 |
+| HF datasets | 2,826 | 2,902 | 0.73 |
+| torchvision, Daft | n/a | n/a | |
+
+**crops**, objects/s:
+
+| Library | path | bytes |
+|---|---:|---:|
+| OpenCV, threads | **16,255** | **19,366** |
+| PIL, processes | 14,525 | 14,807 |
+| OpenCV, processes | 13,659 | 14,664 |
+| torchvision `DataLoader` | 9,383 | 9,630 |
+| polars-cv streaming | 5,631 | 7,426 |
+| polars-cv streaming, no row pool | 5,764 | 7,387 |
+| polars-cv eager | 3,807 | 7,290 |
+| Daft | 2,994 | memory-limit |
+| HF datasets | memory-limit | memory-limit |
+
+**What these say**
+
+- **prep.**
+  - **Parquet input:** polars-cv's streaming engine is the fastest, 17% ahead
+    of torchvision. It reads the file and preprocesses in one query, with no
+    worker processes to feed.
+  - **A directory of JPEGs:** torchvision leads polars-cv by 13%.
+  - **Why polars-cv trails on paths:** it has no "decode as RGB", so the 10
+    grayscale images take a second pipeline, and the two results are
+    concatenated and re-sorted, a copy of the whole 2.9 GB output. Measured
+    without that step, polars-cv runs at 3,621 img/s, ahead of torchvision.
+- **curate.** polars-cv is second, 8–13% behind OpenCV's process pool and
+  ahead of OpenCV's thread pool, PIL and HF datasets. One decode feeds the
+  blur, brightness and pHash outputs (a multi-output sink). OpenCV's own
+  pHash is cheaper than imagehash's algorithm, and it finds 4% fewer of the
+  injected duplicates.
+- **crops.** polars-cv is 2.9× behind OpenCV. With no operation that makes
+  many crops from one decode, its query decodes each image once per object
+  (4.4 times on average), where the per-image libraries decode once.
+- **Eager mode.** The in-memory engine is markedly slower than streaming on
+  path inputs across all three. This is the known thread-scaling issue of
+  eager calls (#205).
+
+## Single-operation workloads (w1–w4, polars-cv 0.38.0)
 
 4 threads (all cores), COCO val2017, files read from paths, polars-cv 0.38.0.
 Images per second is the median of 5 runs, with the interquartile range in the
@@ -239,7 +342,9 @@ Charts: [throughput, 5k, paths](results/throughput-coco-5k-path.svg) ·
 ```bash
 cd benchmarks
 uv sync                                   # exact versions from uv.lock
-uv run python -m bench.data --scale 50000 # COCO val2017 (815 MB, checksummed) + a 50k set
+uv run python -m bench.data --scale 50000 # COCO val2017 images (815 MB) and annotations (253 MB), checksummed;
+                                          # the Parquet, curate and crops sets; a 50k set
+uv run python run.py --workload prep,curate,crops --threads max   # the workflows
 uv run --group dev pytest                 # parity first; -m "not slow" skips the 5k-image check
 uv run python run.py --threads 1,max --out results/coco-5k.json
 uv run python run.py --dataset coco-50k --source path --workload w1,w3 \

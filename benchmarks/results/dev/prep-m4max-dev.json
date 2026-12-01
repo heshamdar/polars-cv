@@ -1,0 +1,639 @@
+{
+ "environment": {
+  "cpu": "arm",
+  "logical_cpus": 14,
+  "physical_cpus": 14,
+  "affinity_cpus": null,
+  "memory_bytes": 38654705664,
+  "os": "macOS-26.5.2-arm64-arm-64bit",
+  "python": "3.12.9",
+  "libraries": {
+   "polars-cv": "0.42.0",
+   "polars": "2.2.0",
+   "numpy": "2.5.5",
+   "pillow": "13.0.0",
+   "opencv-contrib-python-headless": "5.1.0.95",
+   "torch": "2.15.0",
+   "torchvision": "0.29.2",
+   "daft": "0.7.26",
+   "datasets": "5.2.0",
+   "imagehash": "4.3.2",
+   "pyarrow": "25.0.1",
+   "psutil": "7.2.2"
+  },
+  "uv_lock": {
+   "daft": "0.7.26",
+   "datasets": "5.2.0",
+   "imagehash": "4.3.2",
+   "numpy": "2.5.5",
+   "opencv-contrib-python-headless": "5.1.0.95",
+   "pillow": "13.0.0",
+   "polars": "2.2.0",
+   "polars-cv": "0.42.0",
+   "psutil": "7.2.2",
+   "pyarrow": "25.0.1",
+   "torch": "2.15.0",
+   "torchvision": "0.29.2"
+  },
+  "git_commit": "0c5e9d2acb007552b1843654846c47aca7ebff26",
+  "timestamp": "2026-12-01T17:16:39+0900"
+ },
+ "args": {
+  "workload": "prep",
+  "library": "all",
+  "threads": "max",
+  "source": "path,parquet",
+  "dataset": "coco-5k",
+  "runs": 3,
+  "warmup": 1,
+  "timeout": 3600,
+  "mem_limit_gib": 24.0,
+  "out": "results/raw/prep-m4max-dev.json"
+ },
+ "cells": [
+  {
+   "workload": "prep",
+   "library": "polars-cv-eager",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.013290041999425739,
+   "status": "ok",
+   "times_s": [
+    3.0995571249950444,
+    3.259415958003956,
+    2.5937693750020117
+   ],
+   "median_s": 3.0995571249950444,
+   "q1_s": 2.846663249998528,
+   "q3_s": 3.1794865414995,
+   "iqr_s": 0.3328232915009721,
+   "min_s": 2.5937693750020117,
+   "max_s": 3.259415958003956,
+   "images_per_s": 1613.133682770242,
+   "peak_pss_bytes": 8292794368,
+   "baseline_pss_bytes": 94732288,
+   "added_pss_bytes": 8198062080,
+   "output": {
+    "shape": [
+     5000,
+     3,
+     224,
+     224
+    ]
+   }
+  },
+  {
+   "workload": "prep",
+   "library": "polars-cv-eager",
+   "threads": 14,
+   "source": "parquet",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.0173064999980852,
+   "status": "ok",
+   "times_s": [
+    2.691101083997637,
+    2.051659499993548,
+    1.755630082989228
+   ],
+   "median_s": 2.051659499993548,
+   "q1_s": 1.9036447914913879,
+   "q3_s": 2.3713802919955924,
+   "iqr_s": 0.46773550050420454,
+   "min_s": 1.755630082989228,
+   "max_s": 2.691101083997637,
+   "images_per_s": 2437.0515672877123,
+   "peak_pss_bytes": 9109209088,
+   "baseline_pss_bytes": 94765056,
+   "added_pss_bytes": 9014444032,
+   "output": {
+    "shape": [
+     5000,
+     3,
+     224,
+     224
+    ]
+   }
+  },
+  {
+   "workload": "prep",
+   "library": "polars-cv-streaming",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.012783750004018657,
+   "status": "ok",
+   "times_s": [
+    1.6976172499998938,
+    1.7058426669973414,
+    1.6638799159991322
+   ],
+   "median_s": 1.6976172499998938,
+   "q1_s": 1.680748582999513,
+   "q3_s": 1.7017299584986176,
+   "iqr_s": 0.020981375499104615,
+   "min_s": 1.6638799159991322,
+   "max_s": 1.7058426669973414,
+   "images_per_s": 2945.3046615780518,
+   "peak_pss_bytes": 8544272384,
+   "baseline_pss_bytes": 95059968,
+   "added_pss_bytes": 8449212416,
+   "output": {
+    "shape": [
+     5000,
+     3,
+     224,
+     224
+    ]
+   }
+  },
+  {
+   "workload": "prep",
+   "library": "polars-cv-streaming",
+   "threads": 14,
+   "source": "parquet",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.009550500006298535,
+   "status": "ok",
+   "times_s": [
+    1.3595043749955948,
+    1.3348120000009658,
+    1.3121165840129834
+   ],
+   "median_s": 1.3348120000009658,
+   "q1_s": 1.3234642920069746,
+   "q3_s": 1.3471581874982803,
+   "iqr_s": 0.02369389549130574,
+   "min_s": 1.3121165840129834,
+   "max_s": 1.3595043749955948,
+   "images_per_s": 3745.845856941938,
+   "peak_pss_bytes": 8410284032,
+   "baseline_pss_bytes": 94453760,
+   "added_pss_bytes": 8315830272,
+   "output": {
+    "shape": [
+     5000,
+     3,
+     224,
+     224
+    ]
+   }
+  },
+  {
+   "workload": "prep",
+   "library": "polars-cv-streaming-nopool",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.010676457997760735,
+   "status": "ok",
+   "times_s": [
+    1.6660124589980114,
+    1.663296624989016,
+    1.6441505419934401
+   ],
+   "median_s": 1.663296624989016,
+   "q1_s": 1.653723583491228,
+   "q3_s": 1.6646545419935137,
+   "iqr_s": 0.010930958502285648,
+   "min_s": 1.6441505419934401,
+   "max_s": 1.6660124589980114,
+   "images_per_s": 3006.0783656270683,
+   "peak_pss_bytes": 8504934400,
+   "baseline_pss_bytes": 97206272,
+   "added_pss_bytes": 8407728128,
+   "output": {
+    "shape": [
+     5000,
+     3,
+     224,
+     224
+    ]
+   }
+  },
+  {
+   "workload": "prep",
+   "library": "polars-cv-streaming-nopool",
+   "threads": 14,
+   "source": "parquet",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.014189999987138435,
+   "status": "ok",
+   "times_s": [
+    1.6513515420083422,
+    1.6327394169929903,
+    1.6262968749942956
+   ],
+   "median_s": 1.6327394169929903,
+   "q1_s": 1.629518145993643,
+   "q3_s": 1.6420454795006663,
+   "iqr_s": 0.012527333507023286,
+   "min_s": 1.6262968749942956,
+   "max_s": 1.6513515420083422,
+   "images_per_s": 3062.338024035997,
+   "peak_pss_bytes": 8212561920,
+   "baseline_pss_bytes": 97026048,
+   "added_pss_bytes": 8115535872,
+   "output": {
+    "shape": [
+     5000,
+     3,
+     224,
+     224
+    ]
+   }
+  },
+  {
+   "workload": "prep",
+   "library": "pil",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "pil is a single-process loop; see pil-mp"
+  },
+  {
+   "workload": "prep",
+   "library": "pil",
+   "threads": 14,
+   "source": "parquet",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "pil is a single-process loop; see pil-mp"
+  },
+  {
+   "workload": "prep",
+   "library": "pil-mp",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.0001230000052601099,
+   "status": "ok",
+   "times_s": [
+    3.5675221669953316,
+    3.2592569169937633,
+    2.946768708003219
+   ],
+   "median_s": 3.2592569169937633,
+   "q1_s": 3.1030128124984913,
+   "q3_s": 3.4133895419945475,
+   "iqr_s": 0.3103767294960562,
+   "min_s": 2.946768708003219,
+   "max_s": 3.5675221669953316,
+   "images_per_s": 1534.0920115655822,
+   "peak_pss_bytes": 9222209536,
+   "baseline_pss_bytes": 92061696,
+   "added_pss_bytes": 9130147840,
+   "output": {
+    "shape": [
+     5000,
+     3,
+     224,
+     224
+    ]
+   }
+  },
+  {
+   "workload": "prep",
+   "library": "pil-mp",
+   "threads": 14,
+   "source": "parquet",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.001125000009778887,
+   "status": "ok",
+   "times_s": [
+    4.551273582997965,
+    3.3407415830006357,
+    3.9722297080006683
+   ],
+   "median_s": 3.9722297080006683,
+   "q1_s": 3.656485645500652,
+   "q3_s": 4.2617516454993165,
+   "iqr_s": 0.6052659999986645,
+   "min_s": 3.3407415830006357,
+   "max_s": 4.551273582997965,
+   "images_per_s": 1258.7388866080046,
+   "peak_pss_bytes": 14424571904,
+   "baseline_pss_bytes": 93519872,
+   "added_pss_bytes": 14331052032,
+   "output": {
+    "shape": [
+     5000,
+     3,
+     224,
+     224
+    ]
+   }
+  },
+  {
+   "workload": "prep",
+   "library": "opencv",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "opencv is a single-process loop; see opencv-mp"
+  },
+  {
+   "workload": "prep",
+   "library": "opencv",
+   "threads": 14,
+   "source": "parquet",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "opencv is a single-process loop; see opencv-mp"
+  },
+  {
+   "workload": "prep",
+   "library": "opencv-mp",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.02261429101054091,
+   "status": "ok",
+   "times_s": [
+    3.1558125000010477,
+    3.132133999999496,
+    3.692569916995126
+   ],
+   "median_s": 3.1558125000010477,
+   "q1_s": 3.143973250000272,
+   "q3_s": 3.424191208498087,
+   "iqr_s": 0.28021795849781483,
+   "min_s": 3.132133999999496,
+   "max_s": 3.692569916995126,
+   "images_per_s": 1584.378032598052,
+   "peak_pss_bytes": 11354161152,
+   "baseline_pss_bytes": 105349120,
+   "added_pss_bytes": 11248812032,
+   "output": {
+    "shape": [
+     5000,
+     3,
+     224,
+     224
+    ]
+   }
+  },
+  {
+   "workload": "prep",
+   "library": "opencv-mp",
+   "threads": 14,
+   "source": "parquet",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.028196333994856104,
+   "status": "ok",
+   "times_s": [
+    4.145835709001403,
+    4.107631833991036,
+    4.0999670830060495
+   ],
+   "median_s": 4.107631833991036,
+   "q1_s": 4.103799458498543,
+   "q3_s": 4.12673377149622,
+   "iqr_s": 0.022934312997676898,
+   "min_s": 4.0999670830060495,
+   "max_s": 4.145835709001403,
+   "images_per_s": 1217.2463847963527,
+   "peak_pss_bytes": 12598214656,
+   "baseline_pss_bytes": 106905600,
+   "added_pss_bytes": 12491309056,
+   "output": {
+    "shape": [
+     5000,
+     3,
+     224,
+     224
+    ]
+   }
+  },
+  {
+   "workload": "prep",
+   "library": "opencv-threads",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.02966904100321699,
+   "status": "ok",
+   "times_s": [
+    1.9582562089926796,
+    2.0159297499922104,
+    2.0083992080035387
+   ],
+   "median_s": 2.0083992080035387,
+   "q1_s": 1.9833277084981091,
+   "q3_s": 2.0121644789978745,
+   "iqr_s": 0.028836770499765407,
+   "min_s": 1.9582562089926796,
+   "max_s": 2.0159297499922104,
+   "images_per_s": 2489.5448972867703,
+   "peak_pss_bytes": 7108886528,
+   "baseline_pss_bytes": 105299968,
+   "added_pss_bytes": 7003586560,
+   "output": {
+    "shape": [
+     5000,
+     3,
+     224,
+     224
+    ]
+   }
+  },
+  {
+   "workload": "prep",
+   "library": "opencv-threads",
+   "threads": 14,
+   "source": "parquet",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.023714625000138767,
+   "status": "ok",
+   "times_s": [
+    1.9422956249909475,
+    1.8091952919930918,
+    1.7887829999963287
+   ],
+   "median_s": 1.8091952919930918,
+   "q1_s": 1.7989891459947103,
+   "q3_s": 1.8757454584920197,
+   "iqr_s": 0.07675631249730941,
+   "min_s": 1.7887829999963287,
+   "max_s": 1.9422956249909475,
+   "images_per_s": 2763.6596348268035,
+   "peak_pss_bytes": 11674337280,
+   "baseline_pss_bytes": 106790912,
+   "added_pss_bytes": 11567546368,
+   "output": {
+    "shape": [
+     5000,
+     3,
+     224,
+     224
+    ]
+   }
+  },
+  {
+   "workload": "prep",
+   "library": "torchvision",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 1.9929882910073502,
+   "status": "ok",
+   "times_s": [
+    1.5560871669877088,
+    1.4556557920004707,
+    1.4848835409939056
+   ],
+   "median_s": 1.4848835409939056,
+   "q1_s": 1.4702696664971882,
+   "q3_s": 1.5204853539908072,
+   "iqr_s": 0.05021568749361904,
+   "min_s": 1.4556557920004707,
+   "max_s": 1.5560871669877088,
+   "images_per_s": 3367.2674401476993,
+   "peak_pss_bytes": 6168674304,
+   "baseline_pss_bytes": 352206848,
+   "added_pss_bytes": 5816467456,
+   "output": {
+    "shape": [
+     5000,
+     3,
+     224,
+     224
+    ]
+   }
+  },
+  {
+   "workload": "prep",
+   "library": "torchvision",
+   "threads": 14,
+   "source": "parquet",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 1.3377677079988644,
+   "status": "ok",
+   "times_s": [
+    1.5644335000106366,
+    1.6545039579941658,
+    1.5647153330064612
+   ],
+   "median_s": 1.5647153330064612,
+   "q1_s": 1.564574416508549,
+   "q3_s": 1.6096096455003135,
+   "iqr_s": 0.0450352289917646,
+   "min_s": 1.5644335000106366,
+   "max_s": 1.6545039579941658,
+   "images_per_s": 3195.4694215164013,
+   "peak_pss_bytes": 11789156352,
+   "baseline_pss_bytes": 351076352,
+   "added_pss_bytes": 11438080000,
+   "output": {
+    "shape": [
+     5000,
+     3,
+     224,
+     224
+    ]
+   }
+  },
+  {
+   "workload": "prep",
+   "library": "daft",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "daft resize() takes literal width and height, so it cannot resize the shorter side to 256 and keep the aspect ratio; a per-row size needs a Python UDF around PIL, which is the PIL benchmark"
+  },
+  {
+   "workload": "prep",
+   "library": "daft",
+   "threads": 14,
+   "source": "parquet",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "daft resize() takes literal width and height, so it cannot resize the shorter side to 256 and keep the aspect ratio; a per-row size needs a Python UDF around PIL, which is the PIL benchmark"
+  },
+  {
+   "workload": "prep",
+   "library": "hf-datasets",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "status": "memory-limit",
+   "reason": "process tree PSS passed 24.0 GiB"
+  },
+  {
+   "workload": "prep",
+   "library": "hf-datasets",
+   "threads": 14,
+   "source": "parquet",
+   "dataset": "coco-5k",
+   "runs": 3,
+   "warmup": 1,
+   "status": "memory-limit",
+   "reason": "process tree PSS passed 24.0 GiB"
+  }
+ ]
+}
