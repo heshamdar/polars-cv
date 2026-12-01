@@ -156,6 +156,19 @@ def compare(workload: str, ref, out) -> dict:
             "dup_pairs_symdiff": len(pairs(rf) ^ pairs(of)),
             "kept_symdiff": len(set(rk) ^ set(ok)),
         }
+    if workload == "crops":
+        (rx, ry), (ox, oy) = ref, out
+        if rx.shape != ox.shape:
+            return {"shape_mismatch": 1}
+        d = np.abs(rx.astype(np.int16) - ox.astype(np.int16))
+        per_crop = d.reshape(len(d), -1).mean(1)
+        return {
+            "shape_mismatch": 0,
+            "label_mismatch": int((ry != oy).sum()),
+            "mean_abs": float(d.mean()),
+            "worst_crop_mean_abs": float(per_crop.max()),
+            "p99_abs": float(np.percentile(d, 99)),
+        }
     if workload == "w4":
         if len(ref) != len(out):
             return {"shape_mismatch": len(ref)}
@@ -404,6 +417,46 @@ _tol(
     meta_mismatch=0,
     brightness_max_abs=0.001,
     blur_max_rel=0.0001,
+)
+
+
+_CROPS = {"shape_mismatch": 0, "label_mismatch": 0}
+_tol(
+    _PCV,
+    "crops",
+    _SAME_DECODER.replace("BT.601 gray", "crop box"),
+    **_CROPS,
+    mean_abs=0.2,
+    worst_crop_mean_abs=0.4,
+    p99_abs=2,
+)
+_tol(
+    ("torchvision",),
+    "crops",
+    "torchvision's antialiased bilinear rounds differently",
+    **_CROPS,
+    mean_abs=0.15,
+    worst_crop_mean_abs=0.4,
+    p99_abs=2,
+)
+_tol(
+    ("daft",),
+    "crops",
+    "Daft's resize (Rust image crate) and decoder round differently",
+    **_CROPS,
+    mean_abs=0.3,
+    worst_crop_mean_abs=0.4,
+    p99_abs=2,
+)
+_tol(
+    _CV,
+    "crops",
+    "INTER_AREA (a box filter) for a shrink, INTER_LINEAR for an enlargement: "
+    "neither is a widened bilinear",
+    **_CROPS,
+    mean_abs=1.5,
+    worst_crop_mean_abs=8.0,
+    p99_abs=15,
 )
 
 

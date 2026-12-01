@@ -1,4 +1,18 @@
 {
+ "daft/crops/bytes": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.1733322605942235,
+  "worst_crop_mean_abs": 0.20863850911458334,
+  "p99_abs": 1.0
+ },
+ "daft/crops/path": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.1733322605942235,
+  "worst_crop_mean_abs": 0.20863850911458334,
+  "p99_abs": 1.0
+ },
  "daft/w1/bytes": {
   "shape_mismatch": 0,
   "mean_abs": 1.1881173270089285,
@@ -27,6 +41,20 @@
   "hash_max_bits": 2,
   "groups_equal": 1,
   "groups": 4
+ },
+ "hf-datasets/crops/bytes": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.0,
+  "worst_crop_mean_abs": 0.0,
+  "p99_abs": 0.0
+ },
+ "hf-datasets/crops/path": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.0,
+  "worst_crop_mean_abs": 0.0,
+  "p99_abs": 0.0
  },
  "hf-datasets/curate/bytes": {
   "meta_mismatch": 0,
@@ -118,6 +146,20 @@
   "mean_abs": 0.0,
   "worst_image_mean_abs": 0.0,
   "max_abs": 0
+ },
+ "opencv-mp/crops/bytes": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.975518613873106,
+  "worst_crop_mean_abs": 5.423441569010417,
+  "p99_abs": 12.0
+ },
+ "opencv-mp/crops/path": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.975518613873106,
+  "worst_crop_mean_abs": 5.423441569010417,
+  "p99_abs": 12.0
  },
  "opencv-mp/curate/bytes": {
   "meta_mismatch": 0,
@@ -213,6 +255,20 @@
   "worst_image_mean_abs": 11.774626865671642,
   "max_abs": 136
  },
+ "opencv-threads/crops/bytes": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.975518613873106,
+  "worst_crop_mean_abs": 5.423441569010417,
+  "p99_abs": 12.0
+ },
+ "opencv-threads/crops/path": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.975518613873106,
+  "worst_crop_mean_abs": 5.423441569010417,
+  "p99_abs": 12.0
+ },
  "opencv-threads/curate/bytes": {
   "meta_mismatch": 0,
   "brightness_max_abs": 0.00021399980710157251,
@@ -303,6 +359,20 @@
   "mean_abs": 4.786130195245631,
   "worst_image_mean_abs": 11.774626865671642,
   "max_abs": 136
+ },
+ "opencv/crops/bytes": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.975518613873106,
+  "worst_crop_mean_abs": 5.423441569010417,
+  "p99_abs": 12.0
+ },
+ "opencv/crops/path": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.975518613873106,
+  "worst_crop_mean_abs": 5.423441569010417,
+  "p99_abs": 12.0
  },
  "opencv/curate/bytes": {
   "meta_mismatch": 0,
@@ -395,6 +465,20 @@
   "worst_image_mean_abs": 11.774626865671642,
   "max_abs": 136
  },
+ "pil-mp/crops/bytes": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.0,
+  "worst_crop_mean_abs": 0.0,
+  "p99_abs": 0.0
+ },
+ "pil-mp/crops/path": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.0,
+  "worst_crop_mean_abs": 0.0,
+  "p99_abs": 0.0
+ },
  "pil-mp/curate/bytes": {
   "meta_mismatch": 0,
   "brightness_max_abs": 0.0,
@@ -486,6 +570,20 @@
   "worst_image_mean_abs": 0.0,
   "max_abs": 0
  },
+ "pil/crops/bytes": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.0,
+  "worst_crop_mean_abs": 0.0,
+  "p99_abs": 0.0
+ },
+ "pil/crops/path": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.0,
+  "worst_crop_mean_abs": 0.0,
+  "p99_abs": 0.0
+ },
  "pil/curate/bytes": {
   "meta_mismatch": 0,
   "brightness_max_abs": 0.0,
@@ -576,6 +674,20 @@
   "mean_abs": 0.0,
   "worst_image_mean_abs": 0.0,
   "max_abs": 0
+ },
+ "polars-cv-eager/crops/bytes": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.11844556403882575,
+  "worst_crop_mean_abs": 0.22314453125,
+  "p99_abs": 1.0
+ },
+ "polars-cv-eager/crops/path": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.11844556403882575,
+  "worst_crop_mean_abs": 0.22314453125,
+  "p99_abs": 1.0
  },
  "polars-cv-eager/curate/bytes": {
   "meta_mismatch": 0,
@@ -671,6 +783,20 @@
   "worst_image_mean_abs": 0.21066333574386956,
   "max_abs": 2
  },
+ "polars-cv-streaming-nopool/crops/bytes": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.11844556403882575,
+  "worst_crop_mean_abs": 0.22314453125,
+  "p99_abs": 1.0
+ },
+ "polars-cv-streaming-nopool/crops/path": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.11844556403882575,
+  "worst_crop_mean_abs": 0.22314453125,
+  "p99_abs": 1.0
+ },
  "polars-cv-streaming-nopool/curate/bytes": {
   "meta_mismatch": 0,
   "brightness_max_abs": 0.053478853202165055,
@@ -762,6 +888,20 @@
   "worst_image_mean_abs": 0.21066333574386956,
   "max_abs": 2
  },
+ "polars-cv-streaming/crops/bytes": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.11844556403882575,
+  "worst_crop_mean_abs": 0.22314453125,
+  "p99_abs": 1.0
+ },
+ "polars-cv-streaming/crops/path": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.11844556403882575,
+  "worst_crop_mean_abs": 0.22314453125,
+  "p99_abs": 1.0
+ },
  "polars-cv-streaming/curate/bytes": {
   "meta_mismatch": 0,
   "brightness_max_abs": 0.053478853202165055,
@@ -852,6 +992,20 @@
   "mean_abs": 0.14883833784416112,
   "worst_image_mean_abs": 0.21066333574386956,
   "max_abs": 2
+ },
+ "torchvision/crops/bytes": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.06865012428977273,
+  "worst_crop_mean_abs": 0.226318359375,
+  "p99_abs": 1.0
+ },
+ "torchvision/crops/path": {
+  "shape_mismatch": 0,
+  "label_mismatch": 0,
+  "mean_abs": 0.06865012428977273,
+  "worst_crop_mean_abs": 0.226318359375,
+  "p99_abs": 1.0
  },
  "torchvision/prep/bytes": {
   "shape_mismatch": 0,

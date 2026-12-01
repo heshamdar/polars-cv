@@ -57,8 +57,23 @@ def curate_sample(curate_manifest: pl.DataFrame) -> pl.DataFrame:
 
 
 @pytest.fixture(scope="session")
-def samples(sample: pl.DataFrame, curate_sample: pl.DataFrame) -> dict:
-    return {w: curate_sample if w == "curate" else sample for w in WORKLOADS}
+def crops_sample(manifest: pl.DataFrame, crops_manifest: pl.DataFrame) -> pl.DataFrame:
+    """Every object of the grayscale images that have any, and of 12 colour
+    images: 110 boxes, crops that shrink and crops that enlarge."""
+    gray = manifest.filter(pl.col("channels") == 1)["id"].implode()
+    has = crops_manifest["image_id"]
+    images = pl.concat(
+        [has.filter(has.is_in(gray)).unique(), has.unique().sort().head(12)]
+    )
+    return crops_manifest.filter(pl.col("image_id").is_in(images.implode()))
+
+
+@pytest.fixture(scope="session")
+def samples(
+    sample: pl.DataFrame, curate_sample: pl.DataFrame, crops_sample: pl.DataFrame
+) -> dict:
+    own = {"curate": curate_sample, "crops": crops_sample}
+    return {w: own.get(w, sample) for w in WORKLOADS}
 
 
 @pytest.fixture(scope="session")
@@ -227,3 +242,19 @@ def test_curate_comparison_detects_a_wrong_output(reference, mistake) -> None:
     wrong = mistake(*reference["curate"])
     diff = parity.compare("curate", reference["curate"], wrong)
     assert parity.check(diff, parity.TOLERANCES[("polars-cv-eager", "curate")]), diff
+
+
+@pytest.mark.parametrize(
+    "mistake",
+    [
+        pytest.param(lambda x, y: (x[..., ::-1], y), id="bgr-not-rgb"),
+        pytest.param(lambda x, y: (np.roll(x, 2, axis=2), y), id="box-two-pixels-off"),
+        pytest.param(lambda x, y: (x, np.roll(y, 1)), id="labels-misaligned"),
+    ],
+)
+@pytest.mark.parametrize("library", ["polars-cv-eager", "opencv-threads"])
+def test_crops_comparison_detects_a_wrong_output(reference, mistake, library) -> None:
+    """Each mistake fails even the widest ``crops`` tolerance (OpenCV's)."""
+    wrong = mistake(*reference["crops"])
+    diff = parity.compare("crops", reference["crops"], wrong)
+    assert parity.check(diff, parity.TOLERANCES[(library, "crops")]), diff

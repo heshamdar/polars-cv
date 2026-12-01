@@ -23,6 +23,9 @@ Workloads (fixed parameters; see benchmarks/README.md):
 - ``curate``: per-image size, brightness, blur and pHash, then drop
   near-duplicates and low-quality images and write the manifest; see
   ``bench/curate.py``. It runs on its own set (``coco-curate``).
+- ``crops``: every COCO object box (with context) cropped and resized to
+  128x128, stacked with its category; see ``bench/crops.py``. It runs on the
+  annotation rows (``coco-crops``).
 
 Each workload uses the library's idiomatic way to do it. Where a library has no
 way to do the operation, it raises ``NotApplicable`` and gives the reason; a
@@ -44,18 +47,19 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from bench import curate, prep
+from bench import crops, curate, prep
 from bench.data import images_parquet
 
-WORKLOADS = ("w1", "w2", "w3", "w4", "prep", "curate")
+WORKLOADS = ("w1", "w2", "w3", "w4", "prep", "curate", "crops")
 #: A workload that runs on its own image set, whatever ``--dataset`` says.
-DATASETS = {"curate": "coco-curate"}
+DATASETS = {"curate": "coco-curate", "crops": "coco-crops"}
 #: Where each workload's inputs may come from. ``parquet`` is one Parquet
 #: file of encoded images, read inside the timed job.
 SOURCES: dict[str, tuple[str, ...]] = {
     **{w: ("bytes", "path") for w in ("w1", "w2", "w3", "w4")},
     "prep": ("bytes", "path", "parquet"),
     "curate": ("bytes", "path"),
+    "crops": ("bytes", "path"),
 }
 LIBRARIES = (
     "polars-cv-eager",
@@ -553,15 +557,22 @@ def _torchvision(workload: str, source: str, m: pl.DataFrame, threads: int) -> J
 _DAFT_THREADS: int | None = None
 
 
-def _daft(workload: str, source: str, m: pl.DataFrame, threads: int) -> Job:
+def _daft_threads(threads: int) -> None:
+    """Start Daft's native runner once per process, with ``threads`` threads."""
     global _DAFT_THREADS
     import daft
-    from daft import col
-    from daft import functions as F
 
     if _DAFT_THREADS is None:
         daft.set_runner_native(num_threads=threads)
         _DAFT_THREADS = threads
+
+
+def _daft(workload: str, source: str, m: pl.DataFrame, threads: int) -> Job:
+    import daft
+    from daft import col
+    from daft import functions as F
+
+    _daft_threads(threads)
     items = load_items(m, source)
     df = daft.from_pydict({"id": m["id"].to_list(), "src": items})
     raw = col("src") if source == "bytes" else F.download(col("src"))
@@ -789,6 +800,8 @@ def prepare(
         return _prep(library, source, manifest, threads)
     if workload == "curate" and not library.startswith(("pil", "opencv")):
         return _curate(library, source, manifest, threads)
+    if workload == "crops":
+        return _crops(library, source, manifest, threads)
     if library.startswith("polars-cv"):
         return _polars_cv(workload, source, manifest, library)
     if library in ("pil", "pil-mp"):
@@ -824,6 +837,39 @@ def _prep(library: str, source: str, m: pl.DataFrame, threads: int) -> Job:
         _KEEP_ALIVE.append(tmp)
         return prep.hf_job(source, items, threads, tmp.name)
     raise ValueError(f"no prep implementation for {library!r}")
+
+
+def _crops(library: str, source: str, m: pl.DataFrame, threads: int) -> Job:
+    if library.startswith("polars-cv"):
+        engine, row_parallelism = POLARS_CV_MODES[library]
+        if not row_parallelism:
+            import polars_cv
+
+            polars_cv.set_row_parallelism(False)
+        return crops.polars_cv_job(source, m, engine)
+    if library in ("pil", "pil-mp", "opencv", "opencv-mp", "opencv-threads"):
+        if library.startswith("opencv"):
+            import cv2
+
+            cv2.setNumThreads(1)
+        fn = crops.pil_image if library.startswith("pil") else crops.cv_image
+        processes = threads if library.endswith("-mp") else None
+        pool_threads = threads if library.endswith("-threads") else None
+
+        def pool_map(f, items, boxes):
+            return _loop_or_pool(f, items, boxes, processes, pool_threads)
+
+        return crops.per_image_job(fn, source, m, pool_map)
+    if library == "torchvision":
+        return crops.torchvision_job(source, m, threads)
+    if library == "daft":
+        return crops.daft_job(source, m, threads)
+    if library == "hf-datasets":
+        DATA_TMP.mkdir(parents=True, exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(dir=DATA_TMP)
+        _KEEP_ALIVE.append(tmp)
+        return crops.hf_job(source, m, threads, tmp.name)
+    raise ValueError(f"no crops implementation for {library!r}")
 
 
 def _curate(library: str, source: str, m: pl.DataFrame, threads: int) -> Job:
@@ -904,6 +950,9 @@ def to_common(workload: str, out) -> Any:
     if workload == "curate":
         feats, kept = out
         return feats.select(curate.FEATURES).sort("id"), kept["id"].sort().to_list()
+    if workload == "crops":
+        x, y = out
+        return np.asarray(x, np.uint8), np.asarray(y, np.int64)
     raise ValueError(workload)
 
 
