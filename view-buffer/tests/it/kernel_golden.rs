@@ -7,16 +7,20 @@
 //! that no SIMD width divides, views (crop, flips, transpose) and the
 //! common chains — so any byte of drift in those fails here.
 //!
-//! The digests are exact and were recorded on x86_64 Linux. Elsewhere every
-//! case is compared except those listed in `PLATFORM_DEPENDENT` (another
-//! target's libm rounds their transcendentals differently: on aarch64 macOS
-//! the f32 Lanczos weights, and nothing else). Record afresh, on x86_64 Linux
+//! The digests are exact and were recorded on x86_64 Linux (the convolve2d
+//! cases, from the kernel before its register-held rewrite, on aarch64 macOS:
+//! their arithmetic is IEEE adds and multiplies only, the same everywhere).
+//! Elsewhere every case is compared except those listed in
+//! `PLATFORM_DEPENDENT` (another target's libm rounds their transcendentals
+//! differently: on aarch64 macOS the f32 Lanczos weights, and nothing else).
+//! Record afresh, on x86_64 Linux
 //! only, with `VIEW_BUFFER_BLESS=1` — only for a change that is meant to move
 //! outputs, and say so in its commit message.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
 use view_buffer::execution::ExecutionPlan;
+use view_buffer::ops::filter::{BorderMode, ConvolveOp};
 use view_buffer::ops::scalar::{FusedKernel, ScalarOp};
 use view_buffer::{
     ColorConvertOp, ColorSpace, DType, FilterType, NormalizeMethod, ViewBuffer, ViewDto, ViewExpr,
@@ -116,6 +120,14 @@ fn color(to: ColorSpace) -> ViewDto {
     })
 }
 
+fn convolve(kernel: Vec<f64>, normalize: bool, border: BorderMode) -> ViewDto {
+    ViewDto::Filter(ConvolveOp {
+        kernel,
+        normalize,
+        border,
+    })
+}
+
 /// `(name, channels it takes, dtypes, build)`.
 fn ops() -> Vec<(&'static str, &'static [usize], &'static [DType], Build)> {
     const ANY: &[usize] = &[1, 3, 4];
@@ -162,6 +174,20 @@ fn ops() -> Vec<(&'static str, &'static [usize], &'static [DType], Build)> {
         ("to_lab", RGB, U8F32, |e| e.apply_op(color(ColorSpace::Lab))),
         ("to_ycbcr", RGB, U8F32, |e| {
             e.apply_op(color(ColorSpace::YCbCr))
+        }),
+        ("convolve2d_sobel_x_reflect", ANY, ALL, |e| {
+            e.apply_op(convolve(
+                vec![-1., 0., 1., -2., 0., 2., -1., 0., 1.],
+                false,
+                BorderMode::Reflect,
+            ))
+        }),
+        ("convolve2d_5x5_normalized_zero", ANY, ALL, |e| {
+            e.apply_op(convolve(
+                (0..25).map(|i| f64::from((i * 7 + 3) % 11) - 5.5).collect(),
+                true,
+                BorderMode::Zero,
+            ))
         }),
     ]
 }

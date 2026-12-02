@@ -7,8 +7,11 @@
 //! `ky`-outer/`kx`-inner order and applies `norm_factor` as the same final
 //! multiply, so no floating-point divergence is permitted.
 
+use proptest::prelude::*;
+use view_buffer::core::dtype::ViewType;
+use view_buffer::execution::ExecutionPlan;
 use view_buffer::ops::filter::{apply_convolve2d, BorderMode, ConvolveOp};
-use view_buffer::{DType, ViewBuffer};
+use view_buffer::{DType, ViewBuffer, ViewDto, ViewExpr};
 
 // ---------------------------------------------------------------------------
 // Reference implementation (the pre-optimization code, verbatim semantics)
@@ -25,9 +28,68 @@ fn ref_reflect_index(idx: i64, size: usize) -> usize {
     }
 }
 
+/// The float the reference accumulates in: f32, or f64 for f64 and the
+/// 32/64-bit integers (`DType::accumulator`).
+trait RefAcc: ViewType + Copy + std::ops::Add<Output = Self> + std::ops::Mul<Output = Self> {
+    const ZERO: Self;
+    const ONE: Self;
+    fn from_f64(k: f64) -> Self;
+    fn abs(self) -> Self;
+    fn gt_zero(self) -> bool;
+    fn div(self, other: Self) -> Self;
+    fn bits(self) -> u64;
+    fn is_nan(self) -> bool;
+}
+
+impl RefAcc for f32 {
+    const ZERO: Self = 0.0;
+    const ONE: Self = 1.0;
+    fn from_f64(k: f64) -> Self {
+        k as f32
+    }
+    fn abs(self) -> Self {
+        f32::abs(self)
+    }
+    fn gt_zero(self) -> bool {
+        self > 0.0
+    }
+    fn div(self, other: Self) -> Self {
+        self / other
+    }
+    fn bits(self) -> u64 {
+        u64::from(self.to_bits())
+    }
+    fn is_nan(self) -> bool {
+        f32::is_nan(self)
+    }
+}
+
+impl RefAcc for f64 {
+    const ZERO: Self = 0.0;
+    const ONE: Self = 1.0;
+    fn from_f64(k: f64) -> Self {
+        k
+    }
+    fn abs(self) -> Self {
+        f64::abs(self)
+    }
+    fn gt_zero(self) -> bool {
+        self > 0.0
+    }
+    fn div(self, other: Self) -> Self {
+        self / other
+    }
+    fn bits(self) -> u64 {
+        self.to_bits()
+    }
+    fn is_nan(self) -> bool {
+        f64::is_nan(self)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn ref_sample_pixel(
-    data: &[f32],
+fn ref_sample_pixel<F: RefAcc>(
+    data: &[F],
     h: usize,
     w: usize,
     c: usize,
@@ -35,11 +97,11 @@ fn ref_sample_pixel(
     y: i64,
     x: i64,
     border: BorderMode,
-) -> f32 {
+) -> F {
     let (sy, sx) = match border {
         BorderMode::Zero => {
             if y < 0 || y >= h as i64 || x < 0 || x >= w as i64 {
-                return 0.0;
+                return F::ZERO;
             }
             (y as usize, x as usize)
         }
@@ -57,9 +119,12 @@ fn ref_sample_pixel(
     data[(sy * w + sx) * c + ch]
 }
 
-fn naive_convolve_reference(buf: &ViewBuffer, op: &ConvolveOp) -> ViewBuffer {
-    let work_buf = if buf.dtype() != DType::F32 {
-        buf.cast(DType::F32)
+/// The pre-optimization convolution: the whole input cast to the
+/// accumulator `F`, then a per-pixel gather summing `kernel * pixel` from
+/// zero in `ky`-outer/`kx`-inner order, times `norm_factor`.
+fn naive_convolve_in<F: RefAcc>(buf: &ViewBuffer, op: &ConvolveOp) -> ViewBuffer {
+    let work_buf = if buf.dtype() != F::DTYPE {
+        buf.cast(F::DTYPE)
     } else {
         buf.clone()
     };
@@ -70,36 +135,36 @@ fn naive_convolve_reference(buf: &ViewBuffer, op: &ConvolveOp) -> ViewBuffer {
     let w = shape[1];
     let c = shape.get(2).copied().unwrap_or(1);
 
-    let src = contig.as_slice::<f32>();
+    let src = contig.as_slice::<F>();
 
     let ksize = op.side();
     let half = (ksize / 2) as i64;
-    // The f32 reference: the coefficients as the f32 accumulator reads them.
-    let kernel: Vec<f32> = op.kernel.iter().map(|&k| k as f32).collect();
+    // The coefficients as the accumulator reads them.
+    let kernel: Vec<F> = op.kernel.iter().map(|&k| F::from_f64(k)).collect();
 
     let norm_factor = if op.normalize {
-        let abs_sum: f32 = kernel.iter().map(|k| k.abs()).sum();
-        if abs_sum > 0.0 {
-            1.0 / abs_sum
+        let abs_sum: F = kernel.iter().fold(F::ZERO, |acc, k| acc + k.abs());
+        if abs_sum.gt_zero() {
+            F::ONE.div(abs_sum)
         } else {
-            1.0
+            F::ONE
         }
     } else {
-        1.0
+        F::ONE
     };
 
-    let mut output = vec![0.0f32; h * w * c];
+    let mut output = vec![F::ZERO; h * w * c];
 
     for ch in 0..c {
         for y in 0..h {
             for x in 0..w {
-                let mut sum = 0.0f32;
+                let mut sum = F::ZERO;
                 for ky in 0..ksize {
                     for kx in 0..ksize {
                         let sy = y as i64 + ky as i64 - half;
                         let sx = x as i64 + kx as i64 - half;
                         let pixel = ref_sample_pixel(src, h, w, c, ch, sy, sx, op.border);
-                        sum += kernel[ky * ksize + kx] * pixel;
+                        sum = sum + kernel[ky * ksize + kx] * pixel;
                     }
                 }
                 output[(y * w + x) * c + ch] = sum * norm_factor;
@@ -111,6 +176,14 @@ fn naive_convolve_reference(buf: &ViewBuffer, op: &ConvolveOp) -> ViewBuffer {
         ViewBuffer::from_vec_with_shape(output, vec![h, w])
     } else {
         ViewBuffer::from_vec_with_shape(output, vec![h, w, c])
+    }
+}
+
+/// [`naive_convolve_in`] in the input's accumulator.
+fn naive_convolve_reference(buf: &ViewBuffer, op: &ConvolveOp) -> ViewBuffer {
+    match buf.dtype().accumulator() {
+        DType::F64 => naive_convolve_in::<f64>(buf, op),
+        _ => naive_convolve_in::<f32>(buf, op),
     }
 }
 
@@ -256,5 +329,217 @@ fn convolve_identity_kernel_is_identity_on_interior() {
     for (i, (a, b)) in src.iter().zip(dst).enumerate() {
         // identity: sum = 0*… + 1*src + 0*… ; +0.0 terms keep the value.
         assert_eq!(a.to_bits(), b.to_bits(), "identity mismatch at {i}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Property test: the engine against the reference over random cases
+// ---------------------------------------------------------------------------
+
+/// Plan from a clone and execute with the source moved in, as the plugin does.
+fn exec_convolve(buf: ViewBuffer, op: ConvolveOp) -> ViewBuffer {
+    let steps = ViewExpr::new_source(buf.clone())
+        .apply_op(ViewDto::Filter(op))
+        .plan()
+        .steps;
+    ExecutionPlan { source: buf, steps }.execute()
+}
+
+fn lcg(seed: u64, n: usize) -> impl Iterator<Item = u64> {
+    let mut state = seed | 1;
+    (0..n).map(move |_| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        state >> 33
+    })
+}
+
+/// A seeded `[h, w, c]` image of `dtype`. Float images carry the values a
+/// reordered or skipped tap would change: NaN, ±inf, -0.0 and large
+/// magnitudes beside small ones.
+fn prop_image(h: usize, w: usize, c: usize, dtype: DType, seed: u64) -> ViewBuffer {
+    let vals = lcg(seed, h * w * c);
+    let shape = vec![h, w, c];
+    match dtype {
+        DType::U8 => ViewBuffer::from_vec_with_shape(vals.map(|v| v as u8).collect(), shape),
+        DType::I8 => ViewBuffer::from_vec_with_shape(vals.map(|v| v as i8).collect(), shape),
+        DType::U16 => ViewBuffer::from_vec_with_shape(vals.map(|v| v as u16).collect(), shape),
+        DType::I16 => ViewBuffer::from_vec_with_shape(vals.map(|v| v as i16).collect(), shape),
+        DType::I32 => ViewBuffer::from_vec_with_shape(vals.map(|v| v as i32).collect(), shape),
+        DType::F32 => ViewBuffer::from_vec_with_shape(
+            vals.map(|v| match v % 61 {
+                0 => f32::NAN,
+                1 => f32::INFINITY,
+                2 => f32::NEG_INFINITY,
+                3 => -0.0,
+                4 => 3.0e38,
+                _ => ((v >> 8) % 20_000) as f32 / 37.0 - 270.0,
+            })
+            .collect(),
+            shape,
+        ),
+        DType::F64 => ViewBuffer::from_vec_with_shape(
+            vals.map(|v| match v % 61 {
+                0 => f64::NAN,
+                1 => f64::INFINITY,
+                3 => -0.0,
+                _ => ((v >> 8) % 20_000) as f64 / 37.0 - 270.0,
+            })
+            .collect(),
+            shape,
+        ),
+        other => panic!("no property image is {other:?}"),
+    }
+}
+
+/// A view of `buf` (shape `[h, w, c]`): 0 none, 1 an interior crop, 2 flip_h,
+/// 3 flip_v, 4 a transpose of the spatial axes.
+fn prop_view(buf: ViewBuffer, kind: u8) -> ViewBuffer {
+    let (h, w, c) = (buf.shape()[0], buf.shape()[1], buf.shape()[2]);
+    match kind {
+        1 if h > 2 && w > 2 => buf.slice(&[1, 1, 0], &[h - 1, w - 1, c]),
+        2 => buf.flip(&[1]),
+        3 => buf.flip(&[0]),
+        4 => buf.permute(&[1, 0, 2]),
+        _ => buf,
+    }
+}
+
+/// A `side * side` kernel: 0 small integers with many zeros (the sobel and
+/// laplacian family), 1 fractions, 2 integers with ±0.0 and one large
+/// coefficient, 3 a single non-zero tap, 4 integers up to ±40 (either side of
+/// where an integer sum stops fitting in i16).
+fn prop_kernel(side: usize, kind: u8, seed: u64) -> Vec<f64> {
+    let n = side * side;
+    let vals: Vec<u64> = lcg(seed, n).collect();
+    match kind {
+        0 => vals
+            .iter()
+            .map(|v| (v % 9) as f64 - 4.0)
+            .map(|k| if k.abs() > 2.0 { 0.0 } else { k })
+            .collect(),
+        1 => vals
+            .iter()
+            .map(|v| (v % 2001) as f64 / 997.0 - 1.0)
+            .collect(),
+        2 => vals
+            .iter()
+            .enumerate()
+            .map(|(i, v)| match v % 5 {
+                0 => -0.0,
+                1 => 0.0,
+                _ if i == n / 3 => 1.0e30,
+                _ => (v % 7) as f64 - 3.0,
+            })
+            .collect(),
+        4 => vals.iter().map(|v| (v % 81) as f64 - 40.0).collect(),
+        _ => {
+            let mut k = vec![0.0; n];
+            k[(vals[0] as usize) % n] = (vals[0] % 5) as f64 - 2.0;
+            k
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+
+    /// Every dtype family (the f32 accumulator's integer and float inputs,
+    /// the f64 accumulator's), every view, border and normalize setting, at
+    /// 3x3/5x5/7x7 over odd sizes either side of the kernel and of a
+    /// register chunk: bit for bit against the cast-then-gather reference.
+    #[test]
+    fn convolve_matches_reference_on_any_input(
+        h in 1usize..40,
+        w in 1usize..70,
+        c in prop::sample::select(vec![1usize, 2, 3, 4]),
+        dtype in prop::sample::select(vec![
+            DType::U8, DType::I8, DType::U16, DType::I16, DType::F32, DType::I32, DType::F64,
+        ]),
+        view in 0u8..5,
+        side in prop::sample::select(vec![3usize, 5, 7]),
+        kernel_kind in 0u8..5,
+        border in prop::sample::select(vec![BorderMode::Zero, BorderMode::Replicate, BorderMode::Reflect]),
+        normalize in any::<bool>(),
+        seed in any::<u64>(),
+    ) {
+        let img = prop_view(prop_image(h, w, c, dtype, seed), view);
+        let op = ConvolveOp {
+            kernel: prop_kernel(side, kernel_kind, seed ^ 0x5eed),
+            normalize,
+            border,
+        };
+        let want = naive_convolve_reference(&img, &op);
+        let got = exec_convolve(img, op);
+        prop_assert_eq!(got.shape(), want.shape());
+        prop_assert_eq!(got.dtype(), want.dtype());
+        let mismatch = match want.dtype() {
+            DType::F64 => first_mismatch::<f64>(&got, &want),
+            _ => first_mismatch::<f32>(&got, &want),
+        };
+        prop_assert!(mismatch.is_none(), "first bit mismatch at {:?}", mismatch);
+    }
+}
+
+/// The first flat index (with both values' bits) where `a` and `b` differ:
+/// in their bits, or for a NaN, in being NaN. Which NaN a sum of two NaNs
+/// gives is the hardware's choice of operand (x86 returns the first, and
+/// LLVM may commute an add), so it can differ between two compilations of
+/// the same loop — the reference's own gather against the kernel's, on x86
+/// with the wheels' flags, before this kernel changed as after.
+fn first_mismatch<F: RefAcc>(a: &ViewBuffer, b: &ViewBuffer) -> Option<(usize, u64, u64)> {
+    let (a, b) = (a.to_contiguous(), b.to_contiguous());
+    a.as_slice::<F>()
+        .iter()
+        .zip(b.as_slice::<F>())
+        .position(|(x, y)| x.bits() != y.bits() && !(x.is_nan() && y.is_nan()))
+        .map(|i| (i, a.as_slice::<F>()[i].bits(), b.as_slice::<F>()[i].bits()))
+}
+
+/// Integer kernels over u8/i8 images at their extremes (every pixel 255, or
+/// -128), with the absolute coefficient sum either side of where 255 times it
+/// passes `i16::MAX` (128 and 129), in one sign and mixed: the largest sums
+/// an integer accumulation can meet, against the f32 reference.
+#[test]
+fn integer_kernels_at_the_i16_bound_match_the_reference() {
+    for (dtype, value) in [(DType::U8, 255.0f32), (DType::I8, -128.0)] {
+        for side in [3usize, 5] {
+            for abs_sum in [128usize, 129] {
+                for mixed in [false, true] {
+                    // `abs_sum` spread over the taps, the remainder on the
+                    // centre; mixed alternates signs by row.
+                    let n = side * side;
+                    let mut kernel: Vec<f64> = (0..n).map(|_| (abs_sum / n) as f64).collect();
+                    kernel[n / 2] += (abs_sum % n) as f64;
+                    if mixed {
+                        for (i, k) in kernel.iter_mut().enumerate() {
+                            if (i / side) % 2 == 1 {
+                                *k = -*k;
+                            }
+                        }
+                    }
+                    for border in [BorderMode::Zero, BorderMode::Replicate, BorderMode::Reflect] {
+                        let img = ViewBuffer::from_vec_with_shape(
+                            vec![value; 40 * 45 * 3],
+                            vec![40, 45, 3],
+                        )
+                        .cast(dtype);
+                        let op = ConvolveOp {
+                            kernel: kernel.clone(),
+                            normalize: false,
+                            border,
+                        };
+                        let want = naive_convolve_reference(&img, &op);
+                        let got = exec_convolve(img, op);
+                        assert_eq!(
+                            first_mismatch::<f32>(&got, &want),
+                            None,
+                            "{dtype:?} {value} side={side} sum|k|={abs_sum} mixed={mixed} {border:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
