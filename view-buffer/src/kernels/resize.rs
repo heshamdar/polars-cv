@@ -52,18 +52,18 @@ pub(crate) fn resize_strided(
     }
     let channels = buf.shape().get(2).copied().unwrap_or(1);
     match (buf.dtype(), channels) {
-        (DType::U8, 1) => resize_pixels::<U8>(buf, w, h, filter),
-        (DType::U8, 2) => resize_pixels::<U8x2>(buf, w, h, filter),
-        (DType::U8, 3) => resize_pixels::<U8x3>(buf, w, h, filter),
-        (DType::U8, 4) => resize_pixels::<U8x4>(buf, w, h, filter),
-        (DType::U16, 1) => resize_pixels::<U16>(buf, w, h, filter),
-        (DType::U16, 2) => resize_pixels::<U16x2>(buf, w, h, filter),
-        (DType::U16, 3) => resize_pixels::<U16x3>(buf, w, h, filter),
-        (DType::U16, 4) => resize_pixels::<U16x4>(buf, w, h, filter),
-        (DType::F32, 1) => resize_pixels::<F32>(buf, w, h, filter),
-        (DType::F32, 2) => resize_pixels::<F32x2>(buf, w, h, filter),
-        (DType::F32, 3) => resize_pixels::<F32x3>(buf, w, h, filter),
-        (DType::F32, 4) => resize_pixels::<F32x4>(buf, w, h, filter),
+        (DType::U8, 1) => resize_pixels::<U8>(buf, w, h, filter, None),
+        (DType::U8, 2) => resize_pixels::<U8x2>(buf, w, h, filter, None),
+        (DType::U8, 3) => resize_pixels::<U8x3>(buf, w, h, filter, None),
+        (DType::U8, 4) => resize_pixels::<U8x4>(buf, w, h, filter, None),
+        (DType::U16, 1) => resize_pixels::<U16>(buf, w, h, filter, None),
+        (DType::U16, 2) => resize_pixels::<U16x2>(buf, w, h, filter, None),
+        (DType::U16, 3) => resize_pixels::<U16x3>(buf, w, h, filter, None),
+        (DType::U16, 4) => resize_pixels::<U16x4>(buf, w, h, filter, None),
+        (DType::F32, 1) => resize_pixels::<F32>(buf, w, h, filter, None),
+        (DType::F32, 2) => resize_pixels::<F32x2>(buf, w, h, filter, None),
+        (DType::F32, 3) => resize_pixels::<F32x3>(buf, w, h, filter, None),
+        (DType::F32, 4) => resize_pixels::<F32x4>(buf, w, h, filter, None),
         (dtype @ (DType::U8 | DType::U16 | DType::F32), _) => unreachable!(
             "resize's contract (`ImageOp::validate`) refuses more than 4 channels, \
              so {dtype:?} with {channels} cannot reach the resampler"
@@ -78,6 +78,20 @@ pub(crate) fn resize_strided(
     }
 }
 
+/// Resample the top-left `region` (`(width, height)` in pixels, fractional,
+/// inside the image) of a u8 `[H, W, 1]` or `[H, W, 3]` image onto its own
+/// `H x W` grid, with Lanczos3.
+pub(crate) fn stretch_region(buf: ViewBuffer, region: (f64, f64)) -> ViewBuffer {
+    use fir::pixels::{U8x3, U8};
+    let (h, w) = (buf.shape()[0] as u32, buf.shape()[1] as u32);
+    let filter = FilterType::Lanczos3;
+    match (buf.dtype(), buf.shape().get(2).copied().unwrap_or(1)) {
+        (DType::U8, 1) => resize_pixels::<U8>(buf, w, h, filter, Some(region)),
+        (DType::U8, 3) => resize_pixels::<U8x3>(buf, w, h, filter, Some(region)),
+        (dtype, c) => unreachable!("stretch_region takes u8 gray or RGB, not {dtype:?} x {c}"),
+    }
+}
+
 /// Resize an image of fast_image_resize pixel type `P` into a new buffer of
 /// the same dtype and rank.
 ///
@@ -89,6 +103,7 @@ fn resize_pixels<P>(
     target_width: u32,
     target_height: u32,
     filter: FilterType,
+    region: Option<(f64, f64)>,
 ) -> ViewBuffer
 where
     P: fir::PixelTrait,
@@ -124,6 +139,12 @@ where
     let options = fir::ResizeOptions::new()
         .resize_alg(to_fir_algorithm(&filter))
         .use_alpha(crate::ops::color::has_alpha(channels));
+    // The source's top-left `(width, height)`, fractional, instead of all of
+    // it (`stretch_region`).
+    let options = match region {
+        Some((width, height)) => options.crop(0.0, 0.0, width, height),
+        None => options,
+    };
     FIR_RESIZER.with(|cell| {
         cell.borrow_mut()
             .resize_typed(&src, &mut dst, &options)

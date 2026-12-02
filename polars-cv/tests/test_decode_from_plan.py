@@ -354,3 +354,29 @@ class TestApproximate:
         for source in ({}, {"decode_from_plan": "approximate"}):
             with pytest.raises(pl.exceptions.ComputeError, match="Memory limit"):
                 _run(bytes(data), _resize, **source)
+
+    @pytest.mark.parametrize(
+        ("size", "target"),
+        [
+            ((1607, 1203), (200, 150)),
+            ((1001, 1001), (126, 126)),
+            ((999, 777), (97, 48)),
+        ],
+    )
+    def test_a_side_not_a_whole_number_of_blocks_is_as_close(self, size, target):
+        """A scaled decode rounds a partial last block up to a pixel that is
+        mostly padding; resizing it in would stretch the image (mean error
+        2.8-7.3, max up to 39 here). The image's exact extent is resampled
+        onto the decoded grid first, so these stay as close to "off" as a
+        whole number of blocks does (1600 x 1200 -> 200 x 150: mean 1.52)."""
+        (tw, th) = target
+
+        def resize(p: Pipeline) -> Pipeline:
+            return p.resize(height=th, width=tw)
+
+        data = _jpeg(*size)
+        off = _run(data, resize).astype(int)
+        approx = _run(data, resize, decode_from_plan="approximate").astype(int)
+        error = np.abs(approx - off)
+        assert error.mean() <= 2.0, error.mean()
+        assert error.max() <= 12, error.max()
