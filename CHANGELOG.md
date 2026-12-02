@@ -44,6 +44,10 @@ is in the git history of this file.
 - Packing a transposed or 90°/270°-rotated image (any sink, or an op that
   needs packed pixels) is about 2× faster at 512×512 and above.
 
+### Performance
+
+- `equalize_histogram` is about 3× faster, with identical output.
+
 ## [0.42.0] — 2026-11-15
 
 Graph inspection is unified under `expr.graph()`/`explain()`, the tensor sink
