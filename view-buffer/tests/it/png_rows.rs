@@ -89,7 +89,7 @@ proptest! {
         let bytes = encode(w, h, color, depth, filter, seed);
         let rows = 1 + at.index(h as usize - 1); // 1..h, strictly inside
         let full = ImageAdapter::decode(&bytes).unwrap();
-        let got = ImageAdapter::decode_png_rows(&bytes, rows)
+        let got = ImageAdapter::decode_png_rows(&bytes, rows, 0)
             .expect("an 8/16-bit, non-interlaced, palette-free PNG is accepted");
         let want = first_rows(&full, rows);
         prop_assert_eq!(got.dtype(), want.dtype());
@@ -109,8 +109,12 @@ fn declines_what_it_cannot_reproduce() {
         3,
     );
     // The whole image, or none of it, is not a partial decode.
-    assert!(ImageAdapter::decode_png_rows(&rgb, 9).is_none());
-    assert!(ImageAdapter::decode_png_rows(&rgb, 0).is_none());
+    assert!(ImageAdapter::decode_png_rows(&rgb, 9, 0).is_none());
+    assert!(ImageAdapter::decode_png_rows(&rgb, 0, 0).is_none());
+    // A crop reaching past the right edge: full decode, so its error names
+    // the image's shape rather than the rows'.
+    assert!(ImageAdapter::decode_png_rows(&rgb, 4, 10).is_none());
+    assert!(ImageAdapter::decode_png_rows(&rgb, 4, 9).is_some());
     // Palette images expand differently: full decode.
     let indexed = encode(
         9,
@@ -120,7 +124,7 @@ fn declines_what_it_cannot_reproduce() {
         png::Filter::Sub,
         3,
     );
-    assert!(ImageAdapter::decode_png_rows(&indexed, 4).is_none());
+    assert!(ImageAdapter::decode_png_rows(&indexed, 4, 0).is_none());
     // A transparency key adds an alpha channel: full decode.
     let mut out = Vec::new();
     let mut enc = png::Encoder::new(&mut out, 4, 4);
@@ -130,9 +134,9 @@ fn declines_what_it_cannot_reproduce() {
     let mut writer = enc.write_header().unwrap();
     writer.write_image_data(&[7u8; 48]).unwrap();
     writer.finish().unwrap();
-    assert!(ImageAdapter::decode_png_rows(&out, 2).is_none());
+    assert!(ImageAdapter::decode_png_rows(&out, 2, 0).is_none());
     // Not a PNG.
-    assert!(ImageAdapter::decode_png_rows(b"\xff\xd8\xff\xe0 jpeg", 2).is_none());
+    assert!(ImageAdapter::decode_png_rows(b"\xff\xd8\xff\xe0 jpeg", 2, 0).is_none());
 }
 
 /// A noise RGB PNG written in 1 KiB IDAT chunks (as encoders write larger
@@ -182,7 +186,7 @@ fn damage_in_a_later_chunk_is_not_read() {
         let mut damaged = bytes.clone();
         damaged[damaged_at] ^= 0xff;
         assert!(ImageAdapter::decode(&damaged).is_err());
-        let rows = ImageAdapter::decode_png_rows(&damaged, 8).expect("the kept rows are intact");
+        let rows = ImageAdapter::decode_png_rows(&damaged, 8, 0).expect("the kept rows are intact");
         assert_eq!(bytes_of(&rows), bytes_of(&want));
     }
 }
@@ -195,5 +199,5 @@ fn a_truncated_file_still_fails() {
     let (bytes, _, _) = chunked_png();
     let cut = &bytes[..bytes.len() / 2];
     assert!(ImageAdapter::decode(cut).is_err());
-    assert!(ImageAdapter::decode_png_rows(cut, 8).is_none());
+    assert!(ImageAdapter::decode_png_rows(cut, 8, 0).is_none());
 }
