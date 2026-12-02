@@ -7,10 +7,12 @@
 //! that no SIMD width divides, views (crop, flips, transpose) and the
 //! common chains — so any byte of drift in those fails here.
 //!
-//! The digests are exact, so they are compared only on x86_64 Linux, where
-//! they were recorded (another target's libm may round a transcendental
-//! differently). Record afresh with `VIEW_BUFFER_BLESS=1` — only for a change
-//! that is meant to move outputs, and say so in its commit message.
+//! The digests are exact and were recorded on x86_64 Linux. Elsewhere every
+//! case is compared except those listed in `PLATFORM_DEPENDENT` (another
+//! target's libm rounds their transcendentals differently: on aarch64 macOS
+//! the f32 Lanczos weights, and nothing else). Record afresh, on x86_64 Linux
+//! only, with `VIEW_BUFFER_BLESS=1` — only for a change that is meant to move
+//! outputs, and say so in its commit message.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -21,6 +23,13 @@ use view_buffer::{
 };
 
 const FIXTURE: &str = "tests/it/kernel_golden.txt";
+
+/// Whether this is the platform the fixture was recorded on.
+const RECORDED_HERE: bool = cfg!(all(target_arch = "x86_64", target_os = "linux"));
+
+/// Case prefixes whose digests depend on the platform's libm, compared only
+/// where the fixture was recorded.
+const PLATFORM_DEPENDENT: &[&str] = &["resize_lanczos3 F32 "];
 
 fn exec(buf: ViewBuffer, build: impl Fn(&Arc<ViewExpr>) -> Arc<ViewExpr>) -> ViewBuffer {
     let steps = build(&ViewExpr::new_source(buf.clone())).plan().steps;
@@ -184,11 +193,13 @@ fn current() -> String {
 }
 
 #[test]
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn hot_kernels_match_their_golden_digests() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
     let got = current();
     if std::env::var_os("VIEW_BUFFER_BLESS").is_some() {
+        if !RECORDED_HERE {
+            panic!("bless on x86_64 Linux, where the fixture is recorded");
+        }
         std::fs::write(&path, &got).unwrap();
         return;
     }
@@ -197,6 +208,7 @@ fn hot_kernels_match_their_golden_digests() {
         .lines()
         .zip(want.lines())
         .filter(|(g, w)| g != w)
+        .filter(|(_, w)| RECORDED_HERE || !PLATFORM_DEPENDENT.iter().any(|p| w.starts_with(p)))
         .map(|(g, w)| format!("  got  {g}\n  want {w}"))
         .collect();
     assert_eq!(
