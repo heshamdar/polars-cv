@@ -1042,6 +1042,18 @@ fn apply_image_dispatch(work_buf: ViewBuffer, op: ImageOp) -> ViewBuffer {
     }
 }
 
+/// A scaled JPEG decode's image, on its own pixel grid. An IDCT-scaled decode
+/// rounds its size up (libjpeg's rule), so when a side is not a whole number
+/// of blocks its last pixel is mostly the encoder's padding past the edge:
+/// the image itself spans only `region` (`(width, height)`, fractional) of
+/// it. This resamples that region onto the whole `[H, W]` grid, so a resize
+/// that follows maps the image's extent exactly instead of stretching the
+/// padding into it. u8 gray `[H, W, 1]` or RGB `[H, W, 3]`, as the decoder
+/// gives them.
+pub fn stretch_decoded_region(decoded: ViewBuffer, region: (f64, f64)) -> ViewBuffer {
+    resize::stretch_region(decoded, region)
+}
+
 /// Many crops of one image, each resized to `height` x `width` and stacked:
 /// `[H, W]` gives `[K, height, width]` and `[H, W, C]` gives
 /// `[K, height, width, C]`, one per window `[top, left, bottom, right]`

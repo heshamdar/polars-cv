@@ -150,8 +150,19 @@ fn decode_jpeg_planned(bytes: &[u8], cover: Option<(u32, u32)>, luma: bool) -> O
     let pixels = decoder.decode().ok()?;
     let (w, h) = decoder.dimensions()?;
     let channels = out.num_components();
-    (pixels.len() == w * h * channels)
-        .then(|| ViewBuffer::from_vec_with_shape(pixels, vec![h, w, channels]))
+    if pixels.len() != w * h * channels {
+        return None;
+    }
+    let buf = ViewBuffer::from_vec_with_shape(pixels, vec![h, w, channels]);
+    // The image spans `stored * block / 8` of the rounded-up output; a
+    // partial last block's pixel is mostly padding, resampled away
+    // (`stretch_decoded_region`). `width` x `height` is the stored size.
+    let block = scale.block_size() as f64;
+    let region = (width as f64 * block / 8.0, height as f64 * block / 8.0);
+    Some(match region == (w as f64, h as f64) {
+        true => buf,
+        false => view_buffer::ops::stretch_decoded_region(buf, region),
+    })
 }
 
 /// The decode a JPEG's leading steps allow in place of the full one, or
