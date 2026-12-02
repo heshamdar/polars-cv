@@ -340,3 +340,17 @@ class TestApproximate:
             assert got.shape == off.shape
             assert not np.array_equal(got, off), fmt
             assert _psnr(got, off) >= 30
+
+    @pytest.mark.parametrize("progressive", [False, True])
+    def test_an_image_over_the_decode_budget_is_refused(self, progressive) -> None:
+        """A header claiming 14000 x 14000 (a 2 KB file): the full decode
+        refuses it against its allocation budget before reading pixels, and
+        the scaled decode must not go on to decode it."""
+        import struct
+
+        data = bytearray(_jpeg(64, 64, progressive=progressive))
+        sof = data.index(b"\xff\xc2" if progressive else b"\xff\xc0")
+        data[sof + 5 : sof + 9] = struct.pack(">HH", 14000, 14000)
+        for source in ({}, {"decode_from_plan": "approximate"}):
+            with pytest.raises(pl.exceptions.ComputeError, match="Memory limit"):
+                _run(bytes(data), _resize, **source)

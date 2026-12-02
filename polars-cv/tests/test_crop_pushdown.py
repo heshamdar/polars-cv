@@ -90,3 +90,35 @@ def test_a_crop_after_another_op_is_not_pushed_down() -> None:
     np.testing.assert_array_equal(
         numpy_from_struct(out.to_series()[0]), full[::-1][2:7]
     )
+
+
+def _error(data: bytes, pipe: Pipeline) -> str:
+    with pytest.raises(pl.exceptions.ComputeError) as raised:
+        pl.DataFrame({"img": [data]}).select(pl.col("img").cv.pipe(pipe).sink("tensor"))
+    return str(raised.value)
+
+
+def test_an_image_over_the_decode_budget_is_refused_with_a_leading_crop() -> None:
+    """The full decode refuses a 12000 x 12000 RGBA image (over its
+    allocation budget) before reading pixels; reading only the crop's rows
+    must not let it through."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        crc = struct.pack(">I", zlib.crc32(kind + body))
+        return struct.pack(">I", len(body)) + kind + body + crc
+
+    width = height = 12000
+    rows = b"".join(b"\0" + bytes(width * 4) for _ in range(4))  # data for 4 rows
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    data = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+    source = Pipeline().source("image_bytes")
+    assert "Memory limit exceeded" in _error(data, source)
+    cropped = source.crop(top=0, left=0, height=2, width=10)
+    assert "Memory limit exceeded" in _error(data, cropped)

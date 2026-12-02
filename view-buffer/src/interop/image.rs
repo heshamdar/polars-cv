@@ -454,6 +454,18 @@ impl ImageAdapter {
         }
     }
 
+    /// Whether a decode to `bytes` of pixels fits the allocation budget
+    /// [`decode`](Self::decode) holds every image to (`image`'s default
+    /// `Limits`). A shortcut decode that skips part of an image checks the
+    /// *full* image against it and declines what the full decode refuses, so
+    /// the full decode runs and reports that error, as it would without the
+    /// shortcut.
+    pub fn within_decode_budget(bytes: u64) -> bool {
+        image::Limits::default()
+            .max_alloc
+            .is_none_or(|max| bytes <= max)
+    }
+
     /// The first `rows` rows of a PNG, as [`decode`](Self::decode) would
     /// produce them, without inflating the rest of the image: what a pipeline
     /// whose first step is a `crop` ending at row `rows` needs.
@@ -469,7 +481,13 @@ impl ImageAdapter {
         if !encoded_bytes.starts_with(&SIGNATURE) {
             return None;
         }
-        let mut decoder = png::Decoder::new(std::io::Cursor::new(encoded_bytes));
+        // `image`'s chunk limit, as its PNG decoder sets it.
+        let max = image::Limits::default().max_alloc.unwrap_or(u64::MAX);
+        let limits = png::Limits {
+            bytes: usize::try_from(max).unwrap_or(usize::MAX),
+        };
+        let mut decoder =
+            png::Decoder::new_with_limits(std::io::Cursor::new(encoded_bytes), limits);
         // As `image`'s PNG decoder: no 16 → 8-bit scaling.
         decoder.set_transformations(png::Transformations::EXPAND);
         let mut reader = decoder.read_info().ok()?;
@@ -491,6 +509,9 @@ impl ImageAdapter {
             png::ColorType::Indexed => return None,
         };
         let line = reader.output_line_size(info.width)?;
+        if !Self::within_decode_budget((height as u64).saturating_mul(line as u64)) {
+            return None;
+        }
         let mut data = vec![0u8; rows * line];
         for row in data.chunks_exact_mut(line) {
             reader.read_row(row).ok()??;
