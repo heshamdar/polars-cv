@@ -17,8 +17,9 @@ use crate::formats::Format as _;
 /// [`decode_image_bytes`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DecodeHint {
-    /// Exact: the rows a leading literal `crop` reads (its last row). A PNG
-    /// decodes only those, bit-identical to their full decode.
+    /// The rows a leading literal `crop` reads (its last row). A PNG decodes
+    /// only those, bit-identical to their full decode on a sound file;
+    /// damage below them is never read (`decode_from_plan="approximate"`).
     pub rows_needed: Option<u32>,
     /// With `rows_needed`: the columns that crop reads (its right edge). A
     /// PNG narrower than this decodes in full, so the crop's error names

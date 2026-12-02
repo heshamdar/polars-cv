@@ -46,16 +46,18 @@ use crate::formats::Format as _;
 /// bit-identical to a full decode and the same resize, hence the explicit
 /// opt-in.
 ///
-/// ``decode_from_plan="approximate"`` lets a JPEG decode skip what the
-/// node's own leading steps throw away, at a small cost in fidelity. Before a
+/// ``decode_from_plan="approximate"`` lets a decode skip what the node's own
+/// leading steps throw away. Before a
 /// literal ``resize`` (first, or after a leading ``grayscale``) it decodes
 /// with IDCT scaling at the smallest scale still covering the target on both
 /// sides; before a leading ``grayscale`` (resize or not), it decodes only a
 /// colour JPEG's luma, with an undeclared or u8 ``dtype`` (usually within a
 /// level of the grayscale of the full decode; saturated colours, which the
-/// full decode clips to RGB, can differ by ten or more). Other encodings, and
-/// a JPEG with nothing to skip, decode exactly as with ``"off"`` (the
-/// default). It is refused beside ``decode_max_size``, which answers the same
+/// full decode clips to RGB, can differ by ten or more). Before a leading
+/// literal ``crop`` with a ``height``, a PNG decodes only down to its last
+/// row: exact pixels, but damage or truncation below is never read. Other
+/// encodings, and an image with nothing to skip, decode exactly as with
+/// ``"off"`` (the default). It is refused beside ``decode_max_size``, which answers the same
 /// question.
 ///
 /// ``orientation`` says which way up a decoded image is. A camera stores the
@@ -142,11 +144,11 @@ pub enum DecodeFromPlan {
     /// The full decode, whatever follows it.
     #[default]
     Off,
-    /// A JPEG decode may skip what the leading steps discard.
+    /// A decode may skip what the leading steps discard.
     Approximate,
 }
 
-view_buffer::naming::named_variants!(DecodeFromPlan: "Whether an image source's decode may be shaped by the steps that follow it.\n\n- OFF: the full decode, exactly (the default).\n- APPROXIMATE: a JPEG decodes at a reduced IDCT scale before a leading ``resize``, or as luma only before a leading ``grayscale``; close to, not identical with, the full decode." {
+view_buffer::naming::named_variants!(DecodeFromPlan: "Whether an image source's decode may be shaped by the steps that follow it.\n\n- OFF: the full decode, exactly (the default).\n- APPROXIMATE: a JPEG decodes at a reduced IDCT scale before a leading ``resize``, or as luma only before a leading ``grayscale`` (close to, not identical with, the full decode); a PNG decodes only down to a leading ``crop``'s last row (exact, but damage below it is never read)." {
     "off" => Off,
     "approximate" => Approximate,
 });
