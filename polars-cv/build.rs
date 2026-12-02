@@ -47,6 +47,14 @@ fn main() {
         println!("cargo:rerun-if-changed={}", workspace.join(key).display());
     }
 
+    // A Python extension leaves the interpreter's symbols to load time. On
+    // macOS the linker refuses that unless told (`-undefined
+    // dynamic_lookup`); maturin passes it, a plain `cargo build` /
+    // `cargo clippy` of this cdylib did not, so they failed to link on a Mac
+    // (Linux needs no flag, so CI never saw it). This emits the flag for the
+    // cdylib link on macOS targets only, for every way of building it.
+    pyo3_build_config::add_extension_module_link_args();
+
     let hash = source_hash::digest(&contents);
     println!("cargo:rustc-env=POLARS_CV_SOURCE_HASH={hash:016x}");
     println!(

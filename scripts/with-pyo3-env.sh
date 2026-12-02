@@ -57,6 +57,12 @@ if [[ "${1:-}" == "--check" ]]; then
     # -- and require every artifact fresh. Run right after `maturin develop`, a
     # stale artifact means cargo and maturin disagree about the build
     # environment, i.e. this script's derivation has drifted from maturin's.
+    #
+    # The extension cdylib itself is not counted: maturin compiles it with
+    # arguments of its own (on macOS the `-undefined dynamic_lookup` link flag
+    # and an install name), so a plain cargo build of it differs there by
+    # construction. Drift in the PyO3 environment cannot hide behind that: it
+    # reruns pyo3-build-config, so pyo3 and every crate above it go stale.
     cd "$_pyo3_env_root" || exit 1
     features="$("$_pyo3_env_python" -c '
 import tomllib
@@ -70,6 +76,8 @@ stale = total = 0
 for line in sys.stdin:
     msg = json.loads(line)
     if msg.get("reason") != "compiler-artifact":
+        continue
+    if "cdylib" in msg["target"]["kind"]:
         continue
     total += 1
     if not msg["fresh"]:
