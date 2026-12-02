@@ -5,7 +5,7 @@
 //! sharpen are implemented in the Python layer as predefined kernel wrappers.
 
 use crate::core::buffer::ViewBuffer;
-use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule};
+use crate::core::dtype::{with_dtype, DType, DTypeCategory, OutputDTypeRule};
 use crate::ops::shape_rule::OpShape;
 use crate::ops::spatial_rule::SpatialDependency;
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
@@ -102,10 +102,10 @@ impl<M: Mode> Op for ConvolveOp<M> {
     }
 
     fn memory_effect(&self) -> MemoryEffect {
-        // Reads any layout: the input in the accumulator's dtype (itself, or
-        // its conversion, which walks a view once) is read a row at a time,
-        // in place where the rows are packed, else each packed once into a
-        // ring of `ksize` rows (`Rows`). A planned pack would copy the view.
+        // Reads any layout a row at a time: in place where the rows are
+        // packed and already in the accumulator's dtype, else each row
+        // packed and converted once into a ring of `ksize` rows (`Rows`). A
+        // planned pack would copy the view.
         MemoryEffect::StridePreserving
     }
 
@@ -152,23 +152,29 @@ impl<M: Mode> Op for ConvolveOp<M> {
 /// (`PromoteToFloat`: f64 for f64, f32 otherwise). For multi-channel images,
 /// each channel is convolved independently.
 ///
-/// Structured for auto-vectorization (interior/border split, same pattern as
-/// the separable Gaussian blur in `kernels/blur.rs`):
-/// - interior pixels accumulate each kernel tap as a contiguous shifted-slice
-///   multiply-add over the row segment — no bounds handling, no per-tap
-///   border dispatch, vectorizes for any channel count;
+/// The kernel (`kernels/filter.rs`) runs through `core::dispatch`, so its
+/// whole body has an AVX2 build:
+/// - each input row is converted to the accumulator as it is reached, into a
+///   ring of the rows a tap can reach (read in place when already in it);
+/// - interior pixels are summed a register-held chunk at a time across every
+///   tap of shifted row segments — no bounds handling, vectorizes for any
+///   channel count;
 /// - the border ring keeps the original per-pixel clamped/reflected gather.
 ///
-/// Taps are visited in the same `ky`-outer/`kx`-inner order as the original
-/// per-pixel loop and `norm_factor` is applied as a final multiply, so every
-/// element accumulates in the identical floating-point order: the f32 result
-/// is bit-exact with the pre-split implementation (see tests/it/convolve_ref.rs).
+/// Every element sums `coefficient * pixel` from zero in the same
+/// `ky`-outer/`kx`-inner order as the original per-pixel loop, and
+/// `norm_factor` is a final multiply, so the result is bit-exact with it (see
+/// tests/it/convolve_ref.rs). Over an integer input a zero coefficient's tap
+/// is skipped, which adds only ±0.0 to such a sum and so changes no bit; over
+/// u8/i8 with integer coefficients small enough that every sum is an exact
+/// integer below `i16::MAX`, the interior sums in i16 and converts.
 pub fn apply_convolve2d(buf: &ViewBuffer, op: &ConvolveOp) -> ViewBuffer {
     let out_dtype = op.output_dtype_rule().resolve(buf.dtype());
-    let out = match buf.dtype().accumulator() {
-        DType::F64 => convolve_in::<f64>(buf, op),
-        _ => convolve_in::<f32>(buf, op),
-    };
+    let dtype = buf.dtype();
+    let out = with_dtype!(dtype, T => match dtype.accumulator() {
+        DType::F64 => convolve_in::<T, f64>(buf, op),
+        _ => convolve_in::<T, f32>(buf, op),
+    });
     if out.dtype() == out_dtype {
         out
     } else {

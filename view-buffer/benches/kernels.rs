@@ -484,6 +484,13 @@ fn spatial_kernels(c: &mut Criterion) {
     bench_sizes(c, "convolve2d_k3_u8_rgb", rgb, |b| {
         exec(b, |e| e.apply_op(convolve(3)))
     });
+    bench_sizes(c, "convolve2d_k5_u8_rgb", rgb, |b| {
+        exec(b, |e| e.apply_op(convolve(5)))
+    });
+    // sobel/laplacian on a grayscale image: one channel, 3x3.
+    bench_sizes(c, "convolve2d_k3_u8_gray", gray, |b| {
+        exec(b, |e| e.apply_op(convolve(3)))
+    });
     bench_sizes(c, "convolve2d_k3_u8_rgb_transpose", rgb, |b| {
         exec(b, |e| e.transpose(vec![1, 0, 2]).apply_op(convolve(3)))
     });
