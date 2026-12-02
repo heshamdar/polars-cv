@@ -122,3 +122,11 @@ def test_an_image_over_the_decode_budget_is_refused_with_a_leading_crop() -> Non
     assert "Memory limit exceeded" in _error(data, source)
     cropped = source.crop(top=0, left=0, height=2, width=10)
     assert "Memory limit exceeded" in _error(data, cropped)
+
+
+def test_a_crop_past_the_right_edge_reports_the_images_shape() -> None:
+    data, full = _png("RGB", 40, 30)
+    error = _error(
+        data, Pipeline().source("image_bytes").crop(top=0, left=20, height=5, width=20)
+    )
+    assert str(list(full.shape)) in error, error

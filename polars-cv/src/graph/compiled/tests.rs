@@ -1281,6 +1281,7 @@ fn decode_hints_follow_the_leading_static_steps() {
         rows_needed,
         scale_to,
         luma,
+        ..Default::default()
     };
     let cases = [
         // Approximate: a leading resize, a leading grayscale, and both.
@@ -1330,6 +1331,16 @@ fn decode_hints_follow_the_leading_static_steps() {
             APPROX,
             r#"[{"op": "crop", "top": 2, "left": 0, "height": 5}]"#.to_string(),
             hint(Some(7), None, false),
+        ),
+        // A crop's right edge travels with its rows.
+        (
+            OFF,
+            r#"[{"op": "crop", "top": 0, "left": 3, "height": 5, "width": 4}]"#.to_string(),
+            DecodeHint {
+                rows_needed: Some(5),
+                cols_needed: 7,
+                ..Default::default()
+            },
         ),
     ];
     for (source, ops, want) in cases {

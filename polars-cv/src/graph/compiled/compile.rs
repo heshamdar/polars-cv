@@ -95,7 +95,7 @@ pub(super) struct PlannedDecode {
 /// decode is shaped by the plan.
 ///
 /// - `rows_needed` (exact, always): a leading literal `crop` with a height
-///   reads rows up to its `top + height`.
+///   reads rows up to its `top + height`, and columns up to `cols_needed`.
 /// - `scale_to` and `luma` (approximate, only under the source's
 ///   `decode_from_plan="approximate"`): a leading `grayscale` sets `luma`
 ///   when the decode stays u8 (a cast first would make the grayscale's luma
@@ -112,16 +112,21 @@ pub(super) fn decode_hint(steps: &[CompiledStep], source: &Source) -> crate::exe
         Some(OpResolver::Static(GraphStep::Buffer(dto))) => Some(dto),
         _ => None,
     };
-    let rows_needed = match leading(0) {
+    let (rows_needed, cols_needed) = match leading(0) {
         Some(ViewDto::View(ViewOp::Crop {
             top,
+            left,
             height: Some(height),
-            ..
-        })) => top.checked_add(*height),
-        _ => None,
+            width,
+        })) => (
+            top.checked_add(*height),
+            left.checked_add(width.unwrap_or(0)).unwrap_or(u32::MAX),
+        ),
+        _ => (None, 0),
     };
     let mut hint = crate::execute::DecodeHint {
         rows_needed,
+        cols_needed,
         ..Default::default()
     };
     if source.decode_from_plan() != DecodeFromPlan::Approximate {

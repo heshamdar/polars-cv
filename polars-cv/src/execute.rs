@@ -20,6 +20,10 @@ pub struct DecodeHint {
     /// Exact: the rows a leading literal `crop` reads (its last row). A PNG
     /// decodes only those, bit-identical to their full decode.
     pub rows_needed: Option<u32>,
+    /// With `rows_needed`: the columns that crop reads (its right edge). A
+    /// PNG narrower than this decodes in full, so the crop's error names
+    /// the image's own shape.
+    pub cols_needed: u32,
     /// Approximate (`decode_from_plan="approximate"`): a leading literal
     /// `resize`'s `(width, height)`, as displayed. A JPEG decodes at the
     /// smallest IDCT scale whose output still covers both.
@@ -211,7 +215,7 @@ pub fn decode_image_bytes(
     let reduced = || decode_jpeg_reduced(bytes, scale, hint.luma);
     let partial = || {
         let rows = hint.rows_needed.filter(|_| !source.applies_orientation())?;
-        ImageAdapter::decode_png_rows(bytes, rows as usize)
+        ImageAdapter::decode_png_rows(bytes, rows as usize, hint.cols_needed as usize)
     };
     let buf = match reduced().or_else(partial) {
         Some(buf) => buf,
