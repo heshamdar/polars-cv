@@ -90,11 +90,22 @@ impl Geometry {
     }
 
     /// Whether [`Walk::copy_to`] copies these rows in tiles: a row's units
-    /// are not adjacent, so each row is a gather.
+    /// are not adjacent, so each row is a gather, and there are rows enough
+    /// to tile over a view too large to stay in cache. A single row (a
+    /// channel of an interleaved image, say) has nothing to tile with, and a
+    /// view of at most [`TILE_MIN_BYTES`] is gathered from cache either way:
+    /// both only paid the tiles' bookkeeping.
     pub(crate) fn tiles(&self) -> bool {
+        let rows: usize = self.outer.iter().map(|&(n, _)| n).product();
         self.step.unsigned_abs() > self.unit
+            && rows > 1
+            && self.unit * self.row_len * rows > TILE_MIN_BYTES
     }
 }
+
+/// The largest view [`Walk::copy_to`] packs row by row however it is laid
+/// out: 64 KiB, a 256 x 256 one-byte image.
+const TILE_MIN_BYTES: usize = 64 * 1024;
 
 /// Rows a tiled [`Walk::copy_to`] copies together.
 const TILE_ROWS: usize = 16;
@@ -214,6 +225,18 @@ impl<'a> Walk<'a> {
     /// `dst` must be valid for writes of the view's element count × element
     /// size bytes and must not overlap the view's data.
     pub(crate) unsafe fn copy_to(&self, dst: *mut u8) {
+        // SAFETY: the caller's contract, passed on.
+        unsafe { self.copy_with(dst, self.geometry.tiles()) }
+    }
+
+    /// [`copy_to`](Self::copy_to), tiled or row by row as `tiled` says
+    /// (either copies the same bytes; the tests take the tiled copy at sizes
+    /// [`Geometry::tiles`] would copy row by row).
+    ///
+    /// # Safety
+    ///
+    /// As [`copy_to`](Self::copy_to).
+    unsafe fn copy_with(&self, dst: *mut u8, tiled: bool) {
         let Geometry {
             unit,
             row_len,
@@ -221,7 +244,6 @@ impl<'a> Walk<'a> {
             ..
         } = self.geometry;
         let row_bytes = unit * row_len;
-        let tiled = self.geometry.tiles();
         // One match per call, not per row: each arm is its own loop.
         macro_rules! rows {
             ($copy:expr) => {
@@ -810,6 +832,18 @@ mod tests {
         out
     }
 
+    /// [`walk_bytes`] through the tiled copy, whatever the view's size.
+    fn tiled_walk_bytes(view: &ViewBuffer) -> Vec<u8> {
+        let len = view.shape().iter().product::<usize>() * view.dtype().size_of();
+        let mut out = Vec::<u8>::with_capacity(len);
+        // SAFETY: `out` has room for every element's bytes.
+        unsafe {
+            Walk::of(view).copy_with(out.as_mut_ptr(), true);
+            out.set_len(len);
+        }
+        out
+    }
+
     fn run_bytes(view: &ViewBuffer) -> Vec<u8> {
         let mut out = Vec::new();
         with_dtype!(view.dtype(), T => Walk::of(view).for_each_run::<T>(1, &mut |run: &[T]| {
@@ -955,22 +989,32 @@ mod tests {
                             ("batch transpose", batch.permute(&[0, 2, 1, 3])),
                         ];
                         for (name, view) in views {
-                            tiled += usize::from(Walk::of(&view).geometry().tiles());
-                            assert_eq!(
-                                walk_bytes(&view),
-                                naive_bytes(&view),
-                                "{name}: {dtype:?} {h}x{w}x{c}, shape {:?} strides {:?}",
-                                view.shape(),
-                                view.strides_bytes()
-                            );
+                            // A gathered row: what the tiles copy. Taken tiled
+                            // here whatever its size (`tiles()` copies these
+                            // small views row by row), and as `copy_to` takes it.
+                            let g = geometry(&view);
+                            tiled += usize::from(g.step.unsigned_abs() > g.unit);
+                            let want = naive_bytes(&view);
+                            for (path, got) in [
+                                ("tiled", tiled_walk_bytes(&view)),
+                                ("copy_to", walk_bytes(&view)),
+                            ] {
+                                assert_eq!(
+                                    got,
+                                    want,
+                                    "{name} ({path}): {dtype:?} {h}x{w}x{c}, shape {:?} strides {:?}",
+                                    view.shape(),
+                                    view.strides_bytes()
+                                );
+                            }
                         }
                     }
                 }
             }
         }
-        // Most cases take the tiled copy: a test of the tiles, not of the
-        // per-row copy it falls back to.
-        assert!(tiled > 2000, "only {tiled} cases were tiled");
+        // Most cases gather their rows: a test of the tiles, not of the
+        // per-row copy of packed rows.
+        assert!(tiled > 2000, "only {tiled} cases gathered rows");
     }
 
     /// Long units are handed out in place, short ones packed: both orders
