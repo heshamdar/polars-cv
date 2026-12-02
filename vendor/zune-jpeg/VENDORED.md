@@ -39,8 +39,12 @@ never published. Every feature `src` names in `cfg`s is kept.
   does not read, is skipped to the next marker that is not a restart
   marker or stuffed byte, not Huffman-decoded; DC scans, refinements
   included, and a subsampled chroma's AC scans (its 1/8 IDCT is the 2x2)
-  are decoded as before. The output is byte-identical to decoding every
-  scan; only corrupt data in a skipped scan no longer fails or truncates
-  the decode. Guarded by the same test file.
+  are decoded as before. On a valid file the output is byte-identical to
+  decoding every scan. Corrupt data in a skipped scan (or in a table only
+  a skipped scan uses) no longer fails or truncates the decode, and can
+  change the 1/8 pixels of a file the full decode still accepts: fuzzing
+  found 7 such files in 240,000 mutations. Only `IdctScale::Eighth` skips,
+  so only the opt-in scaled decode is affected. Guarded by the same test
+  file.
 
 Drop this directory and the patch once upstream ships an equivalent.
