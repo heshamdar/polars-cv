@@ -72,6 +72,46 @@ class TestCheckSdist:
         with pytest.raises(ValueError, match="no pkg-1.0/PKG-INFO"):
             _check_sdist().missing_license_files(sdist)
 
+    def test_refuses_a_patch_whose_crate_is_not_packed(self, tmp_path: Path) -> None:
+        # A [patch] nothing depends on by path: maturin does not pack it.
+        root = '[workspace]\nmembers = ["a"]\n[patch.crates-io]\nz = { path = "vendor/z" }\n'
+        member = '[package]\nname = "a"\n[dependencies]\ny = { path = "../vendor/y" }\n'
+        sdist = _sdist(
+            tmp_path,
+            {
+                "PKG-INFO": _PKG_INFO,
+                "LICENSE-MIT": "MIT",
+                "Cargo.toml": root,
+                "a/Cargo.toml": member,
+                "vendor/y/Cargo.toml": '[package]\nname = "y"\n',
+            },
+        )
+        assert _check_sdist().missing_path_dependencies(sdist) == [
+            "pkg-1.0/Cargo.toml -> vendor/z"
+        ]
+        assert _check_sdist().main([str(sdist)]) == 1
+
+    def test_accepts_packed_path_crates_and_ignores_source_paths(
+        self, tmp_path: Path
+    ) -> None:
+        root = '[workspace]\nmembers = ["a"]\n[patch.crates-io]\nz = { path = "vendor/z" }\n'
+        member = (
+            '[package]\nname = "a"\n[lib]\npath = "src/lib.rs"\n'
+            "[target.'cfg(unix)'.dev-dependencies]\nz = { path = \"../vendor/z\" }\n"
+        )
+        sdist = _sdist(
+            tmp_path,
+            {
+                "PKG-INFO": _PKG_INFO,
+                "LICENSE-MIT": "MIT",
+                "Cargo.toml": root,
+                "a/Cargo.toml": member,
+                "vendor/z/Cargo.toml": '[package]\nname = "z"\n',
+            },
+        )
+        assert _check_sdist().missing_path_dependencies(sdist) == []
+        assert _check_sdist().main([str(sdist)]) == 0
+
     def test_publish_checks_the_sdist_before_uploading(self) -> None:
         workflow = repo_file(".github/workflows/publish.yml").read_text()
         build_sdist = workflow.split("  build-sdist:", 1)[1].split(

@@ -136,8 +136,8 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 jpeg-decoder = "0.3"
 # `decode_from_plan="approximate"`'s JPEG decode, scaled and/or luma-only in
 # one pass: the decoder `image` itself uses (vendored with scaled output,
-# vendor/zune-jpeg/VENDORED.md).
-zune-jpeg = "0.5"
+# vendor/zune-jpeg/VENDORED.md). A path dependency so the sdist ships it.
+zune-jpeg = { version = "0.5.15", path = "../vendor/zune-jpeg" }
 
 [build-dependencies]
 # `add_extension_module_link_args` (build.rs): the macOS link flag a plain

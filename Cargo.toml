@@ -1,6 +1,10 @@
 # Root Cargo.toml
 [workspace]
 members = ["view-buffer", "polars-cv", "polars-cv-macros"]
+# The vendored crates are path dependencies inside this directory, which
+# would make them members: excluded, so workspace lints, tests and clippy
+# leave their (upstream) code alone.
+exclude = ["vendor"]
 resolver = "2"
 
 # Every `unsafe` block states, in a `// SAFETY:` comment, the invariant it
@@ -87,8 +91,8 @@ split-debuginfo = "off"
 [profile.dev.package.polars-cv-macros]
 split-debuginfo = "off"
 
-# fast_image_resize 6.2.0 with a convolution-coefficient cache in `Resizer`
-# (vendor/fast_image_resize/VENDORED.md). Drop this once upstream ships one.
+# The vendored zune-jpeg (vendor/zune-jpeg/VENDORED.md) also replaces the copy
+# `image` decodes JPEGs with. polars-cv and view-buffer depend on both vendored
+# crates by path, which is what puts them in the sdist this patch reads from.
 [patch.crates-io]
-fast_image_resize = { path = "vendor/fast_image_resize" }
 zune-jpeg = { path = "vendor/zune-jpeg" }
