@@ -45,10 +45,11 @@ pub(crate) trait SimdKernel: Clone + Send {
 /// A kernel output's bytes, for the debug parity check.
 pub(crate) trait KernelOutput {
     #[cfg_attr(
-        not(any(test, debug_assertions)),
+        not(any(test, all(debug_assertions, target_arch = "x86_64"))),
         expect(
             dead_code,
-            reason = "only the debug parity check reads a kernel's bytes"
+            reason = "only the debug parity check reads a kernel's bytes, and it \
+                      runs only where there is an AVX2 build to compare"
         )
     )]
     fn output_bytes(&self) -> &[u8];
@@ -120,7 +121,7 @@ pub(crate) fn dispatch<K: SimdKernel>(kernel: K) -> K::Output {
 /// `polars-cv`'s `scalar_ops_run_in_place_on_an_owned_buffer`): those guards
 /// pin what the production path allocates, and a diagnostic second run is not
 /// part of it. A panic in the portable build is re-raised here.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, target_arch = "x86_64"))]
 fn run_portable_aside<K: SimdKernel>(kernel: K) -> K::Output {
     std::thread::scope(|scope| scope.spawn(move || kernel.run()).join())
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -136,7 +137,7 @@ fn run_portable_aside<K: SimdKernel>(kernel: K) -> K::Output {
 /// thread it was, so each check pushed polars' count below the truth until
 /// its out-of-core engine saw no memory to spill (`test_allocator.py`).
 /// Freed aside, it is either counted both ways or neither.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, target_arch = "x86_64"))]
 fn drop_aside<T: Send>(value: T) {
     std::thread::scope(|scope| scope.spawn(move || drop(value)).join())
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -217,8 +218,9 @@ unsafe fn run_avx2<K: SimdKernel>(kernel: K) -> K::Output {
     kernel.run()
 }
 
-/// Panic unless the two builds of a kernel produced the same bytes.
-#[cfg(any(test, debug_assertions))]
+/// Panic unless the two builds of a kernel produced the same bytes (only
+/// x86_64 has a second build; the tests hold the check itself everywhere).
+#[cfg(any(test, all(debug_assertions, target_arch = "x86_64")))]
 fn assert_bit_identical<O: KernelOutput + ?Sized>(portable: &O, dispatched: &O) {
     let (a, b) = (portable.output_bytes(), dispatched.output_bytes());
     if a != b {
@@ -259,6 +261,7 @@ pub(crate) mod tests {
     #[test]
     fn dispatch_takes_the_avx2_build_when_the_cpu_has_it() {
         let input: Vec<f32> = (0..37).map(|i| i as f32 * 0.37).collect();
+        #[cfg(target_arch = "x86_64")]
         let before = AVX2_RUNS.with(Cell::get);
         let out = dispatch(Doubled(&input));
         let expected: Vec<f32> = input.iter().map(|&x| x * 2.0 + 1.0).collect();
@@ -287,6 +290,7 @@ pub(crate) mod tests {
     #[test]
     fn dispatch_mut_rewrites_in_place_through_the_avx2_build() {
         let mut data: Vec<f32> = (0..41).map(|i| i as f32).collect();
+        #[cfg(target_arch = "x86_64")]
         let before = AVX2_RUNS.with(Cell::get);
         dispatch_mut(&Halve, &mut data);
         let expected: Vec<f32> = (0..41).map(|i| i as f32 * 0.5).collect();
