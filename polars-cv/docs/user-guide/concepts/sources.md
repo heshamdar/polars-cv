@@ -103,9 +103,11 @@ first steps discard, instead of you stating a size:
 - before a literal `resize(height=H, width=W)` (first, or right after a leading
   `grayscale`), the JPEG decodes at the smallest IDCT scale whose width is at
   least `W` and height at least `H`; the resize still runs;
-- otherwise, before a leading `grayscale`, a colour JPEG decodes only its luma
-  channel (with no `dtype`, or `dtype="u8"`), within a level or two of the
-  grayscale of the full decode.
+- before a leading `grayscale` (with or without that resize after it), a colour
+  JPEG decodes only its luma channel (with no `dtype`, or `dtype="u8"`). That
+  is usually within a level of the grayscale of the full decode; strongly
+  saturated colours, which the full decode clips to RGB, can differ by ten or
+  more.
 
 ```python
 pipe = (

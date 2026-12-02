@@ -471,12 +471,12 @@ impl ImageAdapter {
     /// whose first step is a `crop` ending at row `rows` needs.
     ///
     /// `None` when this is not a PNG this path reproduces exactly (interlaced,
-    /// animated, palette, transparency key, under 8 bits, or not a PNG at
-    /// all), when `rows` is not inside the image or `cols` past its width
-    /// (the crop's error then names the image's own shape), or on any
-    /// decode error:
-    /// the caller then decodes in full, so it reports the error the full
-    /// decode does. Rows past `rows` are never read, so damage there no
+    /// animated, palette, transparency key, or not a PNG at all), when `rows`
+    /// is not inside the image or `cols` past its width (the crop's error
+    /// then names the image's own shape), when the full image is over
+    /// [`within_decode_budget`](Self::within_decode_budget), or on any decode
+    /// error: the caller then decodes in full, so it reports the error the
+    /// full decode does. Rows past `rows` are never read, so damage there no
     /// longer fails the decode.
     pub fn decode_png_rows(encoded_bytes: &[u8], rows: usize, cols: usize) -> Option<ViewBuffer> {
         const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
