@@ -46,7 +46,10 @@ image = { workspace = true }
 # crate `image` decodes with, read directly so a decode can stop early.
 png = "0.18"
 tiff = { version = "0.11" }
-fast_image_resize = { version = "6.2" }
+# Vendored with a convolution-coefficient cache (vendor/fast_image_resize/VENDORED.md).
+# A path dependency, not a [patch], so the sdist ships it and a version
+# mismatch fails the build instead of silently using the registry crate.
+fast_image_resize = { version = "6.2", path = "../vendor/fast_image_resize" }
 image_hasher = { version = "3.0" }
 
 # Optional dependencies
@@ -84,7 +87,7 @@ zune-png = "0.5"
 proptest = "1.12.0"
 # Scaled JPEG decode (tests/it/jpeg_scaled.rs): the vendored zune-jpeg
 # directly, and jpeg-decoder for its timing comparison; dev-only, ships nothing.
-zune-jpeg = "0.5"
+zune-jpeg = { version = "0.5.15", path = "../vendor/zune-jpeg" }
 jpeg-decoder = "0.3"
 
 [[bench]]

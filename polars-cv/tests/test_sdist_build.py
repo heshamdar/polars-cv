@@ -39,6 +39,7 @@ def test_the_built_sdist_carries_its_declared_licenses(tmp_path: Path) -> None:
     version = tomllib.loads((_PKG / "pyproject.toml").read_text())["project"]["version"]
     sdist = tmp_path / f"polars_cv-{version}.tar.gz"
     assert _check_sdist().missing_license_files(sdist) == []
+    assert _check_sdist().missing_path_dependencies(sdist) == []
     with tarfile.open(sdist, "r:gz") as archive:
         member = archive.extractfile(f"polars_cv-{version}/PKG-INFO")
         assert member is not None

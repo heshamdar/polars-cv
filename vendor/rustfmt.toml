@@ -1,0 +1,4 @@
+# Vendored crates stay byte-identical to their release (plus the local
+# changes their VENDORED.md lists): `cargo fmt --all` reaches them as path
+# dependencies, so formatting is off here.
+disable_all_formatting = true

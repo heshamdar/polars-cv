@@ -183,8 +183,9 @@ jobs:
 
       # PyPI refuses an sdist whose PKG-INFO names a License-File the archive
       # does not hold, and the wheels upload first: 0.38.0's wheels went up
-      # and its sdist was refused. Checked here, before anything is uploaded.
-      - name: Check the sdist's license files
+      # and its sdist was refused. Checked here, before anything is uploaded,
+      # with every path dependency and [patch] crate a source build resolves.
+      - name: Check the sdist's license files and path crates
         run: python polars-cv/scripts/check_sdist.py dist/*.tar.gz
 
       - name: Upload sdist
