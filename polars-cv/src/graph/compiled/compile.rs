@@ -94,10 +94,13 @@ pub(super) struct PlannedDecode {
 /// What a node's leading steps let its image decode skip: the one place a
 /// decode is shaped by the plan.
 ///
-/// - `rows_needed` (exact, always): a leading literal `crop` with a height
-///   reads rows up to its `top + height`, and columns up to `cols_needed`.
-/// - `scale_to` and `luma` (approximate, only under the source's
-///   `decode_from_plan="approximate"`): a leading `grayscale` sets `luma`
+/// All of it only under the source's `decode_from_plan="approximate"`:
+///
+/// - `rows_needed`: a leading literal `crop` with a height reads rows up to
+///   its `top + height`, and columns up to `cols_needed`. Exact on a sound
+///   PNG, but the rows below are never read, so damage or truncation there
+///   no longer fails the row: why it is opt-in.
+/// - `scale_to` and `luma` (approximate): a leading `grayscale` sets `luma`
 ///   when the decode stays u8 (a cast first would make the grayscale's luma
 ///   fractional, which a u8 Y channel cannot match), and a literal `resize`
 ///   first, or right after that `grayscale`, sets `scale_to`.
@@ -124,14 +127,14 @@ pub(super) fn decode_hint(steps: &[CompiledStep], source: &Source) -> crate::exe
         ),
         _ => (None, 0),
     };
+    if source.decode_from_plan() != DecodeFromPlan::Approximate {
+        return crate::execute::DecodeHint::default();
+    }
     let mut hint = crate::execute::DecodeHint {
         rows_needed,
         cols_needed,
         ..Default::default()
     };
-    if source.decode_from_plan() != DecodeFromPlan::Approximate {
-        return hint;
-    }
     let image = |i: usize| match leading(i) {
         Some(ViewDto::Image(op)) => Some(&op.kind),
         _ => None,

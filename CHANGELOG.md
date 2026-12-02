@@ -20,9 +20,9 @@ is in the git history of this file.
   repeated, alpha dropped, as `PIL.Image.convert("RGB")`), so one pipeline
   reads a column mixing grayscale and colour images; for `image_bytes`,
   `file_path` and `auto`.
-- `decode_from_plan="approximate"` on image sources lets a JPEG decode at a
-  reduced scale before a leading `resize`, as luma only before a leading
-  `grayscale`, or both; approximate, off by default.
+- `decode_from_plan="approximate"` on image sources skips decode work the first
+  steps discard: a JPEG decodes scaled before a `resize` or as luma before a
+  `grayscale`, a PNG only down to a leading `crop`'s last row. Off by default.
 
 ### Changed
 
@@ -32,9 +32,6 @@ is in the git history of this file.
 - Contour `offset()`, `stroke()`, `union()`, `intersection()`, `difference()`
   and `symmetric_difference()`, in pipelines and on `.contour`, may place
   vertices slightly differently.
-- A pipeline that starts with a literal `crop` decodes a PNG only down to the
-  crop's last row, so damage in the image data below it no longer fails the
-  row.
 
 ### Fixed
 

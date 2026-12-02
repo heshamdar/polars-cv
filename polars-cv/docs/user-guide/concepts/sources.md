@@ -97,8 +97,8 @@ resize, this is an opt-in (see [Scaled decode](../operations/image-ops.md#scaled
 
 ### Decoding From the Plan: `decode_from_plan`
 
-`decode_from_plan="approximate"` lets a JPEG decode skip what the node's own
-first steps discard, instead of you stating a size:
+`decode_from_plan="approximate"` lets a decode skip what the node's own first
+steps discard, instead of you stating a size:
 
 - before a literal `resize(height=H, width=W)` (first, or right after a leading
   `grayscale`), the JPEG decodes at the smallest IDCT scale whose width is at
@@ -107,7 +107,12 @@ first steps discard, instead of you stating a size:
   JPEG decodes only its luma channel (with no `dtype`, or `dtype="u8"`). That
   is usually within a level of the grayscale of the full decode; strongly
   saturated colours, which the full decode clips to RGB, can differ by ten or
-  more.
+  more;
+- before a leading literal `crop` with a `height`, a PNG decodes only down to
+  the crop's last row. Its pixels are exactly those of the full decode, but the
+  rows below are never read, so a file damaged or cut short there decodes
+  instead of failing (interlaced, palette and transparency-key PNGs decode in
+  full).
 
 ```python
 pipe = (
@@ -117,9 +122,9 @@ pipe = (
 )
 ```
 
-The output's shape and dtype are those of `"off"` (the default), and its pixels
-are close to, not identical with, them. Other encodings, a JPEG with nothing to
-skip, and per-row (expression) resize sizes decode exactly as with `"off"`.
+The output's shape and dtype are those of `"off"` (the default), and a JPEG's
+pixels are close to, not identical with, them. Other encodings, an image with
+nothing to skip, and per-row (expression) sizes decode exactly as with `"off"`.
 Setting it together with `decode_max_size` raises: both decide how much of the
 JPEG to decode.
 

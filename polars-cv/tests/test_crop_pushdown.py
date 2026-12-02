@@ -1,5 +1,6 @@
-"""A pipeline that starts with ``crop`` decodes a PNG only down to the crop's
-last row (the compiled graph's ``rows_needed``). The crop still runs, so the
+"""Under ``decode_from_plan="approximate"``, a pipeline that starts with ``crop``
+decodes a PNG only down to the crop's last row (the compiled graph's
+``rows_needed``). The crop still runs, so the
 result must equal slicing the full decode, for every PNG mode: those the
 partial decoder takes (8/16-bit gray, gray+alpha, RGB, RGBA) and those it
 declines (palette, transparency key), which decode in full.
@@ -21,6 +22,8 @@ from .conftest import plugin_required
 pytestmark = plugin_required
 
 RNG = np.random.default_rng(20261117)
+# The pushdown is opt-in: it never reads the rows below the crop.
+APPROX = Pipeline().source("image_bytes", decode_from_plan="approximate")
 
 
 def _png(mode: str, h: int, w: int) -> tuple[bytes, np.ndarray]:
@@ -43,7 +46,7 @@ def _png(mode: str, h: int, w: int) -> tuple[bytes, np.ndarray]:
 
 
 def _cropped(data: bytes, **crop) -> np.ndarray:
-    pipe = Pipeline().source("image_bytes").crop(**crop)
+    pipe = APPROX.crop(**crop)
     out = pl.DataFrame({"img": [data]}).select(
         pl.col("img").cv.pipe(pipe).sink("tensor")
     )
@@ -73,7 +76,7 @@ def test_a_crop_to_the_last_row_and_without_a_height() -> None:
 
 def test_a_per_row_crop_decodes_each_row_in_full() -> None:
     data, full = _png("RGB", 40, 30)
-    pipe = Pipeline().source("image_bytes").crop(top=pl.col("t"), height=6)
+    pipe = APPROX.crop(top=pl.col("t"), height=6)
     out = pl.DataFrame({"img": [data] * 3, "t": [0, 10, 34]}).select(
         pl.col("img").cv.pipe(pipe).sink("tensor")
     )
@@ -83,7 +86,7 @@ def test_a_per_row_crop_decodes_each_row_in_full() -> None:
 
 def test_a_crop_after_another_op_is_not_pushed_down() -> None:
     data, full = _png("RGB", 40, 30)
-    pipe = Pipeline().source("image_bytes").flip_v().crop(top=2, height=5)
+    pipe = APPROX.flip_v().crop(top=2, height=5)
     out = pl.DataFrame({"img": [data]}).select(
         pl.col("img").cv.pipe(pipe).sink("tensor")
     )
@@ -120,13 +123,22 @@ def test_an_image_over_the_decode_budget_is_refused_with_a_leading_crop() -> Non
     )
     source = Pipeline().source("image_bytes")
     assert "Memory limit exceeded" in _error(data, source)
-    cropped = source.crop(top=0, left=0, height=2, width=10)
+    cropped = APPROX.crop(top=0, left=0, height=2, width=10)
     assert "Memory limit exceeded" in _error(data, cropped)
 
 
 def test_a_crop_past_the_right_edge_reports_the_images_shape() -> None:
     data, full = _png("RGB", 40, 30)
-    error = _error(
-        data, Pipeline().source("image_bytes").crop(top=0, left=20, height=5, width=20)
-    )
+    error = _error(data, APPROX.crop(top=0, left=20, height=5, width=20))
     assert str(list(full.shape)) in error, error
+
+
+def test_damage_below_the_crop_fails_unless_the_decode_may_skip_it() -> None:
+    """A PNG cut off after its first rows: the full decode fails, and so does
+    a leading crop by default. Under "approximate" the rows below the crop
+    are never read, so the row decodes."""
+    data, full = _png("RGB", 400, 300)
+    cut = data[: len(data) // 2]
+    off = Pipeline().source("image_bytes").crop(top=0, height=5)
+    assert "decode" in _error(cut, off).lower()
+    np.testing.assert_array_equal(_cropped(cut, top=0, height=5), full[:5])

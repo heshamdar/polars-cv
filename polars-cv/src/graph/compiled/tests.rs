@@ -1321,11 +1321,11 @@ fn decode_hints_follow_the_leading_static_steps() {
         ),
         // Off: no approximate hint, whatever the steps.
         (OFF, format!("[{GRAY}, {RESIZE}]"), hint(None, None, false)),
-        // The crop pushdown is exact, so it holds either way.
+        // The crop pushdown leaves damage below the crop unread: opt-in too.
         (
             OFF,
             r#"[{"op": "crop", "top": 2, "left": 0, "height": 5}]"#.to_string(),
-            hint(Some(7), None, false),
+            hint(None, None, false),
         ),
         (
             APPROX,
@@ -1334,7 +1334,7 @@ fn decode_hints_follow_the_leading_static_steps() {
         ),
         // A crop's right edge travels with its rows.
         (
-            OFF,
+            APPROX,
             r#"[{"op": "crop", "top": 0, "left": 3, "height": 5, "width": 4}]"#.to_string(),
             DecodeHint {
                 rows_needed: Some(5),
