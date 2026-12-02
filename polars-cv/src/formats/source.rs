@@ -50,9 +50,10 @@ use crate::formats::Format as _;
 /// node's own leading steps throw away, at a small cost in fidelity. Before a
 /// literal ``resize`` (first, or after a leading ``grayscale``) it decodes
 /// with IDCT scaling at the smallest scale still covering the target on both
-/// sides; otherwise, before a leading ``grayscale``, it decodes only a colour
-/// JPEG's luma (within a level or two of the grayscale of the full decode,
-/// with an undeclared or u8 ``dtype``). Other encodings, and
+/// sides; before a leading ``grayscale`` (resize or not), it decodes only a
+/// colour JPEG's luma, with an undeclared or u8 ``dtype`` (usually within a
+/// level of the grayscale of the full decode; saturated colours, which the
+/// full decode clips to RGB, can differ by ten or more). Other encodings, and
 /// a JPEG with nothing to skip, decode exactly as with ``"off"`` (the
 /// default). It is refused beside ``decode_max_size``, which answers the same
 /// question.

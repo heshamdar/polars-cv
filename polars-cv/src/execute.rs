@@ -157,16 +157,16 @@ fn decode_jpeg_planned(bytes: &[u8], cover: Option<(u32, u32)>, luma: bool) -> O
 /// `None` for the full decode: not a JPEG, nothing to skip, or a file the
 /// shortcut does not reproduce the shape of.
 ///
-/// `decode_max_size` (`LongSide`) scales with jpeg-decoder and, failing
-/// that, decodes `luma` alone; `decode_from_plan`'s `Cover` and `luma`
-/// both go through zune-jpeg, which does the two in one decode.
+/// `decode_max_size` (`LongSide`) scales with jpeg-decoder;
+/// `decode_from_plan`'s `Cover` and `luma` both go through zune-jpeg, which
+/// does the two in one decode. The two options are refused together, so
+/// `luma` is never set beside `LongSide`.
 fn decode_jpeg_reduced(bytes: &[u8], scale: Option<JpegScale>, luma: bool) -> Option<ViewBuffer> {
     if !is_jpeg(bytes) {
         return None;
     }
     match scale {
-        Some(JpegScale::LongSide(max_size)) => decode_jpeg_long_side(bytes, max_size)
-            .or_else(|| decode_jpeg_planned(bytes, None, luma)),
+        Some(JpegScale::LongSide(max_size)) => decode_jpeg_long_side(bytes, max_size),
         Some(JpegScale::Cover { width, height }) => {
             decode_jpeg_planned(bytes, Some((width, height)), luma)
         }
