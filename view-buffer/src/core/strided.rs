@@ -88,7 +88,19 @@ impl Geometry {
             outer,
         }
     }
+
+    /// Whether [`Walk::copy_to`] copies these rows in tiles: a row's units
+    /// are not adjacent, so each row is a gather.
+    pub(crate) fn tiles(&self) -> bool {
+        self.step.unsigned_abs() > self.unit
+    }
 }
+
+/// Rows a tiled [`Walk::copy_to`] copies together.
+const TILE_ROWS: usize = 16;
+
+/// Units of each row a tiled [`Walk::copy_to`] copies at a time.
+const TILE_UNITS: usize = 16;
 
 #[cfg(debug_assertions)]
 impl Geometry {
@@ -189,6 +201,15 @@ impl<'a> Walk<'a> {
 
     /// Copy every element, packed row-major, to `dst`.
     ///
+    /// A row whose units are not adjacent (`|step| > unit`: a transpose, a
+    /// 90° rotation) is a gather, one unit per `step`; for a transpose each
+    /// unit is a source row apart, so walking one row at a time misses L1 on
+    /// nearly every unit. Such rows are copied in tiles instead:
+    /// [`TILE_ROWS`] consecutive rows, [`TILE_UNITS`] units of each at a
+    /// time, so the rows' units at one position, adjacent in the source for
+    /// a transpose, are read while their cache lines are loaded. The same
+    /// bytes reach the same places; only the order of the copies changes.
+    ///
     /// # Safety
     /// `dst` must be valid for writes of the view's element count × element
     /// size bytes and must not overlap the view's data.
@@ -200,17 +221,56 @@ impl<'a> Walk<'a> {
             ..
         } = self.geometry;
         let row_bytes = unit * row_len;
-        let mut out = dst;
+        let tiled = self.geometry.tiles();
         // One match per call, not per row: each arm is its own loop.
         macro_rules! rows {
             ($copy:expr) => {
-                for row in self.rows() {
-                    // SAFETY: `row` is a row of the view, whose `row_len`
-                    // units lie inside its data; `out` advances by one
-                    // packed row per row, inside what the caller provides.
-                    unsafe {
-                        $copy(row, out, row_len, step);
-                        out = out.add(row_bytes);
+                if tiled {
+                    let mut rows = self.rows();
+                    let mut batch = [std::ptr::null::<u8>(); TILE_ROWS];
+                    let mut out = dst;
+                    loop {
+                        let mut n = 0;
+                        while n < TILE_ROWS {
+                            let Some(row) = rows.next() else { break };
+                            batch[n] = row;
+                            n += 1;
+                        }
+                        let mut k = 0;
+                        while k < row_len {
+                            let take = (row_len - k).min(TILE_UNITS);
+                            for (i, &row) in batch[..n].iter().enumerate() {
+                                // SAFETY: units `k..k + take` of row `i` of
+                                // the batch lie inside the view's data; their
+                                // packed bytes go to that row's place in
+                                // `out`, inside what the caller provides.
+                                unsafe {
+                                    $copy(
+                                        row.wrapping_offset(k as isize * step),
+                                        out.add(i * row_bytes + k * unit),
+                                        take,
+                                        step,
+                                    );
+                                }
+                            }
+                            k += take;
+                        }
+                        if n < TILE_ROWS {
+                            break;
+                        }
+                        // SAFETY: a whole batch of packed rows was written.
+                        out = unsafe { out.add(TILE_ROWS * row_bytes) };
+                    }
+                } else {
+                    let mut out = dst;
+                    for row in self.rows() {
+                        // SAFETY: `row` is a row of the view, whose `row_len`
+                        // units lie inside its data; `out` advances by one
+                        // packed row per row, inside what the caller provides.
+                        unsafe {
+                            $copy(row, out, row_len, step);
+                            out = out.add(row_bytes);
+                        }
                     }
                 }
             };
@@ -849,6 +909,68 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A tiled pack writes every byte where the per-element reference does,
+    /// at every tile edge: images one, two, a tile less one, a tile, a tile
+    /// and one, and a few tiles and a remainder high and wide; every unit
+    /// size from one byte to a 40-byte pixel (the constant-size copies and
+    /// the run-time one); transposes walked forwards and backwards (90° and
+    /// 270° rotations, both flips), a crop of one, and a batch whose rows
+    /// run on from one image into the next.
+    #[test]
+    fn a_tiled_pack_is_the_reference_at_every_tile_edge() {
+        let edges = [
+            1,
+            2,
+            TILE_ROWS - 1,
+            TILE_ROWS,
+            TILE_ROWS + 1,
+            2 * TILE_UNITS + 3,
+        ];
+        let mut rng = Lcg(0x7_11E5);
+        let mut tiled = 0;
+        for dtype in [DType::U8, DType::U16, DType::F32, DType::F64] {
+            for c in 1..=5 {
+                for h in edges {
+                    for w in edges {
+                        let mut image = |n: usize, shape: Vec<usize>| {
+                            with_dtype!(dtype, T => ViewBuffer::from_vec_with_shape(
+                                (0..n).map(|_| rng.next() as T).collect::<Vec<T>>(),
+                                shape,
+                            ))
+                        };
+                        let buf = image(h * w * c, vec![h, w, c]);
+                        let t = buf.permute(&[1, 0, 2]);
+                        let batch = image(3 * h * w * c, vec![3, h, w, c]);
+                        let views = [
+                            ("transpose", t.clone()),
+                            ("rotate 90", t.flip(&[1])),
+                            ("rotate 270", t.flip(&[0])),
+                            ("transpose, both flips", t.flip(&[0, 1])),
+                            (
+                                "crop of a transpose",
+                                t.slice(&[w / 3, h / 4, 0], &[w, h, c]),
+                            ),
+                            ("batch transpose", batch.permute(&[0, 2, 1, 3])),
+                        ];
+                        for (name, view) in views {
+                            tiled += usize::from(Walk::of(&view).geometry().tiles());
+                            assert_eq!(
+                                walk_bytes(&view),
+                                naive_bytes(&view),
+                                "{name}: {dtype:?} {h}x{w}x{c}, shape {:?} strides {:?}",
+                                view.shape(),
+                                view.strides_bytes()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // Most cases take the tiled copy: a test of the tiles, not of the
+        // per-row copy it falls back to.
+        assert!(tiled > 2000, "only {tiled} cases were tiled");
     }
 
     /// Long units are handed out in place, short ones packed: both orders
