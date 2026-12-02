@@ -260,8 +260,8 @@ fn the_planner_packs_none_of_these_views() {
     }
 }
 
-/// `equalize_histogram` packs nothing in the planner (`PacksOwnRows`): a u8
-/// input's rows are read in place and one without packed rows is packed by
+/// `equalize_histogram` packs nothing in the planner (`StridePreserving`): a
+/// u8 input's rows are read in place and one without packed rows is packed by
 /// the kernel, and any other dtype is converted to u8 straight from the view.
 /// Every layout of every dtype gives what its packed copy gives.
 #[test]

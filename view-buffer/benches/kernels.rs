@@ -25,7 +25,7 @@ use view_buffer::ops::filter::{BorderMode, ConvolveOp};
 use view_buffer::ops::scalar::{FusedKernel, ScalarOp};
 use view_buffer::{
     BinaryOp, ColorConvertOp, ColorSpace, ComputeOp, DType, FilterType, Footprint, ImageAdapter,
-    InterpolationType, NormalizeMethod, ViewBuffer, ViewDto, ViewExpr,
+    ImageOp, ImageOpKind, InterpolationType, NormalizeMethod, ViewBuffer, ViewDto, ViewExpr,
 };
 
 const SIZES: [usize; 3] = [256, 512, 1024];
@@ -387,6 +387,26 @@ fn spatial_kernels(c: &mut Criterion) {
     });
     bench_sizes(c, "dilate_disk_k31_u8", gray, |b| {
         exec(b, |e| e.dilate(31, 1, Footprint::Disk))
+    });
+    // A histogram per channel, then each element through its channel's CDF.
+    let equalize = || {
+        ViewDto::Image(ImageOp {
+            kind: ImageOpKind::HistogramEqualize,
+        })
+    };
+    bench_sizes(c, "equalize_u8_gray", gray, |b| {
+        exec(b, |e| e.apply_op(equalize()))
+    });
+    bench_sizes(c, "equalize_u8_rgb", rgb, |b| {
+        exec(b, |e| e.apply_op(equalize()))
+    });
+    // A crop: rows read where they lie, at the view's own stride.
+    bench_sizes(c, "equalize_u8_rgb_cropped", rgb, |b| {
+        let s = b.shape()[0];
+        exec(b, |e| {
+            e.crop(vec![1, 1, 0], vec![s - 1, s - 1, 3])
+                .apply_op(equalize())
+        })
     });
     let rotate = |angle: f32, interpolation| {
         move |b| {

@@ -737,6 +737,23 @@ lut_index!(i8, u8);
 lut_index!(u16, u16);
 lut_index!(i16, u16);
 
+/// Each element of the u8 buffer `buf` through its channel's table:
+/// `tables[c * 256 + x]` for value `x` of channel `c` (the position in the
+/// last axis, of `channels`), in place when `buf` is its data's only owner
+/// and packed, else into a new buffer. The table strategy's read, for a
+/// kernel that computes its tables itself (`equalize_histogram`'s CDFs).
+///
+/// # Panics
+/// Panics unless `channels` is at least 1 and `tables` holds `channels × 256`
+/// entries.
+pub(crate) fn apply_channel_tables_u8(
+    buf: ViewBuffer,
+    tables: Vec<u8>,
+    channels: usize,
+) -> ViewBuffer {
+    map_owned::<u8, _>(buf, &Lut::<u8, u8>::from_tables(tables, channels))
+}
+
 /// Table strategy: the kernels over every possible value of `S`, then a
 /// table read per element, in place when the output dtype is `S`.
 fn run_lut<S: LutIndex + CastFrom<f32>>(buf: ViewBuffer, kernels: &[FusedKernel]) -> ViewBuffer {
@@ -765,9 +782,24 @@ impl<S: LutIndex, D: ViewType + CastFrom<f32>> Lut<S, D> {
             run_passes(&mut values, &kernel.ops);
             table.extend(convert_slice::<f32, D>(&values));
         }
+        Lut::from_tables(table, kernels.len())
+    }
+}
+
+impl<S: LutIndex, D: ViewType> Lut<S, D> {
+    /// A lookup table of `channels` tables of `S::DOMAIN` entries each,
+    /// channel `c`'s from `table[c * S::DOMAIN]`: the bound [`lookup`]'s
+    /// unchecked reads rest on.
+    fn from_tables(table: Vec<D>, channels: usize) -> Self {
+        assert!(
+            channels >= 1 && table.len() == channels * S::DOMAIN,
+            "internal: {} table entries for {channels} channels of {} values",
+            table.len(),
+            S::DOMAIN
+        );
         Lut {
             table,
-            channels: kernels.len(),
+            channels,
             _source: PhantomData,
         }
     }
