@@ -440,8 +440,9 @@ fn window<'r, A: 'r, const K: usize>(row: impl Fn(usize) -> &'r [A], y: usize) -
 /// The interior of an output row (columns `half..w - half`): output element
 /// `t` of `out_row` is `sum(tap.w * window[tap.ky][t + tap.off])` over the
 /// taps in order, from zero, then finished (times `norm_factor`, in `F`) —
-/// the per-pixel gather's operations exactly. A chunk of `N` sums is held in
-/// registers across all the taps rather than stored and reloaded per tap. A
+/// the per-pixel gather's operations exactly. A chunk of `N` sums (16 or 8
+/// for a shorter segment) is held in registers across all the taps rather
+/// than stored and reloaded per tap. A
 /// row that no chunk divides ends with one more chunk, overlapping the
 /// previous one: an element it recomputes gets the same operations, so the
 /// same bits.
@@ -453,7 +454,17 @@ fn interior_row<A: Lane<F>, F: Acc, const N: usize>(
     norm_factor: F,
 ) {
     let seg = out_row.len();
+    // A segment shorter than the chunk takes a smaller one rather than one
+    // sum at a time: a narrow image's rows (a 64-wide gray tile under the
+    // 64-lane i16 chunk) stay vectorised. Each element's operations are the
+    // same at any chunk size.
     if seg < N {
+        if N > 16 && seg >= 16 {
+            return interior_row::<A, F, 16>(window, taps, out_row, norm_factor);
+        }
+        if N > 8 && seg >= 8 {
+            return interior_row::<A, F, 8>(window, taps, out_row, norm_factor);
+        }
         for (t, o) in out_row.iter_mut().enumerate() {
             let mut sum = A::ZERO;
             for tap in taps {
@@ -504,16 +515,30 @@ fn convolve_gather_row<T: ViewType, F: Acc + CastFrom<T>>(
 {
     let ksize = op.side();
     let half = (ksize / 2) as i64;
+    // The rows the taps read, each placed in `0..h` by the border rule once
+    // for the whole output row (`None`: a zero border's row outside the
+    // image); a sample is then an index into one. Looking a row up per
+    // sample cost the ring's modulo every tap.
+    // Inline up to a 15x15 kernel: no allocation per call on small images.
+    let window: smallvec::SmallVec<[Option<&[F]>; 15]> = (0..ksize)
+        .map(|ky| {
+            let sy = y as i64 + ky as i64 - half;
+            let sy = match op.border {
+                BorderMode::Zero => (0..h as i64).contains(&sy).then_some(sy as usize),
+                BorderMode::Replicate => Some(sy.clamp(0, h as i64 - 1) as usize),
+                BorderMode::Reflect => Some(reflect_index(sy, h)),
+            };
+            sy.map(|sy| rows.row(sy))
+        })
+        .collect();
 
     for ch in 0..c {
         for x in x0..x1 {
             let mut sum = F::zero();
-            for ky in 0..ksize {
+            for (ky, row) in window.iter().enumerate() {
                 for kx in 0..ksize {
-                    let sy = y as i64 + ky as i64 - half;
                     let sx = x as i64 + kx as i64 - half;
-
-                    let pixel = sample_pixel(rows, h, w, c, ch, sy, sx, op.border);
+                    let pixel = sample_pixel(*row, w, c, ch, sx, op.border);
                     sum += kernel[ky * ksize + kx] * pixel;
                 }
             }
@@ -522,41 +547,31 @@ fn convolve_gather_row<T: ViewType, F: Acc + CastFrom<T>>(
     }
 }
 
-/// Sample a pixel with border handling.
+/// Sample column `x` (channel `ch`) of a tap's `row` with border handling:
+/// zero for a zero border's sample outside the image, row or column.
 #[inline]
-#[allow(clippy::too_many_arguments)]
-fn sample_pixel<T: ViewType, F: Acc + CastFrom<T>>(
-    rows: &Rows<'_, T, F>,
-    h: usize,
+fn sample_pixel<F: Acc>(
+    row: Option<&[F]>,
     w: usize,
     c: usize,
     ch: usize,
-    y: i64,
     x: i64,
     border: BorderMode,
-) -> F
-where
-    i16: CastFrom<T>,
-{
-    let (sy, sx) = match border {
+) -> F {
+    let Some(row) = row else {
+        return F::zero();
+    };
+    let sx = match border {
         BorderMode::Zero => {
-            if y < 0 || y >= h as i64 || x < 0 || x >= w as i64 {
+            if x < 0 || x >= w as i64 {
                 return F::zero();
             }
-            (y as usize, x as usize)
+            x as usize
         }
-        BorderMode::Replicate => {
-            let sy = y.clamp(0, h as i64 - 1) as usize;
-            let sx = x.clamp(0, w as i64 - 1) as usize;
-            (sy, sx)
-        }
-        BorderMode::Reflect => {
-            let sy = reflect_index(y, h);
-            let sx = reflect_index(x, w);
-            (sy, sx)
-        }
+        BorderMode::Replicate => x.clamp(0, w as i64 - 1) as usize,
+        BorderMode::Reflect => reflect_index(x, w),
     };
-    rows.row(sy)[sx * c + ch]
+    row[sx * c + ch]
 }
 
 /// Reflect an index about the edge: dcba|abcd|dcba
