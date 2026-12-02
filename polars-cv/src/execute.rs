@@ -97,8 +97,10 @@ fn decode_jpeg_long_side(bytes: &[u8], max_size: u32) -> Option<ViewBuffer> {
 /// Only YCbCr and grayscale files: the colour models whose first component
 /// is the luma and whose RGB output `image` also asks zune for. `None` when
 /// that leaves nothing to skip (the full decode is this one, byte for
-/// byte), on any decode error, and for other colour models: the caller falls
-/// back to the full decoder. A luma decode lands as `[H, W, 1]`: the shape
+/// byte), on any decode error, for other colour models, and for an image
+/// whose full decode exceeds its allocation budget
+/// (`ImageAdapter::within_decode_budget`): the caller falls back to the full
+/// decoder, which reports what it reports without the shortcut. A luma decode lands as `[H, W, 1]`: the shape
 /// `ImageAdapter::decode` gives a gray JPEG, which `grayscale` maps exactly
 /// as it maps the full decode's `[H, W, 3]` under either `keepdims` (`[H, W,
 /// 1]` packed, or reshaped to `[H, W]`), so the node's output shape is the
@@ -113,6 +115,19 @@ fn decode_jpeg_planned(bytes: &[u8], cover: Option<(u32, u32)>, luma: bool) -> O
         .set_max_height(usize::MAX);
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
     decoder.decode_headers().ok()?;
+    // The full decode's size against its budget: `image` lifts zune's own
+    // size limits as these options do, and holds the RGB (or gray) output it
+    // asks zune for to that budget instead.
+    let (width, height) = decoder.dimensions()?;
+    let full_channels: u64 = match decoder.input_colorspace()? {
+        ColorSpace::Luma => 1,
+        _ => 3,
+    };
+    if !ImageAdapter::within_decode_budget(
+        (width as u64 * height as u64).saturating_mul(full_channels),
+    ) {
+        return None;
+    }
     let (out, drops_chroma) = match decoder.input_colorspace()? {
         ColorSpace::YCbCr if luma => (ColorSpace::Luma, true),
         ColorSpace::YCbCr => (ColorSpace::RGB, false),
