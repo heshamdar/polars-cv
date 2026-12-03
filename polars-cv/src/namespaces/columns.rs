@@ -94,6 +94,33 @@ type Fields<'a, const N: usize> = (
     [(&'static str, &'a PrimitiveArray<f64>); N],
 );
 
+/// A set's members without its null ones, for a result that does not refer
+/// to members by position (a union, a containment test, a distance between
+/// sets). The set readers keep a null member's place so that each caller
+/// says, here or with [`all_present`], what a missing member means.
+pub(crate) fn present<T>(members: Vec<Option<T>>) -> Vec<T> {
+    members.into_iter().flatten().collect()
+}
+
+/// A set's members, refusing a null one, for a result that holds one entry
+/// per member and has no null to give it (a crop stack, a pipeline's contour
+/// set, a reduction per region). `what` names a member in the error.
+pub(crate) fn all_present<T>(members: Vec<Option<T>>, what: &str) -> PolarsResult<Vec<T>> {
+    members
+        .into_iter()
+        .enumerate()
+        .map(|(k, member)| {
+            member.ok_or_else(|| {
+                polars_err!(ComputeError:
+                    "{what} {k} of the row is null, and this result has a place for \
+                     every {what} but no null to put there: drop the nulls first \
+                     (`.list.drop_nulls()`)"
+                )
+            })
+        })
+        .collect()
+}
+
 impl<'a> ContourColumn<'a> {
     /// Resolve `series`'s layout, chunk by chunk. Reads no rows.
     pub(crate) fn new(series: &'a Series) -> Self {
@@ -120,11 +147,12 @@ impl<'a> ContourColumn<'a> {
     }
 
     /// Row `i`'s contours — exactly one for a single-contour column — or
-    /// `None` for a null row. Every one is a closed region: an open contour is
-    /// refused, since the region functions that read rows this way have
-    /// nothing to measure on a polyline. Boundary functions read
-    /// [`Self::outlines`] instead.
-    pub(crate) fn row(&self, row: usize) -> PolarsResult<Option<Vec<Contour>>> {
+    /// `None` for a null row; a null contour inside a set is `None` in its
+    /// place, as for [`Self::outlines`]. Every one is a closed region: an
+    /// open contour is refused, since the region functions that read rows
+    /// this way have nothing to measure on a polyline. Boundary functions
+    /// read [`Self::outlines`] instead.
+    pub(crate) fn row(&self, row: usize) -> PolarsResult<Option<Vec<Option<Contour>>>> {
         let Some(outlines) = self.outlines(row)? else {
             return Ok(None);
         };
@@ -133,8 +161,11 @@ impl<'a> ContourColumn<'a> {
             .into_iter()
             .map(|outline| {
                 outline
-                    .into_region()
-                    .map_err(|e| polars_err!(ComputeError: "{}", e))
+                    .map(|o| {
+                        o.into_region()
+                            .map_err(|e| polars_err!(ComputeError: "{}", e))
+                    })
+                    .transpose()
             })
             .collect::<PolarsResult<_>>()
             .map(Some)
@@ -158,8 +189,11 @@ impl<'a> ContourColumn<'a> {
     }
 
     /// Row `i`'s contours as outlines — closed regions and open polylines
-    /// alike — or `None` for a null row.
-    pub(crate) fn outlines(&self, row: usize) -> PolarsResult<Option<Vec<Outline>>> {
+    /// alike — or `None` for a null row. A null contour inside a set is
+    /// `None` in its place, so a result lines up with the set it was computed
+    /// from: each caller decides what a missing member means
+    /// ([`present`], [`all_present`]).
+    pub(crate) fn outlines(&self, row: usize) -> PolarsResult<Option<Vec<Option<Outline>>>> {
         let ((array, rows), i) = self.chunks.locate(row)?;
         let rows = match rows {
             Ok(rows) => rows,
@@ -168,13 +202,12 @@ impl<'a> ContourColumn<'a> {
         };
         let contours = match rows {
             Rows::Single(array, contours) if array.is_valid(i) => {
-                contours.get(i).map(|c| Some(vec![c]))
+                contours.get(i).map(|c| Some(vec![Some(c)]))
             }
             Rows::Set(list, values, contours) if list.is_valid(i) => {
                 let (start, end) = list.offsets().start_end(i);
                 (start..end)
-                    .filter(|&j| values.is_valid(j))
-                    .map(|j| contours.get(j))
+                    .map(|j| values.is_valid(j).then(|| contours.get(j)).transpose())
                     .collect::<Result<_, _>>()
                     .map(Some)
             }
@@ -194,7 +227,7 @@ impl<'a> ContourColumn<'a> {
                 "expected one contour per row, got a contour set: .explode() it first",
             ));
         }
-        Ok(T::read(self, i)?.and_then(|mut v| v.pop()))
+        Ok(T::read(self, i)?.and_then(|mut v| v.pop().flatten()))
     }
 }
 
@@ -593,20 +626,20 @@ impl<'a> BBoxColumn<'a> {
     }
 
     /// Row `row`'s bboxes — exactly one for a single-bbox column — or `None`
-    /// for a null row.
-    pub(crate) fn row(&self, row: usize) -> PolarsResult<Option<Vec<BoundingBox>>> {
+    /// for a null row. A null box inside a set is `None` in its place, as for
+    /// [`ContourColumn::outlines`].
+    pub(crate) fn row(&self, row: usize) -> PolarsResult<Option<Vec<Option<BoundingBox>>>> {
         let ((array, rows), i) = self.chunks.locate(row)?;
         if !array.is_valid(i) {
             return Ok(None);
         }
         let read = match rows {
             Err(msg) => return Err(column_error(msg)),
-            Ok(BBoxRows::Single(fields)) => bbox_at(fields, i).map(|b| vec![b]),
+            Ok(BBoxRows::Single(fields)) => bbox_at(fields, i).map(|b| vec![Some(b)]),
             Ok(BBoxRows::Set(list, fields)) => {
                 let (start, end) = list.offsets().start_end(i);
                 (start..end)
-                    .filter(|&k| fields.0.is_valid(k))
-                    .map(|k| bbox_at(fields, k))
+                    .map(|k| fields.0.is_valid(k).then(|| bbox_at(fields, k)).transpose())
                     .collect()
             }
         };
@@ -621,7 +654,7 @@ impl<'a> BBoxColumn<'a> {
                 "expected one bbox per row, got a list of them",
             ));
         }
-        Ok(self.row(row)?.and_then(|mut v| v.pop()))
+        Ok(self.row(row)?.and_then(|mut v| v.pop().flatten()))
     }
 }
 
@@ -649,9 +682,10 @@ impl<'a> RegionColumn<'a> {
         }
     }
 
-    /// Row `row`'s boxes, in order, or `None` for a null row. A contour with
-    /// no point has no box and is refused.
-    pub(crate) fn row(&self, row: usize) -> PolarsResult<Option<Vec<BoundingBox>>> {
+    /// Row `row`'s boxes, in order, or `None` for a null row; a null member
+    /// is `None` in its place. A contour with no point has no box and is
+    /// refused.
+    pub(crate) fn row(&self, row: usize) -> PolarsResult<Option<Vec<Option<BoundingBox>>>> {
         match self {
             RegionColumn::BBoxes(column) => column.row(row),
             RegionColumn::Contours(column) => {
@@ -662,9 +696,14 @@ impl<'a> RegionColumn<'a> {
                     .iter()
                     .enumerate()
                     .map(|(k, outline)| {
-                        outline.bounding_box().ok_or_else(
-                            || polars_err!(ComputeError: "region {k} is a contour with no points"),
-                        )
+                        outline
+                            .as_ref()
+                            .map(|o| {
+                                o.bounding_box().ok_or_else(|| {
+                                    polars_err!(ComputeError: "region {k} is a contour with no points")
+                                })
+                            })
+                            .transpose()
                     })
                     .collect::<PolarsResult<_>>()
                     .map(Some)
@@ -712,10 +751,29 @@ mod tests {
     /// A column in the canonical schema, written by the contour writer.
     fn written(rows: Vec<Option<Vec<Contour>>>, arity: Arity) -> Series {
         let elem = crate::namespaces::schema::contour_struct_dtype();
+        let rows = rows
+            .into_iter()
+            .map(|r| r.map(|members| members.into_iter().map(Some).collect()))
+            .collect();
         Contour::column("c".into(), rows, arity, &elem).unwrap()
     }
 
+    /// Every row's members, each present ([`read_members`] keeps a null one).
     fn read_all(series: &Series) -> Vec<Option<Vec<Contour>>> {
+        read_members(series)
+            .into_iter()
+            .map(|r| {
+                r.map(|members| {
+                    members
+                        .into_iter()
+                        .map(|m| m.expect("a null member"))
+                        .collect()
+                })
+            })
+            .collect()
+    }
+
+    fn read_members(series: &Series) -> Vec<Option<Vec<Option<Contour>>>> {
         let column = ContourColumn::new(series);
         (0..series.len()).map(|i| column.row(i).unwrap()).collect()
     }
@@ -825,8 +883,12 @@ mod tests {
         )
         .unwrap();
         let one = Contour::new(vec![Point::new(1.0, 3.0), Point::new(2.0, 4.0)]);
-        // A null contour inside a set is skipped, as a set of what is there.
-        assert_eq!(read_all(&col), vec![Some(vec![one.clone(), one])]);
+        // A null contour inside a set keeps its place, so that a result
+        // computed member by member lines up with the set.
+        assert_eq!(
+            read_members(&col),
+            vec![Some(vec![Some(one.clone()), None, Some(one)])]
+        );
     }
 
     #[test]
@@ -1065,11 +1127,11 @@ mod tests {
         let expected = BoundingBox::new(1.0, 2.0, 3.0, 4.0);
         let column = BBoxColumn::new(&col);
         assert_eq!(column.single(0).unwrap(), Some(expected));
-        assert_eq!(column.row(0).unwrap(), Some(vec![expected]));
+        assert_eq!(column.row(0).unwrap(), Some(vec![Some(expected)]));
 
         let set = Series::new("s".into(), &[AnyValue::List(col.clone()), AnyValue::Null]);
         let column = BBoxColumn::new(&set);
-        assert_eq!(column.row(0).unwrap(), Some(vec![expected]));
+        assert_eq!(column.row(0).unwrap(), Some(vec![Some(expected)]));
         assert_eq!(column.row(1).unwrap(), None);
         assert!(column.single(0).is_err(), "a set has no single bbox");
     }

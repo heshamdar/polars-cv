@@ -106,14 +106,21 @@ pub fn contour_to_anyvalue(contour: &view_buffer::geometry::contour::Contour) ->
     )))
 }
 
-fn float_list_anyvalue(values: &[f64], name: PlSmallStr) -> AnyValue<'static> {
-    AnyValue::List(Series::new(name, values.to_vec()))
-}
-
-fn matrix_anyvalue(matrix: &[Vec<f64>]) -> PolarsResult<AnyValue<'static>> {
+/// An N x M matrix, one row per left member and one entry per right member;
+/// a null member's row, or column, is null.
+fn matrix_anyvalue(matrix: &[Option<Vec<Option<f64>>>]) -> PolarsResult<AnyValue<'static>> {
     let rows: Vec<AnyValue> = matrix
         .iter()
-        .map(|row| float_list_anyvalue(row, PlSmallStr::from_static("iou_row")))
+        .map(|row| match row {
+            None => AnyValue::Null,
+            Some(row) => AnyValue::List(
+                Float64Chunked::from_iter_options(
+                    PlSmallStr::from_static("iou_row"),
+                    row.iter().copied(),
+                )
+                .into_series(),
+            ),
+        })
         .collect();
     let inner_dtype = DataType::List(Box::new(DataType::Float64));
     let row_series = Series::from_any_values_and_dtype(
@@ -181,23 +188,58 @@ fn correspondence_output_type(input_fields: &[Field]) -> PolarsResult<Field> {
     Ok(Field::new(name, DataType::Struct(correspondence_fields())))
 }
 
-fn correspondence_anyvalue(result: &pairwise::Correspondence) -> AnyValue<'static> {
-    let right: Vec<Option<u32>> = result
-        .right_idx
-        .iter()
-        .map(|v| v.map(|x| x as u32))
-        .collect();
+/// A row's correspondence, one entry per left member as stored. `result` is
+/// over the present members (`left_at[k]` is where present left member `k`
+/// sits, `right_at` likewise for the right indices it returns); a null left
+/// member's entries are null.
+fn correspondence_anyvalue(
+    result: &pairwise::Correspondence,
+    (left_at, n_left): (&[usize], usize),
+    right_at: &[usize],
+) -> AnyValue<'static> {
+    let mut right = vec![None; n_left];
+    let mut overlap = vec![None; n_left];
+    let mut duplicate = vec![None; n_left];
+    for (k, &at) in left_at.iter().enumerate() {
+        right[at] = Some(result.right_idx[k].map(|j| right_at[j] as u32));
+        overlap[at] = Some(result.overlap[k]);
+        duplicate[at] = Some(result.duplicate[k]);
+    }
+    let right: Vec<Option<u32>> = right.into_iter().map(Option::flatten).collect();
     AnyValue::StructOwned(Box::new((
         vec![
             optional_u32_list_anyvalue(&right, PlSmallStr::from_static("right_idx")),
-            float_list_anyvalue(&result.overlap, PlSmallStr::from_static("overlap")),
-            AnyValue::List(Series::new(
-                PlSmallStr::from_static("duplicate"),
-                result.duplicate.as_slice(),
-            )),
+            AnyValue::List(
+                Float64Chunked::from_iter_options(
+                    PlSmallStr::from_static("overlap"),
+                    overlap.into_iter(),
+                )
+                .into_series(),
+            ),
+            AnyValue::List(
+                BooleanChunked::from_iter_options(
+                    PlSmallStr::from_static("duplicate"),
+                    duplicate.into_iter(),
+                )
+                .into_series(),
+            ),
         ],
         correspondence_fields(),
     )))
+}
+
+/// A set's present members, and where each sits in the set as stored: the
+/// index-returning functions (correspondence, pairwise IoU) compute over the
+/// first and report positions in the second, so a null member keeps its
+/// place and every index means the member it names.
+fn compact<T>(members: Vec<Option<T>>) -> (Vec<T>, Vec<usize>, usize) {
+    let n = members.len();
+    let (at, present): (Vec<usize>, Vec<T>) = members
+        .into_iter()
+        .enumerate()
+        .filter_map(|(k, m)| m.map(|m| (k, m)))
+        .unzip();
+    (present, at, n)
 }
 
 /// Parse a per-row walk order: a permutation of `0..n_left`.
@@ -249,7 +291,7 @@ fn parse_order_list(value: &AnyValue, n_left: usize) -> PolarsResult<Vec<usize>>
 /// those are the two parameters; everything else —
 /// the null handling, the per-row threshold, the order, the output struct —
 /// is shared. The two functions this replaced were near-verbatim duplicates.
-type Sides<T> = (Option<Vec<T>>, Option<Vec<T>>);
+type Sides<T> = (Option<Vec<Option<T>>>, Option<Vec<Option<T>>>);
 
 fn correspond_rows<T>(
     inputs: &[Series],
@@ -264,25 +306,41 @@ fn correspond_rows<T>(
         let (Some(left), Some(right)) = sides(i)? else {
             return Ok(None);
         };
+        let (left, left_at, n_left) = compact(left);
+        let (right, right_at, _) = compact(right);
         // Per-row parameters cannot be range-checked once per batch, so the
         // check names the offending row. A null `threshold` under
         // `on_null="null"` nulls this row instead (`map_rows`).
         let threshold = params.value(threshold, i)?;
         check_range("threshold", threshold, 0.0, 1.0)?;
+        // The order is over the set as stored; a null member has no turn.
         let order = match order {
             Some(column) => {
                 let value = params.operand_value(column, i)?;
                 if value.is_null() {
                     None
                 } else {
-                    Some(parse_order_list(&value, left.len())?)
+                    let mut to_present = vec![None; n_left];
+                    for (k, &at) in left_at.iter().enumerate() {
+                        to_present[at] = Some(k);
+                    }
+                    Some(
+                        parse_order_list(&value, n_left)?
+                            .into_iter()
+                            .filter_map(|at| to_present[at])
+                            .collect::<Vec<_>>(),
+                    )
                 }
             }
             None => None,
         };
         let matrix = build_matrix(params, i, &left, &right)?;
         let result = pairwise::greedy_assign(&matrix, threshold, order.as_deref());
-        Ok(Some(correspondence_anyvalue(&result)))
+        Ok(Some(correspondence_anyvalue(
+            &result,
+            (&left_at, n_left),
+            &right_at,
+        )))
     })?;
     let rows: Vec<AnyValue> = rows
         .into_iter()
@@ -305,7 +363,19 @@ fn pairwise_rows<T>(
         let (Some(left), Some(right)) = sides(i)? else {
             return Ok(None);
         };
-        matrix_anyvalue(&build_matrix(&left, &right)).map(Some)
+        let (left, left_at, n_left) = compact(left);
+        let (right, right_at, n_right) = compact(right);
+        let present = build_matrix(&left, &right);
+        // Back to the sets as stored: a null member's row (or column) is null.
+        let mut matrix = vec![None; n_left];
+        for (k, &at) in left_at.iter().enumerate() {
+            let mut row = vec![None; n_right];
+            for (j, &right_at) in right_at.iter().enumerate() {
+                row[right_at] = Some(present[k][j]);
+            }
+            matrix[at] = Some(row);
+        }
+        matrix_anyvalue(&matrix).map(Some)
     })?;
     let rows: Vec<AnyValue> = rows
         .into_iter()
@@ -412,9 +482,13 @@ fn contour_contains_point(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult
         let Some(row) = contours.row(i)? else {
             return Ok(None);
         };
+        // Member-wise: a null contour's answer is null, in its place.
         Ok(Some(
             row.iter()
-                .map(|c| AnyValue::Boolean(predicates::contains_point(c, p.x, p.y)))
+                .map(|c| {
+                    c.as_ref()
+                        .map(|c| AnyValue::Boolean(predicates::contains_point(c, p.x, p.y)))
+                })
                 .collect(),
         ))
     })?;
@@ -610,11 +684,20 @@ fn contour_label_reduce(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<S
         // affects the output's shape or dtype.
         let reduction = params.value(reduction, i)?;
         let region_mode = params.value(region_mode, i)?;
-        let scores = score_contours_on_buffer(&heatmap, &contours, reduction, region_mode)
+        // Member-wise: a null contour's score is null, in its place.
+        let (present, at, n) = compact(contours);
+        let scores = score_contours_on_buffer(&heatmap, &present, reduction, region_mode)
             .map_err(|err| polars_err!(ComputeError: "{}", err))?;
-        Ok(Some(float_list_anyvalue(
-            &scores,
-            PlSmallStr::from_static("scores"),
+        let mut placed = vec![None; n];
+        for (score, &at) in scores.into_iter().zip(&at) {
+            placed[at] = Some(score);
+        }
+        Ok(Some(AnyValue::List(
+            Float64Chunked::from_iter_options(
+                PlSmallStr::from_static("scores"),
+                placed.into_iter(),
+            )
+            .into_series(),
         )))
     })?;
     let rows: Vec<AnyValue> = rows
@@ -792,6 +875,12 @@ fn contour_set_boundary_distances(inputs: &[Series], kwargs: GeomKwargs) -> Pola
         let Some((step, frame)) = boundary_options(params, sample_step, frame, i)? else {
             return Ok(None);
         };
+        // Set-wise: distances between the two sets' boundaries, which a
+        // null member adds nothing to.
+        let (a, b) = (
+            crate::namespaces::columns::present(a),
+            crate::namespaces::columns::present(b),
+        );
         Ok(Some(boundary_distances_anyvalue(
             pairwise::boundary_distances_sets(&a, &b, step, frame.as_ref()),
         )))

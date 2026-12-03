@@ -231,7 +231,9 @@ class TestNms:
 
     def test_a_null_box_in_the_set_is_refused(self) -> None:
         df = self._frame([_box([0, 0, 1, 1]), None], [0.5, 0.4])
-        with pytest.raises(pl.exceptions.ComputeError, match="every box must be"):
+        with pytest.raises(
+            pl.exceptions.ComputeError, match="box 1 of the row is null"
+        ):
             df.select(pl.col("b").bbox.nms(pl.col("s")))
 
     @pytest.mark.parametrize("threshold", [-0.1, 1.5])

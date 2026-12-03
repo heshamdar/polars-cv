@@ -15,7 +15,15 @@ pub(crate) enum NodeOutput {
     /// Array/image data (reference-counted for cheap cloning).
     Buffer(Arc<ViewBuffer>),
     /// Extracted contours (geometry domain).
-    Contours(Arc<Vec<Outline>>),
+    /// `dropped_nulls` counts the null members a contour source left out
+    /// ([`Self::from_contour_source`]): a set-wise step (a union, a
+    /// rasterize) ignores them, as an aggregate ignores nulls; a member-wise
+    /// one (an area per member) has no null to put in their place and
+    /// refuses (`namespaces::exec`).
+    Contours {
+        members: Arc<Vec<Outline>>,
+        dropped_nulls: usize,
+    },
     /// Single scalar value.
     Scalar(f64),
     /// Multiple scalar values (bbox, centroid, etc.).
@@ -27,7 +35,7 @@ impl NodeOutput {
     pub(crate) fn domain(&self) -> Domain {
         match self {
             NodeOutput::Buffer(_) => Domain::Buffer,
-            NodeOutput::Contours(_) => Domain::Contour,
+            NodeOutput::Contours { .. } => Domain::Contour,
             NodeOutput::Scalar(_) => Domain::Scalar,
             NodeOutput::Vector(_) => Domain::Vector,
         }
@@ -44,7 +52,7 @@ impl NodeOutput {
     /// Try to extract contours from this output.
     pub(crate) fn as_contours(&self) -> Option<&Arc<Vec<Outline>>> {
         match self {
-            NodeOutput::Contours(contours) => Some(contours),
+            NodeOutput::Contours { members, .. } => Some(members),
             _ => None,
         }
     }
@@ -56,7 +64,30 @@ impl NodeOutput {
 
     /// Create a Contours output from a Vec of contours.
     pub(crate) fn from_contours(contours: Vec<Outline>) -> Self {
-        NodeOutput::Contours(Arc::new(contours))
+        NodeOutput::Contours {
+            members: Arc::new(contours),
+            dropped_nulls: 0,
+        }
+    }
+
+    /// A contour column's set as a pipeline value: its present members, and
+    /// how many null ones it held.
+    pub(crate) fn from_contour_source(members: Vec<Option<Outline>>) -> Self {
+        let total = members.len();
+        let present = crate::namespaces::columns::present(members);
+        NodeOutput::Contours {
+            dropped_nulls: total - present.len(),
+            members: Arc::new(present),
+        }
+    }
+
+    /// How many null members the set's source left out (0 for anything
+    /// that is not a contour set).
+    pub(crate) fn dropped_nulls(&self) -> usize {
+        match self {
+            NodeOutput::Contours { dropped_nulls, .. } => *dropped_nulls,
+            _ => 0,
+        }
     }
 
     /// Create a Scalar output.

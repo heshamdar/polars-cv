@@ -180,7 +180,7 @@ pub(crate) fn binary_field(
 pub(crate) trait ContourOutput: Sized {
     fn column(
         name: PlSmallStr,
-        rows: Vec<Option<Vec<Self>>>,
+        rows: Vec<Option<Vec<Option<Self>>>>,
         arity: Arity,
         elem: &DataType,
     ) -> PolarsResult<Series>;
@@ -190,7 +190,7 @@ pub(crate) trait ContourOutput: Sized {
 impl ContourOutput for AnyValue<'static> {
     fn column(
         name: PlSmallStr,
-        rows: Vec<Option<Vec<Self>>>,
+        rows: Vec<Option<Vec<Option<Self>>>>,
         arity: Arity,
         elem: &DataType,
     ) -> PolarsResult<Series> {
@@ -199,12 +199,17 @@ impl ContourOutput for AnyValue<'static> {
             .map(|row| match row {
                 None => Ok(AnyValue::Null),
                 // `Single` ran exactly one contour, so its result *is* the row.
-                Some(results) if arity == Arity::Single => {
-                    Ok(results.into_iter().next().unwrap_or(AnyValue::Null))
-                }
+                Some(results) if arity == Arity::Single => Ok(results
+                    .into_iter()
+                    .next()
+                    .flatten()
+                    .unwrap_or(AnyValue::Null)),
                 Some(results) => Series::from_any_values_and_dtype(
                     PlSmallStr::from_static("item"),
-                    &results,
+                    &results
+                        .into_iter()
+                        .map(|r| r.unwrap_or(AnyValue::Null))
+                        .collect::<Vec<_>>(),
                     elem,
                     true,
                 )
@@ -219,17 +224,18 @@ impl ContourOutput for AnyValue<'static> {
 /// ([`Contour`], refusing an open polyline) or as boundaries ([`Outline`],
 /// either). The one choice every `.contour` accessor makes.
 pub(crate) trait ReadContour: Sized {
-    fn read(column: &ContourColumn<'_>, row: usize) -> PolarsResult<Option<Vec<Self>>>;
+    /// Row `row`'s members, a null one `None` in its place.
+    fn read(column: &ContourColumn<'_>, row: usize) -> PolarsResult<Option<Vec<Option<Self>>>>;
 }
 
 impl ReadContour for Contour {
-    fn read(column: &ContourColumn<'_>, row: usize) -> PolarsResult<Option<Vec<Self>>> {
+    fn read(column: &ContourColumn<'_>, row: usize) -> PolarsResult<Option<Vec<Option<Self>>>> {
         column.row(row)
     }
 }
 
 impl ReadContour for Outline {
-    fn read(column: &ContourColumn<'_>, row: usize) -> PolarsResult<Option<Vec<Self>>> {
+    fn read(column: &ContourColumn<'_>, row: usize) -> PolarsResult<Option<Vec<Option<Self>>>> {
         column.outlines(row)
     }
 }
@@ -237,7 +243,7 @@ impl ReadContour for Outline {
 impl ContourOutput for Contour {
     fn column(
         name: PlSmallStr,
-        rows: Vec<Option<Vec<Self>>>,
+        rows: Vec<Option<Vec<Option<Self>>>>,
         arity: Arity,
         elem: &DataType,
     ) -> PolarsResult<Series> {
@@ -248,7 +254,7 @@ impl ContourOutput for Contour {
 impl ContourOutput for Outline {
     fn column(
         name: PlSmallStr,
-        rows: Vec<Option<Vec<Self>>>,
+        rows: Vec<Option<Vec<Option<Self>>>>,
         arity: Arity,
         elem: &DataType,
     ) -> PolarsResult<Series> {
@@ -260,10 +266,10 @@ impl ContourOutput for Outline {
 /// [`crate::namespaces::schema::contour_array`] rather than as an `AnyValue` with a
 /// sub-`Series` per ring, which made `.contour.translate()` cost as much as
 /// extracting the contours in the first place. `empty` fills a null
-/// row's slot.
+/// row's slot, and a null member's.
 fn contour_column<C: crate::namespaces::schema::ContourParts>(
     name: PlSmallStr,
-    rows: Vec<Option<Vec<C>>>,
+    rows: Vec<Option<Vec<Option<C>>>>,
     arity: Arity,
     elem: &DataType,
     empty: C,
@@ -283,7 +289,9 @@ fn contour_column<C: crate::namespaces::schema::ContourParts>(
             let slots: Vec<&C> = rows
                 .iter()
                 .map(|row| match row {
-                    Some(results) if results.len() == 1 => Ok(&results[0]),
+                    Some(results) if results.len() == 1 => {
+                        Ok(results[0].as_ref().unwrap_or(&empty))
+                    }
                     Some(results) => Err(polars_err!(ComputeError:
                         "internal: a single-contour row produced {} results",
                         results.len()
@@ -294,8 +302,16 @@ fn contour_column<C: crate::namespaces::schema::ContourParts>(
             crate::namespaces::schema::contour_array(slots.iter().copied())?.with_validity(validity)
         }
         Arity::Set => {
-            let all: Vec<&C> = rows.iter().flatten().flatten().collect();
-            let values = crate::namespaces::schema::contour_array(all.iter().copied())?;
+            // A null member holds an empty contour under a cleared bit.
+            let members: Vec<&Option<C>> = rows.iter().flatten().flatten().collect();
+            let member_validity: Option<Bitmap> = members
+                .iter()
+                .any(|m| m.is_none())
+                .then(|| members.iter().map(|m| m.is_some()).collect());
+            let values = crate::namespaces::schema::contour_array(
+                members.iter().map(|m| m.as_ref().unwrap_or(&empty)),
+            )?
+            .with_validity(member_validity);
             let lengths = rows.iter().map(|r| r.as_ref().map_or(0, Vec::len));
             let offsets = Offsets::<i64>::try_from_lengths(lengths)?;
             let dtype = ListArray::<i64>::default_datatype(values.dtype().clone());
@@ -343,9 +359,10 @@ pub(crate) fn map_contours<T: ReadContour, R: ContourOutput + Send>(
         let Some(contours) = T::read(&column, i)? else {
             return Ok(None);
         };
+        // Member-wise: a null member's result is null, in its place.
         contours
             .iter()
-            .map(|contour| compute(contour, params, i))
+            .map(|contour| contour.as_ref().map(|c| compute(c, params, i)).transpose())
             .collect::<PolarsResult<Vec<_>>>()
             .map(Some)
     })?;
@@ -383,28 +400,29 @@ pub(crate) fn zip_contours<T: ReadContour, R: ContourOutput + Send>(
     }
     let arity = a_arity.combine(b_arity);
     let (a_column, b_column) = (ContourColumn::new(a), ContourColumn::new(b));
-    let row = |params: &GeomParams, i: usize| -> PolarsResult<Option<Vec<R>>> {
+    let row = |params: &GeomParams, i: usize| -> PolarsResult<Option<Vec<Option<R>>>> {
         let (Some(left), Some(right)) = (T::read(&a_column, i)?, T::read(&b_column, i)?) else {
             return Ok(None);
         };
         // Exactly one side is a set, so the other side's single contour is
-        // repeated against it; when neither is, both are one-element. A set
-        // against an empty single side yields an empty set.
+        // repeated against it; when neither is, both are one-element (a single
+        // column's member is never null: a null is the row's). A set against
+        // an empty single side yields an empty set. Member-wise: a null set
+        // member's result is null, in its place.
+        let pair = |a: &Option<T>, b: &Option<T>| match (a, b) {
+            (Some(a), Some(b)) => compute(a, b, params, i).map(Some),
+            _ => Ok(None),
+        };
         let results = match (a_arity, b_arity) {
             (Arity::Set, _) => match right.first() {
-                Some(single) => left.iter().map(|c| compute(c, single, params, i)).collect(),
+                Some(single) => left.iter().map(|c| pair(c, single)).collect(),
                 None => Ok(Vec::new()),
             },
             (_, Arity::Set) => match left.first() {
-                Some(single) => right
-                    .iter()
-                    .map(|c| compute(single, c, params, i))
-                    .collect(),
+                Some(single) => right.iter().map(|c| pair(single, c)).collect(),
                 None => Ok(Vec::new()),
             },
-            (Arity::Single, Arity::Single) => {
-                compute(&left[0], &right[0], params, i).map(|r| vec![r])
-            }
+            (Arity::Single, Arity::Single) => pair(&left[0], &right[0]).map(|r| vec![r]),
         }?;
         Ok(Some(results))
     };
@@ -535,9 +553,14 @@ mod contour_output_tests {
                 })
             })
             .collect();
-        let expected =
-            AnyValue::column("c".into(), as_anyvalues, arity, &elem()).expect("anyvalue path");
-        let got = Contour::column("c".into(), rows, arity, &elem()).expect("arrow path");
+        fn wrap<T>(rows: Vec<Option<Vec<T>>>) -> Vec<Option<Vec<Option<T>>>> {
+            rows.into_iter()
+                .map(|r| r.map(|members| members.into_iter().map(Some).collect()))
+                .collect()
+        }
+        let expected = AnyValue::column("c".into(), wrap(as_anyvalues), arity, &elem())
+            .expect("anyvalue path");
+        let got = Contour::column("c".into(), wrap(rows), arity, &elem()).expect("arrow path");
         (got, expected)
     }
 
@@ -582,11 +605,11 @@ mod split_tests {
         let rows = (0..rows)
             .map(|i| {
                 let x = i as f64;
-                Some(vec![Contour::new(vec![
+                Some(vec![Some(Contour::new(vec![
                     Point::new(x, 0.0),
                     Point::new(x + 1.0, 0.0),
                     Point::new(x, 1.0),
-                ])])
+                ]))])
             })
             .collect();
         Contour::column("c".into(), rows, Arity::Single, &elem).unwrap()

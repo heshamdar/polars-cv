@@ -43,9 +43,11 @@ pub(crate) fn decode_source_row(
     match source {
         // The column's contour set, lines (`is_closed = false`) and regions
         // alike; a mask is the `rasterize` op that follows, if any.
+        // A null member is left out, and counted: the step that reads the
+        // set decides what that means (`NodeOutput::Contours`).
         Source::Contour { .. } => crate::namespaces::columns::ContourColumn::new(series)
             .outlines(row)
-            .map(|set| set.map(NodeOutput::from_contours))
+            .map(|set| set.map(NodeOutput::from_contour_source))
             .map_err(|e| format!("Contour decode error: {e}")),
         // `file_path` is fetch + decode: `crate::fetch` reads the bytes the
         // path names (applying its `PathPolicy` sandbox), then they decode as

@@ -256,3 +256,18 @@ columns, broadcast either way, set x set refused), and declares its type with
 gives a null in its place, so results stay aligned with their input. `x()`/`y()`
 are `PointFn` variants like the rest (they read `X`/`Y` spellings too).
 `test_point_accessors_over_a_point_set` sweeps `POINT_CASES` over sets.
+
+A null contour or box inside a set follows one rule, Polars' own for a list's
+nulls. The set readers (`ContourColumn::outlines`/`row`, `BBoxColumn::row`,
+`RegionColumn::row`) return `Vec<Option<_>>`, so every consumer states which
+case it is: a **member-wise** result (a measure, a transform, a per-member
+test, `label_reduce`) is null in the member's place (`map_contours`,
+`zip_contours`, `map_bboxes`, `step_rows`); a **set-wise** one (a union,
+`largest`, distances between sets) ignores it (`columns::present`); an
+**index-returning** one (`pairwise_iou`, `correspond*`) computes over the
+present members and reports positions in the set as stored (`compact`); and a
+result with no null to give (a crop stack, `nms`'s ranking, a member-wise step
+inside a pipeline, a pipeline's raw contour set) refuses it
+(`columns::all_present`, `NodeOutput::Contours::dropped_nulls`).
+`tests/test_null_set_members.py` classifies every accessor and checks each case
+against the same call without the null.

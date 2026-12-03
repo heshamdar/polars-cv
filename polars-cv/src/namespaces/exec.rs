@@ -23,6 +23,35 @@ pub(crate) fn execute_geometry_op(
     run_geometry_op(input, op).map_err(|e| format!("{}: {e}", op.name()))
 }
 
+/// Whether `op` gives one result per member of its contour set (a measure, a
+/// transform), against one for the set as a whole (a union, a rasterize, the
+/// largest few). A set whose source left out null members can feed the
+/// second, which ignores them as an aggregate ignores nulls, but not the
+/// first, whose result would no longer line up with the set as stored.
+/// Exhaustive: a new op says which it is.
+fn member_wise(op: &GeometryOp) -> bool {
+    match op {
+        GeometryOp::Area { .. }
+        | GeometryOp::Perimeter
+        | GeometryOp::Centroid
+        | GeometryOp::BoundingBox
+        | GeometryOp::Close
+        | GeometryOp::ConvexHull
+        | GeometryOp::Densify { .. }
+        | GeometryOp::Scale { .. }
+        | GeometryOp::Simplify { .. }
+        | GeometryOp::Smooth { .. }
+        | GeometryOp::Translate { .. } => true,
+        GeometryOp::ExtractContours { .. }
+        | GeometryOp::Boundary
+        | GeometryOp::Largest { .. }
+        | GeometryOp::Offset { .. }
+        | GeometryOp::Rasterize { .. }
+        | GeometryOp::Stroke { .. }
+        | GeometryOp::UnionAll => false,
+    }
+}
+
 /// [`execute_geometry_op`]'s dispatch, its refusals unnamed.
 fn run_geometry_op(input: NodeOutput, op: &GeometryOp) -> Result<NodeOutput, String> {
     let shapes: Vec<&[usize]> = input.as_buffer().map(|b| b.shape()).into_iter().collect();
@@ -37,6 +66,13 @@ fn run_geometry_op(input: NodeOutput, op: &GeometryOp) -> Result<NodeOutput, Str
             "expects {} input but received {}. Add a domain-converting operation.",
             expected_domain.name(),
             actual_domain.name()
+        ));
+    }
+    if input.dropped_nulls() > 0 && member_wise(op) {
+        return Err(format!(
+            "{} contour(s) of the row's set are null, and a result per member has no \
+             null to put in their place: drop the nulls first (`.list.drop_nulls()`)",
+            input.dropped_nulls()
         ));
     }
     match op {
