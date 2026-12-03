@@ -361,21 +361,26 @@ def test_verify_script_runs_every_engine_lane_ci_runs() -> None:
 def test_engine_lane_scan_fixtures() -> None:
     """Known inputs for both engine scans, including the case the guard exists for."""
     ci = (
-        "jobs:\n  t:\n    steps:\n"
+        "jobs:\n  t:\n    env:\n      POLARS_ENGINE_AFFINITY: streaming\n"
+        "    steps:\n"
         "      - run: pytest tests/\n"
         "      - env:\n          POLARS_ENGINE_AFFINITY: in-memory\n"
         "        run: |\n          pytest tests/ -m x\n"
         "      - run: cargo test\n"
+        "  u:\n    steps:\n      - run: pytest tests/\n"
     )
-    assert _ci_pytest_engines(ci) == {"default", "in-memory"}
+    # A job's env applies to its steps; a step's overrides it.
+    assert _ci_pytest_engines(ci) == {"default", "streaming", "in-memory"}
     both = (
         'run_check "a" uv run pytest tests/\n'
         'run_check "b" \\\n    env POLARS_ENGINE_AFFINITY=in-memory \\\n'
-        "    uv run pytest tests/"
+        "    uv run pytest tests/\n"
+        'run_check "c" env POLARS_ENGINE_AFFINITY=streaming uv run pytest tests/'
     )
     assert _script_pytest_engines(_verify_script_checks(both)) == {
         "default",
         "in-memory",
+        "streaming",
     }
     streaming_only = 'run_check "a" uv run pytest tests/'
     assert _script_pytest_engines(_verify_script_checks(streaming_only)) == {"default"}
