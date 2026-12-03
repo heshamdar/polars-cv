@@ -46,3 +46,4 @@ mod strided_ops;
 mod tensor_view;
 mod validation;
 mod zero_copy;
+mod zune_core_reader;

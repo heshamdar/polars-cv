@@ -92,7 +92,10 @@ split-debuginfo = "off"
 split-debuginfo = "off"
 
 # The vendored zune-jpeg (vendor/zune-jpeg/VENDORED.md) also replaces the copy
-# `image` decodes JPEGs with. polars-cv and view-buffer depend on both vendored
-# crates by path, which is what puts them in the sdist this patch reads from.
+# `image` decodes JPEGs with, and the vendored zune-core
+# (vendor/zune-core/VENDORED.md) the byte reader every zune decoder reads
+# through. polars-cv and view-buffer depend on the vendored crates by path,
+# which is what puts them in the sdist this patch reads from.
 [patch.crates-io]
 zune-jpeg = { path = "vendor/zune-jpeg" }
+zune-core = { path = "vendor/zune-core" }
