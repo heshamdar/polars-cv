@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._discovery import workflow_files
+
 #: A structural guard: it checks the *shape* of the codebase rather than the
 #: numerical behaviour of a pipeline. `-m structural` is the lane pre-commit
 #: runs; see `tests/AGENTS.md`.
@@ -301,3 +303,130 @@ def test_no_ci_check_is_missing_from_the_verify_script() -> None:
         f"ci.yml runs {sorted(set(missing))}, which scripts/verify.sh does not. "
         f"A local 'PASS' would not mean CI passes. Add the check to the script."
     )
+
+
+#: The variable that picks the engine a pytest lane collects on.
+_ENGINE_VAR = "POLARS_ENGINE_AFFINITY"
+
+
+def _ci_pytest_engines(ci_yaml: str) -> set[str]:
+    """The engine each ``ci.yml`` step running pytest uses (``"default"`` if unset).
+
+    Parsed as YAML, because the engine is a step's or job's ``env:``, which the
+    ``run:``-line scan above strips: deleting verify.sh's in-memory lane passed
+    both guards above while CI kept running it.
+    """
+    import yaml
+
+    engines: set[str] = set()
+    for job in (yaml.safe_load(ci_yaml).get("jobs") or {}).values():
+        job_env = job.get("env") or {}
+        for step in job.get("steps") or []:
+            if "pytest" not in str(step.get("run", "")):
+                continue
+            env = {**job_env, **(step.get("env") or {})}
+            engines.add(str(env.get(_ENGINE_VAR, "default")))
+    return engines
+
+
+def _script_pytest_engines(script_checks: str) -> set[str]:
+    """The engine each ``run_check`` pytest lane of verify.sh uses."""
+    engines: set[str] = set()
+    for check in re.split(r"\n(?=run_check)", script_checks):
+        if "pytest" not in check:
+            continue
+        found = re.search(rf"{_ENGINE_VAR}=(\S+)", check)
+        engines.add(found.group(1) if found else "default")
+    return engines
+
+
+def test_verify_script_runs_every_engine_lane_ci_runs() -> None:
+    """Each engine a CI pytest lane collects on has a verify.sh pytest lane.
+
+    The in-memory lane is the "dual-path guarantee" (the two engines chunk a
+    plugin's inputs differently); a local PASS without it is not CI's PASS.
+    """
+    root = Path(__file__).resolve().parents[2]
+    ci = _ci_pytest_engines((root / ".github" / "workflows" / "ci.yml").read_text())
+    script = _script_pytest_engines(
+        _verify_script_checks((root / "scripts" / "verify.sh").read_text())
+    )
+    assert ci, "no pytest step found in ci.yml: the scan is broken"
+    assert ci <= script, (
+        f"CI runs pytest lanes on engines {sorted(ci - script)} that "
+        f"scripts/verify.sh does not (verify.sh: {sorted(script)})"
+    )
+
+
+def test_engine_lane_scan_fixtures() -> None:
+    """Known inputs for both engine scans, including the case the guard exists for."""
+    ci = (
+        "jobs:\n  t:\n    steps:\n"
+        "      - run: pytest tests/\n"
+        "      - env:\n          POLARS_ENGINE_AFFINITY: in-memory\n"
+        "        run: |\n          pytest tests/ -m x\n"
+        "      - run: cargo test\n"
+    )
+    assert _ci_pytest_engines(ci) == {"default", "in-memory"}
+    both = (
+        'run_check "a" uv run pytest tests/\n'
+        'run_check "b" \\\n    env POLARS_ENGINE_AFFINITY=in-memory \\\n'
+        "    uv run pytest tests/"
+    )
+    assert _script_pytest_engines(_verify_script_checks(both)) == {
+        "default",
+        "in-memory",
+    }
+    streaming_only = 'run_check "a" uv run pytest tests/'
+    assert _script_pytest_engines(_verify_script_checks(streaming_only)) == {"default"}
+
+
+def _uvx_pins(text: str) -> dict[str, set[str]]:
+    """Every ``uvx <tool>[@version]`` in ``text``: tool -> versions (``""`` unpinned)."""
+    pins: dict[str, set[str]] = {}
+    for tool, version in re.findall(r"\buvx\s+([A-Za-z][\w-]*)(?:@(\S+))?", text):
+        pins.setdefault(tool, set()).add(version)
+    return pins
+
+
+def test_every_uvx_tool_runs_one_version_everywhere() -> None:
+    """CI, verify.sh and pre-commit run each ``uvx`` tool at one version.
+
+    ``ty`` is pinned in three places with nothing tying them: bumping CI's pin
+    and not the hook's passed every guard. Comment lines are skipped, so prose
+    naming a tool can neither satisfy nor trip the check.
+    """
+    root = Path(__file__).resolve().parents[2]
+    sources = [
+        *workflow_files(),
+        root / "scripts" / "verify.sh",
+        root / ".pre-commit-config.yaml",
+    ]
+    seen: dict[str, dict[str, list[str]]] = {}
+    for path in sources:
+        code = "\n".join(
+            line
+            for line in path.read_text().splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        for tool, versions in _uvx_pins(code).items():
+            for version in versions:
+                seen.setdefault(tool, {}).setdefault(
+                    version or "(unpinned)", []
+                ).append(path.name)
+    assert "ty" in seen and "ruff" in seen, (
+        f"the uvx scan found only {sorted(seen)}: broken"
+    )
+    split = {tool: where for tool, where in seen.items() if len(where) > 1}
+    assert not split, f"a uvx tool runs at more than one version: {split}"
+
+
+def test_uvx_pin_scan_fixtures() -> None:
+    """Known inputs for ``_uvx_pins``: a pin, no pin, two pins on one line."""
+    assert _uvx_pins("uvx ty@0.0.100 check\nuvx ruff check x") == {
+        "ty": {"0.0.100"},
+        "ruff": {""},
+    }
+    assert _uvx_pins("a && uvx ty@0.0.101 check; uvx ty@0.0.100 check") == {
+        "ty": {"0.0.101", "0.0.100"}
+    }
