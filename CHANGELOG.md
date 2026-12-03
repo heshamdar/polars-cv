@@ -35,6 +35,9 @@ is in the git history of this file.
 
 ### Fixed
 
+- A null contour or box inside a set keeps its place: per-member results are
+  null there, and `correspond`/`pairwise_iou` indices name members as stored
+  (they shifted). `crops` and member-wise pipeline steps refuse a null member.
 - A planar TIFF now raises a clear decode error instead of an internal error.
 - Progressive JPEGs that use restart markers decode correctly; they came out
   garbled.

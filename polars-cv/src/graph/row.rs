@@ -310,6 +310,9 @@ pub(crate) fn run_step(
                 let Some(contours) = contours else {
                     return Ok(NodeOutput::from_vector(Vec::new()));
                 };
+                // A value per region, in a vector with no null to give one.
+                let contours = crate::namespaces::columns::all_present(contours, "contour")
+                    .map_err(|e| named(e.to_string()))?;
                 let (height, width) = label_plane(&buf).map_err(named)?;
                 let found = regions.get((contours_col, *region_mode, (height, width)), || {
                     region_pixels(&contours, width, height, *region_mode)
@@ -331,6 +334,9 @@ pub(crate) fn run_step(
                     .row(row)
                     .map_err(|e| named(format!("reading the regions: {e}")))?
                     .unwrap_or_default();
+                // A crop per region, stacked: the stack has no null crop.
+                let boxes = crate::namespaces::columns::all_present(boxes, "region")
+                    .map_err(|e| named(e.to_string()))?;
                 // `validate` has held the image to [H, W] or [H, W, C].
                 let (h, w) = (image.shape()[0], image.shape()[1]);
                 let windows = boxes

@@ -43,9 +43,10 @@ fn map_bboxes<R: ContourOutput + Send>(
         let Some(boxes) = column.row(i)? else {
             return Ok(None);
         };
+        // Member-wise: a null box's result is null, in its place.
         boxes
             .iter()
-            .map(|b| compute(b, params, i))
+            .map(|b| b.as_ref().map(|b| compute(b, params, i)).transpose())
             .collect::<PolarsResult<Vec<_>>>()
             .map(Some)
     })?;
@@ -240,7 +241,6 @@ fn bbox_nms(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
              an image's rows)."
         );
     }
-    let stored = series.list()?;
     let boxes = BBoxColumn::new(series);
     let score_lists = params
         .column(scores)
@@ -256,14 +256,9 @@ fn bbox_nms(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
         let (Some(set), Some(row_scores)) = (boxes.row(i)?, score_lists.get_as_series(i)) else {
             return Ok(None);
         };
-        let stored_len = stored.get_as_series(i).map_or(0, |s| s.len());
-        if set.len() != stored_len {
-            polars_bail!(ComputeError:
-                "nms returns positions in the row's box list, so every box must be \
-                 present: {} of {stored_len} are null",
-                stored_len - set.len()
-            );
-        }
+        // Positions in the row's box list, which a null box has no score or
+        // overlap to rank by.
+        let set = crate::namespaces::columns::all_present(set, "box")?;
         if row_scores.len() != set.len() {
             polars_bail!(ComputeError:
                 "nms needs one score per box: {} boxes, {} scores",
@@ -288,10 +283,10 @@ fn bbox_nms(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
             .into_iter()
             .map(|k| k as u32)
             .collect();
-        Ok(Some(vec![AnyValue::List(Series::new(
+        Ok(Some(vec![Some(AnyValue::List(Series::new(
             PlSmallStr::EMPTY,
             kept,
-        ))]))
+        )))]))
     })?;
     <AnyValue<'static> as ContourOutput>::column(
         series.name().clone(),

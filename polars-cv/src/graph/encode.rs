@@ -905,7 +905,14 @@ pub(crate) fn encode_node_output(
             long_row(require_buffer(output, domain, format)?, &layout).map(OutputValue::Long)
         }
         SinkKind::Contours => match output {
-            NodeOutput::Contours(contours) => Ok(OutputValue::Contours(contours.clone())),
+            // The set as stored, member for member: a source's null members
+            // have no place in it.
+            NodeOutput::Contours { dropped_nulls, .. } if *dropped_nulls > 0 => Err(format!(
+                "{dropped_nulls} contour(s) of the row's set are null, and the set this \
+                 sink writes has no null member to put in their place: drop the nulls \
+                 first (`.list.drop_nulls()`)"
+            )),
+            NodeOutput::Contours { members, .. } => Ok(OutputValue::Contours(members.clone())),
             _ => Err(format!(
                 "the 'native' sink planned a contour output, but execution produced {:?}.",
                 output.domain()

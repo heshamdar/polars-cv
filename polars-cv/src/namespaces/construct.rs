@@ -139,7 +139,7 @@ fn geom_contour_from_coords(inputs: &[Series], kwargs: CoordKwargs) -> PolarsRes
         .map(lists)?
         .enumerate()
         .map(|(i, r)| {
-            r.map(|r| ring(&r, order).map(|pts| vec![outline(pts, closed)]))
+            r.map(|r| ring(&r, order).map(|pts| vec![Some(outline(pts, closed))]))
                 .transpose()
                 .map_err(|e| in_row(e, i, len))
         })
@@ -165,9 +165,10 @@ fn geom_contour_set_from_coords(inputs: &[Series], kwargs: CoordKwargs) -> Polar
             set.map(|set| {
                 set.list()
                     .map(lists)?
-                    .map(|r| match r {
-                        Some(r) => ring(&r, order).map(|pts| outline(pts, closed)),
-                        None => polars_bail!(ComputeError: "a ring is null"),
+                    // Member-wise: a null ring is a null member, in its place.
+                    .map(|r| {
+                        r.map(|r| ring(&r, order).map(|pts| outline(pts, closed)))
+                            .transpose()
                     })
                     .collect::<PolarsResult<Vec<_>>>()
             })

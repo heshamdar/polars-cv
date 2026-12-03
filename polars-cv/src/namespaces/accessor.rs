@@ -133,41 +133,55 @@ pub(crate) fn run(
                 inputs[0].len(),
                 &op,
                 &params,
+                form != Form::Set,
                 |output, _| match output {
-                    NodeOutput::Contours(c) => Ok(Arc::unwrap_or_clone(c)),
+                    NodeOutput::Contours { members, .. } => Ok(Arc::unwrap_or_clone(members)),
                     other => Err(produced(name, &other)),
                 },
             )?;
             Outline::column(out_name, rows, arity, &form.elem())
         }
         Form::Number | Form::Point | Form::BBox => {
-            let rows = step_rows(&column, inputs[0].len(), &op, &params, |output, members| {
-                let NodeOutput::Vector(values) = &output else {
-                    return Err(produced(name, &output));
-                };
-                if values.len() != members * form.width() {
-                    polars_bail!(ComputeError:
-                        "internal: {} measured {} values for {} members",
-                        name, values.len(), members
-                    );
-                }
-                Ok(values.chunks(form.width()).map(|m| form.value(m)).collect())
-            })?;
+            let rows = step_rows(
+                &column,
+                inputs[0].len(),
+                &op,
+                &params,
+                true,
+                |output, members| {
+                    let NodeOutput::Vector(values) = &output else {
+                        return Err(produced(name, &output));
+                    };
+                    if values.len() != members * form.width() {
+                        polars_bail!(ComputeError:
+                            "internal: {} measured {} values for {} members",
+                            name, values.len(), members
+                        );
+                    }
+                    Ok(values.chunks(form.width()).map(|m| form.value(m)).collect())
+                },
+            )?;
             AnyValue::column(out_name, rows, arity, &form.elem())
         }
     }
 }
 
-/// Each row's step output, presented by `present` (which also gets the
-/// row's member count), in row order; a null row (or a null per-row value
-/// under `on_null("null")`) is `None`.
+/// Each row's step output, presented by `take` (which also gets how many
+/// members the step ran on), in row order; a null row (or a null per-row
+/// value under `on_null("null")`) is `None`.
+///
+/// The step runs on the row's present members. A `member_wise` result (one
+/// per member) then gets a null in each null member's place, as every
+/// member-wise geometry result does; a set-wise one (`Form::Set`, as many as
+/// the data makes) ignores them, as an aggregate does.
 fn step_rows<R: Send>(
     column: &ContourColumn<'_>,
     len: usize,
     op: &GeometryOp<Wire>,
     params: &GeomParams,
-    present: impl Fn(NodeOutput, usize) -> PolarsResult<Vec<R>> + Sync,
-) -> PolarsResult<Vec<Option<Vec<R>>>> {
+    member_wise: bool,
+    take: impl Fn(NodeOutput, usize) -> PolarsResult<Vec<R>> + Sync,
+) -> PolarsResult<Vec<Option<Vec<Option<R>>>>> {
     // As the pipeline resolves a step: once when no field is per-row (its
     // literals were checked as the expression was built), else per row.
     let mut per_row = false;
@@ -189,10 +203,28 @@ fn step_rows<R: Send>(
                 &resolved
             }
         };
-        let members = outlines.len();
-        let output = execute_geometry_op(NodeOutput::from_contours(outlines), step)
+        let slots: Vec<bool> = outlines.iter().map(Option::is_some).collect();
+        let members = crate::namespaces::columns::present(outlines);
+        let ran = members.len();
+        let output = execute_geometry_op(NodeOutput::from_contours(members), step)
             .map_err(|e| polars_err!(ComputeError: "{}", e))?;
-        present(output, members).map(Some)
+        let results = take(output, ran)?;
+        if !member_wise {
+            return Ok(Some(results.into_iter().map(Some).collect()));
+        }
+        if results.len() != ran {
+            polars_bail!(ComputeError:
+                "internal: a member-wise step gave {} results for {ran} members",
+                results.len()
+            );
+        }
+        let mut results = results.into_iter();
+        Ok(Some(
+            slots
+                .into_iter()
+                .map(|present| if present { results.next() } else { None })
+                .collect(),
+        ))
     })
 }
 
