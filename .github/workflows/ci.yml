@@ -27,11 +27,13 @@ jobs:
       fail-fast: false
       matrix:
         # Run only ubuntu-latest on PRs to save costs
-        # Run full matrix on main branch
+        # Run full matrix on main branch, and on a manual run (so a branch
+        # can be checked on every platform before it merges)
         os: >-
           ${{
-            (github.event_name == 'push' && github.ref == 'refs/heads/main')
-            && fromJSON('["ubuntu-latest", "macos-latest"]')
+            ((github.event_name == 'push' && github.ref == 'refs/heads/main')
+              || github.event_name == 'workflow_dispatch')
+            && fromJSON('["ubuntu-latest", "macos-latest", "windows-11-arm"]')
             || fromJSON('["ubuntu-latest"]')
           }}
         # Full supported range: the package advertises 3.11-3.13 but CI used to
@@ -47,6 +49,11 @@ jobs:
         exclude:
           - os: ubuntu-latest
             python-version: "3.13"
+          # numpy and scipy publish no win_arm64 wheel for 3.11, so the dev
+          # environment cannot be installed there; the abi3 wheel still covers
+          # 3.11 wherever numpy can be built.
+          - os: windows-11-arm
+            python-version: "3.11"
 
     steps:
       - uses: actions/checkout@v7
@@ -137,8 +144,10 @@ jobs:
         # instead of letting the whole @plugin_required structural sweep skip.
         env:
           POLARS_CV_REQUIRE_PLUGIN: "1"
+          # A Windows venv keeps its scripts in Scripts/, not bin/.
+          VENV_BIN: ${{ runner.os == 'Windows' && 'Scripts' || 'bin' }}
         run: |
-          source .venv/bin/activate
+          source ".venv/$VENV_BIN/activate"
 
           echo "=== Running Rust Tests ==="
           cargo test

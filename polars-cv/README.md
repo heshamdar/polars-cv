@@ -29,8 +29,9 @@ spread evenly over 0–255.</sub>
 pip install polars-cv      # or: uv add polars-cv
 ```
 
-Wheels for Linux (x86_64, aarch64) and macOS (Apple silicon), CPython 3.11+,
-Polars 2.0+. Other platforms build from source with Rust 1.96+.
+Wheels for Linux (x86_64, aarch64), macOS (Apple silicon) and Windows
+(arm64), CPython 3.11+, Polars 2.0+. Other platforms build from source with
+Rust 1.96+.
 
 ## Quickstart
 
