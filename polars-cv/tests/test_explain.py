@@ -39,7 +39,7 @@ def _cutout():
     return cutout.merge_pipe(outline.area().alias("area"))
 
 
-CUTOUT_SINKS = {"cutout": "png", "area": "native"}
+CUTOUT_SINKS = {"cutout": "png", "area": None}
 
 
 def _shown(dtype: pl.DataType) -> str:
@@ -105,7 +105,7 @@ class TestSegments:
             .threshold(128)
             .extract_contours()
         )
-        lines = pl.col("img").cv.pipe(pipe).explain("native").splitlines()
+        lines = pl.col("img").cv.pipe(pipe).explain().splitlines()
         (gray,) = [ln for ln in lines if "grayscale(" in ln]
         (thresh,) = [ln for ln in lines if "threshold(" in ln]
         (contours,) = [ln for ln in lines if "extract_contours(" in ln]

@@ -13,7 +13,7 @@ hash_pipe = Pipeline().source("image_bytes").perceptual_hash()
 
 df = pl.DataFrame({"image": [image_bytes]})
 result = df.with_columns(
-    hash=pl.col("image").cv.pipe(hash_pipe).sink("list")
+    hash=pl.col("image").cv.pipe(hash_pipe).sink()
 )
 ```
 
@@ -47,7 +47,7 @@ first, as imagehash's hex does. So `average` and `difference` read like
 ## Comparing Hashes
 
 Use `hamming_distance()` and `hash_similarity()` for batch comparison. Each
-side is either a hash pipeline or a stored hash: a column from `sink("list")`
+side is either a hash pipeline or a stored hash: a column from `sink()`
 or `sink("array", ...)`, as an expression or a column name.
 
 ```python
@@ -66,7 +66,7 @@ Hashes are usually computed once and kept. Near-duplicate search over them is
 a cross join of the hash column with itself:
 
 ```python
-hashes = df.select("path", hash=pl.col("image").cv.pipe(hash_pipe).sink("list"))
+hashes = df.select("path", hash=pl.col("image").cv.pipe(hash_pipe).sink())
 pairs = (
     hashes.join(hashes, how="cross", suffix="_b")
     .filter(pl.col("path") < pl.col("path_b"))

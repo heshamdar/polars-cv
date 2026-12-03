@@ -100,7 +100,7 @@ def test_no_op_panics_on_any_input_shape(
         return (
             pl.col("b")
             .cv.pipe(pipe)
-            .sink("blob" if planned(pipe).domain == "buffer" else "native")
+            .sink("blob" if planned(pipe).domain == "buffer" else None)
         )
 
     panics = [e for e in _row_errors(blob_frame, expr) if PANIC in e]

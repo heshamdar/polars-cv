@@ -123,7 +123,7 @@ class TestPerceptualHashReference:
             .source("image_bytes")
             .perceptual_hash(algorithm=algorithm, hash_size=hash_size)
         )
-        rows = df.select(h=pl.col("img").cv.pipe(pipe).sink("list"))["h"].to_list()
+        rows = df.select(h=pl.col("img").cv.pipe(pipe).sink())["h"].to_list()
         return [bytes(r) for r in rows]
 
     @staticmethod
@@ -613,7 +613,7 @@ def _pcv_phash(arrays: list[np.ndarray], hash_size: int = 64) -> list[int]:
 
     df = pl.DataFrame({"img": [pil_to_png_bytes(numpy_to_pil(a)) for a in arrays]})
     pipe = Pipeline().source("image_bytes").perceptual_hash(hash_size=hash_size)
-    rows = df.select(h=pl.col("img").cv.pipe(pipe).sink("list"))["h"].to_list()
+    rows = df.select(h=pl.col("img").cv.pipe(pipe).sink())["h"].to_list()
     return [int.from_bytes(bytes(r), "big") for r in rows]
 
 
@@ -738,7 +738,7 @@ def test_every_algorithm_packs_bits_msb_first() -> None:
     }
     for algorithm, ref in refs.items():
         pipe = Pipeline().source("image_bytes").perceptual_hash(algorithm=algorithm)
-        h = df.select(pl.col("i").cv.pipe(pipe).sink("list")).item().to_list()
+        h = df.select(pl.col("i").cv.pipe(pipe).sink()).item().to_list()
         bits = np.unpackbits(np.array(h, dtype=np.uint8))
         expected = ref(Image.open(io.BytesIO(buf.getvalue()))).hash.flatten()
         assert int((bits != expected).sum()) <= 2, algorithm

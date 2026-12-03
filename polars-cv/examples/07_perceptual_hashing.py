@@ -71,7 +71,7 @@ def algorithm_demo(df: pl.DataFrame) -> None:
         out = df.select(
             distance=hamming_distance(left, right),
             similarity=hash_similarity(left, right),
-            popcount=left.pipe(Pipeline().reduce_popcount()).sink("native"),
+            popcount=left.pipe(Pipeline().reduce_popcount()).sink(),
         )
         print(
             f"{algo.value:>10} -> distance={out['distance'][0]:.1f}, similarity={out['similarity'][0]:.2f}, hash_popcount={out['popcount'][0]:.1f}"

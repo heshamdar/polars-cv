@@ -46,7 +46,7 @@ def _pipe(**kwargs: object) -> Pipeline:
 def _extract(mask: np.ndarray, **kwargs: object) -> list[dict]:
     """polars-cv borders of ``mask`` (foreground is level > 127)."""
     df = pl.DataFrame({"img": [_png(mask)]})
-    out = df.select(out=pl.col("img").cv.pipe(_pipe(**kwargs)).sink("native"))
+    out = df.select(out=pl.col("img").cv.pipe(_pipe(**kwargs)).sink())
     return list(out["out"][0])
 
 
@@ -423,7 +423,7 @@ class TestExtractContoursReference:
         # positive, i.e. opposite orientations. Direction is not a documented
         # property of extract_contours (every contour op is winding-independent),
         # so only the region is compared: the same pixels either way.
-        contour_expr = pl.col("img").cv.pipe(_pipe()).sink("native").list.first()
+        contour_expr = pl.col("img").cv.pipe(_pipe()).sink().list.first()
         df = pl.DataFrame({"img": [_png(mask)]})
         out = df.select(
             area=contour_expr.contour.area(signed=True),

@@ -60,7 +60,7 @@ class TestReduceSum:
         df = pl.DataFrame({"mask": [mask_bytes]})
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce_sum()
-        result = df.select(total=pl.col("mask").cv.pipe(pipe).sink("native"))
+        result = df.select(total=pl.col("mask").cv.pipe(pipe).sink())
 
         # 4 corners * 255 = 1020
         total = result.row(0)[0]
@@ -74,7 +74,7 @@ class TestReduceSum:
         df = pl.DataFrame({"mask": [mask_bytes]})
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce_sum()
-        result = df.select(total=pl.col("mask").cv.pipe(pipe).sink("native"))
+        result = df.select(total=pl.col("mask").cv.pipe(pipe).sink())
 
         total = result.row(0)[0]
         assert total == 0.0, f"Expected 0.0, got {total}"
@@ -87,7 +87,7 @@ class TestReduceSum:
         df = pl.DataFrame({"mask": [mask_bytes]})
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce_sum()
-        result = df.select(total=pl.col("mask").cv.pipe(pipe).sink("native"))
+        result = df.select(total=pl.col("mask").cv.pipe(pipe).sink())
 
         # 100 pixels * 255 = 25500
         total = result.row(0)[0]
@@ -257,9 +257,7 @@ class TestBitwiseOperations:
 
         # Use reduce_sum to verify the intersection
         result = df.select(
-            intersection_sum=m1.bitwise_and(m2)
-            .pipe(Pipeline().reduce_sum())
-            .sink("native")
+            intersection_sum=m1.bitwise_and(m2).pipe(Pipeline().reduce_sum()).sink()
         )
 
         # The intersection should have non-zero values only in top-left quarter
@@ -292,7 +290,7 @@ class TestBitwiseOperations:
 
         # Use reduce_sum to verify the union
         result = df.select(
-            union_sum=m1.bitwise_or(m2).pipe(Pipeline().reduce_sum()).sink("native")
+            union_sum=m1.bitwise_or(m2).pipe(Pipeline().reduce_sum()).sink()
         )
 
         # The union should have non-zero values in:
@@ -324,7 +322,7 @@ class TestBitwiseOperations:
 
         # Use reduce_sum to verify the XOR
         result = df.select(
-            xor_sum=m1.bitwise_xor(m2).pipe(Pipeline().reduce_sum()).sink("native")
+            xor_sum=m1.bitwise_xor(m2).pipe(Pipeline().reduce_sum()).sink()
         )
 
         # The XOR should have non-zero values in:

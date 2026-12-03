@@ -161,7 +161,7 @@ class TestLabelReducePrimitive:
             contour_scores=pl.col("preds").contour.label_reduce(
                 image=pl.col("image"), reduction=reduction, region_mode=region_mode
             ),
-            buffer_scores=pl.col("image").cv.pipe(score_pipe).sink("native"),
+            buffer_scores=pl.col("image").cv.pipe(score_pipe).sink(),
         )
         assert out["contour_scores"][0].to_list() == pytest.approx(
             out["buffer_scores"][0].to_list()

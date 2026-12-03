@@ -13,7 +13,7 @@ from .lazy import LazyPipelineExpr
 from .pipeline import Pipeline
 
 #: A perceptual hash, as either function below takes it: a pipeline that ends
-#: in ``perceptual_hash()``, or a stored hash (``sink("list")`` or
+#: in ``perceptual_hash()``, or a stored hash (``sink()``, a ``list[u8]``, or
 #: ``sink("array", ...)``) as an expression or a column name.
 HashLike = LazyPipelineExpr | pl.Expr | str
 
@@ -47,7 +47,7 @@ def hamming_distance(hash1: HashLike, hash2: HashLike) -> pl.Expr:
 
     Either side may be a hash pipeline (``pl.col("img").cv.pipe(hash_pipe)``)
     or a stored hash: a ``list[u8]``/``Array[u8]`` column from
-    ``sink("list")``/``sink("array")``, given as an expression or a name. So
+    ``sink()``/``sink("array")``, given as an expression or a name. So
     near-duplicate search over stored hashes is a cross join:
 
         >>> pairs = h.join(h, how="cross", suffix="_b").with_columns(
@@ -63,7 +63,7 @@ def hamming_distance(hash1: HashLike, hash2: HashLike) -> pl.Expr:
     """
     # A scalar sinks as Float64, which holds any bit count exactly.
     differing = _hash_xor(hash1, hash2).pipe(Pipeline().reduce_popcount())
-    return differing.sink("native").cast(pl.UInt32)
+    return differing.sink().cast(pl.UInt32)
 
 
 def hash_similarity(hash1: HashLike, hash2: HashLike) -> pl.Expr:
@@ -83,6 +83,9 @@ def hash_similarity(hash1: HashLike, hash2: HashLike) -> pl.Expr:
     # one graph sinks it beside its popcount, and the length is never assumed.
     differing = xor.pipe(Pipeline().reduce_popcount()).alias("differing")
     counts = xor.alias("xor").merge_pipe(differing)
-    out = counts.sink({"xor": "list", "differing": "native"})
+    # Two pipelines' hashes XOR to a vector, which sinks as its own list; a
+    # stored hash is read as a buffer, which has no own type and sinks as one.
+    as_list = None if xor.current_domain() == "vector" else "list"
+    out = counts.sink({"xor": as_list, "differing": None})
     bits = out.struct.field("xor").list.len() * 8
     return 100.0 * (1.0 - out.struct.field("differing") / bits)

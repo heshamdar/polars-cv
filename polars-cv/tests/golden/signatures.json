@@ -1510,7 +1510,7 @@
    [
     "format",
     "POSITIONAL_OR_KEYWORD",
-    "'native'"
+    "None"
    ],
    [
     "optimized",
@@ -1614,7 +1614,7 @@
    [
     "format",
     "POSITIONAL_OR_KEYWORD",
-    "'native'"
+    "None"
    ],
    [
     "optimized",
@@ -2660,7 +2660,7 @@
    [
     "format",
     "POSITIONAL_OR_KEYWORD",
-    "'native'"
+    "None"
    ],
    [
     "optimized",
@@ -2701,7 +2701,7 @@
    [
     "format",
     "POSITIONAL_OR_KEYWORD",
-    "'native'"
+    "None"
    ],
    [
     "opt_flags",

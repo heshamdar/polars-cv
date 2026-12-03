@@ -105,11 +105,11 @@ def main() -> None:
     reduced = df.with_columns(
         summary=stats_lazy.sink(
             {
-                "stat_mean": "native",
-                "stat_std": "native",
-                "stat_min": "native",
-                "stat_max": "native",
-                "stat_sum": "native",
+                "stat_mean": None,
+                "stat_std": None,
+                "stat_min": None,
+                "stat_max": None,
+                "stat_sum": None,
             }
         )
     )
@@ -127,7 +127,7 @@ def main() -> None:
                 closed="right",
                 output="buckets",
             )
-        ).sink("native"),
+        ).sink(),
     ).with_columns(
         hist_counts=pl.col("hist_buckets").list.eval(
             pl.element().struct.field("count")
@@ -163,9 +163,7 @@ def main() -> None:
     print(axis_reductions_df.select("row_max", "row_min", "argmax_col", "argmin_col"))
 
     percentile_df = df.with_columns(
-        percentile_95=heat_expr.pipe(Pipeline().reduce_percentile(q=95.0)).sink(
-            "native"
-        )
+        percentile_95=heat_expr.pipe(Pipeline().reduce_percentile(q=95.0)).sink()
     )
     print("Percentile(95):", percentile_df["percentile_95"][0])
 
@@ -175,7 +173,7 @@ def main() -> None:
             contours=pl.concat_list([pl.col("gt_contour"), pl.col("pred_contour")]),
             reduction="mean",
             region_mode="interior",
-        ).sink("native"),
+        ).sink(),
     )
     print("\nLabel-reduced contour scores:", label_scored["region_scores"][0])
 

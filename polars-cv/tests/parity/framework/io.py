@@ -532,6 +532,12 @@ class SinkSpec:
     ranks: frozenset[int] | None = None
     available: Callable[[], bool] = lambda: True
 
+    @property
+    def format(self) -> str | None:
+        """What ``sink()`` is given: ``None`` for the output's own type (this
+        spec's ``"own"``), else the format's name."""
+        return None if self.name == "own" else self.name
+
     def applies(self, info: OutputInfo) -> bool:
         """Whether this sink can carry an output described by *info*."""
         if info.domain not in self.domains or not self.available():
@@ -614,7 +620,7 @@ SINKS: dict[str, SinkSpec] = {
             codec=lambda d, c: d == "u8" and c in (1, 3),
         ),
         SinkSpec(
-            "native",
+            "own",
             frozenset({"scalar", "vector", "contour"}),
             _decode_native,
         ),

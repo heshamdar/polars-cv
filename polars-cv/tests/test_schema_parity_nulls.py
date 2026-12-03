@@ -25,11 +25,11 @@ import polars as pl
 import pytest
 
 from polars_cv import Pipeline
-from polars_cv._types import SinkFormat
 from tests._op_cases import IMAGE_ENCODER_SINKS
 from tests._schema_parity import (
     HETEROGENEOUS_PATTERNS,
     HOMOGENEOUS_PATTERNS,
+    OUTPUT_SINKS,
     ROW_PATTERNS,
     assert_not_vacuous,
     assert_plan_equals_exec,
@@ -41,7 +41,7 @@ from tests._schema_parity import (
 from tests.conftest import make_image_png, plugin_required
 
 H, W, C = 8, 10, 3
-SINKS: tuple[str, ...] = tuple(sorted(m.value for m in SinkFormat))
+SINKS = OUTPUT_SINKS
 
 
 def _images() -> list[bytes]:

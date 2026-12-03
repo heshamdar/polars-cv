@@ -40,10 +40,6 @@ pub enum Sink {
         /// the channel out of the struct.
         r#where: Option<String>,
     },
-    /// The domain's own Polars type: `Float64` for a scalar, a `List` for a
-    /// vector, the contour struct for contours.
-    #[op(name = "native", sample = {})]
-    Native,
     /// Re-encoded as PNG.
     #[op(name = "png", sample = {})]
     Png,
@@ -84,7 +80,6 @@ impl super::Format for Sink {
             | Sink::Blob
             | Sink::Jpeg { .. }
             | Sink::List
-            | Sink::Native
             | Sink::Png
             | Sink::Tiff
             | Sink::Tensor { .. }
@@ -112,7 +107,6 @@ impl Sink {
             | Sink::Blob
             | Sink::List
             | Sink::Long { .. }
-            | Sink::Native
             | Sink::Tensor { .. } => None,
         }
     }
@@ -127,7 +121,6 @@ impl Sink {
             | Sink::Jpeg { .. }
             | Sink::List
             | Sink::Long { .. }
-            | Sink::Native
             | Sink::Png
             | Sink::Tiff
             | Sink::Tensor { .. }
@@ -146,7 +139,6 @@ impl Sink {
             | Sink::Jpeg { .. }
             | Sink::List
             | Sink::Long { .. }
-            | Sink::Native
             | Sink::Png
             | Sink::Tiff
             | Sink::WebP => false,
@@ -173,7 +165,6 @@ impl Sink {
             | Sink::Blob
             | Sink::Jpeg { .. }
             | Sink::List
-            | Sink::Native
             | Sink::Png
             | Sink::Tiff
             | Sink::Tensor { .. }
@@ -190,7 +181,6 @@ impl Sink {
             | Sink::Jpeg { .. }
             | Sink::List
             | Sink::Long { .. }
-            | Sink::Native
             | Sink::Png
             | Sink::Tiff
             | Sink::WebP => false,

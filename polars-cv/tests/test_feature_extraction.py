@@ -157,7 +157,7 @@ class TestMaskedPixelStatistics:
         masked = heatmap_node.apply_mask(mask_node)
 
         result = df.select(
-            mean_score=masked.pipe(Pipeline().reduce_mean()).sink("native"),
+            mean_score=masked.pipe(Pipeline().reduce_mean()).sink(),
         )
 
         mean_score = result["mean_score"][0]
@@ -191,9 +191,9 @@ class TestMaskedPixelStatistics:
         masked = heatmap_node.apply_mask(mask_node)
 
         result = df.select(
-            p95=masked.pipe(Pipeline().reduce_percentile(95.0)).sink("native"),
-            p50=masked.pipe(Pipeline().reduce_percentile(50.0)).sink("native"),
-            p5=masked.pipe(Pipeline().reduce_percentile(5.0)).sink("native"),
+            p95=masked.pipe(Pipeline().reduce_percentile(95.0)).sink(),
+            p50=masked.pipe(Pipeline().reduce_percentile(50.0)).sink(),
+            p5=masked.pipe(Pipeline().reduce_percentile(5.0)).sink(),
         )
 
         # P95 >= P50 >= P5
@@ -213,7 +213,7 @@ class TestPercentileReduction:
 
         for q in [0, 25, 50, 75, 100]:
             pipe = pipe_base.reduce_percentile(float(q))
-            result = df.select(val=pl.col("image").cv.pipe(pipe).sink("native"))
+            result = df.select(val=pl.col("image").cv.pipe(pipe).sink())
             expected = np.percentile(data.flatten(), q)
             assert abs(result["val"][0] - expected) < 1e-6, (
                 f"q={q}: got {result['val'][0]}, expected {expected}"
@@ -227,8 +227,8 @@ class TestPercentileReduction:
         pipe_base = Pipeline().source("image_bytes").grayscale()
 
         result = df.select(
-            p0=pl.col("image").cv.pipe(pipe_base.reduce_percentile(0.0)).sink("native"),
-            min_val=pl.col("image").cv.pipe(pipe_base.reduce_min()).sink("native"),
+            p0=pl.col("image").cv.pipe(pipe_base.reduce_percentile(0.0)).sink(),
+            min_val=pl.col("image").cv.pipe(pipe_base.reduce_min()).sink(),
         )
         assert result["p0"][0] == result["min_val"][0]
 
@@ -240,10 +240,8 @@ class TestPercentileReduction:
         pipe_base = Pipeline().source("image_bytes").grayscale()
 
         result = df.select(
-            p100=pl.col("image")
-            .cv.pipe(pipe_base.reduce_percentile(100.0))
-            .sink("native"),
-            max_val=pl.col("image").cv.pipe(pipe_base.reduce_max()).sink("native"),
+            p100=pl.col("image").cv.pipe(pipe_base.reduce_percentile(100.0)).sink(),
+            max_val=pl.col("image").cv.pipe(pipe_base.reduce_max()).sink(),
         )
         assert result["p100"][0] == result["max_val"][0]
 
@@ -292,16 +290,12 @@ class TestGlobalPixelStatistics:
         pipe_base = Pipeline().source("image_bytes").grayscale()
 
         result = df.select(
-            mean=pl.col("image").cv.pipe(pipe_base.reduce_mean()).sink("native"),
-            std=pl.col("image").cv.pipe(pipe_base.reduce_std()).sink("native"),
-            min_val=pl.col("image").cv.pipe(pipe_base.reduce_min()).sink("native"),
-            max_val=pl.col("image").cv.pipe(pipe_base.reduce_max()).sink("native"),
-            p25=pl.col("image")
-            .cv.pipe(pipe_base.reduce_percentile(25.0))
-            .sink("native"),
-            p75=pl.col("image")
-            .cv.pipe(pipe_base.reduce_percentile(75.0))
-            .sink("native"),
+            mean=pl.col("image").cv.pipe(pipe_base.reduce_mean()).sink(),
+            std=pl.col("image").cv.pipe(pipe_base.reduce_std()).sink(),
+            min_val=pl.col("image").cv.pipe(pipe_base.reduce_min()).sink(),
+            max_val=pl.col("image").cv.pipe(pipe_base.reduce_max()).sink(),
+            p25=pl.col("image").cv.pipe(pipe_base.reduce_percentile(25.0)).sink(),
+            p75=pl.col("image").cv.pipe(pipe_base.reduce_percentile(75.0)).sink(),
         )
 
         expected = data.flatten().astype(float)

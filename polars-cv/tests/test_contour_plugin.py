@@ -665,7 +665,7 @@ def test_graph_and_namespace_scale_agree_for_an_explicit_origin(origin: str) -> 
         .extract_contours()
         .scale_contour(sx=2.0, sy=2.0, origin=origin)
     )
-    graph = df.select(r=pl.col("c").cv.pipe(pipe).sink("native"))["r"].to_list()[0]
+    graph = df.select(r=pl.col("c").cv.pipe(pipe).sink())["r"].to_list()[0]
     graph_pts = sorted((p["x"], p["y"]) for p in graph[0]["exterior"])
 
     # The graph path rasterizes and re-extracts, so vertices land on pixel

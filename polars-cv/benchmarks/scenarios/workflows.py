@@ -95,7 +95,7 @@ def _etl_polars() -> pl.Expr:
     )
     mean = gray.pipe(Pipeline().reduce_mean()).alias("mean")
     return tensor.merge_pipe(thumb, mean).sink(
-        {"tensor": "tensor", "thumb": "tensor", "mean": "native"}
+        {"tensor": "tensor", "thumb": "tensor", "mean": None}
     )
 
 
@@ -254,7 +254,7 @@ def _contours_polars() -> pl.Expr:
         .extract_contours(mode="external", method="simple")
         .area()
     )
-    return pl.col("images").cv.pipe(pipe).sink("native")
+    return pl.col("images").cv.pipe(pipe).sink()
 
 
 def _contours_extract(areas: list[float]) -> Outputs:

@@ -80,7 +80,7 @@ If you use `sink("list")` or `sink("array")`, dtype must be known at planning ti
 | `blob` | Binary | Self-describing VIEW binary protocol | `blob` |
 | `list` | List | Polars nested List | `list` |
 | `array` | Array | Polars fixed-size Array | `array` |
-| `native` | Varies | Native Python type (for scalars/vectors) | (a plain column) |
+| *(no format)*: `sink()` | Varies | The output's own type: the only form a scalar, vector, contour or histogram has | (a plain column) |
 
 Every buffer sink's output is some source's input, and `source()` (auto)
 routes each of them, so one pipeline's result can feed another, across a
@@ -127,7 +127,7 @@ which the test suite runs.
 | To write tensors to Parquet or IPC and read them back | `tensor` with `compact=True` |
 | To write images | `png` (lossless, 8- or 16-bit), `jpeg`, `webp`, or `tiff` (floats too) |
 | To hand the result to another pipeline | `blob`, or `tensor` |
-| A number or a list per row (after a reduction) | `native` (the default) |
+| A number or a list per row (after a reduction) | `sink()`, its own type |
 
 **A batch.** `array` gives a fixed-shape `Array` column, which `to_numpy()`
 turns into one `(n, H, W, C)` array without visiting rows in Python. The shape

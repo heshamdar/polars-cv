@@ -294,7 +294,7 @@ fn every_graph_step_variant_executes() {
                     "n1": {"input": {"node": "n0"},
                            "ops": [{"op": "reduce_masked", "mask": "n0", "reduction": "mean"}]}
                 },
-                "outputs": {"_output": {"node": "n1", "sink": {"format": "native"}}}
+                "outputs": {"_output": {"node": "n1"}}
             }"#,
         &[Series::new("b".into(), &[mask_blob()])],
     );
@@ -376,7 +376,7 @@ fn every_graph_step_variant_executes() {
                 "version": 2,
                 "nodes": {"n0": {"input": {"decode": {"column": 0, "source": {"format": "blob"}}},
                                   "ops": [{"op": "extract_contours", "mode": "external", "method": "simple"}]}},
-                "outputs": {"_output": {"node": "n0", "sink": {"format": "native"}}}
+                "outputs": {"_output": {"node": "n0"}}
             }"#,
         &[Series::new("b".into(), &[mask_blob()])],
     );
@@ -388,7 +388,7 @@ fn every_graph_step_variant_executes() {
                 "version": 2,
                 "nodes": {"n0": {"input": {"decode": {"column": 0, "source": {"format": "blob"}}},
                                   "ops": [{"op": "reduce_sum"}]}},
-                "outputs": {"_output": {"node": "n0", "sink": {"format": "native"}}}
+                "outputs": {"_output": {"node": "n0"}}
             }"#,
         &[Series::new("b".into(), std::slice::from_ref(&f32_blob))],
     );
@@ -401,7 +401,7 @@ fn every_graph_step_variant_executes() {
                 "nodes": {"n0": {"input": {"decode": {"column": 0, "source": {"format": "blob"}}},
                                   "ops": [{"op": "histogram", "bins": 4, "range": null,
                                            "closed": "left", "output": "counts"}]}},
-                "outputs": {"_output": {"node": "n0", "sink": {"format": "list"}}}
+                "outputs": {"_output": {"node": "n0"}}
             }"#,
         &[Series::new("b".into(), std::slice::from_ref(&f32_blob))],
     );
@@ -433,7 +433,7 @@ fn every_graph_step_variant_executes() {
                 "nodes": {"n0": {"input": {"decode": {"column": 0, "source": {"format": "blob"}}},
                                   "ops": [{"op": "perceptual_hash",
                                            "algorithm": "average", "hash_size": 64}]}},
-                "outputs": {"_output": {"node": "n0", "sink": {"format": "list"}}}
+                "outputs": {"_output": {"node": "n0"}}
             }"#,
         &[Series::new("b".into(), std::slice::from_ref(&f32_blob))],
     );
@@ -447,7 +447,7 @@ fn every_graph_step_variant_executes() {
                 "version": 2,
                 "nodes": {"n0": {"input": {"decode": {"column": 0, "source": {"format": "blob"}}},
                                   "ops": [{"op": "extract_shape"}]}},
-                "outputs": {"_output": {"node": "n0", "sink": {"format": "native"}}}
+                "outputs": {"_output": {"node": "n0"}}
             }"#,
         &[Series::new("b".into(), std::slice::from_ref(&f32_blob))],
     );
@@ -472,7 +472,7 @@ fn every_graph_step_variant_executes() {
                                            "contours": {"$slot": 1},
                                            "reduction": "max",
                                            "region_mode": "interior"}]}},
-                "outputs": {"_output": {"node": "n0", "sink": {"format": "native"}}}
+                "outputs": {"_output": {"node": "n0"}}
             }"#,
         &[Series::new("b".into(), &[mask_blob()]), cont_col.clone()],
     );
@@ -501,7 +501,7 @@ fn every_graph_step_variant_executes() {
                     "n1": {"input": {"node": "n0"},
                            "ops": [{"op": "intersection", "other": "n0"}]}
                 },
-                "outputs": {"_output": {"node": "n1", "sink": {"format": "native"}}}
+                "outputs": {"_output": {"node": "n1"}}
             }"#,
         &[cont_col],
     );
@@ -578,7 +578,7 @@ fn percentile_reduction_is_scalar() {
                 "nodes": {"n0": {"input": {"decode": {"column": 0, "source": {"format": "blob"}}},
                                   "ops": [{"op": "reduce_percentile",
                                            "q": 50.0}]}},
-                "outputs": {"_output": {"node": "n0", "sink": {"format": "native"}}}
+                "outputs": {"_output": {"node": "n0"}}
             }"#,
         &[Series::new("b".into(), &[blob])],
     );
@@ -1220,18 +1220,19 @@ fn a_null_operand_nulls_the_node_for_every_reading_op() {
                     "nodes": {{"n0": {{"input": {{"decode": {{"column": 0, "source": {{"format": "{input_source}"}}}}}}}},
                       "n2": {{"input": {{"decode": {{"column": 1, "source": {{"format": "{operand_source}"}}}}}}}},
                       "n1": {{"input": {{"node": "n0"}}, "ops": [{op}]}}}},
-                    "outputs": {{"read": {{"node": "n1", "sink": {{"format": "{sink}"}}}},
-                                 "input": {{"node": "n0", "sink": {{"format": "{input_sink}"}}}}}}}}"#,
+                    "outputs": {{"read": {{"node": "n1", "sink": {sink}}},
+                                 "input": {{"node": "n0", "sink": {input_sink}}}}}}}"#,
             op = serde_json::to_string(&op).unwrap(),
+            // A contour set's own type (`null`: no sink given), else a blob.
             sink = if op.output_domain(input) == Domain::Contour {
-                "native"
+                "null"
             } else {
-                "blob"
+                r#"{"format": "blob"}"#
             },
             input_sink = if input == Domain::Contour {
-                "native"
+                "null"
             } else {
-                "blob"
+                r#"{"format": "blob"}"#
             },
         );
         let out = CompiledGraph::compile(&graph)

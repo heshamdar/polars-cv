@@ -291,12 +291,9 @@ pub fn encode_sink(buffer: &ViewBuffer, sink: &Sink) -> PolarsResult<Vec<u8>> {
         Sink::Jpeg { quality } => ImageAdapter::encode_jpeg(buffer, quality.get()),
         Sink::WebP => ImageAdapter::encode(buffer, image::ImageFormat::WebP),
         Sink::Tiff => ImageAdapter::encode_tiff(buffer),
-        Sink::Array { .. }
-        | Sink::Blob
-        | Sink::List
-        | Sink::Long { .. }
-        | Sink::Native
-        | Sink::Tensor { .. } => unreachable!("only an image sink has a codec"),
+        Sink::Array { .. } | Sink::Blob | Sink::List | Sink::Long { .. } | Sink::Tensor { .. } => {
+            unreachable!("only an image sink has a codec")
+        }
     };
     encoded.map_err(|e| polars_err!(ComputeError: "Failed to encode {}: {}", codec.name(), e))
 }

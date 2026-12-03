@@ -185,7 +185,7 @@ def test_array_sink_refuses_after_a_hint_invalidating_step(name: str) -> None:
         # set one — so a sink keyword rename, or any unrelated build error,
         # would have kept this test green while testing nothing.
         # A scalar has no array form at all: that is the reason, not a shape.
-        expected = "domain 'scalar'" if name == "reduce_sum" else "shape"
+        expected = "cannot write a scalar output" if name == "reduce_sum" else "shape"
         assert expected in (result.reason or "").lower(), (
             f"{name}: the array sink was refused, but not for an unknown "
             f"shape. Reason: {result.reason!r}"
@@ -200,7 +200,7 @@ def test_hint_invalidating_steps_still_plan_their_dtype(name: str) -> None:
     df = _df("null_first")
     results = {
         sink: plan_or_reject(df, lambda s=sink: pl.col("img").cv.pipe(pipe).sink(s))
-        for sink in ("list", "native")
+        for sink in ("list", None)
     }
     # The results were previously discarded, so a change that made every cell
     # reject would have left this green having asserted nothing.
@@ -407,21 +407,21 @@ def test_a_runtime_vector_reduces(reducer: str) -> None:
     could be reverted wholesale and the suite would stay green.
     """
     pipe = getattr(_base().extract_shape(), reducer)()
-    assert_plan_equals_exec(_df(), pl.col("img").cv.pipe(pipe).sink("native"))
+    assert_plan_equals_exec(_df(), pl.col("img").cv.pipe(pipe).sink())
 
 
 @plugin_required
 def test_a_runtime_vector_reduces_to_the_right_value() -> None:
     """Plan/exec parity is not enough — check the arithmetic reaches the op."""
     pipe = _base().extract_shape().reduce_sum()
-    got = _df().select(r=pl.col("img").cv.pipe(pipe).sink("native"))["r"].to_list()
+    got = _df().select(r=pl.col("img").cv.pipe(pipe).sink())["r"].to_list()
     assert got == [float(H + W + 3)] * _df().height, (
         f"expected the shape triple to sum to {H + W + 3}, got {got}"
     )
 
 
 @plugin_required
-@pytest.mark.parametrize("sink", ["list", "native"])
+@pytest.mark.parametrize("sink", ["list", None])
 def test_a_runtime_vector_is_refused_by_a_binary_op(sink: str) -> None:
     """A binary op must refuse a runtime vector against an image.
 
@@ -450,4 +450,4 @@ def test_perceptual_hash_still_reaches_a_binary_op() -> None:
     df = _df()
     a = pl.col("img").cv.pipe(_base().perceptual_hash(hash_size=64))
     b = pl.col("img").cv.pipe(_base().perceptual_hash(hash_size=64))
-    assert_plan_equals_exec(df, a.bitwise_xor(b).sink("list"))
+    assert_plan_equals_exec(df, a.bitwise_xor(b).sink())

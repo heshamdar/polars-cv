@@ -164,8 +164,8 @@ class TestSinkValues:
         }
         for fmt, fields in _SINKS.items():
             value = getattr(Sink, fmt)(**{name: samples[name] for name in fields})
-            # `native` is a scalar's sink; every other one takes the image.
-            node = _one().reduce_mean() if fmt == "native" else _one()
+            # No format is a scalar's own type; every format takes the image.
+            node = _one().reduce_mean() if fmt is None else _one()
             assert isinstance(node.sink(value), pl.Expr), fmt
 
     def test_a_parameter_given_on_the_value_and_as_a_keyword_is_refused(self) -> None:

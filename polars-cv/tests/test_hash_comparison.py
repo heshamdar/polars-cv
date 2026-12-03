@@ -84,7 +84,7 @@ class TestReducePopcount:
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce_popcount()
 
-        result = df.with_columns(popcount=pl.col("image").cv.pipe(pipe).sink("native"))
+        result = df.with_columns(popcount=pl.col("image").cv.pipe(pipe).sink())
         popcount = result["popcount"][0]
 
         # 8 + 0 + 4 + 4 = 16 bits
@@ -100,7 +100,7 @@ class TestReducePopcount:
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce_popcount()
 
-        result = df.with_columns(popcount=pl.col("image").cv.pipe(pipe).sink("native"))
+        result = df.with_columns(popcount=pl.col("image").cv.pipe(pipe).sink())
         assert result["popcount"][0] == 0.0
 
     def test_popcount_all_ones(self) -> None:
@@ -114,7 +114,7 @@ class TestReducePopcount:
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce_popcount()
 
-        result = df.with_columns(popcount=pl.col("image").cv.pipe(pipe).sink("native"))
+        result = df.with_columns(popcount=pl.col("image").cv.pipe(pipe).sink())
         # 16 pixels * 8 bits = 128 bits
         assert result["popcount"][0] == 128.0
 
@@ -463,7 +463,7 @@ class TestIntegrationWithPerceptualHash:
 class TestHashColumns:
     """``hamming_distance``/``hash_similarity`` on stored hashes, not only pipelines.
 
-    A hash is usually computed once and kept as a column (``sink("list")``), and
+    A hash is usually computed once and kept as a column (``sink()``), and
     near-duplicate search compares those columns pairwise: a cross join of the
     hashes against themselves. Each side may be a pipeline, an expression or a
     column name, and a hash column runs through the same XOR and popcount.
@@ -483,7 +483,7 @@ class TestHashColumns:
             images.append(buf.getvalue())
         pipe = Pipeline().source("image_bytes").perceptual_hash()
         return pl.DataFrame({"name": ["h", "v"], "image": images}).with_columns(
-            hash=pl.col("image").cv.pipe(pipe).sink("list")
+            hash=pl.col("image").cv.pipe(pipe).sink()
         )
 
     def test_hash_columns_match_the_pipeline_form(self) -> None:
@@ -504,6 +504,21 @@ class TestHashColumns:
         pipe = Pipeline().source("image_bytes").perceptual_hash()
         out = df.select(hamming_distance(pl.col("image").cv.pipe(pipe), "hash"))
         assert out.to_series().to_list() == [0.0, 0.0]
+        # The XOR is a vector of two pipelines' hashes and a buffer otherwise.
+        for a, b in [("hash", pl.col("image").cv.pipe(pipe)), ("hash", "hash")]:
+            out = df.select(hash_similarity(a, b))
+            assert out.to_series().to_list() == [100.0, 100.0]
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason="a vector XOR a buffer of unknown dtype plans as a vector of "
+        "unknown dtype, which cannot be sunk; the column-first order plans",
+    )
+    def test_similarity_of_a_pipeline_then_a_column(self) -> None:
+        df = self._hashes()
+        pipe = Pipeline().source("image_bytes").perceptual_hash()
+        out = df.select(hash_similarity(pl.col("image").cv.pipe(pipe), "hash"))
+        assert out.to_series().to_list() == [100.0, 100.0]
 
     def test_array_hash_columns(self) -> None:
         df = self._hashes().with_columns(pl.col("hash").list.to_array(8))

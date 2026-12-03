@@ -38,8 +38,8 @@ def mask_iou(
     # Sink both as native scalars (Float64)
     result = intersection.merge_pipe(union).sink(
         {
-            "_iou_intersection": "native",
-            "_iou_union": "native",
+            "_iou_intersection": None,
+            "_iou_union": None,
         }
     )
 
@@ -75,9 +75,9 @@ def mask_dice(
     # Sink all three as native scalars (Float64)
     result = intersection.merge_pipe(pred_sum, target_sum).sink(
         {
-            "_dice_intersection": "native",
-            "_dice_pred": "native",
-            "_dice_target": "native",
+            "_dice_intersection": None,
+            "_dice_pred": None,
+            "_dice_target": None,
         }
     )
 
@@ -132,4 +132,4 @@ def region_stats(
         step = Pipeline().label_reduce(regions, reduction=stat, region_mode=region_mode)
         nodes.append(image.pipe(step).alias(name))
     merged = nodes[0] if len(nodes) == 1 else nodes[0].merge_pipe(*nodes[1:])
-    return merged.sink({name: "native" for name in maps})
+    return merged.sink({name: None for name in maps})

@@ -220,7 +220,8 @@ enum Run {
 fn runnable(op: &str, dtype: DType) -> Run {
     let mut refusal = String::new();
     for c in [3, 1] {
-        for sink in [r#"{"format": "tensor"}"#, r#"{"format": "native"}"#] {
+        // The tensor sink, or (`null`) the output's own type.
+        for sink in [r#"{"format": "tensor"}"#, "null"] {
             let shape = [H, W, c];
             match copies(
                 &graph(op, "", sink, dtype),

@@ -1058,7 +1058,7 @@ class TestMultiRowCorrectness:
         df = pl.DataFrame({"img": [encode_png(img1), encode_png(img2)]})
 
         pipe = Pipeline().source("image_bytes").reduce_max()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("native"))
+        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
 
         assert result["out"][0] == 100.0
         assert result["out"][1] == 200.0
@@ -1082,7 +1082,7 @@ class TestPerceptualHashCorrectness:
 
         # perceptual_hash produces vector domain → use list sink
         pipe = Pipeline().source("image_bytes").perceptual_hash()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("list"))
+        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
 
         hash1 = result["out"][0].to_list()
         hash2 = result["out"][1].to_list()
@@ -1098,7 +1098,7 @@ class TestPerceptualHashCorrectness:
 
         # perceptual_hash produces vector domain → use list sink
         pipe = Pipeline().source("image_bytes").perceptual_hash()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("list"))
+        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
 
         hash1 = result["out"][0].to_list()
         hash2 = result["out"][1].to_list()
@@ -1134,7 +1134,7 @@ class TestHistogramCorrectness:
             .grayscale()
             .histogram(bins=256, output="counts")
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("list"))
+        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
         hist = result["out"][0].to_list()
 
         assert len(hist) == 256
@@ -1148,9 +1148,7 @@ class TestHistogramCorrectness:
             .grayscale()
             .histogram(bins=256, output="buckets")
         )
-        result_buckets = df.select(
-            out=pl.col("img").cv.pipe(pipe_buckets).sink("native")
-        )
+        result_buckets = df.select(out=pl.col("img").cv.pipe(pipe_buckets).sink())
         buckets = result_buckets["out"][0]
 
         assert len(buckets) == 256
@@ -1171,7 +1169,7 @@ class TestHistogramCorrectness:
             .grayscale()
             .histogram(bins=256, range=(0, 256), output="counts")
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("list"))
+        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
         hist = result["out"][0].to_list()
         assert len(hist) == 256
         assert hist[128] == 100
@@ -1193,7 +1191,7 @@ class TestHistogramCorrectness:
             .grayscale()
             .histogram(bins=256, range=(0, 256), output="counts")
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("list"))
+        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
         hist = result["out"][0].to_list()
 
         assert hist[0] == 1
@@ -1207,9 +1205,7 @@ class TestHistogramCorrectness:
         arr = np.array([[0, 64, 128, 255]], dtype=np.uint8)
         df = pl.DataFrame({"img": [encode_png(arr)]})
         pipe = Pipeline().source("image_bytes").histogram(output="counts", **kwargs)
-        return df.select(out=pl.col("img").cv.pipe(pipe).sink("list"))["out"][
-            0
-        ].to_list()
+        return df.select(out=pl.col("img").cv.pipe(pipe).sink())["out"][0].to_list()
 
     def test_values_outside_the_range_are_dropped(self, encode_png: Callable) -> None:
         """numpy's rule: 0 and 255 lie outside ``range=(50, 200)`` and are not
@@ -1243,7 +1239,7 @@ class TestHistogramCorrectness:
         counts = df.select(
             out=pl.col("img")
             .cv.pipe(self._nan_pipe().histogram(bins=2, range=(0, 1), output="counts"))
-            .sink("list")
+            .sink()
         )["out"][0].to_list()
         assert counts == [3, 0]
         shares = df.select(
@@ -1251,7 +1247,7 @@ class TestHistogramCorrectness:
             .cv.pipe(
                 self._nan_pipe().histogram(bins=2, range=(0, 1), output="normalized")
             )
-            .sink("list")
+            .sink()
         )["out"][0].to_list()
         assert shares == [1.0, 0.0]
 
@@ -1265,7 +1261,7 @@ class TestHistogramCorrectness:
         df = self._nan_frame(encode_png)
         pipe = self._nan_pipe().histogram(bins=2, output="counts")
         with pytest.raises(pl.exceptions.ComputeError, match="not finite"):
-            df.select(out=pl.col("img").cv.pipe(pipe).sink("list"))
+            df.select(out=pl.col("img").cv.pipe(pipe).sink())
 
 
 @plugin_required
@@ -1343,7 +1339,7 @@ class TestReducePercentileCorrectness:
         df = pl.DataFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce_percentile(50)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("native"))
+        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
 
         # Median of 0-99 = 49.5
         val = result["out"][0]
@@ -1359,8 +1355,8 @@ class TestReducePercentileCorrectness:
         pipe_min = Pipeline().source("image_bytes").reduce_min()
         pipe_p0 = Pipeline().source("image_bytes").reduce_percentile(0)
 
-        result_min = df.select(out=pl.col("img").cv.pipe(pipe_min).sink("native"))
-        result_p0 = df.select(out=pl.col("img").cv.pipe(pipe_p0).sink("native"))
+        result_min = df.select(out=pl.col("img").cv.pipe(pipe_min).sink())
+        result_p0 = df.select(out=pl.col("img").cv.pipe(pipe_p0).sink())
 
         assert abs(result_min["out"][0] - result_p0["out"][0]) < 1.0
 
@@ -1374,8 +1370,8 @@ class TestReducePercentileCorrectness:
         pipe_max = Pipeline().source("image_bytes").reduce_max()
         pipe_p100 = Pipeline().source("image_bytes").reduce_percentile(100)
 
-        result_max = df.select(out=pl.col("img").cv.pipe(pipe_max).sink("native"))
-        result_p100 = df.select(out=pl.col("img").cv.pipe(pipe_p100).sink("native"))
+        result_max = df.select(out=pl.col("img").cv.pipe(pipe_max).sink())
+        result_p100 = df.select(out=pl.col("img").cv.pipe(pipe_p100).sink())
 
         assert abs(result_max["out"][0] - result_p100["out"][0]) < 1.0
 
@@ -1403,7 +1399,7 @@ class TestContourExtractionCorrectness:
             .threshold(128)
             .extract_contours()
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("native"))
+        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
 
         # Should have at least 1 contour
         contours = result["out"][0]
@@ -1486,8 +1482,8 @@ class TestBlurCorrectness:
         pipe_orig = Pipeline().source("image_bytes").reduce_std()
         pipe_blur = Pipeline().source("image_bytes").blur(3.0).reduce_std()
 
-        r_orig = df.select(out=pl.col("img").cv.pipe(pipe_orig).sink("native"))
-        r_blur = df.select(out=pl.col("img").cv.pipe(pipe_blur).sink("native"))
+        r_orig = df.select(out=pl.col("img").cv.pipe(pipe_orig).sink())
+        r_blur = df.select(out=pl.col("img").cv.pipe(pipe_blur).sink())
 
         # Blurred image should have lower std
         assert r_blur["out"][0] < r_orig["out"][0]

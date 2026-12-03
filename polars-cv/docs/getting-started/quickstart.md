@@ -118,7 +118,7 @@ A null in a parameter column fails the query by default;
 | `blob` | Self-describing VIEW binary | Round-tripping buffers between pipelines |
 | `list` | Polars nested List | Internal Polars analysis |
 | `array` | Fixed-size Polars Array | Fixed-shape tensors |
-| `native` | Python primitive | Scalars (Area, Mean) |
+| *(no format)*: `sink()` | The output's own type | Scalars (Area, Mean), vectors, contours |
 
 The `tensor` sink accepts `dtype="f16"` to downcast the output tensor
 to half precision at the encode boundary — halving the output bytes and

@@ -44,8 +44,8 @@ pipe = (
 )
 
 df = pl.DataFrame({"image": [png_bytes]})
-# "native" returns the contours as structs
-result = df.with_columns(contours=pl.col("image").cv.pipe(pipe).sink("native"))
+# sink() with no format writes the contours as their own type: structs
+result = df.with_columns(contours=pl.col("image").cv.pipe(pipe).sink())
 ```
 
 ### Contour → Contour

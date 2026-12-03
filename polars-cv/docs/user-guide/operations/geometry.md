@@ -339,7 +339,7 @@ false_positive = pl.col("pred").contour.difference(pl.col("truth"))
 # The same in a pipeline, measured
 pred = pl.col("pred").cv.pipe(Pipeline().source("contour"))
 truth = pl.col("truth").cv.pipe(Pipeline().source("contour"))
-missed_area = truth.difference(pred).area().sink("native")
+missed_area = truth.difference(pred).area().sink()
 ```
 
 Rasterizing a result paints exactly the pixelwise `|`, `&`, `& ~` or `^` of
@@ -368,7 +368,7 @@ That is what closes the loop, because `extract_contours()` sinks a contour set:
 contours = (
     pl.col("image")
     .cv.pipe(Pipeline().source("image_bytes").grayscale().threshold(128).extract_contours())
-    .sink("native")                      # List(CONTOUR_SCHEMA), one set per row
+    .sink()                              # List(CONTOUR_SCHEMA), one set per row
 )
 
 mask = pl.col("contours").cv.pipe(Pipeline().source("contour").rasterize(width=200, height=200))

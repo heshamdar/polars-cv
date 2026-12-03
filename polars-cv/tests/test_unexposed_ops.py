@@ -358,7 +358,7 @@ class TestHistogramPolarsCV:
             .histogram(bins=256, output="counts")
         )
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("list"))
+        result = df.select(output=pl.col("img").cv.pipe(pipe).sink())
 
         # Extract the list result
         actual_counts = np.array(result.row(0)[0])
@@ -390,7 +390,7 @@ class TestHistogramPolarsCV:
             .histogram(bins=256, output="normalized")
         )
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("list"))
+        result = df.select(output=pl.col("img").cv.pipe(pipe).sink())
         actual_normalized = np.array(result.row(0)[0])
 
         np.testing.assert_allclose(actual_normalized, expected_normalized, rtol=1e-10)
@@ -422,7 +422,7 @@ class TestHistogramPolarsCV:
             .histogram(bins=bins, range=(0, 256), output="counts")
         )
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("list"))
+        result = df.select(output=pl.col("img").cv.pipe(pipe).sink())
         actual_counts = np.array(result.row(0)[0])
 
         assert len(actual_counts) == bins
@@ -453,7 +453,7 @@ class TestHistogramPolarsCV:
             .histogram(bins=bins, range=value_range, output="counts")
         )
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("list"))
+        result = df.select(output=pl.col("img").cv.pipe(pipe).sink())
         actual_counts = np.array(result.row(0)[0])
 
         expected, _ = np.histogram(grayscale_image, bins=bins, range=value_range)
@@ -486,7 +486,7 @@ class TestHistogramPolarsCV:
             .histogram(bins=bins, range=(0, 256), output="edges")
         )
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("list"))
+        result = df.select(output=pl.col("img").cv.pipe(pipe).sink())
         actual_edges = np.array(result.row(0)[0])
 
         assert len(actual_edges) == bins + 1
@@ -556,7 +556,7 @@ class TestHistogramPolarsCV:
             .histogram(bins=edges, output="counts")
         )
 
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("list"))
+        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
         counts = result["out"][0].to_list()
 
         assert len(counts) == 3
@@ -585,7 +585,7 @@ class TestHistogramPolarsCV:
             .grayscale()
             .histogram(bins=edges, closed="left", output="counts")
         )
-        result_left = df.select(out=pl.col("img").cv.pipe(pipe_left).sink("list"))
+        result_left = df.select(out=pl.col("img").cv.pipe(pipe_left).sink())
         assert result_left["out"][0].to_list() == [1, 1, 2]
 
         # Right closed: [10, 20], (20, 30], (30, 40]
@@ -598,7 +598,7 @@ class TestHistogramPolarsCV:
             .grayscale()
             .histogram(bins=edges, closed="right", output="counts")
         )
-        result_right = df.select(out=pl.col("img").cv.pipe(pipe_right).sink("list"))
+        result_right = df.select(out=pl.col("img").cv.pipe(pipe_right).sink())
         assert result_right["out"][0].to_list() == [2, 1, 1]
 
     def test_histogram_buckets_output(
@@ -620,7 +620,7 @@ class TestHistogramPolarsCV:
             .histogram(bins=edges, output="buckets")
         )
 
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("native"))
+        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
         buckets = result["out"][0]
 
         assert len(buckets) == 2

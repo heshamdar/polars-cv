@@ -195,7 +195,7 @@ def show_images(
             selecting it: ``pl.col("out").struct.field("bg_strip")`` for one
             field of a struct column, as a dict sink gives an aliased
             intermediate sunk beside the result
-            (``.sink({"out": "native", "bg_strip": "png"})``).
+            (``.sink({"out": None, "bg_strip": "png"})``).
         max_rows: Maximum number of rows to display (default 10).
         max_width: Maximum display width in pixels for each thumbnail
             (default 200).

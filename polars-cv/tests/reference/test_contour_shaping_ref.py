@@ -72,13 +72,13 @@ def _frame(*sets) -> pl.DataFrame:
     return pl.DataFrame({"c": list(sets)}, schema={"c": CONTOUR_SET_SCHEMA})
 
 
-def _pipe(contours: list[dict], pipe: Pipeline, sink: str = "native"):
+def _pipe(contours: list[dict], pipe: Pipeline, sink: str = None):
     out = _frame(contours).select(pl.col("c").cv.pipe(pipe).sink(sink)).item()
     return out.to_list() if isinstance(out, pl.Series) else out
 
 
 def _per_row_error(
-    contours: list[dict], build, value: float, match: str, sink: str = "native"
+    contours: list[dict], build, value: float, match: str, sink: str = None
 ) -> None:
     """``build(pl.col("v"))`` refuses ``value`` with its row: the check a
     literal meets at build, reached per row."""
@@ -347,7 +347,7 @@ class TestOffset:
             schema={"c": CONTOUR_SET_SCHEMA, "d": pl.Float64},
         )
         pipe = Pipeline().source("contour").offset(pl.col("d"), join="miter").area()
-        out = df.select(pl.col("c").cv.pipe(pipe).sink("native")).to_series()
+        out = df.select(pl.col("c").cv.pipe(pipe).sink()).to_series()
         assert out.to_list() == [pytest.approx([144.0]), pytest.approx([64.0])]
 
 
@@ -909,7 +909,7 @@ def test_each_accessor_is_its_pipeline_op(op: str, kwargs: dict) -> None:
         df.select(
             pl.col("c")
             .cv.pipe(getattr(Pipeline().source("contour"), op)(**kwargs))
-            .sink("native")
+            .sink()
         )
         .to_series()
         .to_list()
@@ -978,7 +978,7 @@ def test_a_degenerate_ring_never_panics(op: str, shape: str) -> None:
     df = _frame([contour])
     pipe = getattr(Pipeline().source("contour"), op)(**kwargs)
     for expr in (
-        pl.col("c").cv.pipe(pipe).sink("native"),
+        pl.col("c").cv.pipe(pipe).sink(),
         getattr(pl.col("c").contour, op)(**kwargs),
     ):
         try:

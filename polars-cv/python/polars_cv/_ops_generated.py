@@ -481,7 +481,6 @@ class SinkFormat(str, Enum):
     JPEG = "jpeg"
     LIST = "list"
     LONG = "long"
-    NATIVE = "native"
     PNG = "png"
     TENSOR = "tensor"
     TIFF = "tiff"
@@ -1991,7 +1990,6 @@ SINK_FIELDS: dict[str, dict[str, Any]] = {
             "inner": {"kind": "scalar", "per_row": False, "py": "str", "this": False},
         },
     },
-    "native": {},
     "png": {},
     "tiff": {},
     "tensor": {
@@ -2082,13 +2080,6 @@ class Sink:
                 channel out of the struct.
         """
         return cls("long", {"names": names, "where": where})
-
-    @classmethod
-    def native(cls) -> Sink:
-        """The domain's own Polars type: `Float64` for a scalar, a `List` for a
-        vector, the contour struct for contours.
-        """
-        return cls("native", {})
 
     @classmethod
     def png(cls) -> Sink:
@@ -4026,7 +4017,8 @@ class _LazyOpsMixin:
         format: SinkFormat
         | str
         | Sink
-        | Mapping[str, SinkFormat | str | Sink] = "native",
+        | Mapping[str, SinkFormat | str | Sink | None]
+        | None = None,
         *,
         opt_flags: OptFlags | bool | None = None,
         compact: bool | None = None,
@@ -4046,26 +4038,28 @@ class _LazyOpsMixin:
         runs.
 
         Args:
-            format: The output format: a name, a :class:`polars_cv.SinkFormat` or a
+            format: How to write the output. ``None`` (default) writes it as its own
+                type, where it has one: ``Float64`` for a scalar, a ``List`` for a
+                vector or histogram buckets, the contour struct for contours; an image
+                (buffer) has none, and is written in a format chosen here. Otherwise a
                 :class:`polars_cv.Sink` (a format with its parameters,
-                ``Sink.jpeg(quality=85)``); or, for several outputs, a dict from each
-                alias to one of those, the result being a struct with a field per alias.
-                The keywords given here then apply to every output, and one given both
-                here and on an output's own ``Sink`` is refused. ``array``: A fixed-
-                shape Polars `Array`. ``blob``: The self-describing VIEW protocol, as
-                `Binary`. ``jpeg``: Re-encoded as JPEG. ``list``: A nested Polars
+                ``Sink.jpeg(quality=85)``), a :class:`polars_cv.SinkFormat` or a format
+                name; or, for several outputs, a dict from each alias to one of those
+                (``None`` for its own type), the result being a struct with a field per
+                alias. The keywords given here then apply to every output, and one given
+                both here and on an output's own ``Sink`` is refused. ``array``: A
+                fixed-shape Polars `Array`. ``blob``: The self-describing VIEW protocol,
+                as `Binary`. ``jpeg``: Re-encoded as JPEG. ``list``: A nested Polars
                 `List`. ``long``: One struct per pixel, row-major: an ``[H, W]`` or
                 ``[H, W, C]`` buffer as ``List[Struct{row: u32, col: u32,
-                <names>...}]``, each channel a field of the buffer's dtype. ``native``:
-                The domain's own Polars type: `Float64` for a scalar, a `List` for a
-                vector, the contour struct for contours. ``png``: Re-encoded as PNG.
-                ``tiff``: Re-encoded as TIFF. ``tensor``: One tensor per row, without
-                copying it: the struct ``{data, dtype, shape, strides, offset}``, tagged
-                with the `polars_cv.ndarray` extension type so the column says what it
-                holds. `numpy_from_struct` reads a row, and ``source("tensor")`` reads
-                the column back. Polars' struct operations need the storage:
-                ``.ext.storage().struct.field("shape")``. ``webp``: Re-encoded as WebP
-                (lossless).
+                <names>...}]``, each channel a field of the buffer's dtype. ``png``: Re-
+                encoded as PNG. ``tiff``: Re-encoded as TIFF. ``tensor``: One tensor per
+                row, without copying it: the struct ``{data, dtype, shape, strides,
+                offset}``, tagged with the `polars_cv.ndarray` extension type so the
+                column says what it holds. `numpy_from_struct` reads a row, and
+                ``source("tensor")`` reads the column back. Polars' struct operations
+                need the storage: ``.ext.storage().struct.field("shape")``. ``webp``:
+                Re-encoded as WebP (lossless).
             opt_flags: Which plan-time optimizations to apply. ``None`` (default) reads
                 the ``POLARS_CV_OPTIMIZATIONS`` env var, falling back to all-on;
                 ``True``/``False`` are all/none shorthands; an
@@ -4263,7 +4257,7 @@ class _LazyOpsMixin:
             ```python
             >>> a = pl.col("pred").cv.pipe(Pipeline().source("contour"))
             >>> b = pl.col("truth").cv.pipe(Pipeline().source("contour"))
-            >>> result = a.difference(b).sink("native")
+            >>> result = a.difference(b).sink()
             >>> same = pl.col("pred").contour.difference(pl.col("truth"))
             ```
         """
@@ -4313,7 +4307,7 @@ class _LazyOpsMixin:
             ```python
             >>> a = pl.col("pred").cv.pipe(Pipeline().source("contour"))
             >>> b = pl.col("truth").cv.pipe(Pipeline().source("contour"))
-            >>> result = a.intersection(b).sink("native")
+            >>> result = a.intersection(b).sink()
             >>> same = pl.col("pred").contour.intersection(pl.col("truth"))
             ```
         """
@@ -4527,7 +4521,7 @@ class _LazyOpsMixin:
             ```python
             >>> a = pl.col("pred").cv.pipe(Pipeline().source("contour"))
             >>> b = pl.col("truth").cv.pipe(Pipeline().source("contour"))
-            >>> result = a.symmetric_difference(b).sink("native")
+            >>> result = a.symmetric_difference(b).sink()
             >>> same = pl.col("pred").contour.symmetric_difference(pl.col("truth"))
             ```
         """
@@ -4554,7 +4548,7 @@ class _LazyOpsMixin:
             ```python
             >>> a = pl.col("pred").cv.pipe(Pipeline().source("contour"))
             >>> b = pl.col("truth").cv.pipe(Pipeline().source("contour"))
-            >>> result = a.union(b).sink("native")
+            >>> result = a.union(b).sink()
             >>> same = pl.col("pred").contour.union(pl.col("truth"))
             ```
         """
@@ -4848,7 +4842,7 @@ class _ContourOpsMixin:
             ```python
             >>> a = pl.col("pred").cv.pipe(Pipeline().source("contour"))
             >>> b = pl.col("truth").cv.pipe(Pipeline().source("contour"))
-            >>> result = a.difference(b).sink("native")
+            >>> result = a.difference(b).sink()
             >>> same = pl.col("pred").contour.difference(pl.col("truth"))
             ```
         """
@@ -4927,7 +4921,7 @@ class _ContourOpsMixin:
             ```python
             >>> a = pl.col("pred").cv.pipe(Pipeline().source("contour"))
             >>> b = pl.col("truth").cv.pipe(Pipeline().source("contour"))
-            >>> result = a.intersection(b).sink("native")
+            >>> result = a.intersection(b).sink()
             >>> same = pl.col("pred").contour.intersection(pl.col("truth"))
             ```
         """
@@ -5197,7 +5191,7 @@ class _ContourOpsMixin:
             ```python
             >>> a = pl.col("pred").cv.pipe(Pipeline().source("contour"))
             >>> b = pl.col("truth").cv.pipe(Pipeline().source("contour"))
-            >>> result = a.symmetric_difference(b).sink("native")
+            >>> result = a.symmetric_difference(b).sink()
             >>> same = pl.col("pred").contour.symmetric_difference(pl.col("truth"))
             ```
         """
@@ -5261,7 +5255,7 @@ class _ContourOpsMixin:
             ```python
             >>> a = pl.col("pred").cv.pipe(Pipeline().source("contour"))
             >>> b = pl.col("truth").cv.pipe(Pipeline().source("contour"))
-            >>> result = a.union(b).sink("native")
+            >>> result = a.union(b).sink()
             >>> same = pl.col("pred").contour.union(pl.col("truth"))
             ```
         """

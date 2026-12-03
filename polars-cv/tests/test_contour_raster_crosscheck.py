@@ -518,7 +518,7 @@ def _extract(
         .rasterize(width=CANVAS, height=CANVAS, fill_value=255, background=0)
         .extract_contours(mode=mode, method=method)
     )
-    traced = frame.with_columns(r=pl.col("c").cv.pipe(pipe).sink("native"))["r"][0]
+    traced = frame.with_columns(r=pl.col("c").cv.pipe(pipe).sink())["r"][0]
     return list(traced)
 
 
@@ -611,7 +611,7 @@ class TestRoundTripThroughExtraction:
             .threshold(128)
             .extract_contours(mode="external", method="simple")
         )
-        traced = frame.select(out=pl.col("img").cv.pipe(pipe).sink("native"))["out"][0]
+        traced = frame.select(out=pl.col("img").cv.pipe(pipe).sink())["out"][0]
 
         assert len(traced) == 2
         # Each is its own square, not one contour spanning both.

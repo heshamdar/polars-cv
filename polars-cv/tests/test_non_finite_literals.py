@@ -135,7 +135,7 @@ def test_every_float_literal_is_checked_by_its_op(
         assert op in str(e) or field in str(e), f"refused without naming it: {e}"
         return
     df = pl.DataFrame({"img": [make_rect_png(100, 200, 3)]})
-    sink = "tensor" if pipe.current_domain() == "buffer" else "native"
+    sink = "tensor" if pipe.current_domain() == "buffer" else None
     try:
         df.select(pl.col("img").cv.pipe(pipe).sink(sink))
     except pl.exceptions.ComputeError as e:
@@ -212,7 +212,7 @@ def test_the_same_value_per_row_reaches_the_ops_own_check() -> None:
     )
     pipe = Pipeline().source("contour").offset(pl.col("d"))
     with pytest.raises(pl.exceptions.ComputeError, match="distance must be finite"):
-        df.select(pl.col("c").cv.pipe(pipe).sink("native"))
+        df.select(pl.col("c").cv.pipe(pipe).sink())
 
 
 @pytest.mark.parametrize(

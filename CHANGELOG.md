@@ -17,6 +17,10 @@ is in the git history of this file.
 - `perceptual_hash(hash_size=)` must be the square of a power of two from 16
   (16, 64, 256, 1024, ...); 8, 32, 128 or 512 were hashed on a smaller grid or
   failed. Use 64 for 32, 256 for 128 or 512.
+- The `"native"` sink is gone: write `sink()` for an output's own type (the
+  default, and the only form a scalar, contour or histogram has). A vector
+  takes `sink()` or `sink("array")`, not `sink("list")`; an image still needs
+  a format.
 
 ### Added
 

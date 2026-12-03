@@ -100,7 +100,7 @@ result = df.with_columns(
 ### hamming_distance
 
 Count the bits two perceptual hashes differ in (`UInt32`). Each side is a hash
-pipeline or a stored hash column (`sink("list")`/`sink("array")`), as an
+pipeline or a stored hash column (`sink()`/`sink("array")`), as an
 expression or a column name.
 
 ```python

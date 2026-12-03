@@ -74,7 +74,7 @@ class TestMeasureThenResize:
         return (
             _frame()
             .lazy()
-            .with_columns(shape=pl.col("image").cv.pipe(_measure()).sink("native"))
+            .with_columns(shape=pl.col("image").cv.pipe(_measure()).sink())
             .with_columns(
                 out=pl.col("image")
                 .cv.pipe(_decode().resize_to_height(target))
@@ -114,7 +114,7 @@ class TestMeasureThenResize:
         lf = (
             _frame()
             .lazy()
-            .with_columns(shape=pl.col("image").cv.pipe(_measure()).sink("native"))
+            .with_columns(shape=pl.col("image").cv.pipe(_measure()).sink())
             .with_columns(
                 out=pl.col("image")
                 .cv.pipe(_decode().resize_to_height(target))
@@ -133,7 +133,7 @@ class TestMeasureThenResize:
             _frame()
             .lazy()
             .with_columns(
-                shape=pl.col("image").cv.pipe(_measure()).sink("native"),
+                shape=pl.col("image").cv.pipe(_measure()).sink(),
                 header_height=pl.col("image").cv.height(),
             )
             .collect(engine="streaming")
@@ -215,7 +215,7 @@ class TestParametersFromElsewhere:
         out = (
             _frame()
             .lazy()
-            .with_columns(shape=pl.col("image").cv.pipe(_measure()).sink("native"))
+            .with_columns(shape=pl.col("image").cv.pipe(_measure()).sink())
             .with_columns(
                 out=pl.col("image")
                 .cv.pipe(_decode().resize(height=target, width=4))

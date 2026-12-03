@@ -28,7 +28,7 @@ guarantees. This suite searches around them.
 | size, channels, content | `images.image_specs` | 1–48 px (biased to 1, 2, primes), 1–4 channels, noise / smooth / constant / extremes / edges / gradient / mask (zero-set blobs, sometimes one class only) / half-integer ties |
 | rows | `cases.batches` | 1–4 rows, optional nulls, optional mixed sizes |
 | source | `io.SOURCES` | PNG, PNG with no declared dtype, TIFF, WebP, JPEG (lossy), file path, `auto` over bytes and lists, `list`, `array`, `raw`, `blob` |
-| sink | `io.SINKS` | `numpy`, `ndarray`, `torch` (if installed), `list`, `array`, `blob`, PNG / TIFF / WebP / JPEG, `native` |
+| sink | `io.SINKS` | `numpy`, `ndarray`, `torch` (if installed), `list`, `array`, `blob`, PNG / TIFF / WebP / JPEG, `own` (no format: the output's own type) |
 | engine | `run.ENGINES` | eager (`DataFrame.select`, pinned to in-memory), lazy in-memory, lazy streaming |
 | parameters | `run.PARAM_STYLES` | literal, `pl.col`, `pl.lit`, a computed expression; per-row values (`PerRow`) |
 | composition | `run.COMPOSITIONS` | one pipeline, `.pipe()` continuation, every prefix aliased, every step materialized through `blob` |

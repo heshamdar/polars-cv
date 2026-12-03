@@ -181,7 +181,7 @@ pub enum GraphOp<M: Mode = Exec> {
     ///     ```python
     ///     >>> a = pl.col("pred").cv.pipe(Pipeline().source("contour"))
     ///     >>> b = pl.col("truth").cv.pipe(Pipeline().source("contour"))
-    ///     >>> result = a.union(b).sink("native")
+    ///     >>> result = a.union(b).sink()
     ///     >>> same = pl.col("pred").contour.union(pl.col("truth"))
     ///     ```
     #[op(name = "union", visibility = LazyOnly, sample = {"other": "n0"})]
@@ -204,7 +204,7 @@ pub enum GraphOp<M: Mode = Exec> {
     ///     ```python
     ///     >>> a = pl.col("pred").cv.pipe(Pipeline().source("contour"))
     ///     >>> b = pl.col("truth").cv.pipe(Pipeline().source("contour"))
-    ///     >>> result = a.intersection(b).sink("native")
+    ///     >>> result = a.intersection(b).sink()
     ///     >>> same = pl.col("pred").contour.intersection(pl.col("truth"))
     ///     ```
     #[op(name = "intersection", visibility = LazyOnly, sample = {"other": "n0"})]
@@ -227,7 +227,7 @@ pub enum GraphOp<M: Mode = Exec> {
     ///     ```python
     ///     >>> a = pl.col("pred").cv.pipe(Pipeline().source("contour"))
     ///     >>> b = pl.col("truth").cv.pipe(Pipeline().source("contour"))
-    ///     >>> result = a.difference(b).sink("native")
+    ///     >>> result = a.difference(b).sink()
     ///     >>> same = pl.col("pred").contour.difference(pl.col("truth"))
     ///     ```
     #[op(name = "difference", visibility = LazyOnly, sample = {"other": "n0"})]
@@ -250,7 +250,7 @@ pub enum GraphOp<M: Mode = Exec> {
     ///     ```python
     ///     >>> a = pl.col("pred").cv.pipe(Pipeline().source("contour"))
     ///     >>> b = pl.col("truth").cv.pipe(Pipeline().source("contour"))
-    ///     >>> result = a.symmetric_difference(b).sink("native")
+    ///     >>> result = a.symmetric_difference(b).sink()
     ///     >>> same = pl.col("pred").contour.symmetric_difference(pl.col("truth"))
     ///     ```
     #[op(name = "symmetric_difference", visibility = LazyOnly, sample = {"other": "n0"})]

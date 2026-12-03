@@ -286,7 +286,7 @@ class TestDagShapes:
         cut = photo.apply_contour_mask(hull).alias("cut")
         rgba = photo.channel_merge(hull.rasterize(shape=photo)).alias("rgba")
         expr = cut.merge_pipe(rgba, hull.area().alias("area"))
-        fmt = {"cut": "png", "rgba": "png", "area": "native"}
+        fmt = {"cut": "png", "rgba": "png", "area": None}
         assert (
             len(
                 [

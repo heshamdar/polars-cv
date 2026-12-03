@@ -39,7 +39,7 @@ def _src() -> Pipeline:
 def _scalar(pipe: Pipeline, arr: np.ndarray) -> float:
     """Run a scalar-domain pipeline over a PNG-encoded image; return the value."""
     df = pl.DataFrame({"img": [_png(arr)]})
-    return df.select(o=pl.col("img").cv.pipe(pipe).sink("native"))["o"][0]
+    return df.select(o=pl.col("img").cv.pipe(pipe).sink())["o"][0]
 
 
 def _array(pipe: Pipeline, arr: np.ndarray) -> np.ndarray:
@@ -208,7 +208,7 @@ class TestReductionsReference:
             schema={"x": pl.List(pl.List(pl.Float64))},
         )
         pipe = Pipeline().source("list", dtype="f32").reduce_mean()
-        out = df.select(o=pl.col("x").cv.pipe(pipe).sink("native"))
+        out = df.select(o=pl.col("x").cv.pipe(pipe).sink())
         assert out.schema["o"].is_float()
         np.testing.assert_allclose(
             out["o"][0], np.mean(float_arr.astype(np.float64)), rtol=1e-6

@@ -132,7 +132,10 @@ pub(crate) fn describe(graph_json: &str, inputs: &[String]) -> PolarsResult<Desc
     for (alias, spec) in crate::graph::resolved_output_specs(graph, &[])? {
         outputs.push(OutputDesc {
             name: returns_struct.then(|| alias.clone()),
-            sink: Some(call(&crate::plan::wire(&spec.sink), "format", &names)?),
+            sink: Some(match &spec.sink {
+                Some(sink) => call(&crate::plan::wire(sink), "format", &names)?,
+                None => "its own type".to_string(),
+            }),
             dtype: output_dtype(graph, &spec)?,
             node: Some(spec.node),
         });

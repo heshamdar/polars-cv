@@ -12,7 +12,6 @@ use super::decode::polars_dtype_for;
 use super::sink_kind::SinkKind;
 use super::types::{LongRow, OutputSpec, OutputValue, RowResult};
 use crate::formats::sink::LongLayout;
-use crate::formats::Format as _;
 use crate::graph::node_output::NodeOutput;
 use crate::row_split::Split;
 
@@ -139,7 +138,7 @@ fn output_schema(spec: &OutputSpec, facts: ColumnFacts) -> PolarsResult<DataType
         }
         SinkKind::BufferArray => {
             let inner = inner("array")?;
-            let sink_shape = spec.sink.shape();
+            let sink_shape = spec.sink_shape();
             let shape = sink_shape.as_ref().or(spec.expected_shape.as_ref());
             if let Some(shape) = shape {
                 let mut dtype = inner;
@@ -213,7 +212,7 @@ fn output_schema(spec: &OutputSpec, facts: ColumnFacts) -> PolarsResult<DataType
         // produced an Array while lazy schema claimed Binary.
         SinkKind::VectorArray => {
             let inner = inner("array")?;
-            let sink_shape = spec.sink.shape();
+            let sink_shape = spec.sink_shape();
             let shape = sink_shape.as_ref().or(spec.expected_shape.as_ref());
             if let Some(shape) = shape {
                 let mut dtype = inner;
@@ -255,7 +254,8 @@ pub(crate) fn null_row_result_for_spec(spec: &OutputSpec) -> PolarsResult<RowRes
 /// (which only a `long` sink resolves to).
 pub(crate) fn long_layout(spec: &OutputSpec) -> crate::formats::sink::LongLayout<'_> {
     spec.sink
-        .long_layout()
+        .as_ref()
+        .and_then(crate::formats::sink::Sink::long_layout)
         .expect("SinkKind::Long is resolved from a long sink")
 }
 /// A row whose variant the sink kind does not accept.
@@ -340,7 +340,7 @@ pub(crate) fn build_series_from_spec(
                 RowResult::NumpyStruct(b) => Ok(b),
                 other => Err(other.variant_name()),
             })?;
-            let series = crate::output::build_numpy_series(name, buffers, spec.sink.as_f16())?;
+            let series = crate::output::build_numpy_series(name, buffers, spec.sink_as_f16())?;
             crate::ext_types::ExtType::NdArray.tag(series)
         }
         SinkKind::EncodedImage | SinkKind::Blob => {
@@ -379,7 +379,7 @@ pub(crate) fn build_series_from_spec(
                 name,
                 &rows,
                 dtype,
-                &spec.sink.shape(),
+                &spec.sink_shape(),
                 spec.expected_shape.as_ref(),
                 split,
             )
@@ -416,7 +416,7 @@ pub(crate) fn build_series_from_spec(
                 name,
                 &rows,
                 dtype,
-                &spec.sink.shape(),
+                &spec.sink_shape(),
                 spec.expected_shape.as_ref(),
                 split,
             )
@@ -806,7 +806,7 @@ fn typed_array_of(
 /// disagreed wherever those diverged, always as plan-says-one-thing,
 /// execution-does-another:
 ///
-/// - `perceptual_hash().sink("native")` planned `List(UInt8)` and failed with
+/// - `perceptual_hash()` sunk as its own type planned `List(UInt8)` and failed with
 ///   "Buffer outputs require explicit format".
 /// - `extract_shape().sink("array", shape=[3])` planned `Array(Float64, 3)`
 ///   and failed with "Unsupported sink format: array" — the schema arm for
@@ -821,8 +821,7 @@ pub(crate) fn encode_node_output(
     output: &NodeOutput,
     spec: &OutputSpec,
 ) -> Result<OutputValue, String> {
-    let sink = &spec.sink;
-    let format = sink.name();
+    let format = super::types::sink_label(&spec.sink);
     let domain = spec.expected_domain.name();
     let kind = SinkKind::resolve(spec).map_err(|e| e.to_string())?;
 
@@ -840,18 +839,22 @@ pub(crate) fn encode_node_output(
             // bits (`crate::output::NumpyRowOutput::from_f16_bits`). So
             // does a compacting one, whose row then holds only its elements
             // and is handed to the column as it is.
-            let row = if sink.as_f16() {
+            let row = if spec.sink_as_f16() {
                 buf.to_f16_bits()
             } else {
                 buf.clone()
             };
-            Ok(OutputValue::NumpyStruct(if sink.compact() {
+            Ok(OutputValue::NumpyStruct(if spec.sink_compact() {
                 row.compact()
             } else {
                 row
             }))
         }
         SinkKind::EncodedImage | SinkKind::Blob => {
+            let sink = spec
+                .sink
+                .as_ref()
+                .expect("an encoded image or a blob is resolved from its sink");
             crate::execute::encode_sink(require_buffer(output, domain, format)?, sink)
                 .map(OutputValue::Binary)
                 .map_err(|e| format!("Encode error: {e}"))
@@ -861,7 +864,7 @@ pub(crate) fn encode_node_output(
         )),
         SinkKind::BufferArray => typed_array_of(
             require_buffer(output, domain, format)?,
-            sink.shape().as_ref(),
+            spec.sink_shape().as_ref(),
         ),
         // A vector arrives either as a real `Vector` or as the 1-D buffer a
         // hash/histogram produces. Both are the same domain to the planner, so
@@ -875,7 +878,7 @@ pub(crate) fn encode_node_output(
         SinkKind::VectorArray => match output {
             NodeOutput::Vector(vals) => {
                 let values = vals.as_ref().clone();
-                let shape = sink.shape().unwrap_or_else(|| vec![values.len()]);
+                let shape = spec.sink_shape().unwrap_or_else(|| vec![values.len()]);
                 let planned: usize = shape.iter().product();
                 if planned != values.len() {
                     return Err(format!(
@@ -890,13 +893,13 @@ pub(crate) fn encode_node_output(
             }
             _ => typed_array_of(
                 require_buffer(output, domain, format)?,
-                sink.shape().as_ref(),
+                spec.sink_shape().as_ref(),
             ),
         },
         SinkKind::Scalar => match output {
             NodeOutput::Scalar(val) => Ok(OutputValue::Scalar(*val)),
             _ => Err(format!(
-                "the 'native' sink planned a scalar output, but execution produced {:?}.",
+                "the output's own type planned a scalar output, but execution produced {:?}.",
                 output.domain()
             )),
         },
@@ -914,7 +917,7 @@ pub(crate) fn encode_node_output(
             )),
             NodeOutput::Contours { members, .. } => Ok(OutputValue::Contours(members.clone())),
             _ => Err(format!(
-                "the 'native' sink planned a contour output, but execution produced {:?}.",
+                "the output's own type planned a contour output, but execution produced {:?}.",
                 output.domain()
             )),
         },
@@ -1351,7 +1354,7 @@ mod contour_sink_tests {
     fn spec() -> OutputSpec {
         OutputSpec {
             node: "n".to_string(),
-            sink: serde_json::from_value(serde_json::json!({"format": "native"})).unwrap(),
+            sink: None,
             expected_domain: view_buffer::ops::Domain::Contour,
             expected_dtype: view_buffer::PlannedDType::Unknown,
             expected_shape: None,

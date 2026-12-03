@@ -24,8 +24,11 @@ use crate::plan::State;
 pub struct OutputRequest {
     /// The node ID to output.
     pub node: String,
-    /// Sink specification.
-    pub sink: Sink,
+    /// How to encode it; absent for the output's own type (`sink()` with no
+    /// format), which [`SinkKind::resolve`](super::sink_kind::SinkKind::resolve)
+    /// reads off the plan.
+    #[serde(default)]
+    pub sink: Option<Sink>,
 }
 
 /// An output as planned: its sink plus the facts the planner derived for it
@@ -36,8 +39,8 @@ pub struct OutputRequest {
 pub struct OutputSpec {
     /// The node ID to output.
     pub node: String,
-    /// Sink specification.
-    pub sink: Sink,
+    /// How to encode it; `None` for the output's own type.
+    pub sink: Option<Sink>,
     /// Planned output domain.
     pub expected_domain: view_buffer::ops::Domain,
     /// Planned output element dtype.
@@ -56,7 +59,31 @@ pub struct OutputSpec {
     pub histogram_buckets: bool,
 }
 
+/// How an output's sink reads in a message: its format's name, or "its own
+/// type" when none was given.
+pub(crate) fn sink_label(sink: &Option<Sink>) -> &'static str {
+    sink.as_ref().map_or("its own type", |s| {
+        use crate::formats::Format as _;
+        s.name()
+    })
+}
+
 impl OutputSpec {
+    /// The `array` sink's declared shape, if any.
+    pub(crate) fn sink_shape(&self) -> Option<Vec<usize>> {
+        self.sink.as_ref().and_then(Sink::shape)
+    }
+
+    /// Whether a `tensor` sink downcasts to half precision.
+    pub(crate) fn sink_as_f16(&self) -> bool {
+        self.sink.as_ref().is_some_and(Sink::as_f16)
+    }
+
+    /// Whether a `tensor` sink compacts each row.
+    pub(crate) fn sink_compact(&self) -> bool {
+        self.sink.as_ref().is_some_and(Sink::compact)
+    }
+
     /// The spec for `out`, whose node the planner left in `planned`.
     pub(crate) fn planned(out: &OutputRequest, planned: &State, histogram_buckets: bool) -> Self {
         // A buffer's shape is published whenever its rank and every size are
@@ -243,8 +270,8 @@ mod row_error_policy_tests {
             let g = UnifiedGraph::from_json(&format!(
                 r#"{{"version": 2, "nodes": {{"n0": {{"input": {{"decode": {{"column": 0, "source": {{"format": "image_bytes"}}}}}}, "ops": {ops}}},
                      "n1": {{"ops": [], "input": {{"node": "n0"}}}}}},
-                    "outputs": {{"a": {{"node": "n0", "sink": {{"format": "native"}}}},
-                                 "b": {{"node": "n1", "sink": {{"format": "native"}}}}}}}}"#
+                    "outputs": {{"a": {{"node": "n0"}},
+                                 "b": {{"node": "n1"}}}}}}"#
             ))
             .unwrap();
             crate::graph::resolved_output_specs(&g, &[]).unwrap()

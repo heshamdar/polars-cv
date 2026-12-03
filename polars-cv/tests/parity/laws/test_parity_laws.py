@@ -58,7 +58,7 @@ def _run(image: np.ndarray, steps: list[Step], source: str = "array") -> np.ndar
         if divergence is not None:
             _skip(divergence)
         domain = OPS[step.method].domain_out
-        prefix_axes = axes if domain == "buffer" else axes.but(sink="native")
+        prefix_axes = axes if domain == "buffer" else axes.but(sink="own")
         current = execute([image], steps[: i + 1], prefix_axes).rows[0]
     return current if steps else execute([image], [], axes).rows[0]
 

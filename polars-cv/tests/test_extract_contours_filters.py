@@ -30,7 +30,7 @@ def _blobs(size: int) -> bytes:
 
 
 def _areas(df: pl.DataFrame, pipe: Pipeline) -> list[list[float]]:
-    out = df.select(pl.col("img").cv.pipe(pipe).sink("native").contour.area())
+    out = df.select(pl.col("img").cv.pipe(pipe).sink().contour.area())
     return [sorted(row) for row in out.to_series().to_list()]
 
 
@@ -68,7 +68,7 @@ class TestMinAreaFraction:
         df = pl.DataFrame({"img": [_blobs(40)], "f": [2.0]})
         pipe = _BASE.extract_contours(min_area_fraction=pl.col("f"))
         with pytest.raises(pl.exceptions.ComputeError, match="min_area_fraction"):
-            df.select(pl.col("img").cv.pipe(pipe).sink("native"))
+            df.select(pl.col("img").cv.pipe(pipe).sink())
 
 
 def _square(x0: float, size: float) -> dict:
@@ -141,7 +141,7 @@ class TestTheInputIsASingleChannelU8Mask:
         df = pl.DataFrame({"img": [_png(rgb)]})
         pipe = Pipeline().source("image_bytes").extract_contours()
         with pytest.raises(pl.exceptions.ComputeError, match="single-channel"):
-            df.select(pl.col("img").cv.pipe(pipe).sink("native"))
+            df.select(pl.col("img").cv.pipe(pipe).sink())
 
     def test_a_single_channel_u8_mask_still_extracts(self) -> None:
         df = pl.DataFrame({"img": [_blobs(40)]})

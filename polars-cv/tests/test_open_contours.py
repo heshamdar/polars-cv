@@ -232,7 +232,7 @@ class TestOpenContourReading:
         )
         pipe = Pipeline().source("contour").area()
         with pytest.raises(pl.exceptions.ComputeError, match="open contour"):
-            df.select(pl.col("c").cv.pipe(pipe).sink("native"))
+            df.select(pl.col("c").cv.pipe(pipe).sink())
 
 
 @plugin_required

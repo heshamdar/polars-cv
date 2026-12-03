@@ -68,7 +68,7 @@ def _src(column: str):
 
 def _lazy(a: list, b: list, op: str) -> list[dict]:
     """``a op b`` through the pipeline op."""
-    expr = getattr(_src("a"), op)(_src("b")).sink("native")
+    expr = getattr(_src("a"), op)(_src("b")).sink()
     return _frame(a, b).select(expr).to_series().to_list()[0]
 
 
@@ -94,7 +94,7 @@ def _area(contours: list) -> float:
         return 0.0
     df = pl.DataFrame({"c": [contours]}, schema={"c": CONTOUR_SET_SCHEMA})
     pipe = Pipeline().source("contour").area()
-    return float(sum(df.select(pl.col("c").cv.pipe(pipe).sink("native")).item()))
+    return float(sum(df.select(pl.col("c").cv.pipe(pipe).sink()).item()))
 
 
 def _random_rects(rng, k: int) -> list[dict]:
@@ -344,7 +344,7 @@ def test_a_null_side_nulls_the_row() -> None:
     tolerance="pytest.approx default (rel 1e-6)",
 )
 def test_the_result_chains_into_contour_ops() -> None:
-    expr = _src("a").difference(_src("b")).area().sink("native")
+    expr = _src("a").difference(_src("b")).area().sink()
     a, b = [_region(_rect(0, 0, 10, 10))], [_region(_rect(5, 0, 15, 10))]
     assert _frame(a, b).select(expr).item().to_list() == pytest.approx([50.0])
 

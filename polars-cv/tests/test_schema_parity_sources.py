@@ -26,11 +26,12 @@ import polars as pl
 import pytest
 
 from polars_cv import Pipeline
-from polars_cv._types import DType, SinkFormat, SourceFormat
+from polars_cv._types import DType, SourceFormat
 from polars_cv.geometry.schemas import CONTOUR_SCHEMA
 from tests._op_cases import IMAGE_ENCODER_SINKS
 from tests._schema_parity import (
     HOMOGENEOUS_PATTERNS,
+    OUTPUT_SINKS,
     ParityResult,
     assert_not_vacuous,
     assert_plan_equals_exec,
@@ -42,7 +43,7 @@ from tests._schema_parity import (
 )
 from tests.conftest import make_image_png, plugin_required
 
-SINKS: tuple[str, ...] = tuple(sorted(m.value for m in SinkFormat))
+SINKS = OUTPUT_SINKS
 ALL_DTYPES: tuple[str, ...] = tuple(d.value for d in DType)
 
 #: numpy's spelling of each ``DType``. This is a mirror, so it is pinned:
@@ -309,7 +310,7 @@ def test_auto_dtype_is_folded_through_the_ops_not_taken_from_the_column(
         {"a": [[[1, 2], [3, 4]]]}, schema={"a": pl.List(pl.List(pl.UInt8))}
     )
     pipe = op(Pipeline().source("list"))
-    sink = "native" if pipe.current_domain() == "scalar" else "list"
+    sink = None if pipe.current_domain() == "scalar" else "list"
 
     series = assert_plan_equals_exec(df, pl.col("a").cv.pipe(pipe).sink(sink))
     assert leaf_dtype(series.dtype) == expected, (
@@ -439,7 +440,7 @@ def test_contour_source(shape: str) -> None:
 
     Both shapes a geometry column takes are swept, because both reach the same
     source: one contour per row (``Struct``), and the contour *set* per row
-    (``List(Struct)``) that ``extract_contours().sink("native")`` emits. The
+    (``List(Struct)``) that ``extract_contours().sink()`` emits. The
     set used to be rejected with ``Point struct missing 'x' field`` — its
     ``exterior``/``holes``/``is_closed`` struct read as a point — which left the
     sink's own output not re-readable by the source.
@@ -458,7 +459,7 @@ def test_contour_source(shape: str) -> None:
                 .threshold(128)
                 .extract_contours()
             )
-            .sink("native")
+            .sink()
         )
         .collect()["out"]
     )
@@ -476,7 +477,7 @@ def test_contour_source(shape: str) -> None:
         df,
         pipe,
         f"contour source / {shape}",
-        sinks=tuple(s for s in SINKS if s != "native"),
+        sinks=tuple(s for s in SINKS if s is not None),
     )
 
 

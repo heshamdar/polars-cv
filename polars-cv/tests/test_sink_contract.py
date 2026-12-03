@@ -14,7 +14,7 @@ perceptual hash is a ``vector``-domain output riding as a ``Buffer`` (a 1-D
 those diverged the two halves disagreed, always the same way round — the plan
 promised something execution then refused:
 
-* ``perceptual_hash().sink("native")`` planned ``List(UInt8)`` and failed with
+* ``perceptual_hash().sink()`` planned ``List(UInt8)`` and failed with
   "Buffer outputs require explicit format";
 * ``extract_shape().sink("array", shape=[3])`` planned ``Array(Float64, 3)``
   and failed with "Unsupported sink format: array";
@@ -43,6 +43,7 @@ from PIL import Image
 from polars_cv import Pipeline
 from polars_cv._types import Domain, SinkFormat
 
+from ._schema_parity import OUTPUT_SINKS
 from .conftest import plugin_required
 
 
@@ -104,13 +105,13 @@ def test_sink_matrix_is_complete() -> None:
     # The format axis is generated from SinkFormat directly (see the
     # parametrize below), so this asserts the enum itself is non-trivial and
     # that nothing has quietly emptied it.
-    assert len(set(SinkFormat)) >= 10, (
+    assert len(set(SinkFormat)) >= 9, (
         "SinkFormat shrank; the sweep's format axis comes from it"
     )
 
 
 @plugin_required
-@pytest.mark.parametrize("sink", sorted(m.value for m in SinkFormat))
+@pytest.mark.parametrize("sink", OUTPUT_SINKS, ids=lambda s: s or "own")
 @pytest.mark.parametrize("case", sorted(_PIPELINES))
 def test_planned_sink_dtype_is_what_execution_produces(rgb_df, case, sink) -> None:
     """A pair that survives planning must execute to the dtype it planned.
@@ -158,7 +159,7 @@ def test_planned_sink_dtype_is_what_execution_produces(rgb_df, case, sink) -> No
     [
         # The three pairs that were broken, pinned individually so a
         # regression names the case rather than only a matrix cell.
-        ("vector-as-buffer", "native", {}),
+        ("vector-as-buffer", None, {}),
         ("vector-as-vector", "array", {"shape": [3]}),
         ("vector-as-buffer", "array", {"shape": [2]}),
     ],
@@ -190,31 +191,35 @@ def test_vector_representations_agree_at_the_sink(rgb_df) -> None:
     encode differently for the same sink, the domain has stopped being one
     thing and the planner's single ``expected_domain`` is a lie again.
     """
-    for sink in ("native", "list"):
+    # A vector's own type (a List) and the array sink (an Array).
+    for sink, container in ((None, "List"), ("array", "Array")):
         dtypes = set()
         for case in ("vector-as-vector", "vector-as-buffer"):
-            _domain, build, _shape = _PIPELINES[case]
-            lf = rgb_df.lazy().select(out=pl.col("img").cv.pipe(build()).sink(sink))
+            _domain, build, shape = _PIPELINES[case]
+            kwargs = {"shape": shape} if sink == "array" else {}
+            lf = rgb_df.lazy().select(
+                out=pl.col("img").cv.pipe(build()).sink(sink, **kwargs)
+            )
             assert lf.collect()["out"].dtype == lf.collect_schema()["out"]
             dtypes.add(str(lf.collect_schema()["out"].base_type()))
-        assert dtypes == {"List"}, (
+        assert dtypes == {container}, (
             f"the two vector representations disagree on the '{sink}' sink "
             f"container: {dtypes}"
         )
 
 
 @plugin_required
-@pytest.mark.parametrize("sink", ["native", "list", "png", "tensor", "blob", "array"])
+@pytest.mark.parametrize("sink", [None, "list", "png", "tensor", "blob", "array"])
 def test_histogram_buckets_go_only_to_a_sink_that_writes_them(sink: str) -> None:
-    """``histogram(output="buckets")`` is a list of bucket structs: the
-    ``native`` and ``list`` sinks write it, and every other sink is refused as
-    the pipeline is built, rather than silently swapped for the struct."""
+    """``histogram(output="buckets")`` is a list of bucket structs, its own
+    type and only form: ``sink()`` writes it, and every named sink is refused
+    as the pipeline is built, rather than silently swapped for the struct."""
     buf = io.BytesIO()
     Image.fromarray(np.arange(64, dtype=np.uint8).reshape(8, 8)).save(buf, "PNG")
     df = pl.DataFrame({"i": [buf.getvalue()]})
     pipe = Pipeline().source("image_bytes").histogram(bins=4, output="buckets")
     kwargs = {"shape": [4]} if sink == "array" else {}
-    if sink in ("native", "list"):
+    if sink is None:
         out = df.select(pl.col("i").cv.pipe(pipe).sink(sink, **kwargs)).to_series()
         assert out.dtype == pl.List(
             pl.Struct(
@@ -227,5 +232,5 @@ def test_histogram_buckets_go_only_to_a_sink_that_writes_them(sink: str) -> None
             )
         )
     else:
-        with pytest.raises(ValueError, match="list of bucket structs"):
+        with pytest.raises(ValueError, match="use sink\\(\\) with no format"):
             pl.col("i").cv.pipe(pipe).sink(sink, **kwargs)

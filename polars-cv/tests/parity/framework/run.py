@@ -433,7 +433,7 @@ def execute(
 
     try:
         expr = _compose(
-            source, present[0], steps, params, axes, sink.name, sink_kwargs, opt_flags
+            source, present[0], steps, params, axes, sink.format, sink_kwargs, opt_flags
         )
     except ValueError as exc:
         raise PlanRefused(str(exc)) from exc

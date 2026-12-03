@@ -238,13 +238,13 @@ expr = cutout.merge_pipe(outline.area().alias("area"))
 paths = sorted(str(p) for p in Path("photos").glob("*.jpg"))
 out = (
     pl.LazyFrame({"path": paths, "min_saturation": 210})
-    .with_columns(o=expr.sink({"cutout": "png", "area": "native"}))
+    .with_columns(o=expr.sink({"cutout": "png", "area": None}))
     .unnest("o")
     .collect()
 )
 ```
 
-`expr.explain({"cutout": "png", "area": "native"})` prints the graph that
+`expr.explain({"cutout": "png", "area": None})` prints the graph that
 runs, with each op's planned dtype and shape; `expr.show_graph(...)` draws it
 (that needs `polars-cv[viz]` and Graphviz's `dot`):
 

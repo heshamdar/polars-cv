@@ -99,7 +99,7 @@ class TestDtypePreservationListSink:
         df = pl.DataFrame({"image": [rgb_image_bytes]})
 
         pipe = Pipeline().source("image_bytes").perceptual_hash()
-        result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink())
 
         # Check the inner dtype of the list column
         hash_col = result["hash"]
@@ -291,7 +291,7 @@ class TestNullValueHandling:
         df = pl.DataFrame({"image": [None, rgb_image_bytes, None, rgb_image_bytes]})
 
         pipe = Pipeline().source("image_bytes").perceptual_hash()
-        result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink())
 
         hash_col = result["hash"]
         # Perceptual hash is 1D -> flat list
@@ -320,7 +320,7 @@ class TestNativeSinkTypes:
         df = pl.DataFrame({"image": [simple_image_bytes]})
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce_sum()
-        result = df.with_columns(pixel_sum=pl.col("image").cv.pipe(pipe).sink("native"))
+        result = df.with_columns(pixel_sum=pl.col("image").cv.pipe(pipe).sink())
 
         sum_col = result["pixel_sum"]
         assert sum_col.dtype == pl.Float64, (
@@ -348,7 +348,7 @@ class TestNativeSinkTypes:
             .threshold(128)
             .extract_contours()
         )
-        result = df.with_columns(contour=pl.col("image").cv.pipe(pipe).sink("native"))
+        result = df.with_columns(contour=pl.col("image").cv.pipe(pipe).sink())
 
         contour_col = result["contour"]
         # Should be a List[Struct] type
@@ -369,11 +369,11 @@ class TestNativeSinkTypes:
 
         # Refused where the sink is written (`.sink()` checks the graph).
         with pytest.raises(ValueError) as exc_info:
-            df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("native"))
+            df.with_columns(output=pl.col("image").cv.pipe(pipe).sink())
 
         # Should mention that buffer requires explicit format
         error_msg = str(exc_info.value).lower()
-        assert "buffer" in error_msg or "native" in error_msg or "format" in error_msg
+        assert "no type of its own" in error_msg and "tensor, png" in error_msg
 
 
 # ============================================================
@@ -432,7 +432,7 @@ class TestUnifiedGraphEntry:
         df = pl.DataFrame({"image": [simple_image_bytes]})
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce_sum()
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("native"))
+        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink())
 
         output_col = result["output"]
         assert output_col.dtype == pl.Float64, (
@@ -494,7 +494,7 @@ class TestUnifiedGraphEntry:
         pixel_sum = base.pipe(Pipeline().reduce_sum()).alias("sum")
 
         result = df.with_columns(
-            outputs=pixel_sum.sink({"mask": "tensor", "sum": "native"})
+            outputs=pixel_sum.sink({"mask": "tensor", "sum": None})
         )
 
         outputs_col = result["outputs"]
@@ -577,7 +577,7 @@ class TestOperationChainDtype:
             .resize(height=64, width=64)
             .perceptual_hash()
         )
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink())
 
         output_col = result["output"]
         # Perceptual hash is 1D -> flat list
