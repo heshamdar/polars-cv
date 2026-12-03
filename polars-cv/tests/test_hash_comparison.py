@@ -504,21 +504,13 @@ class TestHashColumns:
         pipe = Pipeline().source("image_bytes").perceptual_hash()
         out = df.select(hamming_distance(pl.col("image").cv.pipe(pipe), "hash"))
         assert out.to_series().to_list() == [0.0, 0.0]
-        # The XOR is a vector of two pipelines' hashes and a buffer otherwise.
-        for a, b in [("hash", pl.col("image").cv.pipe(pipe)), ("hash", "hash")]:
+        # The XOR is a vector when a pipeline's hash comes first, a buffer when
+        # a stored one does; a stored hash's dtype is its column's to supply
+        # either way, on whichever side it is.
+        hashed = pl.col("image").cv.pipe(pipe)
+        for a, b in [(hashed, "hash"), ("hash", hashed), ("hash", "hash")]:
             out = df.select(hash_similarity(a, b))
             assert out.to_series().to_list() == [100.0, 100.0]
-
-    @pytest.mark.xfail(
-        strict=True,
-        reason="a vector XOR a buffer of unknown dtype plans as a vector of "
-        "unknown dtype, which cannot be sunk; the column-first order plans",
-    )
-    def test_similarity_of_a_pipeline_then_a_column(self) -> None:
-        df = self._hashes()
-        pipe = Pipeline().source("image_bytes").perceptual_hash()
-        out = df.select(hash_similarity(pl.col("image").cv.pipe(pipe), "hash"))
-        assert out.to_series().to_list() == [100.0, 100.0]
 
     def test_array_hash_columns(self) -> None:
         df = self._hashes().with_columns(pl.col("hash").list.to_array(8))
