@@ -24,8 +24,8 @@ is in the git history of this file.
 
 ### Added
 
-- Wheels for Windows on arm64 (`win_arm64`), tested in CI on Python 3.12
-  and 3.13.
+- Wheels for Windows, x64 and arm64. On arm64, Python 3.12+ is tested,
+  as numpy has no 3.11 build there.
 - `Pipeline.crops(regions=, height=, width=)` crops every bbox or contour of a
   row from one decode, each resized, as a `[K, height, width, C]` stack per row.
 - `source(channels="rgb")` decodes every image to three channels (gray

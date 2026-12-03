@@ -33,7 +33,7 @@ jobs:
           ${{
             ((github.event_name == 'push' && github.ref == 'refs/heads/main')
               || github.event_name == 'workflow_dispatch')
-            && fromJSON('["ubuntu-latest", "macos-latest", "windows-11-arm"]')
+            && fromJSON('["ubuntu-latest", "macos-latest", "windows-latest", "windows-11-arm"]')
             || fromJSON('["ubuntu-latest"]')
           }}
         # Full supported range: the package advertises 3.11-3.13 but CI used to
