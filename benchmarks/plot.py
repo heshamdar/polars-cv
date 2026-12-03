@@ -29,6 +29,31 @@ TITLES = {
     "w3": "w3: size + pHash → duplicate groups",
     "w4": "w4: per-row crop + resize",
 }
+#: The workflows' README chart: each job, its unit and the source it is shown for.
+WORKFLOWS = (
+    ("prep", "path", "prep: ML preprocessing, from a directory of JPEGs", "images / s"),
+    ("prep", "parquet", "prep: ML preprocessing, from a Parquet file", "images / s"),
+    (
+        "curate",
+        "path",
+        "curate: quality features, dedup, Parquet manifest",
+        "images / s",
+    ),
+    ("crops", "path", "crops: annotated objects to 128² crops", "objects / s"),
+)
+ALL_TITLES = {**TITLES, **{w: title.split(",")[0] for w, _, title, _ in WORKFLOWS}}
+#: The libraries on that chart, in order, with the names a reader knows them
+#: by. ``nopool`` is an engine diagnostic, not a way anyone would run it.
+WORKFLOW_LIBRARIES = {
+    "polars-cv-streaming": "polars-cv, streaming",
+    "polars-cv-eager": "polars-cv, in-memory",
+    "torchvision": "torchvision DataLoader",
+    "opencv-threads": "OpenCV, thread pool",
+    "opencv-mp": "OpenCV, process pool",
+    "pil-mp": "PIL, process pool",
+    "daft": "Daft",
+    "hf-datasets": "HF datasets",
+}
 HIGHLIGHT = "#2a78d6"  # categorical slot 1
 OTHER = "#a3a29c"
 INK = "#0b0b0b"
@@ -144,7 +169,7 @@ def throughput_grid(cells, dataset, source, threads_list, out: Path) -> None:
             }
             _bars(ax, rows, _ips, lambda v: f"{v:,.0f}")
             ax.set_title(
-                f"{TITLES[w]}  ·  {t} thread{'s' * (t > 1)}",
+                f"{ALL_TITLES[w]}  ·  {t} thread{'s' * (t > 1)}",
                 loc="left",
                 fontsize=9,
                 color=INK,
@@ -176,7 +201,7 @@ def memory_grid(cells, dataset, source, threads, out: Path) -> None:
             if v["status"] == "ok" or k not in ("pil", "opencv")
         }
         _bars(ax, rows, _mib, lambda v: f"{v:,.0f}")
-        ax.set_title(TITLES[w], loc="left", fontsize=9, color=INK)
+        ax.set_title(ALL_TITLES[w], loc="left", fontsize=9, color=INK)
         ax.set_xlabel("peak PSS, MiB (light: before the job; solid: added)")
     fig.suptitle(
         f"Peak memory, {dataset}, {source} source, {threads} threads",
@@ -194,7 +219,7 @@ def summary(cells, dataset, source, threads, out: Path) -> None:
     """The README chart: every workload at all cores, file-path source."""
     fig, grid = plt.subplots(2, 2, figsize=(10.5, 6.2), squeeze=False)
     axes = [list(grid.flat)]
-    for ax, w in zip(axes[0], WORKLOADS, strict=True):
+    for ax, w in zip(axes[0], TITLES, strict=True):
         rows = pick(cells, dataset=dataset, workload=w, source=source, threads=threads)
         rows = {k: v for k, v in rows.items() if k not in ("pil", "opencv")}
         _bars(ax, rows, _ips, lambda v: f"{v:,.0f}")
@@ -202,6 +227,29 @@ def summary(cells, dataset, source, threads, out: Path) -> None:
         ax.set_xlabel("images / second")
     fig.suptitle(
         f"COCO val2017 ({dataset[5:]}), {threads} threads, from file paths — higher is better",
+        x=0.01,
+        ha="left",
+        fontsize=10,
+        color=INK,
+    )
+    fig.tight_layout()
+    fig.savefig(out)
+    plt.close(fig)
+
+
+def workflows(cells, threads: int, out: Path) -> None:
+    """The README chart: each workflow at all cores, one panel per (job, source)."""
+    fig, axes = plt.subplots(2, 2, figsize=(11.5, 6.8), squeeze=False)
+    for ax, (w, source, title, unit) in zip(axes.flat, WORKFLOWS, strict=True):
+        found = pick(cells, workload=w, source=source, threads=threads)
+        rows = {
+            name: found[lib] for lib, name in WORKFLOW_LIBRARIES.items() if lib in found
+        }
+        _bars(ax, rows, _ips, lambda v: f"{v:,.0f}", order=list(rows))
+        ax.set_title(title, loc="left", fontsize=9, color=INK)
+        ax.set_xlabel(f"{unit}, higher is better")
+    fig.suptitle(
+        f"COCO val2017 on {threads} threads (Apple M4 Max), median of 3 runs",
         x=0.01,
         ha="left",
         fontsize=10,
@@ -299,8 +347,13 @@ def main() -> None:
                     print(table(dc, dataset, w, source))
         src = "path" if any(c["source"] == "path" for c in dc) else dc[0]["source"]
         memory_grid(dc, dataset, src, nmax, args.out / f"memory-{dataset}.svg")
-        if dataset == "coco-5k":
+        if dataset == "coco-5k" and all(
+            any(c["workload"] == w for c in dc) for w in TITLES
+        ):
             summary(dc, dataset, src, nmax, args.out / "summary.svg")
+    wf = [c for c in cells if c["workload"] in {w for w, _, _, _ in WORKFLOWS}]
+    if wf:
+        workflows(wf, max(c["threads"] for c in wf), args.out / "workflows.svg")
     print(f"\nwrote SVGs to {args.out}")
 
 

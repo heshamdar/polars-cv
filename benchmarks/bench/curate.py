@@ -253,6 +253,70 @@ def cv_one(item: Any) -> tuple:
     )
 
 
+# --- Daft -------------------------------------------------------------------------
+
+
+def _bt601_gray(img: np.ndarray) -> np.ndarray:
+    """PIL ``convert("L")``'s fixed-point BT.601 luma, from RGB (or gray as is)."""
+    if img.ndim == 2 or img.shape[2] == 1:
+        return img.reshape(img.shape[:2])
+    r, g, b = (img[..., i].astype(np.uint32) for i in range(3))
+    return ((r * 19595 + g * 38470 + b * 7471 + 0x8000) >> 16).astype(np.uint8)
+
+
+def daft_job(source: str, items: list, ids: list[int], threads: int, out: Path) -> Job:
+    """Daft's native download, decode, size and pHash (imagehash's algorithm),
+    and a ``@daft.func`` around NumPy for brightness and the blur score: Daft
+    has no convolution or image mean. The gray is BT.601, as for every other
+    library (Daft's own ``convert_image("L")`` weights the channels otherwise)."""
+    import daft
+    from daft import DataType, col
+    from daft import functions as F
+
+    from bench import workloads
+
+    workloads._daft_threads(threads)
+
+    @daft.func(
+        return_dtype=DataType.struct(
+            {"brightness": DataType.float64(), "blur": DataType.float64()}
+        ),
+        unnest=True,
+    )
+    def pixel_stats(img: np.ndarray) -> dict:
+        gray = _bt601_gray(img)
+        return {
+            "brightness": float(gray.mean()),
+            "blur": _interior_laplacian_var(gray),
+        }
+
+    df = daft.from_pydict({"id": ids, "src": items})
+    raw = col("src") if source == "bytes" else F.download(col("src"))
+    img = F.decode_image(raw, mode=None)
+
+    def job() -> tuple[pl.DataFrame, pl.DataFrame]:
+        t = df.select(
+            "id",
+            F.image_width(img).alias("width"),
+            F.image_height(img).alias("height"),
+            F.length(raw).alias("file_size"),
+            pixel_stats(img),
+            F.image_hash(img, method="phash", hash_size=8).alias("hash"),
+        ).to_arrow()
+        feats = (
+            pl.from_arrow(t)
+            .with_columns(
+                pl.col("hash").bin.reinterpret(dtype=pl.UInt64, endianness="big")
+            )
+            .select(FEATURES)
+            .cast(SCHEMA)
+            .sort("id")
+        )
+        return feats, select(feats, out)
+
+    return job
+
+
 # --- Hugging Face datasets --------------------------------------------------------
 
 

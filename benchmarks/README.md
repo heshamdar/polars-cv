@@ -12,11 +12,12 @@ This directory is its own uv project. It benchmarks the **published**
 not the local checkout. The regression suite that measures the checkout lives
 in [`polars-cv/benchmarks/`](../polars-cv/benchmarks/).
 
-The pin is polars-cv `0.42.0`, with every competitor at its current release. The
-workflow results are from that pin. The single-operation results (w1–w4) were
-measured earlier, before 0.38.0 reached PyPI, with a wheel built from the 0.38.0
-release commit by `maturin build --release`, the profile the published wheels
-use (source hash `51bf4cc9965f3148`), and have not been re-run.
+The pin is polars-cv `0.42.0`, with every competitor at its current release.
+The workflow results below are from a development build instead (see their
+section), and the single-operation results (w1–w4) were measured earlier,
+before 0.38.0 reached PyPI, with a wheel built from the 0.38.0 release commit
+by `maturin build --release`, the profile the published wheels use (source
+hash `51bf4cc9965f3148`), and have not been re-run.
 
 ## Workflows
 
@@ -47,98 +48,93 @@ and each library written the way that library is meant to be used.
 
 ### Results (Apple M4 Max, macOS)
 
-Apple M4 Max (14 cores), macOS, 2026-12-01. polars 2.2.0, torch 2.15.0 /
+Apple M4 Max (14 cores), macOS, 2026-12-03. polars 2.2.0, torch 2.15.0 /
 torchvision 0.29.2, opencv-contrib 5.1.0, Pillow 13.0.0, datasets 5.2.0, daft
 0.7.26. Median of 3 runs after a warm-up, all 14 threads, files in the page
-cache. Raw cells: [`results/dev/`](results/dev/) (`*-rgbcrops.json` for the
-tables below, `*-m4max-dev.json` for polars-cv 0.42.0).
+cache. Raw cells: [`results/workflows-m4max.json`](results/workflows-m4max.json),
+which records this paragraph's facts in its `environment` block.
 
-polars-cv here is an **unreleased build**: a `maturin build --release` wheel
-from branch `features/rgb-crops` (0.42.0 plus `source(channels="rgb")` and
-`crops()`, plugin source hash `3a1e06f5ff8ca07d`). The workflows use those two
-where the installed polars-cv has them, and 0.42.0's workarounds otherwise
-(`bench.prep.has_rgb_decode`, `Pipeline.crops`). Every library was re-run in
-the same session.
+polars-cv here is a **development build**: a `maturin build --release` wheel of
+the development branch (0.42.0 plus `source(channels="rgb")`, `crops()`,
+the kernel optimisations and the vendored zune-core reader, plugin source
+hash `1bcfa8ee4463e900`). The HF `datasets` cells were measured the same day
+on the same machine and harness, in an earlier run (they do not use
+polars-cv).
 
 macOS is the reference platform for these numbers. It has no PSS, so the
 summed RSS of a worker pool counts shared pages once per worker. Memory is left
-out here, and the `memory-limit` rows (24 GiB of summed RSS) are not comparable
+out here, and the `memory-limit` cells (24 GiB of summed RSS) are not comparable
 either; a fair memory comparison needs a Linux run.
 
 **prep**, images/s:
 
-| Library | path | parquet |
-|---|---:|---:|
-| polars-cv eager | 2,996 | **4,573** |
-| polars-cv streaming | 3,424 | 4,318 |
-| polars-cv streaming, no row pool | 3,464 | 3,444 |
-| torchvision `DataLoader` | **3,548** | 3,255 |
-| OpenCV, threads | 2,920 | 3,005 |
-| PIL, processes | 1,852 | 1,589 |
-| OpenCV, processes | 1,800 | 1,624 |
-| HF datasets | memory-limit | memory-limit |
-| Daft | n/a | n/a |
+| Library | path | bytes | parquet |
+|---|---:|---:|---:|
+| polars-cv, in-memory | 3,010 | **4,700** | **4,638** |
+| polars-cv, streaming | 3,404 | 4,096 | 4,147 |
+| polars-cv, streaming, no row pool | 3,357 | 4,037 | 3,204 |
+| torchvision `DataLoader` | **3,548** | 3,725 | 3,150 |
+| OpenCV, threads | 2,654 | 2,963 | 2,890 |
+| OpenCV, processes | 1,846 | 1,982 | 1,387 |
+| PIL, processes | 2,000 | 1,873 | 1,657 |
+| Daft | 531 | 246 | 492 |
+| HF datasets | memory-limit | memory-limit | memory-limit |
 
 **curate**, images/s (duplicate recall against the 250 injected copies,
 precision 1.0 for all):
 
 | Library | path | bytes | recall |
 |---|---:|---:|---:|
-| OpenCV, processes | **5,120** | **5,927** | 0.69 |
-| polars-cv streaming | 4,366 | 5,204 | 0.73 |
-| polars-cv streaming, no row pool | 4,282 | 4,994 | 0.73 |
-| OpenCV, threads | 4,071 | 4,998 | 0.69 |
-| polars-cv eager | 3,024 | 4,903 | 0.73 |
-| HF datasets | 3,072 | 3,078 | 0.73 |
-| PIL + imagehash, processes | 3,017 | 3,388 | 0.73 |
-| torchvision, Daft | n/a | n/a | |
+| polars-cv, in-memory | 3,085 | 4,934 | 0.73 |
+| polars-cv, streaming | 4,421 | **5,352** | 0.73 |
+| polars-cv, streaming, no row pool | 4,025 | 5,098 | 0.73 |
+| torchvision `DataLoader` | n/a | n/a | |
+| OpenCV, threads | 4,152 | 4,847 | 0.69 |
+| OpenCV, processes | **4,815** | 5,333 | 0.69 |
+| PIL, processes | 2,679 | 3,194 | 0.73 |
+| Daft | 1,711 | 293 | 0.74 |
+| HF datasets | 3,013 | 3,014 | 0.73 |
 
 **crops**, objects/s:
 
 | Library | path | bytes |
 |---|---:|---:|
-| polars-cv eager | **23,371** | 25,051 |
-| polars-cv streaming | 22,709 | **27,030** |
-| polars-cv streaming, no row pool | 21,791 | 24,449 |
-| OpenCV, threads | 16,954 | 20,281 |
-| PIL, processes | 14,844 | 15,182 |
-| OpenCV, processes | 13,745 | 15,106 |
-| torchvision `DataLoader` | 9,398 | 9,895 |
-| Daft | 2,949 | 146 |
+| polars-cv, in-memory | 21,911 | 23,776 |
+| polars-cv, streaming | **22,455** | **25,024** |
+| polars-cv, streaming, no row pool | 21,688 | 23,454 |
+| torchvision `DataLoader` | 9,593 | 9,460 |
+| OpenCV, threads | 17,863 | 19,625 |
+| OpenCV, processes | 14,040 | 14,930 |
+| PIL, processes | 14,092 | 15,639 |
+| Daft | 3,190 | memory-limit |
 | HF datasets | memory-limit | memory-limit |
 
-**What changed against polars-cv 0.42.0** (best polars-cv row, same machine,
-an earlier session):
-
-| | 0.42.0 | `features/rgb-crops` | |
-|---|---:|---:|---|
-| prep, path | 3,006 | 3,464 | +15%: one pipeline, no split and re-sort |
-| prep, parquet | 3,746 | 4,573 | +22% |
-| crops, path | 5,764 | 23,371 | 4.1x: one decode per image |
-| crops, bytes | 7,426 | 27,030 | 3.6x |
-| curate | 4,297 / 5,109 | 4,366 / 5,204 | unchanged (uses neither) |
 
 **What these say**
 
 - **prep.**
-  - **Parquet input:** polars-cv is 40% ahead of torchvision. It reads the
-    file and preprocesses in one query, with no worker processes to feed.
-  - **A directory of JPEGs:** polars-cv streaming is within 3.5% of
-    torchvision.
-  - **Eager vs streaming:** the eager engine leads on Parquet but trails
-    streaming on paths.
-- **curate.** polars-cv is second, 12-15% behind OpenCV's process pool and
-  level with or ahead of its thread pool, PIL and HF datasets. One decode
-  feeds the blur, brightness and pHash outputs (a multi-output sink).
-  OpenCV's own pHash is cheaper than imagehash's algorithm, and it finds 4%
-  fewer of the injected duplicates.
-- **crops.** polars-cv is 33-38% ahead of OpenCV's thread pool. `crops()`
-  decodes each image once for all its objects; before it, one pipeline per
-  object put polars-cv 2.9x behind. Daft decodes per object too, and its
-  bytes source collapsed (146 objects/s).
-- **Eager mode.** On path inputs the in-memory engine still trails streaming
-  in prep and curate. This is the known thread-scaling issue of eager calls
-  (#205).
+  - **Parquet input:** polars-cv's in-memory engine is 47% ahead of
+    torchvision: it reads the file and preprocesses in one query, with no
+    worker processes to feed.
+  - **A directory of JPEGs:** torchvision's `DataLoader` is 4% ahead of
+    polars-cv streaming.
+  - **Eager vs streaming:** the in-memory engine leads on bytes and Parquet
+    but trails streaming on paths, the known thread-scaling issue of eager
+    calls (#205).
+- **curate.** OpenCV's process pool leads on paths (9% ahead of polars-cv
+  streaming); on bytes the two are level. One decode feeds polars-cv's blur,
+  brightness and pHash (a multi-output sink). OpenCV's own pHash is cheaper
+  than imagehash's algorithm, and it finds 6% fewer of the injected
+  duplicates.
+- **crops.** polars-cv is 26-28% ahead of OpenCV's thread pool and 2.3-2.6x
+  torchvision. `crops()` decodes each image once for all its objects.
+- **Daft** is slowest throughout. Its decode, crop, fixed-size resize and
+  pHash are native; prep's aspect-keeping resize and normalisation and
+  curate's brightness and blur score are `@daft.func`s, as a Daft user writes
+  them. In crops it decodes per object. Its bytes source is far slower than its
+  path source (its crops bytes cell passed the memory cap), and a Daft user
+  cannot split an in-memory frame on the native runner: `into_partitions` is
+  a no-op there, as Daft warns.
 
 ## Single-operation workloads (w1–w4, polars-cv 0.38.0)
 
@@ -417,7 +413,7 @@ code is in [`bench/workloads.py`](bench/workloads.py).
 | `pil` / `pil-mp` | A loop over `Image.open`. `-mp` is a `fork` `multiprocessing.Pool` sent indices, with the inputs inherited through the fork, so only results are pickled. w2 uses `Image.thumbnail` (which calls `draft()`), and w3 uses `imagehash.phash`. |
 | `opencv` / `opencv-mp` | `cv2.imdecode`/`imread` (EXIF orientation off, as PIL), `cv2.resize(INTER_LINEAR)`, `cvtColor`, `imencode`. w3 uses `cv2.img_hash.pHash` (opencv-contrib). Workers call `cv2.setNumThreads(1)`. |
 | `torchvision` | A `Dataset` + `DataLoader(batch_size=64, num_workers=N)` (0 workers at 1 thread), `torchvision.io.decode_image`, transforms v2 `Resize(antialias=True)`/`Grayscale`, `encode_jpeg`. |
-| `daft` | The native runner (`set_runner_native(num_threads=N)`) with `decode_image`, `resize`, `convert_image`, `image_hash`, and `download` for paths. w3 groups with Daft's `groupby`. |
+| `daft` | The native runner (`set_runner_native(num_threads=N)`) with `decode_image`, `resize`, `convert_image`, `crop`, `image_hash`, and `download` for paths. w3 groups with Daft's `groupby`. A step Daft has no function for is a `@daft.func`, as its users write it: prep's aspect-keeping resize, crop and normalisation (PIL inside), and curate's brightness and blur score (NumPy inside, on a BT.601 gray). |
 | `hf-datasets` | A memory-mapped `Dataset` with an `Image()` feature and `map(batched=True, num_proc=N, keep_in_memory=True)` calling PIL, with caching disabled. w3 groups with `to_polars()`. w4 returns raw bytes and a shape, which avoids the per-element NumPy formatter. |
 
 `pil` and `opencv` run at 1 thread only (a loop is one process), and `pil-mp`
@@ -451,6 +447,21 @@ mean by tens of levels, far above any bound. The measured differences are in
 | OpenCV | w1 mean 4.2 (max 127); w2 mean 5.7; w4 mean 4.8 (max 136); w3 same sizes, same groups | `INTER_LINEAR` does not antialias when downscaling |
 | Daft | w1 mean 1.2 (max 23); w3 within 0.5 bits of imagehash, same groups | Its resize filter support differs |
 | PIL loop/pool, HF datasets | exact | They are the reference code |
+
+The workflows are held to their PIL implementation the same way, on their own
+samples (40 images for prep, 90 for curate including 30 injected copies, 110
+objects for crops). prep and crops in 8-bit levels; curate's hash in bits:
+
+| Library | prep: mean / max | crops: mean / worst crop's mean | curate: pHash bits, mean / max | Why |
+|---|---|---|---|---|
+| polars-cv | 0.18 / 2 | 0.12 / 0.22 | 0.13 / 2, same duplicate pairs | Its own JPEG decoder; the same antialiased bilinear |
+| torchvision | 0.002 / 1 | 0.07 / 0.23 | n/a | Its own rounding of the antialiased bilinear |
+| Daft | 0.01 / 2 | 0.17 / 0.21 | 0.84 / 4, one duplicate pair differs | Its own JPEG decoder; its pHash downscales the image differently from Pillow |
+| OpenCV | 1.27 / 60 | 0.98 / 5.4 | its own pHash, not comparable | `INTER_AREA` is a box filter, not a widened bilinear |
+
+Brightness and the blur score agree with PIL within 0.06 levels and 0.1% for
+every library. A library whose pHash bits differ from imagehash's is scored by
+its recall of the injected duplicates instead (the curate results table).
 
 OpenCV's pHash, and polars-cv's before 0.38, are not bit compatible with
 imagehash (about 32 differing bits, i.e. uncorrelated), so their bits are not

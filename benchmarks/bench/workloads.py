@@ -117,15 +117,6 @@ NOT_APPLICABLE: dict[tuple[str, str], str] = {
         "torchvision has no perceptual hash; a torchvision user would call "
         "imagehash on PIL images, which is the PIL benchmark"
     ),
-    ("daft", "curate"): (
-        "daft has no convolution, so no Laplacian for the blur score; a Python "
-        "UDF around numpy is the PIL benchmark"
-    ),
-    ("daft", "prep"): (
-        "daft resize() takes literal width and height, so it cannot resize the "
-        "shorter side to 256 and keep the aspect ratio; a per-row size needs a "
-        "Python UDF around PIL, which is the PIL benchmark"
-    ),
 }
 
 
@@ -831,6 +822,8 @@ def _prep(library: str, source: str, m: pl.DataFrame, threads: int) -> Job:
         return prep.polars_cv_job(source, items, engine)
     if library == "torchvision":
         return prep.torchvision_job(source, items, threads)
+    if library == "daft":
+        return prep.daft_job(source, items, threads)
     if library == "hf-datasets":
         DATA_TMP.mkdir(parents=True, exist_ok=True)
         tmp = tempfile.TemporaryDirectory(dir=DATA_TMP)
@@ -883,6 +876,8 @@ def _curate(library: str, source: str, m: pl.DataFrame, threads: int) -> Job:
 
             polars_cv.set_row_parallelism(False)
         return curate.polars_cv_job(source, items, ids, engine, out)
+    if library == "daft":
+        return curate.daft_job(source, items, ids, threads, out)
     if library == "hf-datasets":
         tmp = tempfile.TemporaryDirectory(dir=DATA_TMP)
         _KEEP_ALIVE.append(tmp)
