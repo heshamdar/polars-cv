@@ -394,6 +394,18 @@ _tol(
     p99_abs=15,
 )
 
+_tol(
+    ("daft",),
+    "prep",
+    "Daft's decoder (the Rust image crate) differs from libjpeg-turbo by a "
+    "level at chroma edges; the recipe itself is PIL's, in a @daft.func",
+    shape_mismatch=0,
+    mean_abs=0.05,
+    worst_image_mean_abs=0.05,
+    p99_abs=1.5,
+    max_abs=3,
+)
+
 
 _tol(
     _PCV,
@@ -417,6 +429,20 @@ _tol(
     meta_mismatch=0,
     brightness_max_abs=0.001,
     blur_max_rel=0.0001,
+)
+
+_tol(
+    ("daft",),
+    "curate",
+    "Daft's own decoder and pHash (imagehash's algorithm, its DCT input "
+    "resized by the Rust image crate), so a pair near the 6-bit threshold can "
+    "fall either side: duplicates are scored against the injected copies "
+    "instead (bench.curate.score); the BT.601 gray, Laplacian and mean in NumPy",
+    meta_mismatch=0,
+    brightness_max_abs=0.05,
+    blur_max_rel=0.005,
+    hash_mean_bits=1.0,
+    hash_max_bits=4,
 )
 
 

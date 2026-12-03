@@ -13,6 +13,45 @@
   "worst_crop_mean_abs": 0.20863850911458334,
   "p99_abs": 1.0
  },
+ "daft/curate/bytes": {
+  "meta_mismatch": 0,
+  "brightness_max_abs": 0.004403409090897981,
+  "blur_max_rel": 0.000515718065987529,
+  "hash_mean_bits": 0.8444444444444444,
+  "hash_max_bits": 4,
+  "dup_pairs_symdiff": 1,
+  "kept_symdiff": 1
+ },
+ "daft/curate/path": {
+  "meta_mismatch": 0,
+  "brightness_max_abs": 0.004403409090897981,
+  "blur_max_rel": 0.000515718065987529,
+  "hash_mean_bits": 0.8444444444444444,
+  "hash_max_bits": 4,
+  "dup_pairs_symdiff": 1,
+  "kept_symdiff": 1
+ },
+ "daft/prep/bytes": {
+  "shape_mismatch": 0,
+  "mean_abs": 0.01102469302713871,
+  "worst_image_mean_abs": 0.016913795843720436,
+  "p99_abs": 0.9999953508377075,
+  "max_abs": 2.000004529953003
+ },
+ "daft/prep/parquet": {
+  "shape_mismatch": 0,
+  "mean_abs": 0.01102469302713871,
+  "worst_image_mean_abs": 0.016913795843720436,
+  "p99_abs": 0.9999953508377075,
+  "max_abs": 2.000004529953003
+ },
+ "daft/prep/path": {
+  "shape_mismatch": 0,
+  "mean_abs": 0.01102469302713871,
+  "worst_image_mean_abs": 0.016913795843720436,
+  "p99_abs": 0.9999953508377075,
+  "max_abs": 2.000004529953003
+ },
  "daft/w1/bytes": {
   "shape_mismatch": 0,
   "mean_abs": 1.1881173270089285,

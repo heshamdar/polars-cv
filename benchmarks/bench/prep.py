@@ -253,6 +253,45 @@ def torchvision_job(source: str, items: list | Path, threads: int) -> Job:
     return job
 
 
+# --- Daft -------------------------------------------------------------------------
+
+
+def daft_job(source: str, items: list | Path, threads: int) -> Job:
+    """Daft's native decode to RGB, then the recipe in a ``@daft.func`` around
+    PIL: Daft's ``resize()`` takes one literal size, so it cannot resize the
+    shorter side and keep the aspect ratio, and a Daft user writes that step
+    as a Python function. The Parquet source is read with
+    ``daft.read_parquet`` inside the job."""
+    import daft
+    from daft import DataType, col
+    from daft import functions as F
+    from PIL import Image
+
+    from bench import workloads
+
+    workloads._daft_threads(threads)
+
+    @daft.func(return_dtype=DataType.tensor(DataType.float32(), (3, CROP, CROP)))
+    def recipe(rgb: np.ndarray) -> np.ndarray:
+        return pil_transform(Image.fromarray(rgb))
+
+    if source != "parquet":
+        df = daft.from_pydict({"id": list(range(len(items))), "src": items})
+        raw = col("src") if source == "bytes" else F.download(col("src"))
+
+    def job() -> np.ndarray:
+        if source == "parquet":
+            frame, data = daft.read_parquet(str(items)), col("image")
+        else:
+            frame, data = df, raw
+        q = frame.select("id", recipe(F.decode_image(data, mode="RGB")).alias("x"))
+        t = q.sort("id").to_arrow()
+        x = np.stack(t["x"].combine_chunks().to_numpy(zero_copy_only=False))
+        return x.reshape(len(x), 3, CROP, CROP)
+
+    return job
+
+
 # --- Hugging Face datasets --------------------------------------------------------
 
 
