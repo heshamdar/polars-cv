@@ -61,6 +61,105 @@ include `tensor`, `array`, `list`, `png` and `jpeg`. See
 [Sources](https://heshamdar.github.io/polars-cv/user-guide/concepts/sources/)
 and [Pipelines](https://heshamdar.github.io/polars-cv/user-guide/concepts/pipelines/).
 
+## Why polars-cv
+
+Image work rarely stops at pixels. A training set is images joined to labels,
+boxes and splits; a curation pass is per-image features feeding a
+de-duplication and a filter; an export is crops written next to their
+metadata. The usual stack splits each of these in two: a DataFrame for the
+table, and a Python loop over PIL or OpenCV in a process pool for the pixels,
+with a list of arrays kept in step with the rows by hand.
+
+polars-cv makes the pixel work part of the query.
+
+- **Declared, then planned.** A pipeline is a value, not a loop. Before an
+  image is read, the planner checks every step's dtype and shape, computes
+  work that several outputs share once (one decode for many outputs), and
+  fuses chains of steps.
+- **Run by Polars, in Rust, on every core.** Pipelines are expressions, so
+  they run in the in-memory or streaming engine next to the joins, filters
+  and `group_by`s on the rest of the data. There are no worker processes, no
+  pickling and no Python per image, and results land in Arrow columns.
+- **Parameters per row.** Any parameter that doesn't change the output's type
+  can be an expression: crop boxes from annotations, sizes from the image
+  header, thresholds from a lookup table.
+- **Well beyond resize and crop.** Filters, morphology, colour spaces,
+  histograms, perceptual hashes, contours and their measures, rasterising,
+  masked and region statistics, each held to OpenCV, SciPy, NumPy or a
+  written definition by [reference tests](#checked-against-opencv-scipy-numpy-pil-and-imagehash).
+
+### Where it fits
+
+| If you use | It is built for | What polars-cv changes |
+|---|---|---|
+| PIL or OpenCV in a loop or a process pool | Any operation on one image, with libjpeg-turbo's speed | The pool, the pickling and the bookkeeping between arrays and rows go: the pipeline is an expression over a column. |
+| torchvision `Dataset` + `DataLoader` | Feeding a training loop, sample by sample | Dataset-level jobs (curation, feature tables, crops from annotations, precomputed tensors) are one query, not a loop over a `Dataset`. |
+| Daft or Ray Data | Multimodal data across a cluster | Daft has a few native image functions (decode, encode, colour mode, fixed-size resize, crop, hash); any other step, in Daft or Ray, is a Python function in a worker. polars-cv's ops are all native and take per-row parameters, on one machine. |
+| Hugging Face `datasets` | Publishing and loading datasets | `map` runs Python per image in worker processes; polars-cv reads the same Parquet and does the pixel work in Rust. |
+
+What it is not: it runs on the **CPU only** (for GPU decoding and
+augmentation inside a training loop, use NVIDIA DALI or torchvision on the
+GPU), on **one machine**, and its **JPEG encoder** is slower than
+libjpeg-turbo's, so writing JPEGs is where OpenCV still leads.
+
+## Benchmarks
+
+Three jobs people pick an image tool for, on COCO val2017, against the tools
+they would otherwise use. Each library is written the way its own documentation
+writes it, uses every core, and has to match PIL's output in the parity tests
+before anything is timed.
+
+![Throughput of four workflow runs at 14 threads. polars-cv leads crops and preprocessing from Parquet, is close behind torchvision on preprocessing from files, and trails OpenCV's process pool on curation.](https://raw.githubusercontent.com/heshamdar/polars-cv/main/benchmarks/results/workflows.svg)
+
+| Job (14 threads, Apple M4 Max) | polars-cv | torchvision | OpenCV, threads | OpenCV, processes | PIL, processes | Daft | HF `datasets` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **prep** from JPEG files, images/s | 3,404 | **3,548** | 2,654 | 1,846 | 2,000 | 531 | memory cap |
+| **prep** from a Parquet file, images/s | **4,638** | 3,150 | 2,890 | 1,387 | 1,657 | 492 | memory cap |
+| **curate**, images/s | 4,421 | n/a | 4,152 | **4,815** | 2,679 | 1,711 | 3,013 |
+| **crops**, objects/s | **22,455** | 9,593 | 17,863 | 14,040 | 14,092 | 3,190 | memory cap |
+
+<sub>polars-cv: the faster of its in-memory and streaming engines. Median of
+three runs after a warm-up; n/a means the library has no such operation (no
+pHash in torchvision).</sub>
+
+- **prep** is torchvision's ImageNet recipe stated exactly (decode as RGB,
+  shorter side to 256, centre crop 224, normalise) into one `(N, 3, 224, 224)`
+  float32 array, for 5,000 images.
+- **curate** computes size, file size, brightness, a blur score and a pHash
+  per image, drops near-duplicates and low-quality images, and writes a
+  Parquet manifest: 5,250 images, 250 of them injected near-duplicates.
+- **crops** cuts every annotated COCO object (21,221 boxes on 4,847 images)
+  with 10% context, resizes it to 128×128 and keeps its label.
+
+Where polars-cv leads, it is the query doing the work:
+
+- **crops (1.26× OpenCV's thread pool, 2.3× torchvision).** A `group_by`
+  turns the annotation rows into one list of boxes per image, and `crops()`
+  cuts every box from a single decode, in the same query.
+- **prep from Parquet (1.47× torchvision).** Reading the file and
+  preprocessing are one query: no worker processes to start or feed.
+
+Where it doesn't:
+
+- **prep from JPEG files:** torchvision's `DataLoader` is 4% faster.
+- **curate:** OpenCV's process pool is 9% faster. Its pHash is a cheaper
+  variant, and it finds fewer of the injected duplicates (69% against 73%).
+- **Daft** is the slowest throughout. Decode, crop, a fixed-size resize and
+  pHash are native; the steps it has no function for (prep's aspect-keeping
+  resize and normalisation, curate's brightness and blur score) are Python
+  functions, and in crops, native end to end, it decodes the image once per
+  object.
+- **HF `datasets`** passed the 24 GiB memory cap on prep and crops (macOS
+  counts each worker's shared pages, so this overstates it).
+
+The numbers come from one machine and from a build of the development branch
+(polars-cv 0.42.0 plus unreleased changes); macOS reports no shared-memory
+accounting, so memory is not compared here.
+[`benchmarks/`](https://github.com/heshamdar/polars-cv/tree/main/benchmarks)
+has the method, every table, the parity tolerances and the commands to
+reproduce them. (`polars-cv/benchmarks/` is a separate suite that measures
+the checkout for regressions.)
+
 ## One decode, several outputs, per-row parameters
 
 A folder of photos to centre-cropped 224×224 training tensors plus JPEG
@@ -161,40 +260,6 @@ byte for byte the same. The whole graph is
 one Polars expression: it runs in the lazy and streaming engines, per row,
 with `min_saturation` read from each row's column, and returns the PNG and the
 outline's area together.
-
-## Why polars-cv
-
-- **Images are a column.** Paths, bytes, labels, metadata and results sit in one
-  DataFrame, so filtering, joining and `group_by` on image properties is plain
-  Polars, not a second data structure kept in sync with a list of arrays.
-- **Polars runs it.** Pipelines are expressions: they run lazily, in the
-  streaming engine for larger-than-memory data, with each call's rows spread
-  over every core by Rust code. There is no Python per image.
-- **Parameters can be expressions.** Crop boxes from annotations, sizes from
-  metadata, thresholds from a lookup, evaluated per row.
-
-## Benchmarks
-
-5,000 COCO val2017 images on 4 cores, against PIL, OpenCV (process pool),
-torchvision (DataLoader), Daft and Hugging Face `datasets`. Each is written the
-way its users would write it and checked against PIL's output before timing.
-
-![Images per second on four workloads at 4 threads: polars-cv leads ML preprocessing and per-row crop/resize, OpenCV leads thumbnails, and the two are close on perceptual hashing.](https://raw.githubusercontent.com/heshamdar/polars-cv/main/benchmarks/results/summary.svg)
-
-| Workload | polars-cv (streaming) | Fastest alternative | polars-cv speed-up | Peak memory, polars-cv vs that alternative |
-|---|---:|---:|---:|---:|
-| Decode → resize 224² → gray → NumPy | **1,025 img/s** | torchvision 701 | **1.5×** | **849 MiB** vs 1,094 |
-| Per-row crop box + per-row size | **1,132 img/s** | OpenCV 751 | **1.5×** | **686 MiB** vs 2,238 |
-| Size + pHash → duplicate groups | 1,048 img/s | OpenCV 1,180 | 0.89× | 143 MiB vs 120 |
-| Thumbnail → JPEG | 728 img/s | OpenCV 939 | 0.78× | 250 MiB vs 194 |
-
-polars-cv trails OpenCV on thumbnails because its JPEG encoder is slower than
-libjpeg-turbo. Methodology, every table and the command to reproduce them are
-in [`benchmarks/`](https://github.com/heshamdar/polars-cv/tree/main/benchmarks).
-
-**Which benchmark tree?** `benchmarks/` compares the published wheel against
-other libraries; `polars-cv/benchmarks/` measures the checkout for regressions.
-See the [split explained in `benchmarks/README.md`](https://github.com/heshamdar/polars-cv/blob/main/benchmarks/README.md).
 
 ## Checked against OpenCV, SciPy, NumPy, PIL and imagehash
 
