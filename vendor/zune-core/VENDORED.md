@@ -29,6 +29,8 @@ on 14).
   0.5.4 does, and `ZReader`'s fixed-size reads (`read_fixed_bytes_or_error`,
   `read_fixed_bytes_or_zero`, `read_u8_err`, the `get_*` integer reads) call
   them as in 0.5.0.
+- The manifest declares an empty `[workspace]`, so the crate is its own
+  workspace root wherever the checkout sits (see the comment there).
 
 Checked byte for byte: one program decoding 1,000 COCO images under 12
 truncations and corruptions each, the other 4,000 whole, and the
