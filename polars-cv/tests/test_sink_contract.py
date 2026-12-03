@@ -201,3 +201,31 @@ def test_vector_representations_agree_at_the_sink(rgb_df) -> None:
             f"the two vector representations disagree on the '{sink}' sink "
             f"container: {dtypes}"
         )
+
+
+@plugin_required
+@pytest.mark.parametrize("sink", ["native", "list", "png", "tensor", "blob", "array"])
+def test_histogram_buckets_go_only_to_a_sink_that_writes_them(sink: str) -> None:
+    """``histogram(output="buckets")`` is a list of bucket structs: the
+    ``native`` and ``list`` sinks write it, and every other sink is refused as
+    the pipeline is built, rather than silently swapped for the struct."""
+    buf = io.BytesIO()
+    Image.fromarray(np.arange(64, dtype=np.uint8).reshape(8, 8)).save(buf, "PNG")
+    df = pl.DataFrame({"i": [buf.getvalue()]})
+    pipe = Pipeline().source("image_bytes").histogram(bins=4, output="buckets")
+    kwargs = {"shape": [4]} if sink == "array" else {}
+    if sink in ("native", "list"):
+        out = df.select(pl.col("i").cv.pipe(pipe).sink(sink, **kwargs)).to_series()
+        assert out.dtype == pl.List(
+            pl.Struct(
+                {
+                    "lower_edge": pl.Float64,
+                    "upper_edge": pl.Float64,
+                    "count": pl.UInt64,
+                    "normalized": pl.Float64,
+                }
+            )
+        )
+    else:
+        with pytest.raises(ValueError, match="list of bucket structs"):
+            pl.col("i").cv.pipe(pipe).sink(sink, **kwargs)

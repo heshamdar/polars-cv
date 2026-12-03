@@ -41,6 +41,8 @@ is in the git history of this file.
 
 ### Fixed
 
+- `histogram(output="buckets")` with a sink other than `native` or `list` is
+  refused; `png`, `tensor`, `blob` and `array` silently gave the bucket structs.
 - A null contour or box inside a set keeps its place: per-member results are
   null there, and `correspond`/`pairwise_iou` indices name members as stored
   (they shifted). `crops` and member-wise pipeline steps refuse a null member.

@@ -74,33 +74,3 @@ def test_a_buffer_op_applies_to_a_hash_vector() -> None:
     out = df.select(pl.col("i").cv.pipe(inverted).sink("list")).to_series()
     assert out.dtype == pl.List(pl.UInt8), out.dtype
     assert out.to_list() == [[255 - b for b in h.to_list()[0]]]
-
-
-@plugin_required
-@_gap("issue #211: histogram buckets give the struct whatever the sink format")
-def test_histogram_buckets_refuse_a_format_they_ignore() -> None:
-    """``histogram(output="buckets")`` encodes as ``List(Struct)`` for every
-    sink format: ``SinkKind::resolve`` returns ``HistogramBuckets`` before it
-    reads the format, so ``sink("tensor")`` quietly gives the struct column.
-    A format the output cannot honour must be refused (or honoured, as a
-    ``[bins, 4]`` buffer), never swapped for another. Fixed when ``numpy``
-    on buckets either raises or returns the numpy struct."""
-    import io
-
-    from PIL import Image
-
-    from polars_cv import Pipeline
-
-    buf = io.BytesIO()
-    Image.fromarray(np.arange(64, dtype=np.uint8).reshape(8, 8)).save(buf, "PNG")
-    df = pl.DataFrame({"i": [buf.getvalue()]})
-    pipe = Pipeline().source("image_bytes").histogram(bins=4, output="buckets")
-    try:
-        out = df.select(pl.col("i").cv.pipe(pipe).sink("tensor")).to_series()
-    except (ValueError, pl.exceptions.ComputeError):
-        return
-    bucket_fields = {"lower_edge", "upper_edge", "count", "normalized"}
-    inner = out.dtype.inner if isinstance(out.dtype, pl.List) else out.dtype
-    assert not (
-        isinstance(inner, pl.Struct) and {f.name for f in inner.fields} == bucket_fields
-    ), f"sink('tensor') silently gave the bucket struct: {out.dtype}"
