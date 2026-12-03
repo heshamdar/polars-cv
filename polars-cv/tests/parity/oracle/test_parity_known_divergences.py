@@ -20,9 +20,15 @@ import pytest
 from tests.conftest import plugin_required
 from tests.parity.framework.known import DIVERGENCES, Divergence, still_reproduces
 
+#: An empty registry is the goal, not a broken scan, so it is said explicitly:
+#: the suite fails collection on any other empty parameter set.
+_CASES = [pytest.param(d, id=d.key) for d in DIVERGENCES] or [
+    pytest.param(None, id="none", marks=pytest.mark.skip(reason="no known divergences"))
+]
+
 
 @plugin_required
-@pytest.mark.parametrize("divergence", [pytest.param(d, id=d.key) for d in DIVERGENCES])
+@pytest.mark.parametrize("divergence", _CASES)
 def test_known_divergence_still_reproduces(divergence: Divergence) -> None:
     """The repro asserts the fixed behaviour; it must still fail, for its
     defect."""
