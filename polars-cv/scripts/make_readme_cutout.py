@@ -42,7 +42,7 @@ SOURCE_URL = (
 SOURCE_SHA256 = "cc02f8ca188b167c775a7101b5d767d1e71792cf762c33d6fa15a4599b5a8de7"
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "docs" / "assets"
-SINKS = {"cutout": "png", "area": "native"}
+SINKS = {"cutout": "png", "area": None}
 
 
 def fetch_source(cache: Path) -> bytes:

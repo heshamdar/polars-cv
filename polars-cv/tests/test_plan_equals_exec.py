@@ -111,7 +111,7 @@ def test_plan_equals_exec_scalar_reduction():
     """Global reduction to a scalar: planned == realized."""
     df = pl.DataFrame({"out": [_png()]})
     pipe = Pipeline().source("image_bytes").grayscale().reduce_sum()
-    expr = pl.col("out").cv.pipe(pipe).sink("native")
+    expr = pl.col("out").cv.pipe(pipe).sink()
     planned, realized = _planned_and_realized(df, expr)
     assert planned == realized
 

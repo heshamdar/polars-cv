@@ -221,7 +221,7 @@ they stay exact.
 - **Class-based**: `class TestSomething:` with methods
 - **Docstrings**: All test classes and methods should have docstrings
 - **Type annotations**: All fixtures and test methods should have return type annotations
-- **Contour native sink**: `extract_contours().sink("native")` returns `List[Struct]`, not a single struct. Access via `.list.get(0).struct.field("exterior")`.
+- **Contour own-type sink**: `extract_contours().sink()` returns `List[Struct]`, not a single struct. Access via `.list.get(0).struct.field("exterior")`.
 
 ### Plugin Requirement
 

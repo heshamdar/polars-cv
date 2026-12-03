@@ -168,7 +168,7 @@ def _image_frame() -> pl.DataFrame:
 
 
 def _sink(pipe: Pipeline) -> str:
-    return "tensor" if pipe.current_domain() == BUFFER else "native"
+    return "tensor" if pipe.current_domain() == BUFFER else None
 
 
 def _op_case(method: str, domain: str, kwargs: dict) -> Callable[[], Outcome]:

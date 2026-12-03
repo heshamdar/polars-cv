@@ -860,7 +860,7 @@ def test_a_wrong_column_type_raises_under_every_error_policy(operand: str) -> No
         lambda: (
             pl.col(operand)
             .cv.pipe(Pipeline().source("contour").on_error("null").offset(1.0))
-            .sink("native")
+            .sink()
         ),
     ):
         with pytest.raises(pl.exceptions.PolarsError, match="exterior"):

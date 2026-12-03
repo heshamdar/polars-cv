@@ -92,7 +92,7 @@ def _contour_rows(draw: st.DrawFn) -> list[list[dict] | None]:
         ]
         if kind == "lines":
             steps.append(Step("boundary"))
-        (traced,) = execute([mask[:, :, None]], steps, Axes(sink="native")).rows
+        (traced,) = execute([mask[:, :, None]], steps, Axes(sink="own")).rows
         members = [
             {
                 **c,
@@ -103,7 +103,7 @@ def _contour_rows(draw: st.DrawFn) -> list[list[dict] | None]:
         ]
         if kind == "mixed" and members:
             (lines,) = execute(
-                [mask[:, :, None]], [*steps, Step("boundary")], Axes(sink="native")
+                [mask[:, :, None]], [*steps, Step("boundary")], Axes(sink="own")
             ).rows
             members.append(
                 {**lines[0], "exterior": _point_list(lines[0]["exterior"]), "holes": []}
@@ -160,9 +160,7 @@ def test_an_accessor_answers_as_its_pipeline_op(rows, data) -> None:
     on_error = data.draw(st.sampled_from(["raise", "null"]), label="on_error")
     frame = pl.DataFrame({"c": rows}, schema={"c": CONTOUR_SET_SCHEMA})
     pipe = getattr(Pipeline().source("contour").on_error(on_error), method)(**params)
-    by_pipeline = _outcome(
-        lambda: frame.select(pl.col("c").cv.pipe(pipe).sink("native"))
-    )
+    by_pipeline = _outcome(lambda: frame.select(pl.col("c").cv.pipe(pipe).sink()))
     namespace = pl.col("c").contour.on_error(on_error)
     by_accessor = _outcome(lambda: frame.select(getattr(namespace, accessor)(**params)))
     event(f"{method}: {by_pipeline[0]}")

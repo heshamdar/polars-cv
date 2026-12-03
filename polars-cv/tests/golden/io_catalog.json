@@ -759,13 +759,6 @@
       ]
     },
     {
-      "name": "native",
-      "python": "native",
-      "visibility": "public",
-      "doc": "The domain's own Polars type: `Float64` for a scalar, a `List` for a\nvector, the contour struct for contours.",
-      "fields": []
-    },
-    {
       "name": "png",
       "python": "png",
       "visibility": "public",

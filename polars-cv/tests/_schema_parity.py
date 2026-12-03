@@ -37,6 +37,7 @@ from typing import Any, Callable
 
 import polars as pl
 
+from polars_cv._types import SinkFormat
 from tests._plan_view import planned
 
 # Streaming leads deliberately: it is the primary execution mode for this
@@ -282,6 +283,14 @@ def frame(
 # Dtype helpers
 # ---------------------------------------------------------------------------
 
+
+#: Every way an output can be written: its own type (``sink()``, ``None``)
+#: and each named format. The sweeps run all of them, so a non-buffer output
+#: has a cell that reaches execution.
+OUTPUT_SINKS: tuple[str | None, ...] = (
+    None,
+    *sorted(m.value for m in SinkFormat),
+)
 
 #: The sinks that re-encode a buffer through an image codec.
 IMAGE_CODEC_SINKS: frozenset[str] = frozenset({"png", "jpeg", "webp", "tiff"})

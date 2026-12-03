@@ -200,7 +200,7 @@ def _traced_rectangle() -> tuple[np.ndarray, dict]:
     traced = df.select(
         pl.col("m")
         .cv.pipe(Pipeline().source("array").extract_contours(mode="external"))
-        .sink("native")
+        .sink()
     ).item()
     assert len(traced) == 1
     return mask, traced[0]

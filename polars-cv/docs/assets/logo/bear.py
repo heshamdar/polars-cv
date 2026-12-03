@@ -108,7 +108,7 @@ def outline() -> list[tuple[float, float]]:
         .largest()
         .simplify(TOLERANCE * WORK_SCALE)
     )
-    traced = _frame(sketch()).select(pl.col("c").cv.pipe(pipe).sink("native")).item()
+    traced = _frame(sketch()).select(pl.col("c").cv.pipe(pipe).sink()).item()
     k = WORK_SCALE
     return [(p["x"] / k, p["y"] / k) for p in traced[0]["exterior"]]
 

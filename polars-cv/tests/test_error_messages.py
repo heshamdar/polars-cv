@@ -156,7 +156,7 @@ def test_a_histogram_range_no_row_can_use_is_refused_by_its_check(lo, hi, reason
     df = pl.DataFrame({"i": [_png()], "lo": [lo], "hi": [hi]})
     pipe = _image().grayscale().histogram(range=(pl.col("lo"), pl.col("hi")))
     with pytest.raises(pl.exceptions.ComputeError, match=reason) as raised:
-        df.select(pl.col("i").cv.pipe(pipe).sink("native"))
+        df.select(pl.col("i").cv.pipe(pipe).sink())
     assert not re.search(r"histogram: histogram:", str(raised.value), re.I)
 
 
@@ -233,7 +233,7 @@ def test_an_execution_error_names_its_step_as_every_step_does(build, engine_name
     with pytest.raises(
         pl.exceptions.ComputeError, match=rf"{engine_name}: an open contour"
     ):
-        _contour_frame([_LINE]).select(pl.col("c").cv.pipe(pipe).sink("native"))
+        _contour_frame([_LINE]).select(pl.col("c").cv.pipe(pipe).sink())
 
 
 @pytest.mark.parametrize(
@@ -246,7 +246,7 @@ def test_a_set_operation_names_its_step_as_every_step_does(op, engine_name):
     with pytest.raises(
         pl.exceptions.ComputeError, match=rf"{engine_name}: an open contour"
     ):
-        _contour_frame([_LINE]).select(getattr(left, op)(right).sink("native"))
+        _contour_frame([_LINE]).select(getattr(left, op)(right).sink())
 
 
 def _row_error(run) -> str:
@@ -303,9 +303,7 @@ def test_a_refused_row_reads_the_same_on_both_surfaces(
         {"c": [[row]], "p": [p]}, schema={"c": CONTOUR_SET_SCHEMA, "p": pl.Float64}
     )
     pipe = getattr(_contour(), method)(**kwargs)
-    by_pipeline = _row_error(
-        lambda: frame.select(pl.col("c").cv.pipe(pipe).sink("native"))
-    )
+    by_pipeline = _row_error(lambda: frame.select(pl.col("c").cv.pipe(pipe).sink()))
     by_accessor = _row_error(
         lambda: frame.select(getattr(pl.col("c").contour, accessor)(**kwargs))
     )
@@ -323,7 +321,7 @@ def test_an_empty_contour_has_no_bounding_box_on_either_surface() -> None:
     empty = {"exterior": [], "holes": [], "is_closed": True}
     frame = pl.DataFrame({"c": [[empty]]}, schema={"c": CONTOUR_SET_SCHEMA})
     by_pipeline = frame.select(
-        pl.col("c").cv.pipe(_contour().bounding_box()).sink("native")
+        pl.col("c").cv.pipe(_contour().bounding_box()).sink()
     ).item()
     by_accessor = frame.select(pl.col("c").contour.bounding_box()).item().to_list()
     assert len(by_pipeline) == 4 and all(math.isnan(v) for v in by_pipeline)

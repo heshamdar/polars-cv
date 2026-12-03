@@ -102,7 +102,7 @@ def _assert_matches_per_row_literals(
     )
 
 
-def _run(pipe: Pipeline, sink: str, image_bytes: bytes) -> pl.Series:
+def _run(pipe: Pipeline, sink: str | None, image_bytes: bytes) -> pl.Series:
     """Execute a one-row pipeline and return the output column."""
     df = pl.DataFrame({"image": [image_bytes]})
     out = df.with_columns(result=pl.col("image").cv.pipe(pipe).sink(sink))
@@ -151,9 +151,9 @@ class TestEnumValuesExecutable:
         # perceptual_hash now produces the `vector` domain from its Rust
         # contract (GraphStep::PerceptualHash), agreeing between the eager
         # builder and the lazy continuation, so the 1-D u8 fingerprint sinks
-        # directly through the typed "list" sink.
+        # directly as its own type, a list.
         pipe = Pipeline().source("image_bytes").perceptual_hash(algorithm=algorithm)
-        _run(pipe, "list", image_bytes)
+        _run(pipe, None, image_bytes)
 
     @pytest.mark.parametrize("output", [o.value for o in HistogramOutput])
     def test_histogram_outputs(self, image_bytes: bytes, output: str) -> None:
@@ -163,17 +163,10 @@ class TestEnumValuesExecutable:
             .grayscale()
             .histogram(bins=8, output=output)
         )
-        # quantized stays an image buffer; buckets has a dedicated native
-        # encoding; counts/normalized/edges are 1-D results read via the typed
-        # "list" sink. (Their "native" sink is a known plan!=exec gap: the
-        # executor leaves them as Buffer node outputs — to be fixed when the
-        # histogram step becomes domain-aware in the GraphStep executor.)
-        if output == "quantized":
-            sink = "tensor"
-        elif output == "buckets":
-            sink = "native"
-        else:
-            sink = "list"
+        # quantized stays an image buffer, written as a tensor; every other
+        # output (buckets, counts, normalized, edges) is written as its own
+        # type.
+        sink = "tensor" if output == "quantized" else None
         _run(pipe, sink, image_bytes)
 
     @pytest.mark.parametrize("closed", ["left", "right"])
@@ -184,7 +177,7 @@ class TestEnumValuesExecutable:
             .grayscale()
             .histogram(bins=8, closed=closed, output="counts")
         )
-        _run(pipe, "list", image_bytes)
+        _run(pipe, None, image_bytes)
 
     @pytest.mark.parametrize("method", ["minmax", "zscore"])
     def test_normalize_methods(self, image_bytes: bytes, method: str) -> None:
@@ -250,7 +243,7 @@ class TestEnumValuesExecutable:
             .threshold(1)
             .extract_contours(mode=mode)
         )
-        _run(pipe, "native", image_bytes)
+        _run(pipe, None, image_bytes)
 
     @pytest.mark.parametrize("method", ["none", "simple", "approx"])
     def test_extract_contour_methods(self, image_bytes: bytes, method: str) -> None:
@@ -261,7 +254,7 @@ class TestEnumValuesExecutable:
             .threshold(1)
             .extract_contours(method=method)
         )
-        _run(pipe, "native", image_bytes)
+        _run(pipe, None, image_bytes)
 
 
 @plugin_required
@@ -302,7 +295,7 @@ class TestFillRangeParamsAcceptExpressions:
             .grayscale()
             .histogram(bins=8, range=(pl.col("lo"), pl.col("hi")), output="counts")
         )
-        out = df.with_columns(r=pl.col("image").cv.pipe(pipe).sink("list"))
+        out = df.with_columns(r=pl.col("image").cv.pipe(pipe).sink())
         assert out["r"].null_count() == 0
 
     def test_extract_contours_min_area_accepts_expr(self, image_bytes: bytes) -> None:
@@ -314,7 +307,7 @@ class TestFillRangeParamsAcceptExpressions:
             .threshold(128)
             .extract_contours(min_area=pl.col("area"))
         )
-        out = df.with_columns(r=pl.col("image").cv.pipe(pipe).sink("native"))
+        out = df.with_columns(r=pl.col("image").cv.pipe(pipe).sink())
         # Contour extraction may legitimately yield empty rows; just assert the
         # expression-backed threshold executed without error.
         assert out.height == 1
@@ -702,7 +695,7 @@ class TestFlagParamsAcceptExpressions:
             .area(signed=pl.col("s"))
         )
         assert ops_of(pipe)[-1].params["signed"] == EXPR
-        out = df.with_columns(r=pl.col("image").cv.pipe(pipe).sink("native"))
+        out = df.with_columns(r=pl.col("image").cv.pipe(pipe).sink())
         assert out.height == 2
 
     def test_apply_mask_invert_accepts_expr(self, image_bytes: bytes) -> None:
@@ -739,14 +732,12 @@ class TestExtractContoursAndLabelReduceEnums:
             {"image": [image_bytes, image_bytes], "m": ["external", "all"]}
         )
         dynamic = df.with_columns(
-            r=pl.col("image")
-            .cv.pipe(self._contours(pl.col("m"), "simple"))
-            .sink("native")
+            r=pl.col("image").cv.pipe(self._contours(pl.col("m"), "simple")).sink()
         )["r"].to_list()
         for i, mode in enumerate(["external", "all"]):
             one = pl.DataFrame({"image": [image_bytes]})
             expected = one.with_columns(
-                r=pl.col("image").cv.pipe(self._contours(mode, "simple")).sink("native")
+                r=pl.col("image").cv.pipe(self._contours(mode, "simple")).sink()
             )["r"].to_list()[0]
             assert dynamic[i] == expected, f"row {i} (mode={mode}) mismatched"
 
@@ -755,16 +746,12 @@ class TestExtractContoursAndLabelReduceEnums:
             {"image": [image_bytes, image_bytes], "m": ["none", "simple"]}
         )
         dynamic = df.with_columns(
-            r=pl.col("image")
-            .cv.pipe(self._contours("external", pl.col("m")))
-            .sink("native")
+            r=pl.col("image").cv.pipe(self._contours("external", pl.col("m"))).sink()
         )["r"].to_list()
         for i, method in enumerate(["none", "simple"]):
             one = pl.DataFrame({"image": [image_bytes]})
             expected = one.with_columns(
-                r=pl.col("image")
-                .cv.pipe(self._contours("external", method))
-                .sink("native")
+                r=pl.col("image").cv.pipe(self._contours("external", method)).sink()
             )["r"].to_list()[0]
             assert dynamic[i] == expected, f"row {i} (method={method}) mismatched"
 
@@ -784,11 +771,11 @@ class TestExtractContoursAndLabelReduceEnums:
                 .source("image_bytes")
                 .grayscale()
                 .label_reduce(
-                    contours=contours.sink("native"),
+                    contours=contours.sink(),
                     reduction=reduction,
                 )
             )
-            return pl.col("image").cv.pipe(pipe).sink("list")
+            return pl.col("image").cv.pipe(pipe).sink()
 
         dynamic = df.with_columns(out=build(pl.col("r")))["out"].to_list()
         for i, reduction in enumerate(["max", "mean"]):
@@ -809,7 +796,7 @@ class TestExtractContoursAndLabelReduceEnums:
                 .threshold(128)
                 .extract_contours()
             )
-            .sink("native")
+            .sink()
         )
         img = (
             pl.col("image")

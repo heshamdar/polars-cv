@@ -41,7 +41,7 @@ def _hist(
         pipe = pipe.channel_select(channel)
     pipe = pipe.histogram(bins=bins, range=range, output=output)
     df = pl.DataFrame({"img": [_png(arr)]})
-    out = df.select(o=pl.col("img").cv.pipe(pipe).sink("native"))
+    out = df.select(o=pl.col("img").cv.pipe(pipe).sink())
     return np.asarray(out["o"][0])
 
 

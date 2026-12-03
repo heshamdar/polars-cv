@@ -94,7 +94,7 @@ pipe away; `reduce_masked(mask, reduction=r)` with no axis is
 `masked_select(mask)` then `reduce(r)`.
 
 ```python
-heat.masked_select(breast).pipe(Pipeline().histogram(bins=32)).sink("native")
+heat.masked_select(breast).pipe(Pipeline().histogram(bins=32)).sink()
 ```
 
 ## Popcount
@@ -120,7 +120,7 @@ result = df.with_columns(
         contours=pl.col("contours"),
         reduction="max",
         region_mode="interior",
-    ).sink("list")
+    ).sink()
 )
 ```
 

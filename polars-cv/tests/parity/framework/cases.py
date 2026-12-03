@@ -343,7 +343,7 @@ def draw_batch_chain(
                 event(f"known divergence: {divergence.key}")
                 continue
         spec = OPS[step.method]
-        sink = "tensor" if spec.domain_out == "buffer" else "native"
+        sink = "tensor" if spec.domain_out == "buffer" else "own"
         try:
             result = execute(batch.images, [*steps, step], axes.but(sink=sink))
         except PlanRefused:
@@ -379,13 +379,13 @@ def baseline_axes(images: Sequence[Any], domain: str = "buffer") -> Axes:
 
     ``array`` when every row has one shape (the most direct route), ``list``
     otherwise (the only lossless source for mixed shapes and any dtype); the
-    ``numpy`` sink for a buffer, ``native`` for anything else.
+    ``numpy`` sink for a buffer, its own type (``sink()``) for anything else.
     """
     present = [im for im in images if im is not None]
     homogeneous = len({im.shape for im in present}) == 1
     return Axes(
         source="array" if homogeneous else "list",
-        sink="tensor" if domain == "buffer" else "native",
+        sink="tensor" if domain == "buffer" else "own",
     )
 
 

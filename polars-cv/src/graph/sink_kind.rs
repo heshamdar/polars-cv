@@ -54,67 +54,82 @@ pub(crate) enum SinkKind {
     BufferList,
     /// `buffer` × `array` — fixed-shape `Array`.
     BufferArray,
-    /// `scalar` × `native` — `Float64`.
+    /// A scalar's own type — `Float64`.
     Scalar,
-    /// `vector` × `native`/`list` — nested `List`.
+    /// A vector's own type — a `List`.
     VectorList,
     /// `vector` × `array` — fixed-shape `Array`, e.g. a perceptual hash.
     VectorArray,
-    /// `contour` × `native` — `List(Struct)` matching `CONTOUR_SCHEMA`.
+    /// A contour set's own type — `List(Struct)` matching `CONTOUR_SCHEMA`.
     Contours,
     /// `buffer` × `long` — one struct per pixel (`List(Struct)`).
     Long,
-    /// `vector` × `native`/`list` when the spec asks for the histogram-bucket
-    /// encoding: a list of `{lower_edge, upper_edge, count, normalized}`
-    /// structs. Only those two sinks write that list; every other sink with
-    /// buckets is refused, as its pair would be.
+    /// Histogram buckets' own type, their only form: a list of
+    /// `{lower_edge, upper_edge, count, normalized}` structs.
     HistogramBuckets,
 }
 
 impl SinkKind {
-    /// Resolve the pair, rejecting anything the table does not name.
+    /// Resolve an output's kind: its own type when no sink was given, else
+    /// the `(domain, sink)` pair, rejecting anything the table does not name.
     ///
-    /// The one place a `(domain, format)` string is interpreted. Its error is
-    /// the *only* answer for an unknown pair — there is no fallback kind,
-    /// because a fallback is exactly what let a mismatched pair reach execution
-    /// disguised as a Binary column.
+    /// The one place a sink is interpreted. Its error is the *only* answer
+    /// for an unknown pair, and it names the sinks the output does take
+    /// ([`explicit_sinks`]) — there is no fallback kind, because a fallback
+    /// is exactly what let a mismatched pair reach execution disguised as a
+    /// Binary column.
     pub(crate) fn resolve(spec: &OutputSpec) -> PolarsResult<Self> {
-        // Buckets are a vector output written as a list of structs: the two
-        // sinks that write a vector as a list carry it, and no other does.
-        if spec.histogram_buckets {
-            return match (spec.expected_domain, &spec.sink) {
-                (Domain::Vector, Sink::Native | Sink::List) => Ok(Self::HistogramBuckets),
-                (_, sink) => polars_bail!(ComputeError:
-                    "histogram(output=\"buckets\") is a list of bucket structs, which \
-                     the 'native' and 'list' sinks write; the '{}' sink cannot. Use \
-                     sink(\"native\"), or output=\"counts\" for a plain vector.",
-                    sink.name()
-                ),
-            };
-        }
-        match (spec.expected_domain, &spec.sink) {
-            (Domain::Buffer, Sink::Tensor { .. }) => Ok(Self::Tensor),
-            (Domain::Buffer, Sink::Png | Sink::Jpeg { .. } | Sink::WebP | Sink::Tiff) => {
+        let domain = spec.expected_domain;
+        let Some(sink) = &spec.sink else {
+            return Self::own(domain, spec.histogram_buckets).ok_or_else(|| {
+                polars_err!(ComputeError:
+                    "an image (buffer) output has no type of its own: choose how \
+                     to encode it, sink(...) with one of {}",
+                    explicit_sinks(domain, false).join(", ")
+                )
+            });
+        };
+        match (domain, spec.histogram_buckets, sink) {
+            (Domain::Buffer, false, Sink::Tensor { .. }) => Ok(Self::Tensor),
+            (Domain::Buffer, false, Sink::Png | Sink::Jpeg { .. } | Sink::WebP | Sink::Tiff) => {
                 Ok(Self::EncodedImage)
             }
-            (Domain::Buffer, Sink::Blob) => Ok(Self::Blob),
-            (Domain::Buffer, Sink::List) => Ok(Self::BufferList),
-            (Domain::Buffer, Sink::Array { .. }) => Ok(Self::BufferArray),
-            (Domain::Buffer, Sink::Long { .. }) => Ok(Self::Long),
-            (Domain::Scalar, Sink::Native) => Ok(Self::Scalar),
-            (Domain::Vector, Sink::Native | Sink::List) => Ok(Self::VectorList),
-            (Domain::Vector, Sink::Array { .. }) => Ok(Self::VectorArray),
-            (Domain::Contour, Sink::Native) => Ok(Self::Contours),
-            // Named separately from the catch-all so the message can say what
-            // to do instead; the generic one cannot.
-            (Domain::Buffer, Sink::Native) => polars_bail!(ComputeError:
-                "'native' sink is not defined for buffer outputs; use an explicit \
-                 format (tensor, png, list, array, blob, ...)"
-            ),
-            (domain, sink) => polars_bail!(ComputeError:
-                "Unsupported output combination: domain '{}' with sink format '{}'",
-                domain.name(), sink.name()
-            ),
+            (Domain::Buffer, false, Sink::Blob) => Ok(Self::Blob),
+            (Domain::Buffer, false, Sink::List) => Ok(Self::BufferList),
+            (Domain::Buffer, false, Sink::Array { .. }) => Ok(Self::BufferArray),
+            (Domain::Buffer, false, Sink::Long { .. }) => Ok(Self::Long),
+            (Domain::Vector, false, Sink::Array { .. }) => Ok(Self::VectorArray),
+            (domain, buckets, sink) => {
+                let what = match buckets {
+                    true => "histogram(output=\"buckets\")".to_string(),
+                    false => format!("a {} output", domain.name()),
+                };
+                let takes = explicit_sinks(domain, buckets);
+                let instead = match takes.is_empty() {
+                    true => "it has one form, its own type: use sink() with no format".to_string(),
+                    false => format!(
+                        "use sink() for its own type, or one of {}",
+                        takes.join(", ")
+                    ),
+                };
+                polars_bail!(ComputeError:
+                    "the '{}' sink cannot write {what}: {instead}",
+                    sink.name()
+                )
+            }
+        }
+    }
+
+    /// An output's own type: the kind `sink()` with no format gives. A
+    /// buffer has none (an image is written as a tensor, a PNG, a list, ...:
+    /// one is chosen).
+    fn own(domain: Domain, histogram_buckets: bool) -> Option<Self> {
+        match (domain, histogram_buckets) {
+            (_, true) => Some(Self::HistogramBuckets),
+            (Domain::Scalar, false) => Some(Self::Scalar),
+            (Domain::Vector, false) => Some(Self::VectorList),
+            (Domain::Contour, false) => Some(Self::Contours),
+            (Domain::Buffer, false) => None,
         }
     }
 
@@ -124,8 +139,21 @@ impl SinkKind {
     /// rather than re-testing the sink it was resolved from.
     pub(crate) fn image_codec(self, spec: &OutputSpec) -> Option<ImageCodec> {
         matches!(self, Self::EncodedImage)
-            .then(|| spec.sink.image_codec())
+            .then(|| spec.sink.as_ref().and_then(Sink::image_codec))
             .flatten()
+    }
+}
+
+/// The sinks an output takes beyond its own type, by name: what a refusal
+/// offers instead. Read off [`SinkKind::resolve`]'s arms (the test
+/// `explicit_sinks_are_the_resolvable_ones` holds the two together).
+pub(crate) fn explicit_sinks(domain: Domain, histogram_buckets: bool) -> &'static [&'static str] {
+    match (domain, histogram_buckets) {
+        (Domain::Buffer, false) => &[
+            "tensor", "png", "jpeg", "webp", "tiff", "blob", "list", "array", "long",
+        ],
+        (Domain::Vector, false) => &["array"],
+        (_, true) | (Domain::Scalar, false) | (Domain::Contour, false) => &[],
     }
 }
 
@@ -135,13 +163,18 @@ mod tests {
 
     use super::*;
 
+    /// The "format" of an output asked for with `sink()`: none given.
+    const OWN: &str = "(own type)";
+
     fn spec(domain: &str, format: &str) -> OutputSpec {
         // Each format with its defaults; `long` has a required field.
-        let mut wire = serde_json::json!({"format": format});
-        if format == "long" {
-            wire["names"] = serde_json::json!(["v"]);
-        }
-        let sink: crate::formats::sink::Sink = serde_json::from_value(wire).unwrap();
+        let sink = (format != OWN).then(|| {
+            let mut wire = serde_json::json!({"format": format});
+            if format == "long" {
+                wire["names"] = serde_json::json!(["v"]);
+            }
+            serde_json::from_value::<crate::formats::sink::Sink>(wire).unwrap()
+        });
         OutputSpec {
             node: "n".to_string(),
             sink,
@@ -168,18 +201,17 @@ mod tests {
         ("buffer", "list", SinkKind::BufferList),
         ("buffer", "array", SinkKind::BufferArray),
         ("buffer", "long", SinkKind::Long),
-        ("scalar", "native", SinkKind::Scalar),
-        ("vector", "native", SinkKind::VectorList),
-        ("vector", "list", SinkKind::VectorList),
+        ("scalar", OWN, SinkKind::Scalar),
+        ("vector", OWN, SinkKind::VectorList),
         ("vector", "array", SinkKind::VectorArray),
-        ("contour", "native", SinkKind::Contours),
+        ("contour", OWN, SinkKind::Contours),
     ];
 
     /// A spec each kind can actually build a column from (the array kinds
     /// need a shape, the list kinds a rank).
     fn buildable_spec(domain: &str, format: &str) -> OutputSpec {
         let mut s = spec(domain, format);
-        if let Sink::Array { shape } = &mut s.sink {
+        if let Some(Sink::Array { shape }) = &mut s.sink {
             *shape = Some(vec![crate::catalog::Literal(1)]);
         }
         s.expected_ndim = Some(1);
@@ -288,7 +320,7 @@ mod tests {
     #[test]
     fn every_kind_is_produced_by_some_pair() {
         let mut produced: BTreeSet<&str> = PAIRS.iter().map(|&(_, _, k)| kind_name(k)).collect();
-        let mut buckets = spec("vector", "list");
+        let mut buckets = spec("vector", OWN);
         buckets.histogram_buckets = true;
         produced.insert(kind_name(SinkKind::resolve(&buckets).unwrap()));
 
@@ -304,21 +336,53 @@ mod tests {
     }
 
     #[test]
-    fn buckets_are_written_by_the_list_sinks_alone() {
+    fn buckets_have_one_form_their_own_type() {
         for (domain, format) in PAIRS.iter().map(|&(d, f, _)| (d, f)) {
             let mut s = spec(domain, format);
             s.histogram_buckets = true;
             let resolved = SinkKind::resolve(&s);
-            if domain == "vector" && matches!(format, "native" | "list") {
-                assert_eq!(resolved.unwrap(), SinkKind::HistogramBuckets, "{format}");
+            if format == OWN {
+                assert_eq!(resolved.unwrap(), SinkKind::HistogramBuckets, "{domain}");
             } else {
                 let err = resolved
                     .expect_err(&format!("{domain} x {format}"))
                     .to_string();
                 assert!(
-                    err.contains("list of bucket structs"),
+                    err.contains("use sink() with no format"),
                     "{domain} x {format}: {err}"
                 );
+            }
+        }
+    }
+
+    /// The sinks a refusal offers are exactly the ones that resolve: over
+    /// every domain, with and without the bucket encoding, and every sink the
+    /// catalogue declares.
+    #[test]
+    fn explicit_sinks_are_the_resolvable_ones() {
+        let formats: Vec<&str> = <Sink as crate::formats::Format>::formats()
+            .iter()
+            .map(|d| d.name)
+            .collect();
+        assert!(
+            formats.len() >= 9,
+            "read only {formats:?} from the catalogue"
+        );
+        for domain in ["buffer", "scalar", "vector", "contour"] {
+            for buckets in [false, true] {
+                let offered = explicit_sinks(
+                    view_buffer::naming::lookup(Domain::NAMED, domain).unwrap(),
+                    buckets,
+                );
+                for &format in &formats {
+                    let mut s = spec(domain, format);
+                    s.histogram_buckets = buckets;
+                    assert_eq!(
+                        SinkKind::resolve(&s).is_ok(),
+                        offered.contains(&format),
+                        "{domain} (buckets: {buckets}) x {format}"
+                    );
+                }
             }
         }
     }
@@ -329,20 +393,39 @@ mod tests {
         // names used to arrive as a Binary column of nulls.
         let err = SinkKind::resolve(&spec("contour", "png")).unwrap_err();
         assert!(
-            err.to_string().contains("Unsupported output combination"),
+            err.to_string()
+                .contains("the 'png' sink cannot write a contour output"),
             "unexpected error: {err}"
         );
         let err = SinkKind::resolve(&spec("scalar", "list")).unwrap_err();
-        assert!(err.to_string().contains("Unsupported output combination"));
+        assert!(
+            err.to_string().contains("use sink() with no format"),
+            "{err}"
+        );
+        // A vector's own type is already a list: `list` is not a second name
+        // for it.
+        let err = SinkKind::resolve(&spec("vector", "list")).unwrap_err();
+        assert!(err.to_string().contains("or one of array"), "{err}");
     }
 
     #[test]
-    fn a_buffer_native_sink_says_what_to_use_instead() {
-        let err = SinkKind::resolve(&spec("buffer", "native")).unwrap_err();
+    fn a_buffer_has_no_own_type_and_says_what_to_choose() {
+        let err = SinkKind::resolve(&spec("buffer", OWN))
+            .unwrap_err()
+            .to_string();
         assert!(
-            err.to_string().contains("use an explicit"),
+            err.contains("no type of its own"),
             "unexpected error: {err}"
         );
+        assert!(err.contains("tensor, png, jpeg"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn native_is_no_longer_a_sink() {
+        let err = serde_json::from_value::<Sink>(serde_json::json!({"format": "native"}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown sink format 'native'"), "{err}");
     }
 
     /// `"binary"` was carried as a dead arm in two of the four halves.

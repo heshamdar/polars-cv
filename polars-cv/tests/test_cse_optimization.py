@@ -526,7 +526,7 @@ class TestFullCSEIsByteIdentical:
         r, g, b = (photo.channel_select(i) for i in range(3))
         cut = r.channel_merge(g, b, alpha).alias("cut")
         expr = cut.merge_pipe(outline.area().alias("area"), photo.alias("photo"))
-        fmt = {"cut": "png", "area": "native", "photo": "tensor"}
+        fmt = {"cut": "png", "area": None, "photo": "tensor"}
         on = df.select(o=expr.sink(fmt, opt_flags=True)).unnest("o")
         off = df.select(o=expr.sink(fmt, opt_flags=False)).unnest("o")
         assert on["cut"].item() == off["cut"].item()

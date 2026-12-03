@@ -218,7 +218,7 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
 
     def graph(
         self,
-        format: "SinkFormat | str | Sink | Mapping[str, SinkFormat | str | Sink]" = "native",
+        format: "SinkFormat | str | Sink | Mapping[str, SinkFormat | str | Sink | None] | None" = None,
         *,
         optimized: bool = True,
         opt_flags: "OptFlags | bool | None" = None,
@@ -293,7 +293,7 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
 
     def explain(
         self,
-        format: "SinkFormat | str | Sink | Mapping[str, SinkFormat | str | Sink]" = "native",
+        format: "SinkFormat | str | Sink | Mapping[str, SinkFormat | str | Sink | None] | None" = None,
         *,
         optimized: bool = True,
         opt_flags: "OptFlags | bool | None" = None,
@@ -304,7 +304,7 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
 
     def show_graph(
         self,
-        format: "SinkFormat | str | Sink | Mapping[str, SinkFormat | str | Sink]" = "native",
+        format: "SinkFormat | str | Sink | Mapping[str, SinkFormat | str | Sink | None] | None" = None,
         *,
         optimized: bool = True,
         opt_flags: "OptFlags | bool | None" = None,
@@ -444,7 +444,7 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
             >>> result = contours.merge_pipe(blurred)
             >>> expr = result.sink({
             ...     "gray": "png",
-            ...     "contours": "native",
+            ...     "contours": None,
             ...     "blurred": "tensor"
             ... })
             ```
@@ -512,7 +512,7 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
         """
         names, stat_nodes = self._stat_nodes(include, mask=mask)
         merged = self._merge_stat_nodes(stat_nodes)
-        return merged.sink({name: "native" for name in names})
+        return merged.sink({name: None for name in names})
 
     def statistics_lazy(
         self,
@@ -555,10 +555,10 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
             >>> expr = result.sink({
             ...     "img": "tensor",
             ...     "gray": "tensor",
-            ...     "stat_mean": "native",
-            ...     "stat_std": "native",
-            ...     "stat_min": "native",
-            ...     "stat_max": "native",
+            ...     "stat_mean": None,
+            ...     "stat_std": None,
+            ...     "stat_min": None,
+            ...     "stat_max": None,
             ... })
             ```
         """

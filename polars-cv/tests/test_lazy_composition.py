@@ -818,26 +818,21 @@ class TestGeneratedLazyWrappers:
 
     def test_reduction_chain(self) -> None:
         df = self._df()
-        expr = self._base(df).extract_shape().sink("native")
+        expr = self._base(df).extract_shape().sink()
         out = df.with_columns(out=expr)
         assert list(out["out"][0]) == [16.0, 16.0, 3.0]
 
     def test_contour_measure_chain(self) -> None:
         df = self._df()
         expr = (
-            self._base(df)
-            .grayscale()
-            .threshold(100)
-            .extract_contours()
-            .area()
-            .sink("native")
+            self._base(df).grayscale().threshold(100).extract_contours().area().sink()
         )
         out = df.with_columns(out=expr)
         assert out["out"].dtype == pl.List(pl.Float64)
 
     def test_histogram_chain(self) -> None:
         df = self._df()
-        expr = self._base(df).grayscale().histogram(bins=8).sink("native")
+        expr = self._base(df).grayscale().histogram(bins=8).sink()
         out = df.with_columns(out=expr)
         # Default output mode is buckets: one struct per bin.
         assert len(out["out"][0]) == 8

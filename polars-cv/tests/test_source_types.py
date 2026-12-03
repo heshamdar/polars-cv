@@ -99,7 +99,7 @@ class TestListSinkShapePreservation:
         df = pl.DataFrame({"image": [rgb_image_bytes]})
 
         pipe = Pipeline().source("image_bytes").perceptual_hash()
-        result = df.with_columns(out=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = df.with_columns(out=pl.col("image").cv.pipe(pipe).sink())
 
         # 1D shape [8] -> List(UInt8)
         assert result["out"].dtype == pl.List(pl.UInt8)

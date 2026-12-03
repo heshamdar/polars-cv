@@ -95,9 +95,7 @@ class TestMultiPhaseWorkaround:
             .extract_contours()
         )
 
-        result = sample_df.with_columns(
-            contours=pl.col("image").cv.pipe(pipe).sink("native")
-        )
+        result = sample_df.with_columns(contours=pl.col("image").cv.pipe(pipe).sink())
 
         # Should return a struct with contour data
         assert result["contours"] is not None
@@ -187,9 +185,7 @@ class TestSeamlessPipeline:
             .extract_contours()
         )
 
-        result = sample_df.with_columns(
-            contours=pl.col("image").cv.pipe(pipe).sink("native")
-        )
+        result = sample_df.with_columns(contours=pl.col("image").cv.pipe(pipe).sink())
 
         # Verify output is not null and contains at least one contour.
         assert result["contours"] is not None
@@ -334,8 +330,8 @@ class TestSeamlessPipeline:
         result_expr = merged.sink(
             {
                 "resized": "tensor",  # Buffer → Binary
-                "contours": "native",  # Contour → List[Struct]
-                "area": "native",  # Vector → List[Float64]
+                "contours": None,  # Contour → List[Struct]
+                "area": None,  # Vector → List[Float64]
             }
         )
 
@@ -381,9 +377,7 @@ class TestSeamlessPipeline:
             .area()
         )
 
-        result = sample_df.with_columns(
-            area=pl.col("image").cv.pipe(pipe).sink("native")
-        )
+        result = sample_df.with_columns(area=pl.col("image").cv.pipe(pipe).sink())
 
         # Vector domain: List(Float64), not Binary and not a bare scalar.
         assert result["area"].dtype == pl.List(pl.Float64)
@@ -433,9 +427,7 @@ class TestSeamlessPipeline:
             .scale_contour(sx=0.5, sy=0.5)  # Contour → Contour
         )
 
-        result = sample_df.with_columns(
-            contours=pl.col("image").cv.pipe(pipe).sink("native")
-        )
+        result = sample_df.with_columns(contours=pl.col("image").cv.pipe(pipe).sink())
 
         # Output remains a contour list, and each entry is a contour struct.
         assert result["contours"].dtype.base_type() == pl.List

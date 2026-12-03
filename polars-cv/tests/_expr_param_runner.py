@@ -49,17 +49,17 @@ if TYPE_CHECKING:
 
 #: Sink per output domain. ``list`` keeps a buffer's nesting and dtype without
 #: fixing its shape (an expression-valued ``resize`` has no plan-time shape, so
-#: the ``array`` sink cannot be used), and ``native`` is the domain-appropriate
-#: Polars type for everything else.
-SINK_FOR_DOMAIN: dict[str, str] = {
+#: the ``array`` sink cannot be used), and ``None`` (``sink()``) is every other
+#: domain's own type.
+SINK_FOR_DOMAIN: dict[str, str | None] = {
     "buffer": "list",
-    "contour": "native",
-    "scalar": "native",
-    "vector": "native",
+    "contour": None,
+    "scalar": None,
+    "vector": None,
 }
 
 
-def sink_for(pipe: Pipeline) -> str:
+def sink_for(pipe: Pipeline) -> str | None:
     """The sink that renders *pipe*'s output as comparable Polars values."""
     domain = pipe.current_domain()
     try:

@@ -13,7 +13,6 @@ use view_buffer::ops::Domain;
 use view_buffer::{ViewBuffer, ViewDto, ViewExpr};
 
 use crate::formats::source::Source;
-use crate::formats::Format as _;
 use crate::params::ParamCtx;
 
 use crate::graph::row::{run_step, RowOutputs};
@@ -79,14 +78,16 @@ impl CompiledGraph {
                 .outputs
                 .values()
                 .next()
-                .map(|out| out.sink.name());
+                .map(|out| super::super::types::sink_label(&out.sink));
             return format!("{reads} to the {} sink", sink.unwrap_or("?"));
         }
         let mut outputs: Vec<String> = self
             .graph
             .outputs
             .iter()
-            .map(|(alias, out)| format!("'{alias}' ({})", out.sink.name()))
+            .map(|(alias, out)| {
+                format!("'{alias}' ({})", super::super::types::sink_label(&out.sink))
+            })
             .collect();
         outputs.sort();
         let noun = if outputs.len() == 1 {

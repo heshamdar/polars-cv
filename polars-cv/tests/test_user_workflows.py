@@ -474,7 +474,7 @@ class TestContourPipeline:
             .extract_contours()
             .area()
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("native"))
+        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
 
         # area() now returns a List[f64] — one area per detected contour.
         # The largest contour is the rectangle boundary (Shoelace area ≈ 2301).
@@ -503,7 +503,7 @@ class TestContourPipeline:
             .extract_contours(min_area=1000.0)  # select only the main square
             .centroid()
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("native"))
+        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
 
         # centroid() returns [cx₀, cy₀, cx₁, cy₁, ...]; with min_area=1000 there
         # is exactly one contour so the vector is [cx, cy].

@@ -114,7 +114,7 @@ class TestSpillCapableOperatorsDownstream:
             Pipeline().source("image_bytes").resize(height=4, width=4).grayscale()
         )
         lf = df.with_columns(
-            s=pl.col("img").cv.pipe(sum_pipe).sink("native"),
+            s=pl.col("img").cv.pipe(sum_pipe).sink(),
             b=pl.col("img").cv.pipe(blob_pipe).sink("blob"),
         ).lazy()
 

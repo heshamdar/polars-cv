@@ -67,25 +67,38 @@ class GraphNode:
             raise ValueError(msg)
 
 
-def as_sink(spec: object, shared: Mapping[str, Any], alias: str | None = None) -> Sink:
+def as_sink(
+    spec: object, shared: Mapping[str, Any], alias: str | None = None
+) -> Sink | None:
     """The :class:`Sink` an output was asked for, with the keywords ``sink()``
-    was given (*shared*) added to its own parameters.
+    was given (*shared*) added to its own parameters; ``None`` for the
+    output's own type (no format given), which the plugin reads off the plan.
 
     The one reading of what ``sink()`` and ``set_output``/``set_multi_output``
-    accept as an output: a format name (or ``SinkFormat``) or a ``Sink``.
-    *alias* names the output in a refusal, for a multi-output.
+    accept as an output: ``None``, a format name (or ``SinkFormat``) or a
+    ``Sink``. *alias* names the output in a refusal, for a multi-output.
 
     Raises:
         TypeError: If *spec* is none of those.
-        ValueError: If a parameter is given both on the output and in *shared*.
+        ValueError: If a parameter is given both on the output and in *shared*,
+            or a sink keyword is given with no format to apply to.
     """
     where = "" if alias is None else f"output '{alias}': "
+    if spec is None:
+        if shared:
+            msg = (
+                f"{where}{', '.join(repr(k) for k in sorted(shared))} given with "
+                "no format: a sink keyword sets how a chosen format writes, and "
+                "an output's own type has none. Name the format it belongs to."
+            )
+            raise ValueError(msg)
+        return None
     if isinstance(spec, Sink):
         fmt, own = spec.format, spec.params
     elif isinstance(spec, str):
         fmt, own = (spec.value if isinstance(spec, Enum) else spec), {}
     else:
-        msg = f"{where}expected a format name or a Sink, got {spec!r}"
+        msg = f"{where}expected None, a format name or a Sink, got {spec!r}"
         raise TypeError(msg)
     both = sorted(own.keys() & shared.keys())
     if both:
@@ -109,7 +122,7 @@ class GraphOutput:
     """
 
     node_id: str
-    format: str
+    format: str | None
     params: dict[str, Any] = field(default_factory=dict)
 
 
@@ -122,7 +135,9 @@ class MultiGraphOutput:
         outputs: Mapping from alias names to (node_id, format, params).
     """
 
-    outputs: dict[str, tuple[str, str, dict[str, Any]]] = field(default_factory=dict)
+    outputs: dict[str, tuple[str, str | None, dict[str, Any]]] = field(
+        default_factory=dict
+    )
 
 
 class PipelineGraph:
@@ -220,14 +235,15 @@ class PipelineGraph:
             raise ValueError(msg)
         self._alias_to_node[alias] = node_id
 
-    def set_output(self, node_id_or_alias: str, sink: "str | Sink") -> None:
+    def set_output(self, node_id_or_alias: str, sink: "str | Sink | None") -> None:
         """
         Set the output node and its sink for single-output mode.
 
         Args:
             node_id_or_alias: The node ID or alias whose output to return.
-            sink: The output's sink: a format name (e.g. "tensor", "png") or
-                a :class:`polars_cv.Sink` (a format with its parameters).
+            sink: The output's sink: ``None`` for its own type, a format name
+                (e.g. "tensor", "png") or a :class:`polars_cv.Sink` (a format
+                with its parameters).
         """
         # Resolve alias to node_id if needed
         if node_id_or_alias in self._alias_to_node:
@@ -239,18 +255,20 @@ class PipelineGraph:
 
         sink = as_sink(sink, {})
         self._output = GraphOutput(
-            node_id=node_id, format=sink.format, params=dict(sink.params)
+            node_id=node_id,
+            format=None if sink is None else sink.format,
+            params={} if sink is None else dict(sink.params),
         )
         self._multi_output = None
 
-    def set_multi_output(self, outputs: "Mapping[str, str | Sink]") -> None:
+    def set_multi_output(self, outputs: "Mapping[str, str | Sink | None]") -> None:
         """
         Set multiple outputs for multi-output mode.
 
         Args:
-            outputs: Mapping from alias names to each output's sink: a format
-                name, or a :class:`polars_cv.Sink` for parameters of that
-                output alone (``Sink.jpeg(quality=85)``).
+            outputs: Mapping from alias names to each output's sink: ``None``
+                for its own type, a format name, or a :class:`polars_cv.Sink`
+                for parameters of that output alone (``Sink.jpeg(quality=85)``).
 
         Raises:
             ValueError: If any alias is not found in the graph.
@@ -260,7 +278,8 @@ class PipelineGraph:
 
         for alias, spec in outputs.items():
             sink = as_sink(spec, {}, alias)
-            fmt, own = sink.format, dict(sink.params)
+            fmt = None if sink is None else sink.format
+            own = {} if sink is None else dict(sink.params)
 
             # Find the node ID for this alias
             if alias not in self._alias_to_node:
@@ -725,10 +744,13 @@ class PipelineGraph:
         return table
 
     def _output_spec(
-        self, node_id: str, fmt: str, params: dict[str, Any]
+        self, node_id: str, fmt: str | None, params: dict[str, Any]
     ) -> dict[str, Any]:
-        """One output on the wire: its node and its sink. Everything else about
-        the output is planned by Rust from the graph itself."""
+        """One output on the wire: its node and its sink (none for its own
+        type). Everything else about the output is planned by Rust from the
+        graph itself."""
+        if fmt is None:
+            return {"node": node_id}
         return {"node": node_id, "sink": {"format": fmt, **params}}
 
     def check(self) -> None:

@@ -54,7 +54,7 @@ def _frame(*sets) -> pl.DataFrame:
     return pl.DataFrame({"c": list(sets)}, schema={"c": CONTOUR_SET_SCHEMA})
 
 
-def _pipe(df: pl.DataFrame, pipe: Pipeline, sink: str = "native"):
+def _pipe(df: pl.DataFrame, pipe: Pipeline, sink: str = None):
     return df.select(pl.col("c").cv.pipe(pipe).sink(sink)).to_series().to_list()
 
 
@@ -83,9 +83,7 @@ def test_extracted_contours_are_regions() -> None:
     mask[2:6, 3:8] = 255
     df = pl.DataFrame({"m": [mask]}, schema={"m": pl.Array(pl.UInt8, (10, 10))})
     out = df.select(
-        pl.col("m")
-        .cv.pipe(Pipeline().source("array").extract_contours())
-        .sink("native")
+        pl.col("m").cv.pipe(Pipeline().source("array").extract_contours()).sink()
     ).item()
     assert [c["is_closed"] for c in out] == [True]
 
@@ -146,9 +144,9 @@ def test_the_convex_hull_of_a_line_is_a_region() -> None:
 @pytest.mark.parametrize(
     ("build", "sink"),
     [
-        (lambda p: p.area(), "native"),
-        (lambda p: p.centroid(), "native"),
-        (lambda p: p.largest(), "native"),
+        (lambda p: p.area(), None),
+        (lambda p: p.centroid(), None),
+        (lambda p: p.largest(), None),
     ],
     ids=["area", "centroid", "largest"],
 )

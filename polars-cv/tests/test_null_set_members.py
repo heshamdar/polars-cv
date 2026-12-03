@@ -297,7 +297,7 @@ def test_nms_refuses_a_null_box() -> None:
 
 
 def test_a_member_wise_pipeline_step_refuses_a_set_with_a_null_member() -> None:
-    expr = pl.col("s").cv.pipe(Pipeline().source("contour").area()).sink("native")
+    expr = pl.col("s").cv.pipe(Pipeline().source("contour").area()).sink()
     with pytest.raises(
         pl.exceptions.ComputeError, match=r"1 contour\(s\) of the row's set are null"
     ):
@@ -306,7 +306,7 @@ def test_a_member_wise_pipeline_step_refuses_a_set_with_a_null_member() -> None:
 
 
 def test_a_pipelines_raw_contour_set_refuses_a_null_member() -> None:
-    expr = pl.col("s").cv.pipe(Pipeline().source("contour")).sink("native")
+    expr = pl.col("s").cv.pipe(Pipeline().source("contour")).sink()
     with pytest.raises(pl.exceptions.ComputeError, match="no null member to put"):
         _frame(True).select(expr)
 

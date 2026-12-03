@@ -6,7 +6,7 @@ with rasterization happening inside the pipeline execution.
 
 A geometry column comes in two shapes and the source reads both: one contour
 per row (`CONTOUR_SCHEMA`), and a whole set per row (`List(CONTOUR_SCHEMA)`) —
-the shape `extract_contours().sink("native")` emits, which is what closes the
+the shape `extract_contours().sink()` emits, which is what closes the
 mask -> contours -> mask loop. `TestContourSetSource` covers the set;
 `TestMaskContourRoundTrip` closes the loop through a real image column.
 """
@@ -118,10 +118,10 @@ def test_contour_schema_is_what_rust_emits(encode_png: "Callable") -> None:
         .extract_contours(mode="external", method="simple")
     )
     frame = pl.DataFrame({"img": [encode_png(image)]})
-    produced = frame.select(c=pl.col("img").cv.pipe(pipe).sink("native"))["c"]
+    produced = frame.select(c=pl.col("img").cv.pipe(pipe).sink())["c"]
 
     assert produced.dtype == CONTOUR_SET_SCHEMA, (
-        f"extract_contours().sink('native') produced {produced.dtype}, but "
+        f"extract_contours().sink() produced {produced.dtype}, but "
         f"polars_cv.geometry.CONTOUR_SET_SCHEMA declares {CONTOUR_SET_SCHEMA}. "
         f"The authority is contour_struct_dtype() in src/graph/encode.rs."
     )
@@ -286,7 +286,7 @@ class TestContourSourceValidation:
         df = pl.DataFrame({"contour": [create_square_contour(10, 10, 50)]}).cast(
             {"contour": CONTOUR_SCHEMA}
         )
-        areas = df.select(a=pl.col("contour").cv.pipe(pipe.area()).sink("native"))["a"]
+        areas = df.select(a=pl.col("contour").cv.pipe(pipe.area()).sink())["a"]
         # One value per member of the row's set.
         assert areas.to_list() == [[2500.0]]
 
@@ -516,7 +516,7 @@ class TestMaskContourRoundTrip:
             .extract_contours(mode="external", method="simple")
         )
         frame = pl.DataFrame({"img": [self._image(encode_png)]})
-        return frame.select(c=pl.col("img").cv.pipe(pipe).sink("native"))["c"]
+        return frame.select(c=pl.col("img").cv.pipe(pipe).sink())["c"]
 
     def test_the_sinks_output_feeds_the_source_unchanged(
         self, encode_png: "Callable"
@@ -552,7 +552,7 @@ class TestMaskContourRoundTrip:
         """Rasterizing in the graph and rasterizing from a column give one mask.
 
         `extract_contours().rasterize()` keeps the set inside a single pipeline;
-        sinking to `native` and reading it back through `source("contour")` sends
+        sinking with `sink()` and reading it back through `source("contour")` sends
         it out through Polars and in again. Neither is allowed to be the odd one
         out.
         """

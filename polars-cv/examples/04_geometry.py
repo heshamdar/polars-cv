@@ -141,7 +141,7 @@ def transition_demo(df: pl.DataFrame) -> None:
             .source("list", dtype="u8")
             .extract_contours(mode="external", method="simple")
         )
-        .sink("native"),
+        .sink(),
     )
     extracted_item = extracted["extracted"].to_list()[0]
     extracted_count = len(extracted_item) if extracted_item is not None else 0

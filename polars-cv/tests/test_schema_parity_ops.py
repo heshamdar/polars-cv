@@ -27,7 +27,6 @@ import polars as pl
 import pytest
 
 from polars_cv import Pipeline
-from polars_cv._types import SinkFormat
 from tests._op_cases import (
     BUFFER,
     COLOR_SPACES,
@@ -42,6 +41,7 @@ from tests._op_cases import (
     comparable_ops,
 )
 from tests._schema_parity import (
+    OUTPUT_SINKS,
     ParityResult,
     assert_not_vacuous,
     encodable_by_image_codec,
@@ -56,7 +56,7 @@ from tests.conftest import make_image_png, make_rect_png, plugin_required
 #: Non-square so an H/W swap cannot cancel itself out.
 HEIGHT, WIDTH, CHANNELS = 100, 200, 3
 
-SINKS: tuple[str, ...] = tuple(sorted(m.value for m in SinkFormat))
+SINKS = OUTPUT_SINKS
 
 #: Row layouts this sweep runs. The full set — including the 64-row
 #: morsel-crossing and heterogeneous patterns — lives in

@@ -181,7 +181,7 @@ class _GeomNamespace(_PluginNamespace):
         source = Pipeline().source("contour").on_error(self._on_error)
         left = CvNamespace(self._expr).pipe(source)
         right = CvNamespace(other).pipe(source)
-        return getattr(left, op)(right).sink("native")
+        return getattr(left, op)(right).sink()
 
     def _call(self, function: str, values: dict[str, Any]) -> pl.Expr:
         """Call the plugin function ``function`` with its arguments ``values``.

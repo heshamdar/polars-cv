@@ -73,7 +73,7 @@ class TestLabelReduce:
             .source("array")
             .label_reduce(pl.col("c"), reduction=reduction, region_mode="bbox")
         )
-        got = _frame().select(pl.col("a").cv.pipe(pipe).sink("native")).item()
+        got = _frame().select(pl.col("a").cv.pipe(pipe).sink()).item()
         np.testing.assert_allclose(got, [NUMPY[reduction](s) for s in SLICES])
 
     @pytest.mark.parametrize("reduction", sorted(NUMPY))
@@ -89,7 +89,7 @@ class TestLabelReduce:
             schema_overrides={"c": CONTOUR_SET_SCHEMA},
         )
         pipe = Pipeline().source("array").label_reduce(pl.col("c"), reduction=reduction)
-        got = frame.select(pl.col("a").cv.pipe(pipe).sink("native")).item()
+        got = frame.select(pl.col("a").cv.pipe(pipe).sink()).item()
         want = 0.0 if reduction in ("sum", "count") else np.nan
         np.testing.assert_array_equal(got, [want, want])
         # +0, as NumPy's sum of nothing (it was -0, Rust's `Sum` identity).
@@ -102,7 +102,7 @@ class TestLabelReduce:
             .source("array")
             .label_reduce(pl.col("c"), reduction=f"p{q:g}", region_mode="bbox")
         )
-        got = _frame().select(pl.col("a").cv.pipe(pipe).sink("native")).item()
+        got = _frame().select(pl.col("a").cv.pipe(pipe).sink()).item()
         np.testing.assert_allclose(got, [np.percentile(s, q) for s in SLICES])
 
     def test_the_contour_accessor_takes_the_same_reductions(self) -> None:
@@ -162,7 +162,7 @@ def _reduced(arr: np.ndarray, pipe: Pipeline) -> np.ndarray:
     frame = pl.DataFrame(
         {"a": pl.Series("a", arr[np.newaxis], dtype=pl.Array(dtype, arr.shape))}
     )
-    sink = "native" if pipe.current_domain() == "scalar" else "list"
+    sink = None if pipe.current_domain() == "scalar" else "list"
     out = frame.select(pl.col("a").cv.pipe(pipe).sink(sink)).item()
     return np.asarray(out.to_list() if isinstance(out, pl.Series) else out, np.float64)
 
@@ -209,7 +209,7 @@ class TestAxes:
         pipe = Pipeline().source("array").reduce_percentile(pl.col("q"))
         frame = _frame().with_columns(q=pl.lit(150.0))
         with pytest.raises(pl.exceptions.ComputeError, match=r"outside \[0, 100\]"):
-            frame.select(pl.col("a").cv.pipe(pipe).sink("native"))
+            frame.select(pl.col("a").cv.pipe(pipe).sink())
 
 
 RNG = np.random.default_rng(11)
@@ -231,9 +231,7 @@ def _masked(reduction: str, axis: int | None = None, **frame):
     img = pl.col("a").cv.pipe(Pipeline().source("array"))
     mask = pl.col("m").cv.pipe(Pipeline().source("array"))
     expr = img.reduce_masked(mask, reduction=reduction, axis=axis)
-    out = _masked_frame(**frame).select(
-        expr.sink("native" if axis is None else "tensor")
-    )
+    out = _masked_frame(**frame).select(expr.sink(None if axis is None else "tensor"))
     if axis is None:
         return out.item()
     from polars_cv import numpy_from_struct
@@ -285,7 +283,7 @@ class TestMasked:
         img = pl.col("a").cv.pipe(Pipeline().source("array"))
         mask = pl.col("m").cv.pipe(Pipeline().source("array"))
         got = frame.select(
-            img.reduce_masked(mask, reduction=pl.col("r")).sink("native")
+            img.reduce_masked(mask, reduction=pl.col("r")).sink()
         ).to_series()
         np.testing.assert_allclose(
             got.to_list(),
@@ -485,12 +483,10 @@ class TestRegionStats:
         cases = [(c, m) for c in sizes for m in ("interior", "boundary", "bbox")]
         nodes = [reduced(c, m) for c, m in cases]
         together = frame.select(
-            s=nodes[0]
-            .merge_pipe(*nodes[1:])
-            .sink({f"{c}_{m}": "native" for c, m in cases})
+            s=nodes[0].merge_pipe(*nodes[1:]).sink({f"{c}_{m}": None for c, m in cases})
         ).item()
         for c, m in cases:
-            alone = frame.select(reduced(c, m).sink("native")).item()
+            alone = frame.select(reduced(c, m).sink()).item()
             np.testing.assert_array_equal(
                 together[f"{c}_{m}"], alone, err_msg=f"{c}_{m}"
             )
@@ -664,7 +660,7 @@ class TestOnePercentileRule:
             pl.exceptions.ComputeError,
             match=r"reduce_percentile: q: .*150 is outside \[0, 100\]",
         ):
-            frame.select(pl.col("a").cv.pipe(pipe).sink("native"))
+            frame.select(pl.col("a").cv.pipe(pipe).sink())
 
 
 class TestNormalizePreset:

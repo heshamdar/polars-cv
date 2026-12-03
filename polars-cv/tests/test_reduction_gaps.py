@@ -76,7 +76,7 @@ class TestReduceMeanAxes:
         """Global mean (axis=None) should return a scalar value."""
         df = pl.DataFrame({"img": [img_png]})
         pipe = Pipeline().source("image_bytes").reduce_mean()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("native"))
+        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
         # Global reduction returns a scalar via native format
         val = result.row(0)[0]
         assert isinstance(val, (int, float))
@@ -120,8 +120,8 @@ class TestReduceStdDdof:
         pipe_pop = Pipeline().source("image_bytes").reduce_std(ddof=0)
         pipe_sample = Pipeline().source("image_bytes").reduce_std(ddof=1)
 
-        r_pop = df.select(out=pl.col("img").cv.pipe(pipe_pop).sink("native"))
-        r_sample = df.select(out=pl.col("img").cv.pipe(pipe_sample).sink("native"))
+        r_pop = df.select(out=pl.col("img").cv.pipe(pipe_pop).sink())
+        r_sample = df.select(out=pl.col("img").cv.pipe(pipe_sample).sink())
 
         std_pop = float(r_pop.row(0)[0])
         std_sample = float(r_sample.row(0)[0])
@@ -197,7 +197,7 @@ class TestExtractShapeRGB:
         png = encode_png(img)
         df = pl.DataFrame({"img": [png]})
         pipe = Pipeline().source("image_bytes").extract_shape()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("list"))
+        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
         shape_list = result.row(0)[0]
         # extract_shape returns [height, width, channels]
         assert shape_list[0] == 64
@@ -210,7 +210,7 @@ class TestExtractShapeRGB:
         png = encode_png(img)
         df = pl.DataFrame({"img": [png]})
         pipe = Pipeline().source("image_bytes").grayscale().extract_shape()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("list"))
+        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
         shape_list = result.row(0)[0]
         assert shape_list[0] == 64
         assert shape_list[1] == 128

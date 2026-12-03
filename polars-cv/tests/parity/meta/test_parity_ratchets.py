@@ -82,9 +82,11 @@ def test_every_catalogue_source_is_fed_or_exempt() -> None:
 
 
 def test_every_catalogue_sink_is_read_or_exempt() -> None:
-    """Each sink format has a SinkSpec (its decoder), or is exempted."""
+    """Each sink format has a SinkSpec (its decoder), or is exempted. The
+    ``own`` spec reads an output written as its own type (``sink()``), which
+    is not a catalogue format."""
     authority = {s["name"] for s in _io_catalog()["sinks"]}
-    _both_ways("sinks", authority, set(SINKS), set(SINK_EXEMPT))
+    _both_ways("sinks", authority, set(SINKS) - {"own"}, set(SINK_EXEMPT))
 
 
 def test_image_dtypes_are_the_engine_dtypes() -> None:

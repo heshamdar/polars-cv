@@ -149,7 +149,7 @@ def check_step(
             event(f"known divergence: {divergence.key}")
             return None
     if spec.domain_out != "buffer":
-        axes = axes.but(sink="native")
+        axes = axes.but(sink="own")
     divergence = known.axes_divergence(axes, images, [], [step])
     if divergence is not None and divergence.avoid:
         event(f"known divergence: {divergence.key}")
@@ -242,9 +242,7 @@ class ChainChecker:
         """
         spec = OPS[step.method]
         previous = self.actual
-        axes = (
-            self.axes if spec.domain_out == "buffer" else self.axes.but(sink="native")
-        )
+        axes = self.axes if spec.domain_out == "buffer" else self.axes.but(sink="own")
         try:
             result = execute([self.image], [*self.steps, step], axes)
         except PlanRefused:

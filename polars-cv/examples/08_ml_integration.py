@@ -99,7 +99,7 @@ def demonstrate_sink_formats(df: pl.DataFrame) -> pl.DataFrame:
         png_bytes=img.sink("png"),
         jpeg_bytes=img.sink("jpeg"),
         blob_bytes=img.sink("blob"),
-        native=img.pipe(Pipeline().grayscale().reduce_mean()).sink("native"),
+        native=img.pipe(Pipeline().grayscale().reduce_mean()).sink(),
     )
     return sink_df
 
@@ -168,7 +168,7 @@ def main() -> None:
             pl.col("png_bytes").bin.size().alias("png_size"),
             pl.col("jpeg_bytes").bin.size().alias("jpeg_size"),
             pl.col("blob_bytes").bin.size().alias("blob_size"),
-            "native",
+            None,
             "numpy_struct",
         ).head(1)
     )

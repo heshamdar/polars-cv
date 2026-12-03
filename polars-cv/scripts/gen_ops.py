@@ -437,7 +437,7 @@ _SINK_OWN = (
 
 #: What ``sink()`` takes as its format.
 _SINK_SPEC = "SinkFormat | str | Sink"
-_SINK_ARG = f"{_SINK_SPEC} | Mapping[str, {_SINK_SPEC}]"
+_SINK_ARG = f"{_SINK_SPEC} | Mapping[str, {_SINK_SPEC} | None] | None"
 
 
 def sink_method(io: dict[str, Any]) -> str:
@@ -457,13 +457,18 @@ def sink_method(io: dict[str, Any]) -> str:
         "fields": [
             {
                 "name": "format",
-                "doc": "The output format: a name, a :class:`polars_cv.SinkFormat` "
-                "or a :class:`polars_cv.Sink` (a format with its parameters, "
-                "``Sink.jpeg(quality=85)``); or, for several outputs, a dict "
-                "from each alias to one of those, the result being a struct "
-                "with a field per alias. The keywords given here then apply "
-                "to every output, and one given both here and on an output's "
-                f"own ``Sink`` is refused. {formats}",
+                "doc": "How to write the output. ``None`` (default) writes it as "
+                "its own type, where it has one: ``Float64`` for a scalar, a "
+                "``List`` for a vector or histogram buckets, the contour struct "
+                "for contours; an image (buffer) has none, and is written in a "
+                "format chosen here. Otherwise a :class:`polars_cv.Sink` (a "
+                "format with its parameters, ``Sink.jpeg(quality=85)``), a "
+                ":class:`polars_cv.SinkFormat` or a format name; or, for several "
+                "outputs, a dict from each alias to one of those (``None`` for "
+                "its own type), the result being a struct with a field per "
+                "alias. The keywords given here then apply to every output, and "
+                "one given both here and on an output's own ``Sink`` is refused. "
+                f"{formats}",
             },
             *({"name": name, "doc": doc} for name, _, _, doc in _SINK_OWN),
             *({"name": name, "doc": docs[name]} for name in fields),
@@ -477,7 +482,7 @@ def sink_method(io: dict[str, Any]) -> str:
     doc = _indent(docstring(desc), "        ").lstrip()
     own = ", ".join(f"{name}: {ty} = {default}" for name, ty, default, _ in _SINK_OWN)
     return (
-        f"    def sink(self, format: {_SINK_ARG} = 'native', *, {own}, {', '.join(keywords)}) -> pl.Expr:\n"
+        f"    def sink(self, format: {_SINK_ARG} = None, *, {own}, {', '.join(keywords)}) -> pl.Expr:\n"
         f'        """{doc}\n        """\n'
         f"        return self._sink(format, {{{values}}}, opt_flags)\n"
     )
