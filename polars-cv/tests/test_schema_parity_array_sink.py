@@ -262,8 +262,8 @@ def test_assert_shape_makes_an_array_sink_plannable() -> None:
 @pytest.mark.parametrize(
     ("name", "build", "shape"),
     [
-        # A hash_size=8 phash packs into a single 64-bit value: shape [1].
-        ("phash", lambda: _base().perceptual_hash(hash_size=8), [1]),
+        # A 16-bit phash is two bytes: shape [2].
+        ("phash", lambda: _base().perceptual_hash(hash_size=16), [2]),
         ("extract_shape", lambda: _base().extract_shape(), [3]),
     ],
 )

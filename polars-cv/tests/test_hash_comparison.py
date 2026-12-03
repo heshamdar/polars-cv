@@ -543,3 +543,12 @@ def test_hamming_distance_is_a_count() -> None:
     out = df.select(d=hamming_distance("a", "b"))
     assert out.schema["d"] == pl.UInt32
     assert out["d"].to_list() == [1]
+
+
+@pytest.mark.parametrize("bits", [0, 4, 8, 32, 100, 512])
+def test_a_hash_size_no_algorithm_produces_exactly_is_refused_as_built(bits) -> None:
+    """Every size is a side x side grid of bits in whole bytes. 4 is half a
+    byte (it panicked), 8 and 32 are not squares (hashed on a smaller grid),
+    512 gave 61 of its 64 declared bytes."""
+    with pytest.raises(ValueError, match="square of a power of two"):
+        Pipeline().source("image_bytes").perceptual_hash(hash_size=bits)

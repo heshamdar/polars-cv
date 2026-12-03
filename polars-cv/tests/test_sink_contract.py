@@ -81,8 +81,8 @@ _PIPELINES: dict[str, tuple[str, "callable", list[int] | None]] = {
     "vector-as-vector": ("vector", lambda: _base().extract_shape(), [3]),
     "vector-as-buffer": (
         "vector",
-        lambda: _base().perceptual_hash(hash_size=8),
-        [1],
+        lambda: _base().perceptual_hash(hash_size=16),
+        [2],
     ),
 }
 
@@ -160,7 +160,7 @@ def test_planned_sink_dtype_is_what_execution_produces(rgb_df, case, sink) -> No
         # regression names the case rather than only a matrix cell.
         ("vector-as-buffer", "native", {}),
         ("vector-as-vector", "array", {"shape": [3]}),
-        ("vector-as-buffer", "array", {"shape": [1]}),
+        ("vector-as-buffer", "array", {"shape": [2]}),
     ],
 )
 def test_vector_sinks_execute(rgb_df, case, sink, kwargs) -> None:
