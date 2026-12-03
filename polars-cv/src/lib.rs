@@ -330,7 +330,8 @@ fn vb_graph(inputs: &[Series], kwargs: GraphKwargs) -> PolarsResult<Series> {
 /// planning) and resolve every output's `(domain, sink)` pair and schema.
 ///
 /// A root whose source takes its element type, rank (and, for a fixed-size
-/// `Array` column, sizes) from the input column leaves those facts to it: they
+/// `Array` column, sizes) from the input column leaves those facts to it,
+/// whether the output reads it upstream or through an op's operand: they
 /// are decided when Polars plans the query, by the same code
 /// (`decode::ColumnFacts`); everything else is checked here.
 /// Refuse a geometry accessor call the plugin would refuse, as it is built:

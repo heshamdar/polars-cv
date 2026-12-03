@@ -45,8 +45,10 @@ is in the git history of this file.
 
 ### Fixed
 
-- `histogram(output="buckets")` with a sink other than `native` or `list` is
-  refused; `png`, `tensor`, `blob` and `array` silently gave the bucket structs.
+- `histogram(output="buckets")` with any sink format is refused (write
+  `sink()`); `png`, `tensor`, `blob` and `array` silently gave the bucket structs.
+- `hash_similarity(pipeline, column)` failed at planning; either order of a
+  pipeline's hash and a stored hash now works.
 - A null contour or box inside a set keeps its place: per-member results are
   null there, and `correspond`/`pairwise_iou` indices name members as stored
   (they shifted). `crops` and member-wise pipeline steps refuse a null member.
