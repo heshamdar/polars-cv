@@ -11,6 +11,12 @@
 # will likely look very different (and much more reasonable).
 # See Cargo.toml.orig for the original contents.
 
+# Its own workspace root (a local change): without it, cargo walks up past the
+# root Cargo.toml, which excludes vendor/, to any enclosing workspace -- a
+# checkout nested in another, such as a git worktree under .claude/worktrees/
+# -- and refuses the crate (cargo fmt --all, maturin sdist).
+[workspace]
+
 [package]
 edition = "2021"
 rust-version = "1.75.0"

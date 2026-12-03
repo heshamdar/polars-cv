@@ -46,5 +46,7 @@ never published. Every feature `src` names in `cfg`s is kept.
   found 7 such files in 240,000 mutations. Only `IdctScale::Eighth` skips,
   so only the opt-in scaled decode is affected. Guarded by the same test
   file.
+- The manifest declares an empty `[workspace]`, so the crate is its own
+  workspace root wherever the checkout sits (see the comment there).
 
 Drop this directory and the patch once upstream ships an equivalent.
