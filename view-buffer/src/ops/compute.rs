@@ -640,6 +640,7 @@ impl ComputeOp {
     }
 }
 
+#[deny(clippy::wildcard_enum_match_arm)]
 impl<M: Mode> Op for ComputeOp<M> {
     fn name(&self) -> &'static str {
         // A scalar op is named by the one arithmetic authority it lowers to
@@ -694,7 +695,33 @@ impl<M: Mode> Op for ComputeOp<M> {
             // Every per-value op, `normalize` and `adjust_contrast` included
             // (their statistics too), reads a view where it lies
             // (`core::map`), so a planned pack would only copy it.
-            _ => MemoryEffect::StridePreserving,
+            ComputeOp::Cast { .. }
+            | ComputeOp::Scale { .. }
+            | ComputeOp::Relu
+            | ComputeOp::Normalize { .. }
+            | ComputeOp::NormalizePreset { .. }
+            | ComputeOp::NormalizePercentile { .. }
+            | ComputeOp::NormalizeRange { .. }
+            | ComputeOp::Clamp { .. }
+            | ComputeOp::AdjustContrast { .. }
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::Invert
+            | ComputeOp::Neg
+            | ComputeOp::Abs
+            | ComputeOp::Sqrt
+            | ComputeOp::Square
+            | ComputeOp::Reciprocal
+            | ComputeOp::Sign
+            | ComputeOp::Floor
+            | ComputeOp::Ceil
+            | ComputeOp::Round
+            | ComputeOp::Trunc
+            | ComputeOp::ClampMin { .. }
+            | ComputeOp::ClampMax { .. }
+            | ComputeOp::AddConstant { .. }
+            | ComputeOp::SubtractConstant { .. }
+            | ComputeOp::Fused(_)
+            | ComputeOp::Scalar(_) => MemoryEffect::StridePreserving,
         }
     }
 
@@ -704,7 +731,37 @@ impl<M: Mode> Op for ComputeOp<M> {
             ComputeOp::Cast { .. } => IdentityRule::WhenDtypePreserved,
             // Every other compute op transforms pixel values (arithmetic ops
             // also promote to float, so they are not even dtype-preserving).
-            _ => IdentityRule::Never,
+            ComputeOp::Scale { .. }
+            | ComputeOp::Relu
+            | ComputeOp::Normalize { .. }
+            | ComputeOp::NormalizePreset { .. }
+            | ComputeOp::NormalizePercentile { .. }
+            | ComputeOp::NormalizeRange { .. }
+            | ComputeOp::Clamp { .. }
+            | ComputeOp::AdjustContrast { .. }
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::Invert
+            | ComputeOp::Neg
+            | ComputeOp::Abs
+            | ComputeOp::Sqrt
+            | ComputeOp::Square
+            | ComputeOp::Reciprocal
+            | ComputeOp::Sign
+            | ComputeOp::Floor
+            | ComputeOp::Ceil
+            | ComputeOp::Round
+            | ComputeOp::Trunc
+            | ComputeOp::ClampMin { .. }
+            | ComputeOp::ClampMax { .. }
+            | ComputeOp::AddConstant { .. }
+            | ComputeOp::SubtractConstant { .. }
+            | ComputeOp::WarpAffine { .. }
+            | ComputeOp::RotateAndScale { .. }
+            | ComputeOp::Rotate { .. }
+            | ComputeOp::Affine(_)
+            | ComputeOp::Fused(_)
+            | ComputeOp::Scalar(_)
+            | ComputeOp::RotateAffine { .. } => IdentityRule::Never,
         }
     }
 
@@ -832,7 +889,29 @@ impl<M: Mode> Op for ComputeOp<M> {
             ComputeOp::Affine(_) | ComputeOp::RotateAffine { .. } | ComputeOp::Rotate { .. } => {
                 crate::ops::validation::require_hw_or_hwc(input_shapes[0])
             }
-            _ => Ok(()),
+            ComputeOp::Cast { .. }
+            | ComputeOp::Scale { .. }
+            | ComputeOp::Relu
+            | ComputeOp::Clamp { .. }
+            | ComputeOp::AdjustContrast { .. }
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::Invert
+            | ComputeOp::Neg
+            | ComputeOp::Abs
+            | ComputeOp::Sqrt
+            | ComputeOp::Square
+            | ComputeOp::Reciprocal
+            | ComputeOp::Sign
+            | ComputeOp::Floor
+            | ComputeOp::Ceil
+            | ComputeOp::Round
+            | ComputeOp::Trunc
+            | ComputeOp::ClampMin { .. }
+            | ComputeOp::ClampMax { .. }
+            | ComputeOp::AddConstant { .. }
+            | ComputeOp::SubtractConstant { .. }
+            | ComputeOp::Fused(_)
+            | ComputeOp::Scalar(_) => Ok(()),
         }
     }
 
@@ -845,7 +924,31 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::RotateAndScale { .. }
             | ComputeOp::Rotate { .. }
             | ComputeOp::Fused(_) => DTypeCategory::Any,
-            _ => DTypeCategory::Numeric,
+            ComputeOp::Scale { .. }
+            | ComputeOp::Relu
+            | ComputeOp::Normalize { .. }
+            | ComputeOp::NormalizePreset { .. }
+            | ComputeOp::NormalizePercentile { .. }
+            | ComputeOp::NormalizeRange { .. }
+            | ComputeOp::Clamp { .. }
+            | ComputeOp::AdjustContrast { .. }
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::Invert
+            | ComputeOp::Neg
+            | ComputeOp::Abs
+            | ComputeOp::Sqrt
+            | ComputeOp::Square
+            | ComputeOp::Reciprocal
+            | ComputeOp::Sign
+            | ComputeOp::Floor
+            | ComputeOp::Ceil
+            | ComputeOp::Round
+            | ComputeOp::Trunc
+            | ComputeOp::ClampMin { .. }
+            | ComputeOp::ClampMax { .. }
+            | ComputeOp::AddConstant { .. }
+            | ComputeOp::SubtractConstant { .. }
+            | ComputeOp::Scalar(_) => DTypeCategory::Numeric,
         }
     }
 
@@ -863,7 +966,29 @@ impl<M: Mode> Op for ComputeOp<M> {
             // No fixed f32 working dtype: these compute in the input dtype
             // (or defer to a nested kernel, or — the scalar ops — read any
             // dtype and convert internally, like Fused).
-            _ => None,
+            ComputeOp::Cast { .. }
+            | ComputeOp::Invert
+            | ComputeOp::Neg
+            | ComputeOp::Abs
+            | ComputeOp::Sqrt
+            | ComputeOp::Square
+            | ComputeOp::Reciprocal
+            | ComputeOp::Sign
+            | ComputeOp::Floor
+            | ComputeOp::Ceil
+            | ComputeOp::Round
+            | ComputeOp::Trunc
+            | ComputeOp::ClampMin { .. }
+            | ComputeOp::ClampMax { .. }
+            | ComputeOp::AddConstant { .. }
+            | ComputeOp::SubtractConstant { .. }
+            | ComputeOp::WarpAffine { .. }
+            | ComputeOp::RotateAndScale { .. }
+            | ComputeOp::Rotate { .. }
+            | ComputeOp::Affine(_)
+            | ComputeOp::Fused(_)
+            | ComputeOp::Scalar(_)
+            | ComputeOp::RotateAffine { .. } => None,
         }
     }
 
@@ -884,7 +1009,26 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::WarpAffine { .. }
             | ComputeOp::RotateAndScale { .. }
             | ComputeOp::Rotate { .. } => OutputDTypeRule::PreserveInput,
-            _ => OutputDTypeRule::PromoteToFloat,
+            ComputeOp::Scale { .. }
+            | ComputeOp::Relu
+            | ComputeOp::Clamp { .. }
+            | ComputeOp::AdjustContrast { .. }
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::Neg
+            | ComputeOp::Abs
+            | ComputeOp::Sqrt
+            | ComputeOp::Square
+            | ComputeOp::Reciprocal
+            | ComputeOp::Sign
+            | ComputeOp::Floor
+            | ComputeOp::Ceil
+            | ComputeOp::Round
+            | ComputeOp::Trunc
+            | ComputeOp::ClampMin { .. }
+            | ComputeOp::ClampMax { .. }
+            | ComputeOp::AddConstant { .. }
+            | ComputeOp::SubtractConstant { .. }
+            | ComputeOp::Scalar(_) => OutputDTypeRule::PromoteToFloat,
         }
     }
 }

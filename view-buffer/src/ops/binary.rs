@@ -147,6 +147,7 @@ impl BinaryOp {
     }
 }
 
+#[deny(clippy::wildcard_enum_match_arm)]
 impl Op for BinaryOp {
     fn name(&self) -> &'static str {
         match self {
@@ -259,7 +260,13 @@ impl Op for BinaryOp {
             BinaryOp::BitwiseAnd | BinaryOp::BitwiseOr | BinaryOp::BitwiseXor => {
                 DTypeCategory::Integer
             }
-            _ => DTypeCategory::Numeric,
+            BinaryOp::Add
+            | BinaryOp::Subtract
+            | BinaryOp::Multiply
+            | BinaryOp::Blend
+            | BinaryOp::Divide
+            | BinaryOp::Maximum
+            | BinaryOp::Minimum => DTypeCategory::Numeric,
         }
     }
 
@@ -271,7 +278,15 @@ impl Op for BinaryOp {
     fn output_dtype_rule(&self) -> OutputDTypeRule {
         match self {
             BinaryOp::Divide => OutputDTypeRule::PromoteToFloat,
-            _ => OutputDTypeRule::PreserveInput,
+            BinaryOp::Add
+            | BinaryOp::Subtract
+            | BinaryOp::Multiply
+            | BinaryOp::Blend
+            | BinaryOp::Maximum
+            | BinaryOp::Minimum
+            | BinaryOp::BitwiseAnd
+            | BinaryOp::BitwiseOr
+            | BinaryOp::BitwiseXor => OutputDTypeRule::PreserveInput,
         }
     }
 }

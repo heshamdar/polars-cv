@@ -335,3 +335,70 @@ fn test_normalize_validation_accepts_all_numeric_types() {
         );
     }
 }
+
+/// Every view op that declares `MemoryEffect::View` keeps its input's storage.
+///
+/// The planner trusts the declaration and the copy census measures only the
+/// copies a view causes downstream, so an op that declared `View` and copied
+/// on every layout (`channel_select` did) was invisible to both. Driven by the
+/// catalogue's samples, so a new view op is checked by being declared.
+#[test]
+fn every_op_declared_a_view_shares_its_inputs_storage() {
+    use view_buffer::mode::{Literals, Resolve, Wire};
+    use view_buffer::ViewDto;
+
+    // The widest input each op takes: three channels, where selecting one is
+    // a strided view a copy would show (one channel is contiguous either
+    // way, so a copy of it shares nothing to tell apart), else one (what a
+    // squeeze of the last axis names).
+    let inputs = [
+        ViewBuffer::from_vec((0..192u8).collect::<Vec<_>>()).reshape(vec![8, 8, 3]),
+        ViewBuffer::from_vec((0..64u8).collect::<Vec<_>>()).reshape(vec![8, 8, 1]),
+    ];
+    // The catalogue's samples, and the engine-internal views no wire op
+    // spells (what `rotate` and a crop execute as), which have none.
+    let internal = [
+        ViewOp::Slice {
+            start: vec![1, 2, 0],
+            end: vec![5, 7, 1],
+        },
+        ViewOp::Rotate90,
+        ViewOp::Rotate180,
+        ViewOp::Rotate270,
+    ];
+    let ops = ViewOp::<Wire>::samples()
+        .into_iter()
+        .map(|wire| wire.resolve(&Literals).expect("a sample resolves"))
+        .chain(internal);
+    let mut checked = Vec::new();
+    for op in ops {
+        let op: ViewOp = op;
+        if op.memory_effect() != MemoryEffect::View {
+            continue;
+        }
+        let input = inputs
+            .iter()
+            .find(|i| validate_concrete(&op, &[i.shape()], &[i.dtype()]).is_ok())
+            .unwrap_or_else(|| panic!("{op:?} fits no probe input"));
+        // Through the engine's entry point, as a pipeline step runs: some
+        // view ops (a clipped crop) execute as another view there.
+        let out = ViewExpr::new_source(input.clone())
+            .apply_op(ViewDto::View(op.clone()))
+            .plan()
+            .execute();
+        assert_eq!(
+            input.storage_id(),
+            out.storage_id(),
+            "{} declares MemoryEffect::View but copied its input",
+            op.name()
+        );
+        checked.push(op.name());
+    }
+    // Crop, CropClip, Transpose, Flip, ChannelSelect, Squeeze, ExpandDims,
+    // Slice, Rotate90/180/270: a sample list that lost one would shrink this.
+    assert!(
+        checked.len() >= 11,
+        "only {} view ops checked: {checked:?}",
+        checked.len()
+    );
+}

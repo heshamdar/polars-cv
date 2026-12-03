@@ -52,6 +52,7 @@ is in the git history of this file.
 
 ### Performance
 
+- `channel_select` no longer copies the channel out: it is a view of the image.
 - Packing a transposed or 90°/270°-rotated image (any sink, or an op that
   needs packed pixels) is about 2× faster at 512×512 and above.
 - `equalize_histogram` is about 3× faster, with identical output.

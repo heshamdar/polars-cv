@@ -500,6 +500,7 @@ crate::naming::named_variants!(ApproxMethod: "Contour point-approximation method
     "approx" => Approx,
 });
 
+#[deny(clippy::wildcard_enum_match_arm)]
 impl<M: Mode> Op for GeometryOp<M> {
     fn name(&self) -> &'static str {
         match self {
@@ -627,7 +628,22 @@ impl<M: Mode> Op for GeometryOp<M> {
                 Ok(())
             }
 
-            _ => Ok(()),
+            GeometryOp::Area { .. }
+            | GeometryOp::Perimeter
+            | GeometryOp::Centroid
+            | GeometryOp::BoundingBox
+            | GeometryOp::Translate { .. }
+            | GeometryOp::Scale { .. }
+            | GeometryOp::ConvexHull
+            | GeometryOp::Boundary
+            | GeometryOp::Close
+            | GeometryOp::Offset { .. }
+            | GeometryOp::UnionAll
+            | GeometryOp::Smooth { .. }
+            | GeometryOp::Densify { .. }
+            | GeometryOp::Stroke { .. }
+            | GeometryOp::Largest { .. }
+            | GeometryOp::Rasterize { .. } => Ok(()),
         }
     }
 
@@ -635,7 +651,23 @@ impl<M: Mode> Op for GeometryOp<M> {
         match self {
             // A mask's pixels, one u8 each (`extract::check_mask_input`).
             GeometryOp::ExtractContours { .. } => DTypeCategory::Specific(vec![DType::U8]),
-            _ => DTypeCategory::Any,
+            GeometryOp::Area { .. }
+            | GeometryOp::Perimeter
+            | GeometryOp::Centroid
+            | GeometryOp::BoundingBox
+            | GeometryOp::Translate { .. }
+            | GeometryOp::Scale { .. }
+            | GeometryOp::Simplify { .. }
+            | GeometryOp::ConvexHull
+            | GeometryOp::Boundary
+            | GeometryOp::Close
+            | GeometryOp::Offset { .. }
+            | GeometryOp::UnionAll
+            | GeometryOp::Smooth { .. }
+            | GeometryOp::Densify { .. }
+            | GeometryOp::Stroke { .. }
+            | GeometryOp::Largest { .. }
+            | GeometryOp::Rasterize { .. } => DTypeCategory::Any,
         }
     }
 
@@ -646,7 +678,23 @@ impl<M: Mode> Op for GeometryOp<M> {
     fn output_dtype_rule(&self) -> OutputDTypeRule {
         match self {
             GeometryOp::Rasterize { .. } => OutputDTypeRule::Fixed(DType::U8),
-            _ => OutputDTypeRule::Fixed(DType::F64),
+            GeometryOp::Area { .. }
+            | GeometryOp::Perimeter
+            | GeometryOp::Centroid
+            | GeometryOp::BoundingBox
+            | GeometryOp::Translate { .. }
+            | GeometryOp::Scale { .. }
+            | GeometryOp::Simplify { .. }
+            | GeometryOp::ConvexHull
+            | GeometryOp::Boundary
+            | GeometryOp::Close
+            | GeometryOp::Offset { .. }
+            | GeometryOp::UnionAll
+            | GeometryOp::Smooth { .. }
+            | GeometryOp::Densify { .. }
+            | GeometryOp::Stroke { .. }
+            | GeometryOp::Largest { .. }
+            | GeometryOp::ExtractContours { .. } => OutputDTypeRule::Fixed(DType::F64),
         }
     }
 }

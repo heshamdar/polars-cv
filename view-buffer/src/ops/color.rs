@@ -85,6 +85,7 @@ impl<M: Mode> ColorConvertOp<M> {
     }
 }
 
+#[deny(clippy::wildcard_enum_match_arm)]
 impl<M: Mode> Op for ColorConvertOp<M> {
     fn validate(
         &self,

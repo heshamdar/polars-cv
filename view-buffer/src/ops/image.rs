@@ -518,6 +518,7 @@ pub struct ImageOp<M: Mode = Exec> {
     pub kind: ImageOpKind<M>,
 }
 
+#[deny(clippy::wildcard_enum_match_arm)]
 impl<M: Mode> Op for ImageOp<M> {
     fn validate(
         &self,

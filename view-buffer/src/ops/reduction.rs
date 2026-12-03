@@ -587,6 +587,7 @@ impl ReductionOp {
     }
 }
 
+#[deny(clippy::wildcard_enum_match_arm)]
 impl<M: Mode> Op for ReductionOp<M> {
     fn name(&self) -> &'static str {
         match self {
@@ -708,7 +709,7 @@ impl<M: Mode> Op for ReductionOp<M> {
             | ReductionOp::Percentile { .. }
             | ReductionOp::By { .. } => OutputDTypeRule::ForceF64,
             ReductionOp::ArgMax { .. } | ReductionOp::ArgMin { .. } => OutputDTypeRule::ForceI64,
-            _ => OutputDTypeRule::PreserveInput,
+            ReductionOp::Max { .. } | ReductionOp::Min { .. } => OutputDTypeRule::PreserveInput,
         }
     }
 }
