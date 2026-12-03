@@ -64,11 +64,10 @@ pub(crate) enum SinkKind {
     Contours,
     /// `buffer` × `long` — one struct per pixel (`List(Struct)`).
     Long,
-    /// Any domain whose spec asks for the histogram-bucket encoding.
-    ///
-    /// Encoding outranks the pair: histogram buckets are a `vector`-domain
-    /// output with their own struct schema. All four halves used to carry an
-    /// early return for this; now it is one more kind.
+    /// `vector` × `native`/`list` when the spec asks for the histogram-bucket
+    /// encoding: a list of `{lower_edge, upper_edge, count, normalized}`
+    /// structs. Only those two sinks write that list; every other sink with
+    /// buckets is refused, as its pair would be.
     HistogramBuckets,
 }
 
@@ -80,8 +79,18 @@ impl SinkKind {
     /// because a fallback is exactly what let a mismatched pair reach execution
     /// disguised as a Binary column.
     pub(crate) fn resolve(spec: &OutputSpec) -> PolarsResult<Self> {
+        // Buckets are a vector output written as a list of structs: the two
+        // sinks that write a vector as a list carry it, and no other does.
         if spec.histogram_buckets {
-            return Ok(Self::HistogramBuckets);
+            return match (spec.expected_domain, &spec.sink) {
+                (Domain::Vector, Sink::Native | Sink::List) => Ok(Self::HistogramBuckets),
+                (_, sink) => polars_bail!(ComputeError:
+                    "histogram(output=\"buckets\") is a list of bucket structs, which \
+                     the 'native' and 'list' sinks write; the '{}' sink cannot. Use \
+                     sink(\"native\"), or output=\"counts\" for a plain vector.",
+                    sink.name()
+                ),
+            };
         }
         match (spec.expected_domain, &spec.sink) {
             (Domain::Buffer, Sink::Tensor { .. }) => Ok(Self::Tensor),
@@ -295,10 +304,23 @@ mod tests {
     }
 
     #[test]
-    fn the_encoding_outranks_the_pair() {
-        let mut s = spec("buffer", "tensor");
-        s.histogram_buckets = true;
-        assert_eq!(SinkKind::resolve(&s).unwrap(), SinkKind::HistogramBuckets);
+    fn buckets_are_written_by_the_list_sinks_alone() {
+        for (domain, format) in PAIRS.iter().map(|&(d, f, _)| (d, f)) {
+            let mut s = spec(domain, format);
+            s.histogram_buckets = true;
+            let resolved = SinkKind::resolve(&s);
+            if domain == "vector" && matches!(format, "native" | "list") {
+                assert_eq!(resolved.unwrap(), SinkKind::HistogramBuckets, "{format}");
+            } else {
+                let err = resolved
+                    .expect_err(&format!("{domain} x {format}"))
+                    .to_string();
+                assert!(
+                    err.contains("list of bucket structs"),
+                    "{domain} x {format}: {err}"
+                );
+            }
+        }
     }
 
     #[test]
