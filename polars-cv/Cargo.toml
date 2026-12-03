@@ -138,6 +138,9 @@ jpeg-decoder = "0.3"
 # one pass: the decoder `image` itself uses (vendored with scaled output,
 # vendor/zune-jpeg/VENDORED.md). A path dependency so the sdist ships it.
 zune-jpeg = { version = "0.5.15", path = "../vendor/zune-jpeg" }
+# The byte reader zune-jpeg decodes through, vendored for its in-memory read
+# speed (vendor/zune-core/VENDORED.md). A path dependency so the sdist ships it.
+zune-core = { version = "0.5.4", path = "../vendor/zune-core" }
 
 [build-dependencies]
 # `add_extension_module_link_args` (build.rs): the macOS link flag a plain

@@ -111,9 +111,7 @@ fn decode_jpeg_long_side(bytes: &[u8], max_size: u32) -> Option<ViewBuffer> {
 /// 1]` packed, or reshaped to `[H, W]`), so the node's output shape is the
 /// full decode's.
 fn decode_jpeg_planned(bytes: &[u8], cover: Option<(u32, u32)>, luma: bool) -> Option<ViewBuffer> {
-    use zune_jpeg::zune_core::{
-        bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions,
-    };
+    use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
     let options = DecoderOptions::default()
         .set_strict_mode(false)
         .set_max_width(usize::MAX)
