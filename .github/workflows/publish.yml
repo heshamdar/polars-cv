@@ -105,6 +105,10 @@ jobs:
           # so maturin produces a cp311-abi3 wheel without an explicit interpreter.
           - os: macos-latest
             target: aarch64-apple-darwin
+          # Windows arm64, the same way: the host Python (3.12, arm64) is above
+          # the abi3 floor. `ring` builds with the image's LLVM clang.
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
 
     steps:
       - uses: actions/checkout@v7
