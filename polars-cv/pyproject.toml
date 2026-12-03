@@ -136,6 +136,14 @@ markers = [
     "parity(ops, against, tolerance): what a tests/reference test compares polars-cv with (tests/_parity.py)",
     "structural: mark a guard that checks codebase shape rather than runtime behaviour (needs no compiled extension, so pre-commit can run it)",
 ]
+# A guard must not go vacuous quietly. An unknown marker (a typo of
+# `structural` drops a guard from the pre-commit lane) is a collection error,
+# not a warning; a parametrize over a computed list that comes back empty fails
+# collection instead of reporting one skip; an xfail that starts passing is a
+# failure, the rule test_known_gaps.py states for itself, made the default.
+strict_markers = true
+empty_parameter_set_mark = "fail_at_collect"
+xfail_strict = true
 
 # Coverage is *not* enabled in addopts on purpose: the fail-under gate below
 # must apply only to the full behavioural lane, not to the structural-only
