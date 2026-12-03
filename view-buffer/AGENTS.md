@@ -245,26 +245,37 @@ Consecutive compute operations (scalar element-wise: scale, relu, clamp, cast) a
 
 ### Op Trait
 
-`Op` (`src/ops/traits.rs`) declares the contract every op must answer. Seven
-rule methods carry **no default**, so a new op does not compile until it
-states each one — it cannot inherit a lie:
+`Op` (`src/ops/traits.rs`) declares the contract every op must answer. Every
+method but two derived conveniences carries **no default**, so a new op does
+not compile until it states each one — it cannot inherit a lie
+(`test_op_schema_rules_are_required_not_defaulted` reads the trait and
+refuses a default body on any other method):
 
 ```rust
 pub trait Op {
     fn name(&self) -> &'static str;
     fn infer_strides(&self, shape: &[usize], strides: &[isize]) -> Option<Vec<isize>>;
 
-    // The contract — seven required rules, no defaults.
+    // The contract — required rules, no defaults.
     fn shape(&self) -> OpShape; // the one authority for shape arithmetic
     fn output_dtype_rule(&self) -> OutputDTypeRule;
+    fn accepted_input_dtypes(&self) -> DTypeCategory;
+    fn working_dtype(&self) -> Option<DType>;
     fn memory_effect(&self) -> MemoryEffect; // View, StridePreserving, RequiresDenseRows, PacksOwnRows, RequiresContiguous, ViewOfContiguous
     fn spatial_dependency(&self) -> SpatialDependency; // Global is the safe answer
     fn identity_rule(&self) -> IdentityRule;           // Never is the safe answer
     fn is_spatial_window(&self) -> bool; // a hoistable H/W window (spatial pushdown)
     fn validate(&self, input_shapes: &[&[Dim]], input_dtypes: &[PlannedDType])
         -> Result<(), ValidationError>; // plan time and before every row
+
+    // Derived from the rules above: the only defaulted methods.
+    fn resolve_output_dtype(&self, input_dtype: DType) -> DType { .. }
+    fn validate_output_dtype(&self, input_dtype: DType, output_dtype: DType) -> Result<(), String> { .. }
 }
 ```
+
+A required method is only as good as the `match` behind it: a `_ =>` arm in
+an impl's rule is a default for every variant added after it.
 
 `shape` returns an `OpShape` (`src/ops/shape_rule.rs`): the op's shape
 transform as data. Execution evaluates it on known sizes (`OpShape::concrete`);
@@ -283,14 +294,11 @@ past the edge), a same-shape reshape — so a per-row parameter, being
 `Sym::PerRow`, can never prove one. Shape preservation alone never proves a
 no-op for an op that moves pixels, which is why those stay `Never`.
 
-The dtype methods that *do* carry defaults are `accepted_input_dtypes()`,
-`working_dtype()`, `resolve_output_dtype()` and `validate_output_dtype()`.
-
-The seven rule methods are what the plugin's Rust planner (`plan::step`) and
+The required rules are what the plugin's Rust planner (`plan::step`) and
 its passes read, and **adding a default to any of them is a regression** — an op that declines to
 declare its dtype rule would silently inherit `PreserveInput` and publish a
-schema execution cannot produce. This matches the required-no-default list in
-the root `CLAUDE.md` and the Canonical Paths table in the root `AGENTS.md`.
+schema execution cannot produce. The root `CLAUDE.md` names the five the
+planner's schema fold reads; the rule covers every required method.
 
 ## Alpha Channel Support
 
