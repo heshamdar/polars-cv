@@ -352,16 +352,63 @@ def test_op_schema_rules_are_required_not_defaulted():
 
     src = rust_src_dir()
     traits = src.parent.parent / "view-buffer" / "src" / "ops" / "traits.rs"
-    if not traits.exists():
-        pytest.skip("view-buffer sources not available")
-    text = traits.read_text()
-    for rule, ret in (
-        ("output_dtype_rule", "OutputDTypeRule"),
-        ("shape", "OpShape"),
-    ):
-        required = re.search(rf"fn {rule}\(&self\) -> {ret};", text)
-        defaulted = re.search(rf"fn {rule}\(&self\) -> {ret}\s*\{{", text)
-        assert required is not None and defaulted is None, (
-            f"Op::{rule} must be a required trait method with no default body "
-            "so ops cannot inherit a silent, possibly-wrong structural default"
-        )
+    assert traits.exists(), f"the Op trait's source is missing: {traits}"
+    defaulted = _defaulted_trait_methods(traits.read_text(), "Op")
+    assert defaulted == _OP_DERIVED_DEFAULTS, (
+        "every Op method is a required rule (no default body) unless it is a "
+        f"convenience derived from the required ones ({sorted(_OP_DERIVED_DEFAULTS)}); "
+        f"defaulted now: {sorted(defaulted)}"
+    )
+
+
+#: The `Op` methods that may carry a default body: conveniences computed from
+#: the required rules, never a rule of their own. Every other method is a
+#: required rule, so a method added to the trait is required unless it is
+#: listed here — the list names the exceptions, not the rules.
+_OP_DERIVED_DEFAULTS = frozenset({"resolve_output_dtype", "validate_output_dtype"})
+
+
+def _defaulted_trait_methods(text: str, trait: str) -> set[str]:
+    """The methods of ``pub trait <trait>`` in ``text`` that have a body.
+
+    A source scan (the compiler cannot refuse a default body): it finds the
+    trait's block by brace depth and reads each ``fn`` signature up to its
+    first ``;`` (required) or ``{`` (defaulted). Raises if the trait or any
+    method is missing, so it cannot silently match nothing. Limits: a ``{``
+    inside a signature (a const generic block) would read as a body.
+    """
+    start = re.search(rf"^pub trait {trait}\b[^{{]*\{{", text, re.MULTILINE)
+    assert start is not None, f"no `pub trait {trait}` block"
+    depth, i = 1, start.end()
+    while depth:
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        i += 1
+    body = text[start.end() : i - 1]
+    methods: dict[str, bool] = {}
+    for m in re.finditer(r"^    fn (\w+)", body, re.MULTILINE):
+        rest = body[m.end() :]
+        semi, brace = rest.find(";"), rest.find("{")
+        methods[m.group(1)] = brace != -1 and (semi == -1 or brace < semi)
+    assert methods, f"`pub trait {trait}` declares no methods"
+    return {name for name, has_body in methods.items() if has_body}
+
+
+@pytest.mark.parametrize(
+    ("snippet", "expected"),
+    [
+        ("pub trait Op {\n    fn shape(&self) -> OpShape;\n}\n", set()),
+        (
+            "pub trait Op {\n    fn shape(&self) -> OpShape;\n"
+            "    fn memory_effect(&self) -> MemoryEffect { MemoryEffect::View }\n}\n",
+            {"memory_effect"},
+        ),
+        (
+            "pub trait Op {\n    fn validate(\n        &self,\n        x: &[u8],\n"
+            "    ) -> Result<(), E>;\n    fn d(&self) -> u8 {\n        0\n    }\n}\n",
+            {"d"},
+        ),
+    ],
+)
+def test_defaulted_trait_method_scan_fixtures(snippet: str, expected: set[str]) -> None:
+    """Known-good and known-bad trait bodies for ``_defaulted_trait_methods``."""
+    assert _defaulted_trait_methods(snippet, "Op") == expected
