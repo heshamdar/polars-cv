@@ -433,6 +433,7 @@ impl HistogramOp {
     }
 }
 
+#[deny(clippy::wildcard_enum_match_arm)]
 impl<M: Mode> Op for HistogramOp<M> {
     fn name(&self) -> &'static str {
         "Histogram"

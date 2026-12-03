@@ -358,6 +358,7 @@ impl ViewOp {
     }
 }
 
+#[deny(clippy::wildcard_enum_match_arm)]
 impl<M: Mode> Op for ViewOp<M> {
     /// `Any`: a view only re-strides or re-labels the buffer, so no element is
     /// read and every dtype passes through.
@@ -516,7 +517,18 @@ impl<M: Mode> Op for ViewOp<M> {
                 let Some(at) = self.axis_position(shape.len()) else {
                     let (what, positions) = match self {
                         ViewOp::Squeeze { .. } => ("an axis", shape.len()),
-                        _ => ("a position", shape.len() + 1),
+                        ViewOp::Crop { .. }
+                        | ViewOp::CropClip { .. }
+                        | ViewOp::CropPad { .. }
+                        | ViewOp::Transpose { .. }
+                        | ViewOp::Reshape { .. }
+                        | ViewOp::Flip { .. }
+                        | ViewOp::ChannelSelect { .. }
+                        | ViewOp::ExpandDims { .. }
+                        | ViewOp::Slice { .. }
+                        | ViewOp::Rotate90
+                        | ViewOp::Rotate180
+                        | ViewOp::Rotate270 => ("a position", shape.len() + 1),
                     };
                     return Err(ValidationError::InvalidParameter {
                         param: "axis".to_string(),
@@ -605,7 +617,17 @@ impl<M: Mode> Op for ViewOp<M> {
             // It executes as a slice and the `pad` op, whose packed rows it
             // reads (`ImageOpKind::Pad`'s effect).
             ViewOp::CropPad { .. } => MemoryEffect::RequiresDenseRows,
-            _ => MemoryEffect::View,
+            ViewOp::Crop { .. }
+            | ViewOp::CropClip { .. }
+            | ViewOp::Transpose { .. }
+            | ViewOp::Flip { .. }
+            | ViewOp::ChannelSelect { .. }
+            | ViewOp::Squeeze { .. }
+            | ViewOp::ExpandDims { .. }
+            | ViewOp::Slice { .. }
+            | ViewOp::Rotate90
+            | ViewOp::Rotate180
+            | ViewOp::Rotate270 => MemoryEffect::View,
         }
     }
 
@@ -852,10 +874,15 @@ pub fn apply_view(buf: ViewBuffer, op: ViewOp) -> ViewBuffer {
             }
             let h = shape[0];
             let w = shape[1];
-            // Slice to [H, W, 1] then materialize (slice is non-contiguous in HWC)
+            // A view, as declared (`MemoryEffect::View`, `infer_strides`): the
+            // channel's [H, W, 1] slice, its size-1 axis dropped unless kept.
+            // An op that needs packed rows gets them from the planner.
             let sliced = buf.slice(&[0, 0, index], &[h, w, index + 1]);
-            let shape = if keepdims { vec![h, w, 1] } else { vec![h, w] };
-            sliced.to_contiguous().reshape(shape)
+            if keepdims {
+                sliced
+            } else {
+                sliced.remove_axis(2)
+            }
         }
     }
 }

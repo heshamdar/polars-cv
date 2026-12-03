@@ -82,6 +82,7 @@ impl<M: Mode> ConvolveOp<M> {
     }
 }
 
+#[deny(clippy::wildcard_enum_match_arm)]
 impl<M: Mode> Op for ConvolveOp<M> {
     fn validate(
         &self,

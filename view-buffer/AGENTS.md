@@ -275,7 +275,14 @@ pub trait Op {
 ```
 
 A required method is only as good as the `match` behind it: a `_ =>` arm in
-an impl's rule is a default for every variant added after it.
+an impl's rule is a default for every variant added after it. So every
+`impl Op` block carries `#[deny(clippy::wildcard_enum_match_arm)]`: each rule
+lists its variants, and a new variant does not pass clippy until every rule
+says what it is. A rule's value is held to what runs where a test can see it:
+`every_op_declared_a_view_shares_its_inputs_storage`
+(`tests/it/memory_effect_verification.rs`) runs every view op that declares
+`MemoryEffect::View` (the catalogue's samples, and the engine-internal views)
+and requires its output to share the input's storage.
 
 `shape` returns an `OpShape` (`src/ops/shape_rule.rs`): the op's shape
 transform as data. Execution evaluates it on known sizes (`OpShape::concrete`);
