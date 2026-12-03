@@ -12,6 +12,12 @@ is in the git history of this file.
 
 ## [Unreleased]
 
+### Breaking changes
+
+- `perceptual_hash(hash_size=)` must be the square of a power of two from 16
+  (16, 64, 256, 1024, ...); 8, 32, 128 or 512 were hashed on a smaller grid or
+  failed. Use 64 for 32, 256 for 128 or 512.
+
 ### Added
 
 - `Pipeline.crops(regions=, height=, width=)` crops every bbox or contour of a

@@ -3399,8 +3399,10 @@ class _OpsMixin:
 
         Args:
             algorithm: "perceptual" (pHash), "average" (aHash), "difference" (dHash).
-            hash_size: Number of bits in the hash (must be power of 2). It fixes the
-                output vector length, so it is literal-only.
+            hash_size: Number of bits in the hash: the square of a power-of-two side of
+                at least 4 (16, 64, 256, 1024, ...), each algorithm hashing a side x
+                side grid into side² / 8 bytes. It fixes the output vector length, so it
+                is literal-only.
 
         Example:
             >>> Pipeline().source("image_bytes").perceptual_hash()

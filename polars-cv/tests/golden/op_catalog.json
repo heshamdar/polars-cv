@@ -2694,7 +2694,7 @@
       },
       {
         "name": "hash_size",
-        "doc": "Number of bits in the hash (must be power of 2). It fixes the output\nvector length, so it is literal-only.",
+        "doc": "Number of bits in the hash: the square of a power-of-two side of at\nleast 4 (16, 64, 256, 1024, ...), each algorithm hashing a side x side\ngrid into side² / 8 bytes. It fixes the output vector length, so it\nis literal-only.",
         "default": 64,
         "type": {
           "kind": "scalar",

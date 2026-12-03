@@ -59,17 +59,28 @@ pub struct PerceptualHashOp<M: Mode = Exec> {
     /// "perceptual" (pHash), "average" (aHash), "difference" (dHash).
     #[param(default = "perceptual")]
     pub algorithm: M::L<HashAlgorithm>,
-    /// Number of bits in the hash (must be power of 2). It fixes the output
-    /// vector length, so it is literal-only.
+    /// Number of bits in the hash: the square of a power-of-two side of at
+    /// least 4 (16, 64, 256, 1024, ...), each algorithm hashing a side x side
+    /// grid into side² / 8 bytes. It fixes the output vector length, so it
+    /// is literal-only.
     #[param(default = 64)]
     pub hash_size: M::L<u32>,
 }
 
 impl<M: Mode> PerceptualHashOp<M> {
-    /// A hash needs at least one bit.
+    /// The sizes every algorithm can produce exactly: a `side x side` grid,
+    /// one bit per cell, with `side` a power of two of at least 4 so the bits
+    /// fill whole bytes (`hash_size / 8` of them, the declared shape). A side
+    /// of 2 is 4 bits (half a byte), and a size that is not a square
+    /// (32, 512) was hashed on a smaller grid than it named.
     pub fn check(&self) -> Result<(), String> {
-        if M::lit(&self.hash_size) == 0 {
-            return Err("perceptual_hash: hash_size must be a positive integer".into());
+        let hash_size = M::lit(&self.hash_size);
+        let side = hash_size.isqrt();
+        if side * side != hash_size || side < 4 || !side.is_power_of_two() {
+            return Err(format!(
+                "perceptual_hash: hash_size must be the square of a power of two of \
+                 at least 4 (16, 64, 256, 1024, ...), got {hash_size}"
+            ));
         }
         Ok(())
     }
@@ -221,15 +232,8 @@ impl<M: Mode> Op for PerceptualHashOp<M> {
             });
         }
 
-        // Validate hash_size is a power of 2 and reasonable
-        let hash_size = M::lit(&self.hash_size);
-        if !hash_size.is_power_of_two() {
-            return Err(ValidationError::InvalidParameter {
-                param: "hash_size".to_string(),
-                reason: format!("hash_size must be a power of 2, got {hash_size}"),
-            });
-        }
-
+        // `hash_size` is `check`'s: it refuses every size no algorithm can
+        // produce exactly.
         Ok(())
     }
 
@@ -428,16 +432,41 @@ mod tests {
     }
 
     #[test]
-    fn test_hash_size_validation() {
-        let op = PerceptualHashOp::new(HashAlgorithm::Perceptual).with_hash_size(64);
-        let result = crate::ops::validation::validate_concrete(&op, &[&[64, 64, 3]], &[DType::U8]);
-        assert!(result.is_ok());
+    fn check_admits_exactly_the_sizes_every_algorithm_produces() {
+        // Under 1100: the squares of powers of two from 4 up. 4 (a 2 x 2 grid)
+        // is half a byte; 32 and 512 are not squares; 100 is not a power
+        // of two's square.
+        let admitted: Vec<u32> = (0..1100)
+            .filter(|&n| {
+                PerceptualHashOp::new(HashAlgorithm::Perceptual)
+                    .with_hash_size(n)
+                    .check()
+                    .is_ok()
+            })
+            .collect();
+        assert_eq!(admitted, vec![16, 64, 256, 1024]);
+    }
 
-        // Invalid: not power of 2
-        let op_invalid = PerceptualHashOp::new(HashAlgorithm::Perceptual).with_hash_size(100);
-        let result =
-            crate::ops::validation::validate_concrete(&op_invalid, &[&[64, 64, 3]], &[DType::U8]);
-        assert!(result.is_err());
+    #[test]
+    fn every_admitted_size_hashes_to_its_declared_length() {
+        // The declared shape is what the planner publishes; the hash is what
+        // a row gets. A size the kernel could not produce exactly (4 panicked,
+        // 512 gave 61 of 64 bytes) is what `check` now refuses.
+        let image = create_test_image(64, 64, 3);
+        for algorithm in [
+            HashAlgorithm::Perceptual,
+            HashAlgorithm::Average,
+            HashAlgorithm::Difference,
+            HashAlgorithm::Blockhash,
+        ] {
+            for size in [16, 64, 256, 1024] {
+                let op = PerceptualHashOp::new(algorithm).with_hash_size(size);
+                assert!(op.check().is_ok());
+                let declared = op.shape().concrete(&[&[64, 64, 3]]);
+                let produced = op.execute(&image).shape().to_vec();
+                assert_eq!(Some(produced), declared, "{algorithm:?} at {size} bits");
+            }
+        }
     }
 
     #[test]
