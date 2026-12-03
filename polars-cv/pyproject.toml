@@ -90,6 +90,8 @@ dev = [
     # skip, they would fail: the runner asserts exit 0.
     "matplotlib>=3.9.4",
     "pytest-xdist>=3.6",
+    # tests/test_verify_script.py reads ci.yml's step and job `env:` as YAML.
+    "pyyaml>=6.0",
 ]
 bench = [
     "opencv-python>=4.8",

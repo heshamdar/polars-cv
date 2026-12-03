@@ -2886,6 +2886,7 @@ dev = [
     { name = "pytest-cov" },
     { name = "pytest-xdist" },
     { name = "pyvips", extra = ["binary"] },
+    { name = "pyyaml" },
     { name = "ruff" },
     { name = "scipy" },
 ]
@@ -2933,6 +2934,7 @@ dev = [
     { name = "pytest-cov", specifier = ">=5.0" },
     { name = "pytest-xdist", specifier = ">=3.6" },
     { name = "pyvips", extras = ["binary"], specifier = ">=3.0" },
+    { name = "pyyaml", specifier = ">=6.0" },
     { name = "ruff", specifier = ">=0.9.0" },
     { name = "scipy", specifier = ">=1.10" },
 ]
