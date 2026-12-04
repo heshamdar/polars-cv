@@ -42,6 +42,9 @@ is in the git history of this file.
 - Contour `offset()`, `stroke()`, `union()`, `intersection()`, `difference()`
   and `symmetric_difference()`, in pipelines and on `.contour`, may place
   vertices slightly differently.
+- An output whose element type no input column can supply is refused where
+  `.sink()` is written; it could pass there and fail when the query was
+  planned.
 
 ### Fixed
 

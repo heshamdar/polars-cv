@@ -154,7 +154,7 @@ Alpha channels are preserved during image decoding unless the source fixes the c
 | `blob` | Binary | VIEW protocol serialization |
 | `list` | List(...) | Typed nested list preserving dtype |
 | `array` | Array(..., shape) | Fixed-size array preserving dtype |
-| *(none)*: `sink()` | Varies | The output's own type, the only form a non-buffer output has: scalar → Float64, vector → List, contour → List[Struct], histogram buckets → Struct |
+| *(none)*: `sink()` | Varies | The output's own type (a buffer has none): scalar → Float64, vector → List, contour → List[Struct], histogram buckets → Struct. The only form a scalar, contour or histogram has; a vector also takes `array` |
 
 ### Planning-Time Type Inference (`unified_output_dtype`)
 

@@ -455,37 +455,6 @@ impl UnifiedGraph {
                 .is_some_and(|up| self.ends_in_histogram_buckets(up)),
         }
     }
-    /// What the input columns will supply to `node_id`'s lineage, when any
-    /// root it reads — upstream, or through an op's operand (a binary op's
-    /// other side, a mask) — has a source that takes facts from its column;
-    /// `None` when the plan holds everything already.
-    pub(crate) fn column_facts_pending(
-        &self,
-        node_id: &str,
-    ) -> Option<crate::graph::encode::ColumnFacts> {
-        self.pending_sizes(node_id)
-            .map(|sizes| crate::graph::encode::ColumnFacts::Pending { sizes })
-    }
-
-    /// [`column_facts_pending`](Self::column_facts_pending) as whether any
-    /// pending column may also fix sizes; `None` when none is pending.
-    fn pending_sizes(&self, node_id: &str) -> Option<bool> {
-        let node = self.nodes.get(node_id)?;
-        let own = match &node.input {
-            NodeInput::Node(up) => self.pending_sizes(up),
-            NodeInput::Decode { source, .. } => source
-                .resolves_from_column()
-                .then(|| source.column_may_fix_sizes()),
-        };
-        node.ops
-            .iter()
-            .flat_map(|op| op.operands())
-            .map(|operand| self.pending_sizes(&operand.0))
-            .fold(own, |a, b| match (a, b) {
-                (Some(a), Some(b)) => Some(a || b),
-                (pending, None) | (None, pending) => pending,
-            })
-    }
     /// Check if this is a single-output graph (returns Binary instead of Struct).
     pub fn is_single_output(&self) -> bool {
         self.outputs.len() == 1 && self.outputs.contains_key("_output")

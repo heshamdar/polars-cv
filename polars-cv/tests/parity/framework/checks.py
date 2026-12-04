@@ -378,7 +378,18 @@ def check_invariant(
             continue
         try:
             other = execute(images, steps, axes, shapes=shapes)
-        except PlanRefused:
+        except PlanRefused as refused:
+            # `sinks_for` offered this sink for the output, so its refusal
+            # is the harness and the planner disagreeing: a skip here hid a
+            # sink the redesign stopped accepting for a whole domain.
+            if axes.sink != baseline.sink and axes == baseline.but(sink=axes.sink):
+                _fail(
+                    f"the planner refused the {axes.sink!r} sink, which the "
+                    f"harness offered for this output: {refused}",
+                    images,
+                    steps,
+                    axes,
+                )
             event("variant refused by the planner")
             continue
         except NotApplicable:

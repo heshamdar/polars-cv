@@ -163,6 +163,51 @@ class TestOutputs:
         (line,) = [ln for ln in text.splitlines() if ln.startswith("output")]
         assert line.endswith(":: set by the input column")
 
+    @staticmethod
+    def _image_and_list_column(cast: bool) -> tuple[pl.DataFrame, pl.Expr, pl.Expr]:
+        import io
+
+        import numpy as np
+        from PIL import Image
+
+        png = io.BytesIO()
+        Image.fromarray(np.zeros((4, 4, 3), dtype=np.uint8)).save(png, "PNG")
+        df = pl.DataFrame(
+            {"image": [png.getvalue()], "arr": [np.ones((4, 4, 3)).tolist()]}
+        )
+        image = Pipeline().source("image_bytes")
+        image = image.cast("f32") if cast else image
+        return (
+            df,
+            pl.col("image").cv.pipe(image),
+            pl.col("arr").cv.pipe(Pipeline().source("list")),
+        )
+
+    @pytest.mark.parametrize("image_first", [True, False])
+    def test_an_operand_column_supplies_only_what_it_left_unknown(self, image_first):
+        # The PNG's dtype is unknown until decode and no column states it, so
+        # an op reading it and a list column cannot be sunk as a list: refused
+        # where it is written, in either order, not when the query is planned.
+        _, image, column = self._image_and_list_column(cast=False)
+        expr = image.add(column) if image_first else column.add(image)
+        with pytest.raises(ValueError, match="needs to know the element dtype"):
+            expr.sink("list")
+        with pytest.raises(ValueError, match="needs to know the element dtype"):
+            expr.explain("list")
+
+    @pytest.mark.parametrize("image_first", [True, False])
+    def test_an_operand_column_decides_what_only_it_left_unknown(self, image_first):
+        # With the image cast, the sum's dtype waits on the list column alone,
+        # whichever side of the op it is on.
+        df, image, column = self._image_and_list_column(cast=True)
+        expr = image.add(column) if image_first else column.add(image)
+        (line,) = [
+            ln for ln in expr.explain("list").splitlines() if ln.startswith("output")
+        ]
+        assert line.endswith(":: set by the input column")
+        frame = df.lazy().select(out=expr.sink("list"))
+        assert frame.collect_schema()["out"] == frame.collect()["out"].dtype
+
     @pytest.mark.parametrize("sink", ["png", "blob", "tensor"])
     def test_an_output_the_column_cannot_change_is_typed(self, sink):
         # The column fills in the list source's dtype and rank, but none of

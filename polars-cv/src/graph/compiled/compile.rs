@@ -372,6 +372,104 @@ pub(crate) fn resolved_output_specs(
     Ok(specs)
 }
 
+/// For each node, what of its final state is unknown only because a root
+/// that takes it from its column has not seen that column: the facts
+/// `.sink()` leaves to the column ([`ColumnFacts::Pending`]), `None` where
+/// there are none. Planned without columns, as `.sink()` checks a graph.
+///
+/// Each fact — element type, rank, sizes — is tracked on its own, through
+/// every op: a root owes a fact its column supplies and the source leaves
+/// unknown; an op's unknown result is owed when at least one of its inputs
+/// (its own, then each operand) has the fact unknown and every such input
+/// owes it. So an unknown an op makes itself, or one a root that never reads
+/// a column left (an `image_bytes` dtype), is refused now, wherever in the
+/// graph the column-reading root sits.
+///
+/// [`ColumnFacts::Pending`]: crate::graph::encode::ColumnFacts::Pending
+pub(crate) fn column_facts_pending(
+    graph: &UnifiedGraph,
+) -> PolarsResult<HashMap<String, Option<crate::graph::encode::ColumnFacts>>> {
+    use crate::plan::State;
+
+    /// Which facts are unknown in a state, and which of those are owed.
+    #[derive(Clone, Copy, Default)]
+    struct Facts {
+        dtype: bool,
+        rank: bool,
+        sizes: bool,
+    }
+    fn unknown(state: &State) -> Facts {
+        Facts {
+            dtype: !state.dtype.is_concrete(),
+            rank: state.shape.rank().is_none(),
+            sizes: state.shape.concrete().is_none(),
+        }
+    }
+    fn owed_after(after: Facts, inputs: &[(Facts, Facts)]) -> Facts {
+        let one = |fact: fn(&Facts) -> bool| {
+            fact(&after)
+                && inputs.iter().any(|(unknown, _)| fact(unknown))
+                && inputs
+                    .iter()
+                    .all(|(unknown, owed)| !fact(unknown) || fact(owed))
+        };
+        Facts {
+            dtype: one(|f| f.dtype),
+            rank: one(|f| f.rank),
+            sizes: one(|f| f.sizes),
+        }
+    }
+
+    let mut owed: HashMap<String, Facts> = HashMap::new();
+    let mut finals: HashMap<String, State> = HashMap::new();
+    let mut current: Option<(State, Facts)> = None;
+    planned_node_states(graph, &[], |node_id, op_index, state| {
+        let node = &graph.nodes[node_id];
+        let facts = match op_index {
+            None => match &node.input {
+                NodeInput::Decode { source, .. } => {
+                    let unknown = unknown(state);
+                    let column = source.resolves_from_column();
+                    Facts {
+                        dtype: column && unknown.dtype,
+                        rank: column && unknown.rank,
+                        sizes: column && source.column_may_fix_sizes() && unknown.sizes,
+                    }
+                }
+                NodeInput::Node(up) => owed[up],
+            },
+            Some(i) => {
+                let (before, before_owed) =
+                    current.take().expect("a node's entry is visited first");
+                let mut inputs = vec![(unknown(&before), before_owed)];
+                for operand in node.ops[i].operands() {
+                    inputs.push((unknown(&finals[&operand.0]), owed[&operand.0]));
+                }
+                owed_after(unknown(state), &inputs)
+            }
+        };
+        current = Some((state.clone(), facts));
+        if op_index.map_or(node.ops.is_empty(), |i| i + 1 == node.ops.len()) {
+            owed.insert(node_id.to_string(), facts);
+            finals.insert(node_id.to_string(), state.clone());
+        }
+        Ok(())
+    })?;
+    Ok(owed
+        .into_iter()
+        .map(|(node, f)| {
+            let pending = (f.dtype || f.rank || f.sizes).then_some(
+                crate::graph::encode::ColumnFacts::Pending {
+                    dtype: f.dtype,
+                    rank: f.rank,
+                    sizes: f.sizes,
+                },
+            );
+            (node, pending)
+        })
+        .collect())
+}
+
 /// Plan every node of `graph` in execution order, returning the state each
 /// leaves. `visit(node_id, op_index, state)` sees the state entering a node
 /// (`op_index` `None`) and the state after each of its ops (an error it

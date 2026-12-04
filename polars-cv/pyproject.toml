@@ -71,7 +71,8 @@ viz = [
 dev = [
     # The `viz` extra, so the graph-visualisation tests run in the dev loop.
     "graphviz>=0.21",
-    "pytest>=7.0",
+    # `minversion` in [tool.pytest.ini_options] says why.
+    "pytest>=9.0",
     "opencv-python>=4.8",
     # tests/test_benchmark_adapters.py holds the pyvips adapter to polars-cv.
     "pyvips[binary]>=3.0",
@@ -143,6 +144,9 @@ markers = [
 # not a warning; a parametrize over a computed list that comes back empty fails
 # collection instead of reporting one skip; an xfail that starts passing is a
 # failure, the rule test_known_gaps.py states for itself, made the default.
+# `strict_markers` is a pytest 9 option, which an older pytest only warns
+# about, so the marker check would quietly go: refuse to run instead.
+minversion = "9.0"
 strict_markers = true
 empty_parameter_set_mark = "fail_at_collect"
 xfail_strict = true

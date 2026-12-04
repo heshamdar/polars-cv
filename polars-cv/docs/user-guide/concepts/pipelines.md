@@ -80,7 +80,7 @@ If you use `sink("list")` or `sink("array")`, dtype must be known at planning ti
 | `blob` | Binary | Self-describing VIEW binary protocol | `blob` |
 | `list` | List | Polars nested List | `list` |
 | `array` | Array | Polars fixed-size Array | `array` |
-| *(no format)*: `sink()` | Varies | The output's own type: the only form a scalar, vector, contour or histogram has | (a plain column) |
+| *(no format)*: `sink()` | Varies | The output's own type: the only form a scalar, contour or histogram has, and a vector's list (a vector also takes `array`) | (a plain column) |
 
 Every buffer sink's output is some source's input, and `source()` (auto)
 routes each of them, so one pipeline's result can feed another, across a
