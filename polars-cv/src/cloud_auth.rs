@@ -793,9 +793,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pcv_cmd_cache_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("runs");
+        // Quoted, with `/` separators: unquoted, `sh` reads a Windows
+        // path's backslashes as escapes and appends somewhere else.
         let cmd = format!(
-            "printf x >> {m}; printf 'tok-cache-{p}'",
-            m = marker.display(),
+            "printf x >> '{m}'; printf 'tok-cache-{p}'",
+            m = marker.display().to_string().replace('\\', "/"),
             p = std::process::id()
         );
         let opts = opts_with_argv(&["sh", "-c", cmd.as_str()]);
