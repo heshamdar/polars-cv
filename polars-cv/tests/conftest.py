@@ -58,9 +58,29 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     _parity.addoption(parser)
 
 
+def _text_defaults_to_utf8() -> bool:
+    """Whether ``open()``/``read_text()`` without ``encoding=`` read UTF-8."""
+    import locale
+
+    return bool(sys.flags.utf8_mode) or locale.getencoding().lower() in (
+        "utf-8",
+        "utf8",
+    )
+
+
 def pytest_configure(config: pytest.Config) -> None:
     global _parity_recorder
     from tests import _parity
+
+    # The source scans, golden files and generators read and write UTF-8
+    # text without naming the encoding. Under a legacy default (cp1252 on
+    # Windows) they mis-read it and fail one by one, or pass on garbled
+    # text: refuse the run instead.
+    if not _text_defaults_to_utf8():
+        raise pytest.UsageError(
+            "the suite reads its sources as UTF-8 by default: run Python in "
+            "UTF-8 mode (set PYTHONUTF8=1, or python -X utf8 -m pytest)"
+        )
 
     path = config.getoption("--parity-report")
     if path and not hasattr(config, "workerinput"):

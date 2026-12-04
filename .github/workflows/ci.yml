@@ -18,6 +18,10 @@ env:
   # is required: an empty CARGO_BUILD_RUSTFLAGS is treated as unset and falls
   # back to the config file, leaving target-cpu baked in on x86_64 runners.
   RUSTFLAGS: ""
+  # Python's UTF-8 mode, which tests/conftest.py requires: on Windows the
+  # default text encoding is cp1252, and the suite reads its UTF-8 sources,
+  # golden files and generated modules without naming one.
+  PYTHONUTF8: "1"
 
 jobs:
   test:

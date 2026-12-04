@@ -82,11 +82,11 @@ def test_only_the_declaration_tests_for_alpha() -> None:
     sources = [
         p
         for p in rust_sources()
-        if p != AUTHORITY and str(p.relative_to(ROOT)).startswith(crates)
+        if p != AUTHORITY and p.relative_to(ROOT).as_posix().startswith(crates)
     ]
     assert len(sources) > 50, "the scan found too few Rust files to mean anything"
     found = {
-        str(p.relative_to(ROOT)): hits
+        p.relative_to(ROOT).as_posix(): hits
         for p in sources
         if (hits := restatements(p.read_text()))
     }
