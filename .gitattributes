@@ -1,0 +1,4 @@
+# Text is checked out with LF on every platform. Golden files, digest
+# fixtures and the Rust source hash are compared byte for byte, and Git's
+# Windows default (core.autocrlf) rewrote them with CRLF on checkout.
+* text=auto eol=lf
