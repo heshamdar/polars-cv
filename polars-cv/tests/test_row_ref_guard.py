@@ -61,6 +61,6 @@ def test_rows_are_named_only_through_row_ref() -> None:
         hit
         for path in rust_sources()
         if path.is_relative_to(src) and path.name != "row_ref.rs"
-        for hit in row_ref_offenders(path.read_text(), str(path.relative_to(src)))
+        for hit in row_ref_offenders(path.read_text(), path.relative_to(src).as_posix())
     ]
     assert not found, "errors naming a row by hand:\n  " + "\n  ".join(found)

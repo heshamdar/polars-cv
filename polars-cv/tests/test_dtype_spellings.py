@@ -227,7 +227,7 @@ def test_no_second_dtype_spelling_table() -> None:
             continue
         offenders += dispatch_offenders(
             path.read_text(),
-            str(path.relative_to(root)),
+            path.relative_to(root).as_posix(),
             expected_pairs,
             ALLOWED_PARTIAL_VARIANT_MAPS,
         )
