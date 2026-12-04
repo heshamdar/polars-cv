@@ -182,6 +182,20 @@ jobs:
           # On every core (pytest-xdist), as scripts/verify.sh runs it.
           pytest tests/ -x -v --tb=short -n auto -m "not network and not slow"
 
+  wheels:
+    # The release wheels, built exactly as publish.yml builds them (the same
+    # called workflow), so a target that stopped building is found here
+    # rather than part-way through a release. Kept for a few days, published
+    # nowhere. On main, on a manual run and weekly, like the full OS matrix.
+    name: Build wheels
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      || github.event_name == 'workflow_dispatch'
+      || github.event_name == 'schedule'
+    uses: ./.github/workflows/wheels.yml
+    with:
+      retention-days: 7
+
   dependency-floors:
     # The locked environment tests the newest versions; this job tests the
     # oldest ones pyproject.toml claims, on the oldest supported Python.

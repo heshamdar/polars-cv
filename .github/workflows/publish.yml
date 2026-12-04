@@ -5,14 +5,6 @@ on:
     types: [created]
   workflow_dispatch:
 
-env:
-  CARGO_TERM_COLOR: always
-  # Clear .cargo/config.toml's per-x86_64 `target-cpu=x86-64-v3` rustflags so
-  # published wheels are portable (no AVX2/BMI2/FMA requirement baked in).
-  # RUSTFLAGS (not CARGO_BUILD_RUSTFLAGS) is required: an empty
-  # CARGO_BUILD_RUSTFLAGS is treated as unset and falls back to the config file.
-  RUSTFLAGS: ""
-
 jobs:
   # What gets published is decided by the manifests, not by the tag — maturin
   # reads `polars-cv/pyproject.toml`, and the tag is only a label on a commit.
@@ -79,96 +71,9 @@ jobs:
           ${{ steps.declared.outputs.version }} from ${{ github.ref }} with no tag to check it against."
 
   build-wheels:
-    name: Build wheels (${{ matrix.target }})
+    name: Build wheels
     needs: [check-version]
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          # Linux x86_64 (manylinux2014). The `interpreter` pin is required: the
-          # manylinux build container defaults to Python 3.8, which is below the
-          # crate's abi3-py311 floor, so maturin silently falls back to a
-          # version-locked cp38 wheel. Pinning a >=3.11 interpreter makes maturin
-          # emit a portable cp311-abi3 wheel, matching the macOS build.
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            manylinux: manylinux2014
-            interpreter: "-i python3.12"
-          # Linux aarch64 (manylinux2014) — same abi3 interpreter pin as above.
-          - os: ubuntu-24.04-arm
-            architecture: aarch64
-            target: aarch64-unknown-linux-gnu
-            manylinux: manylinux2014
-            interpreter: "-i python3.12"
-          # macOS arm64. The host Python (3.12) is already >= the abi3-py311 floor,
-          # so maturin produces a cp311-abi3 wheel without an explicit interpreter.
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          # Windows x64 and arm64, the same way: the host Python (3.12) is
-          # above the abi3 floor. On arm64 `ring` builds with the image's LLVM
-          # clang. x64 builds for the SSE2 baseline: RUSTFLAGS="" clears
-          # .cargo/config.toml's x86-64-v3 for this triple too.
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-          - os: windows-11-arm
-            target: aarch64-pc-windows-msvc
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ". -> target"
-          key: ${{ matrix.target }}
-
-      - name: Install maturin
-        run: pip install maturin
-
-      - name: Build wheels
-        uses: PyO3/maturin-action@v1
-        with:
-          target: ${{ matrix.target }}
-          args: --release --out dist ${{ matrix.interpreter }} --manifest-path polars-cv/Cargo.toml
-          manylinux: ${{ matrix.manylinux }}
-          container: ${{ matrix.container }}
-
-      # Guard against regressing to version-locked (cpXX-cpXX) wheels. Every
-      # wheel we ship must be a portable abi3 wheel so a single artifact covers
-      # all supported Python versions on every platform.
-      - name: Verify wheels are abi3
-        shell: bash
-        run: |
-          shopt -s nullglob
-          fail=0
-          for whl in dist/*.whl; do
-            echo "Built: $(basename "$whl")"
-            if [[ "$(basename "$whl")" != *"-abi3-"* ]]; then
-              echo "::error::Wheel is not abi3 (version-locked): $(basename "$whl")"
-              fail=1
-            fi
-          done
-          if [[ "$fail" -ne 0 ]]; then
-            echo "Expected only abi3 wheels (e.g. cp310-abi3-...); see errors above."
-            exit 1
-          fi
-
-      - name: Upload wheels
-        uses: actions/upload-artifact@v7
-        with:
-          name: wheels-${{ matrix.target }}
-          path: dist/*.whl
+    uses: ./.github/workflows/wheels.yml
 
   build-sdist:
     name: Build source distribution
