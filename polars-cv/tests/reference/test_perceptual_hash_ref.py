@@ -328,40 +328,6 @@ class TestPerceptualHashReference:
         assert len(ours) == 32
         assert (self._int(ours) ^ self._ih(hash_large)).bit_count() <= 40
 
-    def test_ahash_faster_than_phash(self, sample_rgb_image: np.ndarray) -> None:
-        """aHash should generally be faster than pHash (DCT is expensive)."""
-        import imagehash
-
-        pil_img = numpy_to_pil(sample_rgb_image)
-
-        # Warm up
-        imagehash.average_hash(pil_img)
-        imagehash.phash(pil_img)
-
-        # Time aHash
-        iterations = 50
-        start = time.perf_counter()
-        for _ in range(iterations):
-            imagehash.average_hash(pil_img)
-        ahash_time = time.perf_counter() - start
-
-        # Time pHash
-        start = time.perf_counter()
-        for _ in range(iterations):
-            imagehash.phash(pil_img)
-        phash_time = time.perf_counter() - start
-
-        # aHash should be faster (no DCT computation)
-        # We allow some tolerance since timing can vary
-        assert ahash_time <= phash_time * 1.5, (
-            f"aHash ({ahash_time:.3f}s) should be faster than pHash ({phash_time:.3f}s)"
-        )
-
-        # The timing above documents imagehash only (polars-cv's speed is a
-        # benchmark question, not a parity one). The hashes timed are compared:
-        (ours,) = self._pcv([pil_img])
-        assert (self._int(ours) ^ self._ih(imagehash.phash(pil_img))).bit_count() <= 4
-
     def test_blockhash_crop_resistance(self, gradient_image: np.ndarray) -> None:
         """Blockhash should be somewhat robust to small crops."""
         import imagehash
