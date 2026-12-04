@@ -42,11 +42,18 @@ def _federated_env(tmp_path: Path) -> tuple[dict[str, str], Path]:
     marker = tmp_path / "gcloud-ran"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    gcloud = bin_dir / "gcloud"
-    gcloud.write_text(
-        f'#!/bin/sh\necho "$@" >> "{marker}"\necho "{_FAKE_STDERR}" >&2\nexit 1\n'
-    )
-    gcloud.chmod(0o755)
+    if sys.platform == "win32":
+        # The plugin runs gcloud's batch wrapper there, as the SDK installs it.
+        (bin_dir / "gcloud.cmd").write_text(
+            f'@echo off\r\necho %* >> "{marker}"\r\n'
+            f"echo {_FAKE_STDERR} 1>&2\r\nexit /b 1\r\n"
+        )
+    else:
+        gcloud = bin_dir / "gcloud"
+        gcloud.write_text(
+            f'#!/bin/sh\necho "$@" >> "{marker}"\necho "{_FAKE_STDERR}" >&2\nexit 1\n'
+        )
+        gcloud.chmod(0o755)
     env = {
         k: v for k, v in os.environ.items() if k != "POLARS_CV_DISABLE_GCS_FEDERATION"
     }
@@ -155,10 +162,16 @@ class TestCheckCloudAccess:
         env, _ = _federated_env(tmp_path)
         seen = tmp_path / "seen"
         pwned = tmp_path / "pwned"
-        broker = tmp_path / "broker"
-        broker.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{seen}"\nexit 3\n')
-        broker.chmod(0o755)
-        argv = [str(broker), "a;b", f"$(touch {pwned})", f"`touch {pwned}`"]
+        # A Python broker, run by the interpreter, so every platform runs the
+        # same program with no shell in between (Windows cannot run a #! script).
+        broker = tmp_path / "broker.py"
+        broker.write_text(
+            "import pathlib, sys\n"
+            f"pathlib.Path({str(seen)!r}).write_text('\\n'.join(sys.argv[1:]))\n"
+            "sys.exit(3)\n"
+        )
+        args = ["a;b", f"$(touch {pwned})", f"`touch {pwned}`", 'q"uo te\\']
+        argv = [sys.executable, str(broker), *args]
         result = _run(
             f"""
             import polars_cv
@@ -172,7 +185,7 @@ class TestCheckCloudAccess:
         )
         assert result.returncode == 0, result.stderr
         assert "RAISED:" in result.stdout
-        assert seen.read_text().splitlines() == argv[1:]
+        assert seen.read_text().split("\n") == args
         assert not pwned.exists()
 
     def test_the_wire_refuses_the_old_shell_string(self, tmp_path: Path) -> None:
