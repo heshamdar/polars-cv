@@ -150,9 +150,6 @@ jobs:
           POLARS_CV_REQUIRE_PLUGIN: "1"
           # A Windows venv keeps its scripts in Scripts/, not bin/.
           VENV_BIN: ${{ runner.os == 'Windows' && 'Scripts' || 'bin' }}
-          # Windows is new to the suite: report every failure of a run, not
-          # the first, until it is green there (then -x like the others).
-          PYTEST_STOP: ${{ runner.os == 'Windows' && '--maxfail=100' || '-x' }}
         run: |
           source ".venv/$VENV_BIN/activate"
 
@@ -183,7 +180,7 @@ jobs:
           # Exclude slow-marked tests (e.g. test_streaming_ooc.py): heavier,
           # subprocess-based out-of-core verification not needed on every PR.
           # On every core (pytest-xdist), as scripts/verify.sh runs it.
-          pytest tests/ "$PYTEST_STOP" -v --tb=short -n auto -m "not network and not slow"
+          pytest tests/ -x -v --tb=short -n auto -m "not network and not slow"
 
   dependency-floors:
     # The locked environment tests the newest versions; this job tests the
