@@ -561,7 +561,7 @@ class SinkSpec:
 
     def kwargs(self, info: OutputInfo) -> dict[str, Any]:
         """The ``sink()`` keyword arguments for this output."""
-        if self.name == "array" and info.domain == "buffer":
+        if self.name == "array":
             return {"shape": list(info.shapes[0])}
         if self.name == "long":
             return {"names": _long_names(info.shapes[0])}
@@ -574,10 +574,15 @@ SINKS: dict[str, SinkSpec] = {
     spec.name: spec
     for spec in (
         SinkSpec("tensor", BUFFER, _decode_numpy),
+        SinkSpec("list", BUFFER, _decode_list, needs_dtype=True),
+        # A vector's list is its own type ("own"); `array` is its one format.
         SinkSpec(
-            "list", frozenset({"buffer", "vector"}), _decode_list, needs_dtype=True
+            "array",
+            frozenset({"buffer", "vector"}),
+            _decode_array,
+            needs_dtype=True,
+            homogeneous=True,
         ),
-        SinkSpec("array", BUFFER, _decode_array, needs_dtype=True, homogeneous=True),
         SinkSpec("blob", BUFFER, _decode_blob),
         # One struct per pixel; the names follow the (shared) channel count.
         SinkSpec(

@@ -30,7 +30,7 @@ fn list_array_inner_dtype(
         // The column will supply it; this schema is only checked, never
         // published (`check_output_before_column`).
         PlannedDType::SomeFloat | PlannedDType::Unknown
-            if matches!(facts, ColumnFacts::Pending { .. }) =>
+            if matches!(facts, ColumnFacts::Pending { dtype: true, .. }) =>
         {
             Ok(DataType::Null)
         }
@@ -52,11 +52,17 @@ pub(crate) enum ColumnFacts {
     /// Polars is planning the query: the plan already holds everything the
     /// column reveals.
     Resolved,
-    /// `.sink()` is checking a graph whose root takes its element type and
-    /// rank — and, when `sizes`, its sizes — from a column not yet seen. Those
-    /// facts are the column's to supply, so an unknown one is not refused;
-    /// everything else is decided now.
-    Pending { sizes: bool },
+    /// `.sink()` is checking a graph before its columns are seen, and the
+    /// output's element type (`dtype`), rank (`rank`) or sizes (`sizes`) is
+    /// unknown only because a root that takes it from its column has not seen
+    /// that column (`compiled::column_facts_pending`). Those facts are the
+    /// column's to supply, so an unknown one is not refused; every other fact,
+    /// and an unknown one some other root left, is decided now.
+    Pending {
+        dtype: bool,
+        rank: bool,
+        sizes: bool,
+    },
 }
 
 /// Get the Polars DataType for a given output specification.
@@ -110,7 +116,7 @@ fn output_schema(spec: &OutputSpec, facts: ColumnFacts) -> PolarsResult<DataType
                 .as_ref()
                 .map(|shape| shape.len())
                 .or(spec.expected_ndim)
-                .or(matches!(facts, ColumnFacts::Pending { .. }).then_some(1));
+                .or(matches!(facts, ColumnFacts::Pending { rank: true, .. }).then_some(1));
             // Not a fallback to depth 1: the nesting depth *is* the schema for
             // a list sink, and guessing it is how `source("auto")` on a Binary
             // column came to publish `List(u8)` for data that executes as
@@ -146,7 +152,7 @@ fn output_schema(spec: &OutputSpec, facts: ColumnFacts) -> PolarsResult<DataType
                     dtype = DataType::Array(Box::new(dtype), dim);
                 }
                 Ok(dtype)
-            } else if facts == (ColumnFacts::Pending { sizes: true }) {
+            } else if matches!(facts, ColumnFacts::Pending { sizes: true, .. }) {
                 // A fixed-size `Array` column's type states every size, so
                 // this is decided when the query is planned with the column.
                 // The dtype is not returned for `Pending`.

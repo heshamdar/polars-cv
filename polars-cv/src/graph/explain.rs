@@ -9,7 +9,7 @@
 //! computed for the description alone: the states are the planner's
 //! ([`planned_node_states`]), the output dtypes the schema's
 //! ([`dtype_for_output`](crate::graph::dtype_for_output)), the struct decision
-//! the plugin's ([`UnifiedGraph::returns_struct`]), the fused segments the row
+//! the plugin's ([`UnifiedGraph::returns_struct`](crate::graph::types::UnifiedGraph::returns_struct)), the fused segments the row
 //! loop's grouping (a run of [`GraphStep::Buffer`] steps, fixed when the graph
 //! compiles), and the engine passes the graph's `OptConfig`.
 //!
@@ -27,7 +27,7 @@ use serde_json::Value;
 
 use crate::graph::compiled::planned_node_states;
 use crate::graph::step::GraphStep;
-use crate::graph::types::{NodeInput, UnifiedGraph, ERROR_FIELD};
+use crate::graph::types::{NodeInput, ERROR_FIELD};
 use crate::plan::{PlannedShape, State};
 
 /// A graph as it will run.
@@ -129,6 +129,7 @@ pub(crate) fn describe(graph_json: &str, inputs: &[String]) -> PolarsResult<Desc
 
     let returns_struct = graph.returns_struct();
     let mut outputs = Vec::new();
+    let pending = crate::graph::compiled::column_facts_pending(graph)?;
     for (alias, spec) in crate::graph::resolved_output_specs(graph, &[])? {
         outputs.push(OutputDesc {
             name: returns_struct.then(|| alias.clone()),
@@ -136,7 +137,7 @@ pub(crate) fn describe(graph_json: &str, inputs: &[String]) -> PolarsResult<Desc
                 Some(sink) => call(&crate::plan::wire(sink), "format", &names)?,
                 None => "its own type".to_string(),
             }),
-            dtype: output_dtype(graph, &spec)?,
+            dtype: output_dtype(&spec, pending[&spec.node])?,
             node: Some(spec.node),
         });
     }
@@ -178,17 +179,22 @@ pub(crate) fn describe(graph_json: &str, inputs: &[String]) -> PolarsResult<Desc
 /// An output's planned dtype, or `None` when its input column decides it.
 ///
 /// The column only ever fills in what the plan leaves unknown, so a type the
-/// schema can give from the plan alone is the type; when it cannot, and the
-/// node's lineage takes facts from its column, the column decides. Any other
-/// refusal is the graph's error (`check()` raised it already).
+/// schema can give from the plan alone is the type; when it cannot, and
+/// every fact it lacks is one the output's columns will supply (`pending`),
+/// the column decides. Any other refusal is the graph's error (`check()`
+/// raised it already).
 fn output_dtype(
-    graph: &UnifiedGraph,
     spec: &crate::graph::types::OutputSpec,
+    pending: Option<crate::graph::encode::ColumnFacts>,
 ) -> PolarsResult<Option<String>> {
     match crate::graph::dtype_for_output(spec) {
         Ok(dtype) => Ok(Some(dtype.to_string())),
-        Err(_) if graph.column_facts_pending(&spec.node).is_some() => Ok(None),
-        Err(e) => Err(e),
+        Err(e) => match pending {
+            Some(facts) => {
+                crate::graph::encode::check_output_before_column(spec, facts).map(|()| None)
+            }
+            None => Err(e),
+        },
     }
 }
 

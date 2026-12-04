@@ -30,4 +30,4 @@ mod tests;
 pub(crate) use cache::get_or_compile;
 #[cfg(test)]
 pub(crate) use compile::CompiledGraph;
-pub(crate) use compile::{planned_node_states, resolved_output_specs};
+pub(crate) use compile::{column_facts_pending, planned_node_states, resolved_output_specs};

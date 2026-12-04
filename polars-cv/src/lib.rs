@@ -329,9 +329,10 @@ fn vb_graph(inputs: &[Series], kwargs: GraphKwargs) -> PolarsResult<Series> {
 /// it is written rather than at `collect()`: compile it (structure, ops,
 /// planning) and resolve every output's `(domain, sink)` pair and schema.
 ///
-/// A root whose source takes its element type, rank (and, for a fixed-size
-/// `Array` column, sizes) from the input column leaves those facts to it,
-/// whether the output reads it upstream or through an op's operand: they
+/// A fact an output leaves unknown only because a root that takes it from
+/// its column (element type, rank and, for a fixed-size `Array` column,
+/// sizes) has not seen that column is left to the column
+/// (`compiled::column_facts_pending`): they
 /// are decided when Polars plans the query, by the same code
 /// (`decode::ColumnFacts`); everything else is checked here.
 /// Refuse a geometry accessor call the plugin would refuse, as it is built:
@@ -347,8 +348,9 @@ fn check_graph(graph_json: &str) -> PyResult<()> {
     let fail = |e: PolarsError| py_value_error(e.to_string());
     let compiled = crate::graph::get_or_compile(graph_json).map_err(fail)?;
     let graph = compiled.graph();
+    let pending = crate::graph::compiled::column_facts_pending(graph).map_err(fail)?;
     for (alias, spec) in crate::graph::resolved_output_specs(graph, &[]).map_err(fail)? {
-        let checked = match graph.column_facts_pending(&spec.node) {
+        let checked = match pending[&spec.node] {
             Some(facts) => crate::graph::encode::check_output_before_column(&spec, facts),
             None => crate::graph::dtype_for_output(&spec).map(|_| ()),
         };
