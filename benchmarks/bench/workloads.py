@@ -680,6 +680,8 @@ def _hf(workload: str, source: str, m: pl.DataFrame, threads: int) -> Job:
         load_from_disk,
     )
 
+    from bench.hf import hf_map
+
     datasets.disable_progress_bars()
     datasets.disable_caching()
     DATA_TMP.mkdir(parents=True, exist_ok=True)
@@ -705,7 +707,6 @@ def _hf(workload: str, source: str, m: pl.DataFrame, threads: int) -> Job:
     Dataset.from_dict(cols, features=Features(feats)).save_to_disk(tmp.name)
     ds = load_from_disk(tmp.name)
     _KEEP_ALIVE.append(tmp)
-    num_proc = None if threads == 1 else threads
     keep = ["id"]
     fn, out_feats = {
         "w1": (_hf_map_w1, {"x": Array2D((SIZE, SIZE), "uint8")}),
@@ -724,20 +725,20 @@ def _hf(workload: str, source: str, m: pl.DataFrame, threads: int) -> Job:
     features = Features({"id": Value("uint32"), **out_feats})
 
     def mapped():
-        return ds.map(
+        return hf_map(
+            ds,
             fn,
-            batched=True,
-            batch_size=64,
-            num_proc=num_proc,
-            remove_columns=[c for c in ds.column_names if c not in keep],
+            tmp_dir=tmp.name,
+            threads=threads,
             features=features,
-            keep_in_memory=True,
+            remove_columns=[c for c in ds.column_names if c not in keep],
         )
 
+    # A slice reads whole columns; ``ds["x"]`` alone is a lazy ``Column``.
     if workload == "w1":
-        return lambda: mapped().with_format("numpy")["x"]
+        return lambda: mapped().with_format("numpy")[:]["x"]
     if workload == "w2":
-        return lambda: mapped()["thumb"]
+        return lambda: mapped()[:]["thumb"]
     if workload == "w3":
 
         def job():
@@ -752,7 +753,7 @@ def _hf(workload: str, source: str, m: pl.DataFrame, threads: int) -> Job:
         return job
 
     def job():
-        out = mapped()
+        out = mapped()[:]
         return [
             np.frombuffer(x, np.uint8).reshape(shape)
             for x, shape in zip(out["x"], out["shape"], strict=True)
