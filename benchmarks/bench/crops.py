@@ -307,7 +307,7 @@ def torchvision_job(source: str, m: pl.DataFrame, threads: int) -> Job:
 
 def daft_job(source: str, m: pl.DataFrame, threads: int) -> Job:
     """A Daft frame of annotation rows: decode, per-row ``crop``, ``resize``.
-    Like polars-cv's, it decodes the image once per object."""
+    It decodes the image once per object, in partitions of ``DAFT_BATCH`` rows."""
     import daft
     from daft import col
     from daft import functions as F
@@ -331,6 +331,7 @@ def daft_job(source: str, m: pl.DataFrame, threads: int) -> Job:
             ],
         }
     )
+    df = df.into_batches(workloads.DAFT_BATCH)
     raw = col("src") if source == "bytes" else F.download(col("src"))
     img = F.decode_image(raw, mode="RGB")
     crop = F.resize(F.crop(img, col("bbox")), SIZE, SIZE)
@@ -338,9 +339,8 @@ def daft_job(source: str, m: pl.DataFrame, threads: int) -> Job:
 
     def job() -> tuple[np.ndarray, np.ndarray]:
         t = q.to_arrow()
-        x = np.stack(t["x"].combine_chunks().to_numpy(zero_copy_only=False))
-        x = x.reshape(len(x), SIZE, SIZE, 3)  # Daft hands each tensor back flat
-        return x, t["category_id"].to_numpy()
+        # A fixed-shape tensor column: pyarrow hands it over as one array.
+        return t["x"].combine_chunks().to_numpy_ndarray(), t["category_id"].to_numpy()
 
     return job
 
@@ -375,7 +375,7 @@ def pil_image_open(im: Any, boxes: list[tuple]) -> list[np.ndarray]:
 def hf_job(source: str, m: pl.DataFrame, threads: int, tmp_dir: str) -> Job:
     """A dataset of images with their boxes (as ``datasets`` stores detection
     data: one row per image, the objects in lists), memory-mapped, and a
-    batched ``map`` that emits one row per crop."""
+    batched ``map`` (``bench.hf.hf_map``) that emits one row per crop."""
     import datasets
     from datasets import (
         Array3D,
@@ -386,6 +386,8 @@ def hf_job(source: str, m: pl.DataFrame, threads: int, tmp_dir: str) -> Job:
         Value,
         load_from_disk,
     )
+
+    from bench.hf import hf_map
 
     datasets.disable_progress_bars()
     datasets.disable_caching()
@@ -411,17 +413,20 @@ def hf_job(source: str, m: pl.DataFrame, threads: int, tmp_dir: str) -> Job:
     features = Features({"row": Value("int64"), "x": Array3D((SIZE, SIZE, 3), "uint8")})
 
     def job() -> tuple[np.ndarray, np.ndarray]:
-        out = ds.map(
+        out = hf_map(
+            ds,
             _hf_batch,
-            batched=True,
-            batch_size=16,
-            num_proc=None if threads == 1 else threads,
-            remove_columns=ds.column_names,
+            tmp_dir=tmp_dir,
+            threads=threads,
             features=features,
-            keep_in_memory=True,
-        ).with_format("numpy")
+            remove_columns=ds.column_names,
+            batch_size=16,
+        )
+        # A slice reads whole columns as arrays; ``out["x"]`` alone is a lazy
+        # ``Column``, read row by row.
+        cols = out.with_format("numpy")[:]
         x = np.empty((m.height, SIZE, SIZE, 3), np.uint8)
-        x[out["row"]] = out["x"]
+        x[cols["row"]] = cols["x"]
         return x, labels.copy()
 
     return job
