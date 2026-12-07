@@ -214,9 +214,7 @@ def _polars_cv(workload: str, source: str, m: pl.DataFrame, library: str) -> Job
         return lambda: run(lambda lf: lf.select(thumb=expr))["thumb"]
 
     if workload == "w3":
-        phash = src.cv.pipe(Pipeline().source(fmt, **paths).perceptual_hash()).sink(
-            "list"
-        )
+        phash = src.cv.pipe(Pipeline().source(fmt, **paths).perceptual_hash()).sink()
 
         def job() -> tuple[pl.DataFrame, pl.DataFrame]:
             meta = df.lazy().select(
