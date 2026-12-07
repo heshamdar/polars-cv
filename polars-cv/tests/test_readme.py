@@ -10,6 +10,9 @@ The blocks run in a scratch directory holding what the README tells the reader
 to bring: a ``photos/`` folder of JPEGs (the README's example globs it). Nothing
 else is provided, so a block that needs more must create it itself.
 
+The cutout guide (``docs/user-guide/composition/cutout.md``) is held the same
+way: its example was the README's, and moved there whole.
+
 The README is also PyPI's ``long_description``, where relative links do not
 resolve, so every image must be an absolute ``https://`` URL.
 """
@@ -25,6 +28,7 @@ import pytest
 from .conftest import plugin_required
 
 README = Path(__file__).resolve().parents[1] / "README.md"
+CUTOUT_GUIDE = README.parent / "docs" / "user-guide" / "composition" / "cutout.md"
 
 #: A fenced block opened with ``python`` (or ``py``) as its info string. The
 #: closing fence must use the same fence characters at the same indent, which
@@ -110,6 +114,12 @@ def test_image_urls_sees_markdown_and_html() -> None:
 
 _README_TEXT = README.read_text(encoding="utf-8")
 _BLOCKS = python_blocks(_README_TEXT)
+#: ``(file, line, source)`` for every block run below: the README's, then the
+#: cutout guide's.
+_CASES = [(README, line, src) for line, src in _BLOCKS] + [
+    (CUTOUT_GUIDE, line, src)
+    for line, src in python_blocks(CUTOUT_GUIDE.read_text(encoding="utf-8"))
+]
 
 
 @pytest.mark.structural
@@ -146,14 +156,20 @@ def _write_photos(directory: Path) -> None:
 
 @plugin_required
 @pytest.mark.parametrize(
-    ("line", "source"), _BLOCKS, ids=[f"README.md:{line}" for line, _ in _BLOCKS]
+    ("path", "line", "source"),
+    _CASES,
+    ids=[f"{path.name}:{line}" for path, line, _ in _CASES],
 )
 def test_readme_block_runs(
-    line: int, source: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    path: Path,
+    line: int,
+    source: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write_photos(tmp_path / "photos")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("MPLBACKEND", "Agg")
-    # Padded so a traceback names the README's own line numbers.
-    code = compile("\n" * line + source, str(README), "exec")
+    # Padded so a traceback names the file's own line numbers.
+    code = compile("\n" * line + source, str(path), "exec")
     exec(code, {"__name__": "__readme__"})

@@ -23,7 +23,7 @@ NODE_LINE = re.compile(r"^(n\d+): ", re.MULTILINE)
 
 
 def _cutout():
-    """The README's example (``scripts/make_readme_cutout.py``), up to the sink."""
+    """The cutout guide's example (``scripts/make_readme_cutout.py``), up to the sink."""
     base = Pipeline().source("file_path", allowed_roots=["*"]).resize_max(512)
     img = pl.col("path").cv
     bright = img.pipe(base.grayscale().threshold(190))

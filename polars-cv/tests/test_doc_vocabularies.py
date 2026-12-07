@@ -117,6 +117,7 @@ def test_auto_source_table_names_real_source_formats() -> None:
 _FOREIGN_METHODS: "dict[str, str]" = {
     "by_group": "polars-eval's Statistic.by_group (migration-0.37.md)",
     "ci": "polars-eval's DetectionReport.ci (migration-0.33.md)",
+    "glob": "pathlib's Path.glob, listing the photos (composition/cutout.md)",
     "match": "polars-eval's Matcher.match (migration-0.37.md)",
 }
 
