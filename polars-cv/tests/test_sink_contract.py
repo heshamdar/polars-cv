@@ -78,7 +78,7 @@ _PIPELINES: dict[str, tuple[str, "callable", list[int] | None]] = {
         lambda: _base().grayscale().threshold(128).extract_contours(),
         None,
     ),
-    "scalar": ("scalar", lambda: _base().reduce_sum(), None),
+    "scalar": ("scalar", lambda: _base().reduce("sum"), None),
     "vector-as-vector": ("vector", lambda: _base().extract_shape(), [3]),
     "vector-as-buffer": (
         "vector",

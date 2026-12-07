@@ -134,7 +134,7 @@ class TestTheGraphPreservesPlannedState:
 
     def test_axis_reduction_ndim_preserved(self) -> None:
         """A single axis reduction: ndim 3 -> 2 must survive into the graph."""
-        pipe = Pipeline().source("image_bytes", dtype="u8").reduce_max(axis=0)
+        pipe = Pipeline().source("image_bytes", dtype="u8").reduce("max", axis=0)
         assert planned(pipe).ndim == 2
 
         node = _graph_node(pipe)
@@ -148,8 +148,8 @@ class TestTheGraphPreservesPlannedState:
         pipe = (
             Pipeline()
             .source("image_bytes", dtype="u8")
-            .reduce_max(axis=0)
-            .reduce_max(axis=0)
+            .reduce("max", axis=0)
+            .reduce("max", axis=0)
         )
         assert planned(pipe).ndim == 1
 

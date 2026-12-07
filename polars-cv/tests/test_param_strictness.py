@@ -320,7 +320,7 @@ class TestStructuralParamsRejectExpressions:
 
     def test_reduce_axis_rejects_expr(self) -> None:
         with pytest.raises(TypeError, match="structural"):
-            Pipeline().source("image_bytes").reduce_max(axis=pl.col("ax"))
+            Pipeline().source("image_bytes").reduce("max", axis=pl.col("ax"))
 
     def test_reduce_argmax_axis_rejects_expr(self) -> None:
         with pytest.raises(TypeError, match="structural"):

@@ -115,8 +115,8 @@ def test_input_domain_matches_the_rust_contract() -> None:
     )
     with pytest.raises(ValueError, match=r"resize\(\) expects buffer input"):
         contour_pipe.resize(height=8, width=8)
-    with pytest.raises(ValueError, match=r"reduce_sum\(\) expects buffer or vector"):
-        contour_pipe.reduce_sum()
+    with pytest.raises(ValueError, match=r"reduce\(\) expects buffer or vector"):
+        contour_pipe.reduce("sum")
 
 
 # ---------------------------------------------------------------------------

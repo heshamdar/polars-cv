@@ -101,18 +101,8 @@ def main() -> None:
         .alias("pred_mask")
     )
 
-    stats_lazy = heat_expr.statistics_lazy(include=["mean", "std", "min", "max", "sum"])
-    reduced = df.with_columns(
-        summary=stats_lazy.sink(
-            {
-                "stat_mean": None,
-                "stat_std": None,
-                "stat_min": None,
-                "stat_max": None,
-                "stat_sum": None,
-            }
-        )
-    )
+    stats = heat_expr.statistics(include=["mean", "std", "min", "max", "sum"])
+    reduced = df.with_columns(summary=stats.sink())
     print("\nReduction summary struct:")
     print(reduced.select("summary"))
 
@@ -154,8 +144,8 @@ def main() -> None:
     print("First two histogram buckets:", histogram_df["hist_buckets"][0][:2])
 
     axis_reductions_df = df.with_columns(
-        row_max=heat_expr.pipe(Pipeline().reduce_max(axis=1)).sink("tensor"),
-        row_min=heat_expr.pipe(Pipeline().reduce_min(axis=1)).sink("tensor"),
+        row_max=heat_expr.pipe(Pipeline().reduce("max", axis=1)).sink("tensor"),
+        row_min=heat_expr.pipe(Pipeline().reduce("min", axis=1)).sink("tensor"),
         argmax_col=heat_expr.pipe(Pipeline().reduce_argmax(axis=1)).sink("tensor"),
         argmin_col=heat_expr.pipe(Pipeline().reduce_argmin(axis=1)).sink("tensor"),
     )
@@ -163,7 +153,7 @@ def main() -> None:
     print(axis_reductions_df.select("row_max", "row_min", "argmax_col", "argmin_col"))
 
     percentile_df = df.with_columns(
-        percentile_95=heat_expr.pipe(Pipeline().reduce_percentile(q=95.0)).sink()
+        percentile_95=heat_expr.pipe(Pipeline().reduce("p95")).sink()
     )
     print("Percentile(95):", percentile_df["percentile_95"][0])
 
@@ -185,8 +175,8 @@ def main() -> None:
         include=["mean", "max"]
     )
     mask_metrics = df.with_columns(
-        inside=inside_stats,
-        outside=outside_stats,
+        inside=inside_stats.sink(),
+        outside=outside_stats.sink(),
         mask_iou=mask_iou(pred_mask_expr, gt_mask_expr),
         mask_dice=mask_dice(pred_mask_expr, gt_mask_expr),
     )

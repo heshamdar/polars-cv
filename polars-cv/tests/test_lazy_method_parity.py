@@ -14,12 +14,16 @@ pytestmark = pytest.mark.structural
 
 def test_lazy_pipeline_method_parity():
     """Every chainable Pipeline method must exist on LazyPipelineExpr with an
-    identical parameter list.
+    identical parameter list, bar a trailing ``mask=None`` on an op with a
+    masked form (``#[op(mask_of = ...)]``: ``reduce``), which reads another
+    node and so is lazy only.
 
     The lazy forwarders are generated from Pipeline (``_lazy_forwarders.py``,
     by ``gen_ops.py``), so parity holds while that file is current; this guards
     the generation and any hand-written lazy method against drift."""
     import inspect
+    import json
+    from pathlib import Path
 
     from polars_cv.lazy import (
         PIPELINE_ONLY_METHODS,
@@ -41,6 +45,12 @@ def test_lazy_pipeline_method_parity():
     )
     assert not missing, f"LazyPipelineExpr is missing Pipeline methods: {missing}"
 
+    catalog = Path(__file__).resolve().parent / "golden" / "op_catalog.json"
+    masked = {
+        op["mask_of"] for op in json.loads(catalog.read_text()) if "mask_of" in op
+    }
+    assert masked, "no masked form in the catalogue — the scan matched nothing"
+    mask = ("mask", inspect.Parameter.KEYWORD_ONLY, None)
     for name in _chainable_pipeline_ops():
         p_sig = inspect.signature(getattr(Pipeline, name))
         l_sig = inspect.signature(getattr(LazyPipelineExpr, name))
@@ -52,6 +62,8 @@ def test_lazy_pipeline_method_parity():
         l_params = [
             (p.name, p.kind, p.default) for p in list(l_sig.parameters.values())[1:]
         ]
+        if name in masked:
+            p_params.append(mask)
         assert p_params == l_params, (
             f"Signature drift on '{name}':\n  Pipeline: {p_params}\n  Lazy:     {l_params}"
         )
@@ -116,7 +128,7 @@ def test_explicit_lazy_methods_take_a_lazy_operand():
         if name.startswith("_") or not callable(member):
             continue
         if name not in chainable:
-            continue  # lazy-only method (merge_pipe, statistics_lazy, …) — fine
+            continue  # lazy-only method (merge_pipe, statistics, …) — fine
         p_sig = inspect.signature(getattr(Pipeline, name))
         takes_lazy_operand = any(
             "LazyPipelineExpr" in str(p.annotation) for p in p_sig.parameters.values()

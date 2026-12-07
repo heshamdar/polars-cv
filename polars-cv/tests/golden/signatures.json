@@ -2232,6 +2232,11 @@
     "axis",
     "KEYWORD_ONLY",
     "None"
+   ],
+   [
+    "mask",
+    "KEYWORD_ONLY",
+    "None"
    ]
   ],
   "reduce_argmax": [
@@ -2258,101 +2263,7 @@
     ""
    ]
   ],
-  "reduce_masked": [
-   [
-    "self",
-    "POSITIONAL_OR_KEYWORD",
-    ""
-   ],
-   [
-    "mask",
-    "POSITIONAL_OR_KEYWORD",
-    ""
-   ],
-   [
-    "reduction",
-    "KEYWORD_ONLY",
-    "'mean'"
-   ],
-   [
-    "axis",
-    "KEYWORD_ONLY",
-    "None"
-   ]
-  ],
-  "reduce_max": [
-   [
-    "self",
-    "POSITIONAL_OR_KEYWORD",
-    ""
-   ],
-   [
-    "axis",
-    "KEYWORD_ONLY",
-    "None"
-   ]
-  ],
-  "reduce_mean": [
-   [
-    "self",
-    "POSITIONAL_OR_KEYWORD",
-    ""
-   ],
-   [
-    "axis",
-    "KEYWORD_ONLY",
-    "None"
-   ]
-  ],
-  "reduce_min": [
-   [
-    "self",
-    "POSITIONAL_OR_KEYWORD",
-    ""
-   ],
-   [
-    "axis",
-    "KEYWORD_ONLY",
-    "None"
-   ]
-  ],
-  "reduce_percentile": [
-   [
-    "self",
-    "POSITIONAL_OR_KEYWORD",
-    ""
-   ],
-   [
-    "q",
-    "POSITIONAL_OR_KEYWORD",
-    ""
-   ]
-  ],
   "reduce_popcount": [
-   [
-    "self",
-    "POSITIONAL_OR_KEYWORD",
-    ""
-   ]
-  ],
-  "reduce_std": [
-   [
-    "self",
-    "POSITIONAL_OR_KEYWORD",
-    ""
-   ],
-   [
-    "axis",
-    "KEYWORD_ONLY",
-    "None"
-   ],
-   [
-    "ddof",
-    "KEYWORD_ONLY",
-    "0"
-   ]
-  ],
-  "reduce_sum": [
    [
     "self",
     "POSITIONAL_OR_KEYWORD",
@@ -2804,23 +2715,11 @@
     "mask",
     "KEYWORD_ONLY",
     "None"
-   ]
-  ],
-  "statistics_lazy": [
-   [
-    "self",
-    "POSITIONAL_OR_KEYWORD",
-    ""
    ],
    [
-    "include",
-    "POSITIONAL_OR_KEYWORD",
-    "None"
-   ],
-   [
-    "mask",
+    "prefix",
     "KEYWORD_ONLY",
-    "None"
+    "''"
    ]
   ],
   "stroke": [
@@ -4185,79 +4084,7 @@
     ""
    ]
   ],
-  "reduce_max": [
-   [
-    "self",
-    "POSITIONAL_OR_KEYWORD",
-    ""
-   ],
-   [
-    "axis",
-    "KEYWORD_ONLY",
-    "None"
-   ]
-  ],
-  "reduce_mean": [
-   [
-    "self",
-    "POSITIONAL_OR_KEYWORD",
-    ""
-   ],
-   [
-    "axis",
-    "KEYWORD_ONLY",
-    "None"
-   ]
-  ],
-  "reduce_min": [
-   [
-    "self",
-    "POSITIONAL_OR_KEYWORD",
-    ""
-   ],
-   [
-    "axis",
-    "KEYWORD_ONLY",
-    "None"
-   ]
-  ],
-  "reduce_percentile": [
-   [
-    "self",
-    "POSITIONAL_OR_KEYWORD",
-    ""
-   ],
-   [
-    "q",
-    "POSITIONAL_OR_KEYWORD",
-    ""
-   ]
-  ],
   "reduce_popcount": [
-   [
-    "self",
-    "POSITIONAL_OR_KEYWORD",
-    ""
-   ]
-  ],
-  "reduce_std": [
-   [
-    "self",
-    "POSITIONAL_OR_KEYWORD",
-    ""
-   ],
-   [
-    "axis",
-    "KEYWORD_ONLY",
-    "None"
-   ],
-   [
-    "ddof",
-    "KEYWORD_ONLY",
-    "0"
-   ]
-  ],
-  "reduce_sum": [
    [
     "self",
     "POSITIONAL_OR_KEYWORD",

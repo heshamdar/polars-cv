@@ -89,7 +89,7 @@ class TestAMergedNodesOutputsAreItsBranches:
         gray = img.pipe(Pipeline().grayscale())
         return (
             img.pipe(Pipeline().perceptual_hash()).alias("hash"),
-            gray.pipe(Pipeline().reduce_mean()).alias("brightness"),
+            gray.pipe(Pipeline().reduce("mean")).alias("brightness"),
         )
 
     @staticmethod
@@ -115,7 +115,7 @@ class TestAMergedNodesOutputsAreItsBranches:
 
     def test_a_merged_branch_gives_its_own_branches(self) -> None:
         hash_, brightness = self._branches()
-        sharp = _img().pipe(Pipeline().grayscale().reduce_std()).alias("sharp")
+        sharp = _img().pipe(Pipeline().grayscale().reduce("std")).alias("sharp")
         nested = hash_.merge_pipe(brightness).merge_pipe(sharp)
         assert set(self._outputs(nested)) == {"hash", "brightness", "sharp"}
 
@@ -127,7 +127,7 @@ class TestAMergedNodesOutputsAreItsBranches:
     @pytest.mark.parametrize("first", [True, False])
     def test_an_unaliased_branch_is_refused(self, first: bool) -> None:
         hash_, brightness = self._branches()
-        bare = _img().pipe(Pipeline().grayscale().reduce_max())
+        bare = _img().pipe(Pipeline().grayscale().reduce("max"))
         merged = bare.merge_pipe(hash_) if first else hash_.merge_pipe(brightness, bare)
         where = "branch 1 of 2" if first else "branch 3 of 3"
         for call in (merged.sink, merged.graph, merged.explain):
@@ -138,7 +138,7 @@ class TestAMergedNodesOutputsAreItsBranches:
 
     def test_a_dict_still_picks_outputs_past_an_unaliased_branch(self) -> None:
         hash_, _ = self._branches()
-        bare = _img().pipe(Pipeline().grayscale().reduce_max())
+        bare = _img().pipe(Pipeline().grayscale().reduce("max"))
         assert set(self._outputs(hash_.merge_pipe(bare), {"hash": None})) == {"hash"}
 
     def test_explain_agrees_with_the_dict_form(self) -> None:
@@ -171,8 +171,8 @@ class TestMergePipeExecutes:
         img = _img()
         gray = img.pipe(Pipeline().grayscale())
         hash_ = img.pipe(Pipeline().perceptual_hash()).alias("hash")
-        brightness = gray.pipe(Pipeline().reduce_mean()).alias("brightness")
-        sharpness = gray.pipe(Pipeline().laplacian().reduce_std()).alias("sharpness")
+        brightness = gray.pipe(Pipeline().reduce("mean")).alias("brightness")
+        sharpness = gray.pipe(Pipeline().laplacian().reduce("std")).alias("sharpness")
         merged = hash_.merge_pipe(brightness, sharpness)
         bare = df.select(o=merged.sink())["o"]
         named = df.select(

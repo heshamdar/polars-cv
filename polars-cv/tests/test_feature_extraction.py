@@ -157,7 +157,7 @@ class TestMaskedPixelStatistics:
         masked = heatmap_node.apply_mask(mask_node)
 
         result = df.select(
-            mean_score=masked.pipe(Pipeline().reduce_mean()).sink(),
+            mean_score=masked.pipe(Pipeline().reduce("mean")).sink(),
         )
 
         mean_score = result["mean_score"][0]
@@ -191,9 +191,9 @@ class TestMaskedPixelStatistics:
         masked = heatmap_node.apply_mask(mask_node)
 
         result = df.select(
-            p95=masked.pipe(Pipeline().reduce_percentile(95.0)).sink(),
-            p50=masked.pipe(Pipeline().reduce_percentile(50.0)).sink(),
-            p5=masked.pipe(Pipeline().reduce_percentile(5.0)).sink(),
+            p95=masked.pipe(Pipeline().reduce("p95")).sink(),
+            p50=masked.pipe(Pipeline().reduce("p50")).sink(),
+            p5=masked.pipe(Pipeline().reduce("p5")).sink(),
         )
 
         # P95 >= P50 >= P5
@@ -202,7 +202,7 @@ class TestMaskedPixelStatistics:
 
 
 class TestPercentileReduction:
-    """Test the reduce_percentile primitive directly."""
+    """Test the reduce("pNN") percentile directly."""
 
     def test_percentile_matches_numpy(self, encode_png):
         """Percentile values should match numpy.percentile."""
@@ -212,7 +212,7 @@ class TestPercentileReduction:
         pipe_base = Pipeline().source("image_bytes").grayscale()
 
         for q in [0, 25, 50, 75, 100]:
-            pipe = pipe_base.reduce_percentile(float(q))
+            pipe = pipe_base.reduce(pl.format("p{}", float(q)))
             result = df.select(val=pl.col("image").cv.pipe(pipe).sink())
             expected = np.percentile(data.flatten(), q)
             assert abs(result["val"][0] - expected) < 1e-6, (
@@ -220,28 +220,28 @@ class TestPercentileReduction:
             )
 
     def test_percentile_0_equals_min(self, encode_png):
-        """P0 should equal reduce_min."""
+        """p0 should equal reduce("min")."""
         data = np.array([[5, 10, 15], [20, 25, 30]], dtype=np.uint8)
         png = encode_png(data)
         df = pl.DataFrame({"image": [png]})
         pipe_base = Pipeline().source("image_bytes").grayscale()
 
         result = df.select(
-            p0=pl.col("image").cv.pipe(pipe_base.reduce_percentile(0.0)).sink(),
-            min_val=pl.col("image").cv.pipe(pipe_base.reduce_min()).sink(),
+            p0=pl.col("image").cv.pipe(pipe_base.reduce("p0")).sink(),
+            min_val=pl.col("image").cv.pipe(pipe_base.reduce("min")).sink(),
         )
         assert result["p0"][0] == result["min_val"][0]
 
     def test_percentile_100_equals_max(self, encode_png):
-        """P100 should equal reduce_max."""
+        """p100 should equal reduce("max")."""
         data = np.array([[5, 10, 15], [20, 25, 30]], dtype=np.uint8)
         png = encode_png(data)
         df = pl.DataFrame({"image": [png]})
         pipe_base = Pipeline().source("image_bytes").grayscale()
 
         result = df.select(
-            p100=pl.col("image").cv.pipe(pipe_base.reduce_percentile(100.0)).sink(),
-            max_val=pl.col("image").cv.pipe(pipe_base.reduce_max()).sink(),
+            p100=pl.col("image").cv.pipe(pipe_base.reduce("p100")).sink(),
+            max_val=pl.col("image").cv.pipe(pipe_base.reduce("max")).sink(),
         )
         assert result["p100"][0] == result["max_val"][0]
 
@@ -290,12 +290,12 @@ class TestGlobalPixelStatistics:
         pipe_base = Pipeline().source("image_bytes").grayscale()
 
         result = df.select(
-            mean=pl.col("image").cv.pipe(pipe_base.reduce_mean()).sink(),
-            std=pl.col("image").cv.pipe(pipe_base.reduce_std()).sink(),
-            min_val=pl.col("image").cv.pipe(pipe_base.reduce_min()).sink(),
-            max_val=pl.col("image").cv.pipe(pipe_base.reduce_max()).sink(),
-            p25=pl.col("image").cv.pipe(pipe_base.reduce_percentile(25.0)).sink(),
-            p75=pl.col("image").cv.pipe(pipe_base.reduce_percentile(75.0)).sink(),
+            mean=pl.col("image").cv.pipe(pipe_base.reduce("mean")).sink(),
+            std=pl.col("image").cv.pipe(pipe_base.reduce("std")).sink(),
+            min_val=pl.col("image").cv.pipe(pipe_base.reduce("min")).sink(),
+            max_val=pl.col("image").cv.pipe(pipe_base.reduce("max")).sink(),
+            p25=pl.col("image").cv.pipe(pipe_base.reduce("p25")).sink(),
+            p75=pl.col("image").cv.pipe(pipe_base.reduce("p75")).sink(),
         )
 
         expected = data.flatten().astype(float)

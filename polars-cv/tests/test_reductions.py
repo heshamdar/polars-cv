@@ -1,8 +1,8 @@
 """The reductions, against NumPy: one ``Reduction`` authority for every reducer.
 
-``label_reduce`` (a contour region's pixels), ``reduce_masked`` (the pixels
+``label_reduce`` (a contour region's pixels), ``reduce(mask=)`` (the pixels
 a mask selects) and ``statistics()`` all reduce with the same definitions:
-``sum``, ``mean``, ``min``, ``max``, ``std`` (population), ``median``,
+``sum``, ``mean``, ``min``, ``max``, ``std`` (population), ``sample_std``, ``median``,
 ``percentile`` (NumPy's linear interpolation, with ``q``) and ``count``. Over
 no pixels each is NaN, except ``sum`` and ``count`` (0).
 """
@@ -31,6 +31,7 @@ NUMPY = {
     "min": np.min,
     "max": np.max,
     "std": np.std,
+    "sample_std": lambda v, axis=None: np.std(v, axis=axis, ddof=1),
     "median": np.median,
     "count": lambda v: float(v.size),
 }
@@ -143,22 +144,10 @@ def _reduce(pipe: Pipeline) -> np.ndarray:
     return numpy_from_struct(out)
 
 
-#: A statistic's dedicated op, as ``reduce`` must compute it: the axis is
-#: ``None`` for an op that is global only (``reduce_sum``,
-#: ``reduce_percentile``), whose axis form is ``reduce``'s own.
-DEDICATED = {
-    "sum": (lambda p, axis: p.reduce_sum(), (None,)),
-    "mean": (lambda p, axis: p.reduce_mean(axis=axis), (None, 0, 1)),
-    "min": (lambda p, axis: p.reduce_min(axis=axis), (None, 0, 1)),
-    "max": (lambda p, axis: p.reduce_max(axis=axis), (None, 0, 1)),
-    "std": (lambda p, axis: p.reduce_std(axis=axis), (None, 0, 1)),
-    "median": (lambda p, axis: p.reduce_percentile(50.0), (None,)),
-    "p90": (lambda p, axis: p.reduce_percentile(90.0), (None,)),
-}
-
-
 def _reduced(arr: np.ndarray, pipe: Pipeline) -> np.ndarray:
-    dtype = {np.uint8: pl.UInt8, np.float32: pl.Float32}[arr.dtype.type]
+    dtype = {np.uint8: pl.UInt8, np.int16: pl.Int16, np.float32: pl.Float32}[
+        arr.dtype.type
+    ]
     frame = pl.DataFrame(
         {"a": pl.Series("a", arr[np.newaxis], dtype=pl.Array(dtype, arr.shape))}
     )
@@ -169,7 +158,7 @@ def _reduced(arr: np.ndarray, pipe: Pipeline) -> np.ndarray:
 
 class TestReduce:
     """``reduce(reduction, axis=)``: any reduction, globally or along an
-    axis, computed by the same kernel as the statistic's dedicated op."""
+    axis."""
 
     @pytest.mark.parametrize("axis", [None, 0, 1])
     @pytest.mark.parametrize("reduction", [*sorted(NUMPY), "p90"])
@@ -185,28 +174,25 @@ class TestReduce:
             want = NUMPY[reduction](x, axis=axis)
         np.testing.assert_allclose(got, want, rtol=1e-12)
 
-    @pytest.mark.parametrize("dtype", [np.uint8, np.float32])
-    @pytest.mark.parametrize(
-        ("reduction", "axis"),
-        [(r, axis) for r, (_, axes) in sorted(DEDICATED.items()) for axis in axes],
-    )
-    def test_is_the_dedicated_ops_result(self, reduction: str, dtype, axis) -> None:
-        """Bit for bit, NaN included: one implementation per statistic."""
-        arr = IMG.astype(dtype)
-        if dtype is np.float32:
-            arr[2, 3] = np.nan
-        base = Pipeline().source("array")
-        got = _reduced(arr, base.reduce(reduction, axis=axis))
-        want = _reduced(arr, DEDICATED[reduction][0](base, axis))
+    @pytest.mark.parametrize("dtype", [np.uint8, np.int16, np.float32])
+    @pytest.mark.parametrize("reduction", ["min", "max"])
+    @pytest.mark.parametrize("axis", [None, 0, 1])
+    def test_a_min_or_max_casts_back_exactly(self, reduction, dtype, axis) -> None:
+        """``reduce("min"/"max")`` is f64; ``.cast()`` gives the input's dtype
+        back bit for bit, as the dedicated ops it replaced kept it."""
+        arr = (IMG - 40).astype(dtype)
+        got = _reduced(arr, Pipeline().source("array").reduce(reduction, axis=axis))
+        want = getattr(np, reduction)(arr, axis=axis)
         np.testing.assert_array_equal(got, want)
+        assert np.array_equal(got.astype(dtype), want)
 
 
 class TestAxes:
     def test_reduce_percentile_refuses_q_outside_0_100(self) -> None:
         """As every percentile here does; it used to clamp to the max."""
         with pytest.raises(ValueError, match=r"outside \[0, 100\]"):
-            Pipeline().source("array").reduce_percentile(150.0)
-        pipe = Pipeline().source("array").reduce_percentile(pl.col("q"))
+            Pipeline().source("array").reduce("p150")
+        pipe = Pipeline().source("array").reduce(pl.format("p{}", pl.col("q")))
         frame = _frame().with_columns(q=pl.lit(150.0))
         with pytest.raises(pl.exceptions.ComputeError, match=r"outside \[0, 100\]"):
             frame.select(pl.col("a").cv.pipe(pipe).sink())
@@ -230,7 +216,7 @@ def _masked_frame(mask: np.ndarray = MASK, img: np.ndarray = IMG) -> pl.DataFram
 def _masked(reduction: str, axis: int | None = None, **frame):
     img = pl.col("a").cv.pipe(Pipeline().source("array"))
     mask = pl.col("m").cv.pipe(Pipeline().source("array"))
-    expr = img.reduce_masked(mask, reduction=reduction, axis=axis)
+    expr = img.reduce(reduction, axis=axis, mask=mask)
     out = _masked_frame(**frame).select(expr.sink(None if axis is None else "tensor"))
     if axis is None:
         return out.item()
@@ -282,9 +268,7 @@ class TestMasked:
         )
         img = pl.col("a").cv.pipe(Pipeline().source("array"))
         mask = pl.col("m").cv.pipe(Pipeline().source("array"))
-        got = frame.select(
-            img.reduce_masked(mask, reduction=pl.col("r")).sink()
-        ).to_series()
+        got = frame.select(img.reduce(pl.col("r"), mask=mask).sink()).to_series()
         np.testing.assert_allclose(
             got.to_list(),
             [_numpy_masked(IMG, MASK > 0, "p90"), _numpy_masked(IMG, MASK > 0, "mean")],
@@ -370,7 +354,7 @@ class TestStatistics:
         include = ["mean", "median", "p10", "p90", "count", "std"]
         got = (
             _masked_frame()
-            .select(self._img().statistics(include=include, mask=self._mask()))
+            .select(self._img().statistics(include=include, mask=self._mask()).sink())
             .item()
         )
         sel = IMG[MASK > 0]
@@ -392,7 +376,7 @@ class TestStatistics:
         from tests._plan_view import op_names
 
         include = ["mean", "std", "min", "max", "p90"]
-        stats = self._img().statistics_lazy(include=include, mask=self._mask())
+        stats = self._img().statistics(include=include, mask=self._mask())
         ops = [
             op for node in stats._collect_dependency_graph() for op in op_names(node)
         ]
@@ -402,7 +386,7 @@ class TestStatistics:
     def test_unmasked_median_and_percentiles(self) -> None:
         got = (
             _masked_frame()
-            .select(self._img().statistics(include=["median", "p25", "p62.5"]))
+            .select(self._img().statistics(include=["median", "p25", "p62.5"]).sink())
             .item()
         )
         np.testing.assert_allclose(got["median"], np.median(IMG))
@@ -410,7 +394,7 @@ class TestStatistics:
         np.testing.assert_allclose(got["p62.5"], np.percentile(IMG, 62.5))
 
     def test_count_without_a_mask_counts_every_value(self) -> None:
-        got = _frame().select(self._img().statistics(include=["count"])).item()
+        got = _frame().select(self._img().statistics(include=["count"]).sink()).item()
         assert got["count"] == IMG.size
 
     @pytest.mark.parametrize("name", ["p101", "p", "px", "mode"])
@@ -436,7 +420,7 @@ class TestRegionStats:
                     "area": (heat, "count"),
                 },
                 region_mode="bbox",
-            )
+            ).sink()
         )
         got = out.item()
         assert set(got) == {"heat_max", "heat_p90", "other_min", "area"}
@@ -627,12 +611,11 @@ class TestNormalizePercentileMasked:
 
 class TestOnePercentileRule:
     """Every percentile is the one ``Percent``: ``reduce("pNN")``,
-    ``reduce_percentile(q)``, ``rank_filter(q)`` and ``normalize_percentile``'s
+    ``rank_filter(q)`` and ``normalize_percentile``'s
     edges take the same values and refuse the same ones, in the same words."""
 
     BUILD = {
         "reduce": lambda p, q: p.reduce(f"p{q}"),
-        "reduce_percentile": lambda p, q: p.reduce_percentile(q),
         "rank_filter": lambda p, q: p.rank_filter(height=3, width=3, q=q),
         "normalize_percentile": lambda p, q: p.normalize_percentile(low=0.0, high=q),
     }
@@ -655,10 +638,10 @@ class TestOnePercentileRule:
 
     def test_a_per_row_q_outside_0_100_names_its_op_and_field(self) -> None:
         frame = _frame().with_columns(q=pl.lit(150.0))
-        pipe = Pipeline().source("array").reduce_percentile(pl.col("q"))
+        pipe = Pipeline().source("array").reduce(pl.format("p{}", pl.col("q")))
         with pytest.raises(
             pl.exceptions.ComputeError,
-            match=r"reduce_percentile: q: .*150 is outside \[0, 100\]",
+            match=r"reduce: reduction: .*'p150.0': q = 150 is outside \[0, 100\]",
         ):
             frame.select(pl.col("a").cv.pipe(pipe).sink())
 

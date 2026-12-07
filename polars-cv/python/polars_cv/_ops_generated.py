@@ -427,10 +427,11 @@ class ScaleOrigin(str, Enum):
 
 
 class Statistic(str, Enum):
-    """A named reduction of a set of pixel values to one (``reduce``, ``label_reduce``, ``reduce_masked``, ``block_reduce``). A percentile is spelled beside these as ``"pNN"``: ``"p90"``, ``"p62.5"`` (its digits only; NumPy's linear interpolation). An op that chooses a reduction takes one of these; an op that is a percentile (``reduce_percentile``, ``rank_filter``, ``normalize_percentile``) takes ``q`` instead.
+    """A named reduction of a set of pixel values to one (``reduce``, ``block_reduce``, ``label_reduce``, ``statistics``). A percentile is spelled beside these as ``"pNN"``: ``"p90"``, ``"p62.5"`` (its digits only; NumPy's linear interpolation). An op that chooses a reduction takes one of these; an op that is a percentile (``rank_filter``, ``normalize_percentile``) takes ``q`` instead.
 
     - SUM, MEAN, MIN, MAX
     - STD: population standard deviation
+    - SAMPLE_STD: sample standard deviation (``ddof=1``); NaN over one pixel
     - MEDIAN
     - COUNT: how many pixels
 
@@ -442,6 +443,7 @@ class Statistic(str, Enum):
     MIN = "min"
     MAX = "max"
     STD = "std"
+    SAMPLE_STD = "sample_std"
     MEDIAN = "median"
     COUNT = "count"
 
@@ -619,13 +621,7 @@ TYPED_OPS: frozenset[str] = frozenset(
         "reduce_argmax",
         "reduce_argmin",
         "reduce_masked",
-        "reduce_max",
-        "reduce_mean",
-        "reduce_min",
-        "reduce_percentile",
         "reduce_popcount",
-        "reduce_std",
-        "reduce_sum",
         "relu",
         "reshape",
         "resize",
@@ -784,7 +780,16 @@ OP_FIELDS: dict[str, dict[str, Any]] = {
             "per_row": True,
             "py": "str",
             "this": False,
-            "variants": ["sum", "mean", "min", "max", "std", "median", "count"],
+            "variants": [
+                "sum",
+                "mean",
+                "min",
+                "max",
+                "std",
+                "sample_std",
+                "median",
+                "count",
+            ],
         },
     },
     "blur": {"sigma": {"kind": "scalar", "per_row": True, "py": "float", "this": True}},
@@ -1116,7 +1121,16 @@ OP_FIELDS: dict[str, dict[str, Any]] = {
             "per_row": True,
             "py": "str",
             "this": False,
-            "variants": ["sum", "mean", "min", "max", "std", "median", "count"],
+            "variants": [
+                "sum",
+                "mean",
+                "min",
+                "max",
+                "std",
+                "sample_std",
+                "median",
+                "count",
+            ],
         },
         "region_mode": {
             "kind": "scalar",
@@ -1373,7 +1387,16 @@ OP_FIELDS: dict[str, dict[str, Any]] = {
             "per_row": True,
             "py": "str",
             "this": False,
-            "variants": ["sum", "mean", "min", "max", "std", "median", "count"],
+            "variants": [
+                "sum",
+                "mean",
+                "min",
+                "max",
+                "std",
+                "sample_std",
+                "median",
+                "count",
+            ],
         },
         "axis": {
             "kind": "optional",
@@ -1393,43 +1416,23 @@ OP_FIELDS: dict[str, dict[str, Any]] = {
             "per_row": True,
             "py": "str",
             "this": False,
-            "variants": ["sum", "mean", "min", "max", "std", "median", "count"],
+            "variants": [
+                "sum",
+                "mean",
+                "min",
+                "max",
+                "std",
+                "sample_std",
+                "median",
+                "count",
+            ],
         },
         "axis": {
             "kind": "optional",
             "inner": {"kind": "scalar", "per_row": False, "py": "int", "this": False},
         },
-    },
-    "reduce_max": {
-        "axis": {
-            "kind": "optional",
-            "inner": {"kind": "scalar", "per_row": False, "py": "int", "this": False},
-        }
-    },
-    "reduce_mean": {
-        "axis": {
-            "kind": "optional",
-            "inner": {"kind": "scalar", "per_row": False, "py": "int", "this": False},
-        }
-    },
-    "reduce_min": {
-        "axis": {
-            "kind": "optional",
-            "inner": {"kind": "scalar", "per_row": False, "py": "int", "this": False},
-        }
-    },
-    "reduce_percentile": {
-        "q": {"kind": "scalar", "per_row": True, "py": "float", "this": False}
     },
     "reduce_popcount": {},
-    "reduce_std": {
-        "axis": {
-            "kind": "optional",
-            "inner": {"kind": "scalar", "per_row": False, "py": "int", "this": False},
-        },
-        "ddof": {"kind": "scalar", "per_row": True, "py": "int", "this": True},
-    },
-    "reduce_sum": {},
     "relu": {},
     "reshape": {
         "shape": {
@@ -1686,8 +1689,6 @@ OP_DEFAULTS: dict[str, dict[str, Any]] = {
     "perceptual_hash": {"algorithm": "perceptual", "hash_size": 64},
     "rank_filter": {"q": 50.0, "border": "replicate"},
     "rasterize": {"fill_value": 255, "background": 0, "supersample": 1},
-    "reduce_masked": {"reduction": "mean"},
-    "reduce_std": {"ddof": 0},
     "resize": {"filter": "lanczos3"},
     "resize_like": {"filter": "lanczos3"},
     "resize_max": {"filter": "lanczos3"},
@@ -1819,8 +1820,10 @@ OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
     "rasterize": [{"input": "contour", "output": "buffer"}],
     "reciprocal": [{"input": "buffer", "output": "buffer"}],
     "reduce": [
-        {"input": "buffer", "output": "buffer"},
-        {"input": "vector", "output": "buffer"},
+        {"input": "buffer", "output": "scalar"},
+        {"input": "vector", "output": "scalar"},
+        {"with": ["``axis``"], "input": "buffer", "output": "buffer"},
+        {"with": ["``axis``"], "input": "vector", "output": "buffer"},
     ],
     "reduce_argmax": [
         {"input": "buffer", "output": "buffer"},
@@ -1830,40 +1833,11 @@ OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
         {"input": "buffer", "output": "buffer"},
         {"input": "vector", "output": "buffer"},
     ],
-    "reduce_masked": [{"input": "buffer", "output": "buffer"}],
-    "reduce_max": [
+    "reduce_masked": [
         {"input": "buffer", "output": "scalar"},
-        {"input": "vector", "output": "scalar"},
         {"with": ["``axis``"], "input": "buffer", "output": "buffer"},
-        {"with": ["``axis``"], "input": "vector", "output": "buffer"},
-    ],
-    "reduce_mean": [
-        {"input": "buffer", "output": "scalar"},
-        {"input": "vector", "output": "scalar"},
-        {"with": ["``axis``"], "input": "buffer", "output": "buffer"},
-        {"with": ["``axis``"], "input": "vector", "output": "buffer"},
-    ],
-    "reduce_min": [
-        {"input": "buffer", "output": "scalar"},
-        {"input": "vector", "output": "scalar"},
-        {"with": ["``axis``"], "input": "buffer", "output": "buffer"},
-        {"with": ["``axis``"], "input": "vector", "output": "buffer"},
-    ],
-    "reduce_percentile": [
-        {"input": "buffer", "output": "scalar"},
-        {"input": "vector", "output": "scalar"},
     ],
     "reduce_popcount": [
-        {"input": "buffer", "output": "scalar"},
-        {"input": "vector", "output": "scalar"},
-    ],
-    "reduce_std": [
-        {"input": "buffer", "output": "scalar"},
-        {"input": "vector", "output": "scalar"},
-        {"with": ["``axis``"], "input": "buffer", "output": "buffer"},
-        {"with": ["``axis``"], "input": "vector", "output": "buffer"},
-    ],
-    "reduce_sum": [
         {"input": "buffer", "output": "scalar"},
         {"input": "vector", "output": "scalar"},
     ],
@@ -2313,7 +2287,7 @@ class _OpsMixin:
             height: Block height in pixels. Accepts a Polars expression.
             width: Block width in pixels. Accepts a Polars expression.
             reduction: The reduction: "sum", "mean" (default), "min", "max", "std",
-                "median", "count", or a percentile "pNN" ("p90", "p62.5").
+                "sample_std", "median", "count", or a percentile "pNN" ("p90", "p62.5").
 
         Example:
             >>> Pipeline().source("array").block_reduce(height=20, width=20, reduction="mean")
@@ -3141,8 +3115,8 @@ class _OpsMixin:
         Args:
             contours: Contour-set expression (`List[Contour]`) to score.
             reduction: Reduction over each region's pixel values: "sum", "mean", "min",
-                "max" (default), "std", "median", "count", or a percentile "pNN" ("p90",
-                "p62.5").
+                "max" (default), "std", "sample_std", "median", "count", or a percentile
+                "pNN" ("p90", "p62.5").
             region_mode: Region selection mode. ``"interior"`` — only pixels strictly
                 inside the contour polygon. ``"boundary"`` — interior pixels *plus*
                 pixels whose centre lies on the contour boundary. ``"bbox"`` — all
@@ -3484,17 +3458,17 @@ class _OpsMixin:
 
     def reduce(self, reduction: str | pl.Expr, *, axis: int | None = None) -> Pipeline:
         """Reduce every value (every channel) to one, or along one axis, by any
-        reduction: the statistic named, or a percentile "pNN". Each is
-        computed by its dedicated op's kernel (``reduce("mean")`` is
-        ``reduce_mean()``'s value, in f64). Over no values: NaN, or 0 for
-        "sum" and "count".
+        reduction: the statistic named, or a percentile "pNN". The result is
+        f64 (``.cast()`` a min or max back to the input's dtype). Over no
+        values: NaN, or 0 for "sum" and "count".
 
-        Domain: buffer → buffer, vector → buffer
+        Domain: buffer → scalar, vector → scalar; with ``axis``: buffer → buffer, vector
+            → buffer
 
         Args:
-            reduction: "sum", "mean", "min", "max", "std" (population), "median",
-                "count", or a percentile "pNN" ("p90", "p62.5"). Accepts a Polars
-                expression for a per-row choice.
+            reduction: "sum", "mean", "min", "max", "std" (population), "sample_std",
+                "median", "count", or a percentile "pNN" ("p90", "p62.5"). Accepts a
+                Polars expression for a per-row choice.
             axis: Axis to reduce along. None for global reduction. It fixes the output
                 rank, so it is literal-only.
 
@@ -3531,85 +3505,12 @@ class _OpsMixin:
         """
         return self._append_typed("reduce_argmin", {"axis": axis})
 
-    def reduce_max(self, *, axis: int | None = None) -> Pipeline:
-        """Reduce buffer by computing the maximum value.
-
-        Domain: buffer → scalar, vector → scalar; with ``axis``: buffer → buffer, vector
-            → buffer
-
-        Args:
-            axis: Axis to reduce along. None for global reduction. It fixes the output
-                rank, so it is literal-only.
-        """
-        return self._append_typed("reduce_max", {"axis": axis})
-
-    def reduce_mean(self, *, axis: int | None = None) -> Pipeline:
-        """Compute arithmetic mean.
-
-        Domain: buffer → scalar, vector → scalar; with ``axis``: buffer → buffer, vector
-            → buffer
-
-        Args:
-            axis: Axis to reduce along. None for global reduction. It fixes the output
-                rank, so it is literal-only.
-        """
-        return self._append_typed("reduce_mean", {"axis": axis})
-
-    def reduce_min(self, *, axis: int | None = None) -> Pipeline:
-        """Reduce buffer by computing the minimum value.
-
-        Domain: buffer → scalar, vector → scalar; with ``axis``: buffer → buffer, vector
-            → buffer
-
-        Args:
-            axis: Axis to reduce along. None for global reduction. It fixes the output
-                rank, so it is literal-only.
-        """
-        return self._append_typed("reduce_min", {"axis": axis})
-
-    def reduce_percentile(self, q: FloatOrExpr) -> Pipeline:
-        """Compute the q-th percentile of all values (linear interpolation, as
-        numpy's default). Along an axis, ``reduce("pNN", axis=)``.
-
-        Domain: buffer → scalar, vector → scalar
-
-        Args:
-            q: Percentile to compute, in [0, 100]. Accepts a Polars expression for per-
-                row dynamic values.
-        """
-        return self._append_typed("reduce_percentile", {"q": q})
-
     def reduce_popcount(self) -> Pipeline:
         """Count set bits (1s) in the buffer.
 
         Domain: buffer → scalar, vector → scalar
         """
         return self._append_typed("reduce_popcount", {})
-
-    def reduce_std(
-        self, *, axis: int | None = None, ddof: IntOrThisOrExpr = 0
-    ) -> Pipeline:
-        """Reduce buffer by computing the standard deviation.
-
-        Domain: buffer → scalar, vector → scalar; with ``axis``: buffer → buffer, vector
-            → buffer
-
-        Args:
-            axis: Axis to reduce along. None for global reduction.
-            ddof: Delta degrees of freedom. 0 for population std (default), 1 for sample
-                std. Accepts a Polars expression for per-row dynamic values.
-
-        Example:
-            >>> pipe = Pipeline().source("image_bytes").reduce_std(ddof=1)
-        """
-        return self._append_typed("reduce_std", {"axis": axis, "ddof": ddof})
-
-    def reduce_sum(self) -> Pipeline:
-        """Sum all elements in the buffer.
-
-        Domain: buffer → scalar, vector → scalar
-        """
-        return self._append_typed("reduce_sum", {})
 
     def relu(self) -> Pipeline:
         """Apply ReLU activation (max(0, x)): negative values become zero.
@@ -4005,6 +3906,8 @@ class _LazyOpsMixin:
     if TYPE_CHECKING:
 
         def _node_op(self, op: str, values: dict[str, Any]) -> LazyPipelineExpr: ...
+        def pipe(self, pipeline: Pipeline) -> LazyPipelineExpr: ...
+        def _continuation(self) -> Pipeline: ...
         def _sink(
             self,
             format: Any,
@@ -4430,35 +4333,39 @@ class _LazyOpsMixin:
             {"mask": mask, "low": low, "high": high, "out_dtype": out_dtype},
         )
 
-    def reduce_masked(
+    def reduce(
         self,
-        mask: LazyPipelineExpr,
+        reduction: str | pl.Expr,
         *,
-        reduction: str | pl.Expr = "mean",
         axis: int | None = None,
+        mask: LazyPipelineExpr | None = None,
     ) -> LazyPipelineExpr:
-        """Reduce this image over the pixels a mask selects: all of them (one
-        value), or along ``axis`` 0 (one value per column) or 1 (per row).
+        """Reduce every value (every channel) to one, or along one axis, by any
+        reduction: the statistic named, or a percentile "pNN". The result is
+        f64 (``.cast()`` a min or max back to the input's dtype). Over no
+        values: NaN, or 0 for "sum" and "count".
 
-        A pixel counts where the mask (u8 or float, ``[H, W]`` or
-        ``[H, W, 1]`` of the image's size) is > 0, so ``apply_mask``'s
-        zeros are not counted. Channels are reduced together, or kept along
-        an axis. A line with no masked pixel is NaN (0 for "sum" and
-        "count"). Over every masked pixel (``axis=None``) it is
-        ``masked_select(mask)`` then ``reduce(reduction)``, which it runs.
-
-        Domain: buffer → buffer
+        Domain: buffer → scalar, vector → scalar; with ``axis``: buffer → buffer, vector
+            → buffer
 
         Args:
-            mask: The mask's node.
-            reduction: The reduction: "sum", "mean" (default), "min", "max", "std",
-                "median", "count", or a percentile "pNN" ("p90", "p62.5").
-            axis: None for one value over every masked pixel, 0 for one per column, 1
-                for one per row. It fixes the output rank, so it is literal-only.
+            reduction: "sum", "mean", "min", "max", "std" (population), "sample_std",
+                "median", "count", or a percentile "pNN" ("p90", "p62.5"). Accepts a
+                Polars expression for a per-row choice.
+            axis: Axis to reduce along. None for global reduction. It fixes the output
+                rank, so it is literal-only.
+            mask: Reduce only the pixels this mask selects (u8 or float, ``[H, W]`` or
+                ``[H, W, 1]`` of the image's size, set where > 0): every one, or along
+                ``axis`` 0 or 1. A line with no masked pixel is NaN (0 for "sum" and
+                "count").
 
         Example:
-            >>> heat.reduce_masked(breast, reduction="median", axis=1)  # per-row median
+            >>> Pipeline().source("image_bytes").reduce("p90")
         """
+        if mask is None:
+            return self.pipe(
+                self._continuation().reduce(reduction=reduction, axis=axis)
+            )
         return self._node_op(
             "reduce_masked", {"mask": mask, "reduction": reduction, "axis": axis}
         )

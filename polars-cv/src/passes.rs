@@ -350,7 +350,7 @@ mod tests {
                 json!({"op": "perceptual_hash", "algorithm": "perceptual", "hash_size": 64}),
                 "global",
             ),
-            (json!({"op": "reduce_sum"}), "global"),
+            (json!({"op": "reduce", "reduction": "sum"}), "global"),
             (
                 json!({"op": "resize", "height": 8, "width": 8, "filter": "bilinear"}),
                 "geometric",

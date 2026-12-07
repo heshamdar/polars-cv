@@ -12,6 +12,7 @@ from typing import Callable
 
 import numpy as np
 import polars as pl
+import pytest
 
 from polars_cv import Pipeline, numpy_from_struct
 from polars_cv.lazy import LazyPipelineExpr
@@ -114,43 +115,29 @@ class TestMergePipeMultipleBranches:
 
 
 class TestStatisticsVariants:
-    """Test statistics() and statistics_lazy() with various include combinations."""
+    """``statistics()`` is lazy: a merged ``LazyPipelineExpr``, sunk by the
+    caller or merged with other outputs."""
 
-    def test_statistics_returns_pl_expr(self) -> None:
-        """statistics() should return a pl.Expr (finalized)."""
-        pipe = Pipeline().source("image_bytes")
-        expr = pl.col("img").cv.pipe(pipe)
-        result = expr.statistics()
-        assert isinstance(result, pl.Expr)
-
-    def test_statistics_single_stat(self) -> None:
-        """statistics(include=['mean']) should return pl.Expr."""
-        pipe = Pipeline().source("image_bytes")
-        expr = pl.col("img").cv.pipe(pipe)
-        result = expr.statistics(include=["mean"])
-        assert isinstance(result, pl.Expr)
-
-    def test_statistics_max_min(self) -> None:
-        """statistics(include=['max', 'min']) should return pl.Expr."""
-        pipe = Pipeline().source("image_bytes")
-        expr = pl.col("img").cv.pipe(pipe)
-        result = expr.statistics(include=["max", "min"])
-        assert isinstance(result, pl.Expr)
-
-    def test_statistics_lazy_returns_lazy_expr(self) -> None:
-        """statistics_lazy() should return a LazyPipelineExpr."""
-        pipe = Pipeline().source("image_bytes")
-        expr = pl.col("img").cv.pipe(pipe)
-        result = expr.statistics_lazy()
+    @pytest.mark.parametrize(
+        "include", [None, ["mean"], ["max", "min"], ["mean", "std", "sum"]]
+    )
+    def test_statistics_returns_a_lazy_expr(self, include) -> None:
+        expr = pl.col("img").cv.pipe(Pipeline().source("image_bytes"))
+        result = expr.statistics(include=include)
         assert isinstance(result, LazyPipelineExpr)
+        assert isinstance(result.sink(), pl.Expr)
 
-    def test_statistics_lazy_with_include(self) -> None:
-        """statistics_lazy(include=[...]) should return LazyPipelineExpr."""
-        pipe = Pipeline().source("image_bytes")
-        expr = pl.col("img").cv.pipe(pipe)
-        for stat in ["mean", "std", "min", "max", "sum"]:
-            result = expr.statistics_lazy(include=[stat])
-            assert isinstance(result, LazyPipelineExpr)
+    def test_unsunk_statistics_are_not_an_expression(self) -> None:
+        """Polars refuses it rather than coercing it to a literal."""
+        expr = pl.col("img").cv.pipe(Pipeline().source("image_bytes"))
+        frame = pl.DataFrame({"img": [b""]})
+        with pytest.raises(TypeError, match="LazyPipelineExpr"):
+            frame.with_columns(stats=expr.statistics())
+
+    def test_prefix_names_every_field(self) -> None:
+        expr = pl.col("img").cv.pipe(Pipeline().source("image_bytes"))
+        stats = expr.statistics(include=["mean", "p90"], prefix="stat_")
+        assert stats._branch_aliases() == ["stat_mean", "stat_p90"]
 
 
 # ---------------------------------------------------------------------------

@@ -298,7 +298,22 @@ fn domain_cases(sample: &TypedOp, desc: &OpDesc) -> Vec<DomainCase> {
             .collect()
     };
     let parse = |fields: serde_json::Value| TypedOp::from_fields(desc.name, fields)?.ok();
-    let minimal = parse(serde_json::json!({}));
+    // The sample's required fields alone: no default, not optional.
+    let required: serde_json::Map<String, serde_json::Value> = sample
+        .fields_json()
+        .as_object()
+        .expect("fields are an object")
+        .iter()
+        .filter(|(name, _)| {
+            desc.fields.iter().any(|f| {
+                f.name == name.as_str()
+                    && f.default.is_none()
+                    && !matches!(f.ty, TypeDesc::Optional { .. })
+            })
+        })
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    let minimal = parse(serde_json::Value::Object(required));
     let base = minimal.as_ref().unwrap_or(sample);
     let mut out = cases(base, &[]);
     let mut add = |op: &TypedOp, with: String| {
@@ -538,19 +553,18 @@ mod tests {
                 "'hash_size'",
                 "",
             ),
-            (json!({"op": "reduce_max", "axis": "rows"}), "'axis'", ""),
-            (json!({"op": "reduce_min", "axis": "rows"}), "'axis'", ""),
-            (json!({"op": "reduce_mean", "axis": "rows"}), "'axis'", ""),
             (
-                json!({"op": "reduce_std", "axis": null, "ddof": "one"}),
-                "'ddof'",
+                json!({"op": "reduce", "reduction": "max", "axis": "rows"}),
+                "'axis'",
                 "",
             ),
+            (json!({"op": "reduce_argmax", "axis": "rows"}), "'axis'", ""),
             (
-                json!({"op": "reduce_std", "axis": null, "ddof": 300}),
-                "'ddof'",
-                "out of range",
+                json!({"op": "reduce", "reduction": "maximum"}),
+                "'reduction'",
+                "unknown reduction",
             ),
+            (json!({"op": "reduce", "reduction": 5}), "'reduction'", ""),
             (
                 json!({"op": "rotate", "angle": 45.0, "expand": "yes",
                     "interpolation": "bilinear", "border_value": 0.0}),
@@ -642,9 +656,7 @@ mod tests {
             assert!(err.contains(field) && err.contains(also), "{spec}: {err}");
         }
         // An absent (null) axis is a global reduction, not an error.
-        for op in ["reduce_max", "reduce_min", "reduce_mean"] {
-            parse(json!({"op": op, "axis": null})).unwrap();
-        }
+        parse(json!({"op": "reduce", "reduction": "max", "axis": null})).unwrap();
     }
 
     /// The binary ops are one typed op per `BinaryOp::NAMED` entry, each
@@ -953,8 +965,8 @@ mod tests {
         let case = |w: &str, i: &str, o: &str| (w.to_string(), i.to_string(), o.to_string());
         assert_eq!(domains("resize"), [case("", "buffer", "buffer")]);
         assert_eq!(domains("contour_area"), [case("", "contour", "vector")]);
-        assert!(domains("reduce_max").contains(&case("", "buffer", "scalar")));
-        assert!(domains("reduce_max").contains(&case("``axis``", "buffer", "buffer")));
+        assert!(domains("reduce").contains(&case("", "buffer", "scalar")));
+        assert!(domains("reduce").contains(&case("``axis``", "buffer", "buffer")));
         assert!(domains("histogram").contains(&case("", "buffer", "vector")));
         assert!(domains("histogram").contains(&case(
             "``output=\"quantized\"``",

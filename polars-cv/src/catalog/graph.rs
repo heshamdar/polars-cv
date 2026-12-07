@@ -275,8 +275,9 @@ pub enum GraphOp<M: Mode = Exec> {
         #[param(default = false)]
         invert: M::V<bool>,
     },
-    /// Reduce this image over the pixels a mask selects: all of them (one
-    /// value), or along ``axis`` 0 (one value per column) or 1 (per row).
+    /// ``reduce(reduction, axis=, mask=)``: this image reduced over the
+    /// pixels a mask selects, all of them (one value), or along ``axis`` 0
+    /// (one value per column) or 1 (per row).
     ///
     /// A pixel counts where the mask (u8 or float, ``[H, W]`` or
     /// ``[H, W, 1]`` of the image's size) is > 0, so ``apply_mask``'s
@@ -284,20 +285,18 @@ pub enum GraphOp<M: Mode = Exec> {
     /// an axis. A line with no masked pixel is NaN (0 for "sum" and
     /// "count"). Over every masked pixel (``axis=None``) it is
     /// ``masked_select(mask)`` then ``reduce(reduction)``, which it runs.
-    ///
-    /// Example:
-    ///     >>> heat.reduce_masked(breast, reduction="median", axis=1)  # per-row median
-    #[op(name = "reduce_masked", visibility = LazyOnly,
+    #[op(name = "reduce_masked", visibility = LazyOnly, mask_of = "reduce",
          sample = {"mask": "n0", "reduction": "p75", "axis": 1})]
     ReduceMasked {
-        /// The mask's node.
+        /// Reduce only the pixels this mask selects (u8 or float, ``[H, W]``
+        /// or ``[H, W, 1]`` of the image's size, set where > 0): every one,
+        /// or along ``axis`` 0 or 1. A line with no masked pixel is NaN (0
+        /// for "sum" and "count").
         mask: NodeRef,
-        /// The reduction: "sum", "mean" (default), "min", "max", "std",
-        /// "median", "count", or a percentile "pNN" ("p90", "p62.5").
-        #[param(default = "mean")]
+        /// As ``reduce``'s.
         reduction: M::V<Reduction>,
-        /// None for one value over every masked pixel, 0 for one per column,
-        /// 1 for one per row. It fixes the output rank, so it is literal-only.
+        /// As ``reduce``'s; under a mask, 0 or 1 of an ``[H, W]`` or
+        /// ``[H, W, C]`` image.
         axis: Option<M::L<u32>>,
     },
     /// The values of this image where a mask is set, as a 1-D buffer of the
@@ -422,8 +421,8 @@ pub enum GraphOp<M: Mode = Exec> {
         /// Contour-set expression (`List[Contour]`) to score.
         contours: ColumnRef,
         /// Reduction over each region's pixel values: "sum", "mean", "min",
-        /// "max" (default), "std", "median", "count", or a percentile "pNN"
-        /// ("p90", "p62.5").
+        /// "max" (default), "std", "sample_std", "median", "count", or a
+        /// percentile "pNN" ("p90", "p62.5").
         #[param(default = "max")]
         reduction: M::V<Reduction>,
         /// Region selection mode. ``"interior"`` — only pixels strictly inside the

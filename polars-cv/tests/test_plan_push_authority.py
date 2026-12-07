@@ -66,9 +66,21 @@ def _op_json(op: str, **params: object) -> str:
             ("vector", "f64", 1),
         ),
         # reductions: axis presence decides scalar-vs-buffer.
-        (_op_json("reduce_max", axis=0), ("buffer", "u8", 3), ("buffer", "u8", 2)),
-        (_op_json("reduce_max"), ("buffer", "u8", 3), ("scalar", "u8", 0)),
-        (_op_json("reduce_sum"), ("buffer", "u8", 3), ("scalar", "f64", 0)),
+        (
+            _op_json("reduce", reduction="max", axis=0),
+            ("buffer", "u8", 3),
+            ("buffer", "f64", 2),
+        ),
+        (
+            _op_json("reduce", reduction="max"),
+            ("buffer", "u8", 3),
+            ("scalar", "f64", 0),
+        ),
+        (
+            _op_json("reduce", reduction="sum"),
+            ("buffer", "u8", 3),
+            ("scalar", "f64", 0),
+        ),
         # domain transitions.
         (_op_json("extract_shape"), ("buffer", "u8", 3), ("vector", "f64", 1)),
         # extract_contours: contour coordinates are f64 by the geometry contract.
@@ -106,8 +118,8 @@ def test_replanning_reproduces_the_appended_states() -> None:
         .source("blob", dtype="u8")
         .grayscale()
         .histogram(bins=8, output="counts"),
-        Pipeline().source("blob", dtype="u8").reduce_max(axis=0),
-        Pipeline().source("blob", dtype="u8").reduce_sum(),
+        Pipeline().source("blob", dtype="u8").reduce("max", axis=0),
+        Pipeline().source("blob", dtype="u8").reduce("sum"),
         Pipeline()
         .source("blob", dtype="u8")
         .grayscale()
@@ -145,9 +157,9 @@ def test_axis_reduction_ndim_decrements_exactly_once() -> None:
     """Regression: the old full-replay tracking re-subtracted axis
     reductions' ndim on every subsequent append."""
     pipe = Pipeline().source("blob", dtype="u8").assert_shape(dims=[None] * 3)
-    pipe = pipe.reduce_max(axis=0)
+    pipe = pipe.reduce("max", axis=0)
     assert pipe._state.ndim == 2
-    pipe = pipe.reduce_min(axis=0)
+    pipe = pipe.reduce("min", axis=0)
     assert pipe._state.ndim == 1
 
 

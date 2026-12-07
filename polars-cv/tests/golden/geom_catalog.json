@@ -707,6 +707,7 @@
             "min",
             "max",
             "std",
+            "sample_std",
             "median",
             "count"
           ]

@@ -102,7 +102,7 @@ def main() -> None:
         b=pl.col("image").cv.pipe(resized.scale(1 / 255)).sink("blob")
     )
     stage_two = stage_one.select(
-        mean=pl.col("b").cv.pipe(Pipeline().source("blob").reduce_mean()).sink()
+        mean=pl.col("b").cv.pipe(Pipeline().source("blob").reduce("mean")).sink()
     )
     assert stage_two.schema["mean"] == pl.Float64
     # --8<-- [end:blob]

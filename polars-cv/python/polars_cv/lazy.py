@@ -454,7 +454,7 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
             ```python
             >>> gray = pl.col("image").cv.pipe(gray_pipe).alias("gray")
             >>> hash_ = gray.perceptual_hash().alias("hash")
-            >>> brightness = gray.reduce_mean().alias("brightness")
+            >>> brightness = gray.reduce("mean").alias("brightness")
             >>>
             >>> # One struct column: {brightness: Float64, hash: List(UInt8)}
             >>> expr = hash_.merge_pipe(brightness).sink()
@@ -516,130 +516,65 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
         include: list[str] | None = None,
         *,
         mask: "LazyPipelineExpr | None" = None,
-    ) -> pl.Expr:
-        """
-        Compute multiple statistics from the buffer in a single pass.
-
-        Returns a Struct column with named fields for each statistic.
-        By default includes: mean, std, min, max.
-
-        This is a convenience method that creates branching reduction pipelines
-        and merges them into a single multi-output expression.
-
-        Args:
-            include: List of statistics to compute. Valid options:
-                - "mean": Arithmetic mean
-                - "std": Standard deviation
-                - "min": Minimum value
-                - "max": Maximum value
-                - "sum": Sum of all values
-                - "median": The median
-                - "pNN": The NN-th percentile, e.g. "p10", "p97.5"
-                - "count": How many values (every channel; under ``mask``, the masked ones)
-                If None, defaults to ["mean", "std", "min", "max"].
-            mask: Reduce only the pixels this mask selects (u8 or float, set
-                where > 0), as ``reduce_masked`` does. Over no pixel a
-                statistic is NaN (0 for "sum" and "count").
-
-        Returns:
-            A Polars expression that returns a Struct column with the
-            requested statistics as fields.
-
-        Example:
-            ```python
-            >>> # Get statistics for processed images
-            >>> pipe = Pipeline().source("image_bytes").grayscale()
-            >>> img = pl.col("image").cv.pipe(pipe)
-            >>> stats_expr = img.statistics()
-            >>> df.with_columns(stats=stats_expr)
-            >>> # Access: df["stats"].struct.field("mean")
-            >>>
-            >>> # Only compute specific stats
-            >>> stats_expr = img.statistics(include=["min", "max"])
-            ```
-        """
-        names, stat_nodes = self._stat_nodes(include, mask=mask)
-        merged = self._merge_stat_nodes(stat_nodes)
-        return merged.sink({name: None for name in names})
-
-    def statistics_lazy(
-        self,
-        include: list[str] | None = None,
-        *,
-        mask: "LazyPipelineExpr | None" = None,
+        prefix: str = "",
     ) -> "LazyPipelineExpr":
         """
-        Create a lazy pipeline for computing multiple statistics.
+        Several reductions of this buffer at once, one struct field each.
 
-        Unlike `statistics()` which returns a finalized pl.Expr, this method
-        returns a LazyPipelineExpr that can be merged with other pipelines
-        for multi-output composition.
-
-        When sunk, each statistic becomes a separate field in the output struct.
-        The stat nodes are aliased with prefixed names: "stat_mean", "stat_std", etc.
+        Each statistic is ``reduce(name, mask=mask)``, aliased ``prefix +
+        name``, and the result merges them: ``.sink()`` writes a struct with
+        one field per statistic, and ``merge_pipe`` composes it with other
+        outputs (a merged ``statistics()`` adds its fields). The buffer is
+        computed once for all of them, and under ``mask`` the masked values
+        are gathered once.
 
         Args:
-            include: Statistics to compute, as ``statistics()`` names them
-                ("mean", "std", "min", "max", "sum", "median", "count", or a
-                percentile "pNN"). If None, defaults to
+            include: The statistics, each a reduction as ``reduce`` names it:
+                "mean", "std", "sample_std", "min", "max", "sum", "median",
+                "count", or a percentile "pNN" ("p10", "p97.5"). If None,
                 ["mean", "std", "min", "max"].
-            mask: Reduce only the pixels this mask selects, as
-                ``statistics()``.
+            mask: Reduce only the pixels this mask selects (u8 or float, set
+                where > 0), as ``reduce(mask=)`` does. Over no pixel a
+                statistic is NaN (0 for "sum" and "count").
+            prefix: Prepended to each field name, so two ``statistics()``
+                can be merged ("stat_" gives "stat_mean", ...).
 
         Returns:
-            A LazyPipelineExpr representing the merged statistics pipelines.
-            Can be composed with other pipelines using merge_pipe().
+            A merged ``LazyPipelineExpr``, one output per statistic.
 
         Example:
             ```python
-            >>> # Compose stats with other outputs
-            >>> pipe = Pipeline().source("image_bytes")
-            >>> img = pl.col("image").cv.pipe(pipe).alias("img")
-            >>> gray = img.pipe(Pipeline().grayscale()).alias("gray")
-            >>> stats = gray.statistics_lazy()  # Creates stat_mean, stat_std, etc.
+            >>> img = pl.col("image").cv.pipe(Pipeline().source("image_bytes"))
+            >>> df.with_columns(stats=img.statistics(["mean", "p90"]).sink())
+            >>> # df["stats"].struct.field("p90")
             >>>
-            >>> # Merge and sink together
-            >>> result = img.merge_pipe(gray, stats)
-            >>> expr = result.sink({
-            ...     "img": "tensor",
-            ...     "gray": "tensor",
-            ...     "stat_mean": None,
-            ...     "stat_std": None,
-            ...     "stat_min": None,
-            ...     "stat_max": None,
-            ... })
+            >>> # Composed with other outputs in one struct
+            >>> gray = img.pipe(Pipeline().grayscale()).alias("gray")
+            >>> both = gray.merge_pipe(gray.statistics(prefix="stat_")).sink(
+            ...     {"gray": "png", "stat_mean": None, "stat_std": None,
+            ...      "stat_min": None, "stat_max": None}
+            ... )
             ```
         """
-        _, stat_nodes = self._stat_nodes(include, prefix="stat_", mask=mask)
-        return self._merge_stat_nodes(stat_nodes)
+        nodes = self._stat_nodes(include, prefix=prefix, mask=mask)
+        # Always a merge, so `.sink()` is a struct even for one statistic.
+        return nodes[0].merge_pipe(*nodes[1:])
 
     # --- Internal Helpers ---
 
     def _stat_nodes(
         self,
         include: "list[str] | None",
-        prefix: str = "",
-        mask: "LazyPipelineExpr | None" = None,
-    ) -> "tuple[list[str], list[LazyPipelineExpr]]":
-        """Build one aliased reduction node per requested statistic.
+        prefix: str,
+        mask: "LazyPipelineExpr | None",
+    ) -> "list[LazyPipelineExpr]":
+        """One aliased ``reduce`` node per requested statistic, in ``include``
+        order.
 
-        Shared by :meth:`statistics` and :meth:`statistics_lazy`, which differ
-        only in the alias prefix and in whether they sink the result. They used
-        to carry a copy each of the accepted-name set and of the five-arm
-        dispatch, both ending ``else: continue`` — so a name that passed
-        validation but missed the chain vanished from the output silently.
-        Each statistic is now a ``Reduction`` the op parses (``reduce``), so
-        there is no name list here. Under a mask every statistic reduces one
-        ``masked_select`` node: the masked values are gathered once, not once
-        per statistic.
-
-        Args:
-            include: Statistic names, or ``None`` for :data:`_DEFAULT_STATS`.
-            prefix: Prepended to each output alias.
-            mask: Reduce only the pixels this mask selects (``masked_select``).
-
-        Returns:
-            The output aliases and their nodes, in ``include`` order.
+        Each statistic is a ``Reduction`` the op parses, so there is no name
+        list here: an unknown one is refused where it is built. Under a mask
+        every statistic reduces one ``masked_select`` node, so the masked
+        values are gathered once, not once per statistic.
 
         Raises:
             ValueError: If a name is not a known statistic, or none were asked
@@ -647,28 +582,18 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
         """
         from polars_cv.pipeline import Pipeline
 
-        # Materialised before anything reads it. The validation loop below and
-        # the node comprehension further down each iterate `include`, so a
-        # one-shot iterable (a generator, `iter([...])`) was exhausted by the
-        # first pass and produced zero nodes — surfacing as `IndexError` from
-        # `_merge_stat_nodes` rather than the "at least one statistic" message.
+        # Materialised before anything reads it, so a one-shot iterable (a
+        # generator) is read once.
         include = list(_DEFAULT_STATS) if include is None else list(include)
 
         if not include:
             raise ValueError("At least one statistic must be included")
 
-        names = [f"{prefix}{stat}" for stat in include]
         values = self if mask is None else self.masked_select(mask)
-        nodes = [
-            values.pipe(Pipeline().reduce(stat)).alias(name)
-            for stat, name in zip(include, names)
+        return [
+            values.pipe(Pipeline().reduce(stat)).alias(f"{prefix}{stat}")
+            for stat in include
         ]
-        return names, nodes
-
-    @staticmethod
-    def _merge_stat_nodes(nodes: "list[LazyPipelineExpr]") -> "LazyPipelineExpr":
-        """Fold the stat nodes into one multi-output expression."""
-        return nodes[0] if len(nodes) == 1 else nodes[0].merge_pipe(*nodes[1:])
 
     def _continuation(self) -> "Pipeline":
         """A sourceless Pipeline that starts from this expression's planned state.

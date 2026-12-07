@@ -354,22 +354,37 @@ def _numpy_reduction(name: str) -> Callable[..., Any]:
         "min": np.min,
         "max": np.max,
         "std": np.std,
+        "sample_std": lambda a, axis=None: np.std(a, axis=axis, ddof=1),
         "median": np.median,
     }[name]
 
 
 def _interpolates_infinity(x: np.ndarray, p: Params) -> bool:
     """Whether NumPy would interpolate an infinity into NaN here (a
-    percentile or median over an infinite value): no rule worth matching, as
-    for ``reduce_percentile``."""
+    percentile or median over an infinite value): no rule worth matching."""
     name = p["reduction"]
     return (name.startswith("p") or name == "median") and bool(np.isinf(x).any())
 
 
 def _reduce_tol(x: np.ndarray, p: Params) -> Tol:
-    """A sum's summation-order bound grows with ``n``; every other reduction
-    is a statistic."""
-    return _sum_tol(x, p) if p["reduction"] == "sum" else _stat_tol(x, p)
+    """A sum's summation-order bound grows with ``n``, a mean's and a
+    standard deviation's are their own; every other reduction is a statistic."""
+    name = p["reduction"]
+    if name == "sum":
+        return _sum_tol(x, p)
+    if name == "mean":
+        return _mean_tol(x, p)
+    if name in ("std", "sample_std"):
+        return _std_tol(x, p)
+    return _stat_tol(x, p)
+
+
+def _reduce_ref_accepts(x: np.ndarray, p: Params) -> bool:
+    """No interpolated infinity, and a sample standard deviation of more
+    than one value (NumPy warns over one; the engine's NaN is documented)."""
+    if p["reduction"] == "sample_std" and x.size < 2:
+        return False
+    return not _interpolates_infinity(x, p)
 
 
 def _block_params(draw: st.DrawFn, x: np.ndarray) -> Params:
@@ -384,7 +399,18 @@ def _block_params(draw: st.DrawFn, x: np.ndarray) -> Params:
 
 
 def _reduce_params(draw: st.DrawFn, x: np.ndarray) -> Params:
-    names = ["sum", "mean", "min", "max", "std", "median", "count", "p90", "p62.5"]
+    names = [
+        "sum",
+        "mean",
+        "min",
+        "max",
+        "std",
+        "sample_std",
+        "median",
+        "count",
+        "p90",
+        "p62.5",
+    ]
     return {"reduction": draw(st.sampled_from(names), label="reduction")}
 
 
@@ -1643,18 +1669,6 @@ def _popcount_ref(x: np.ndarray, p: Params) -> np.float64:
     return np.float64(np.unpackbits(np.ascontiguousarray(x).view(np.uint8)).sum())
 
 
-def _percentile_params(draw: st.DrawFn, x: np.ndarray) -> Params:
-    return {"q": draw(_nice(0, 100), label="q")}
-
-
-def _std_params(draw: st.DrawFn, x: np.ndarray) -> Params:
-    return {"ddof": draw(st.integers(0, 1), label="ddof")}
-
-
-def _std_ref_accepts(x: np.ndarray, p: Params) -> bool:
-    return x.size > p.get("ddof", 0)
-
-
 def _axis_params(draw: st.DrawFn, x: np.ndarray) -> Params:
     return {"axis": draw(st.integers(0, x.ndim - 1), label="axis")}
 
@@ -2454,70 +2468,12 @@ OPS: dict[str, OpSpec] = {
         ),
         # --- terminal: scalar ----------------------------------------------------------
         _spec(
-            "reduce_sum",
-            ref=_scalar_result(lambda x, p: x.astype(np.float64).sum()),
-            tol=_sum_tol,
-            kind="global",
-            domain_out="scalar",
-            terminal=True,
-        ),
-        _spec(
-            "reduce_mean",
-            ref=_scalar_result(lambda x, p: x.astype(np.float64).mean()),
-            tol=_mean_tol,
-            kind="global",
-            domain_out="scalar",
-            terminal=True,
-        ),
-        _spec(
-            "reduce_min",
-            ref=_scalar_result(lambda x, p: x.min()),
-            kind="global",
-            defines_non_finite=True,
-            domain_out="scalar",
-            terminal=True,
-        ),
-        _spec(
-            "reduce_max",
-            ref=_scalar_result(lambda x, p: x.max()),
-            kind="global",
-            defines_non_finite=True,
-            domain_out="scalar",
-            terminal=True,
-        ),
-        _spec(
-            "reduce_std",
-            _std_params,
-            ref=_scalar_result(lambda x, p: x.astype(np.float64).std(ddof=p["ddof"])),
-            ref_accepts=_std_ref_accepts,
-            tol=_std_tol,
-            kind="global",
-            domain_out="scalar",
-            terminal=True,
-        ),
-        _spec(
-            "reduce_percentile",
-            _percentile_params,
-            ref=_scalar_result(
-                lambda x, p: np.percentile(x.astype(np.float64), p["q"])
-            ),
-            # numpy interpolates an infinity into NaN (its p0 of [1, inf] is
-            # NaN), no rule worth matching; NaN alone is defined (NaN out).
-            ref_accepts=lambda x, p: not np.isinf(x).any(),
-            tol=_stat_tol,
-            kind="global",
-            defines_non_finite=True,
-            domain_out="scalar",
-            terminal=True,
-            note="linear interpolation, as numpy's default",
-        ),
-        _spec(
             "reduce",
             _reduce_params,
             ref=_scalar_result(
                 lambda x, p: _numpy_reduction(p["reduction"])(x.astype(np.float64))
             ),
-            ref_accepts=lambda x, p: not _interpolates_infinity(x, p),
+            ref_accepts=_reduce_ref_accepts,
             tol=_reduce_tol,
             kind="global",
             defines_non_finite=True,

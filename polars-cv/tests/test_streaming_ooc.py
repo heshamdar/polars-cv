@@ -109,7 +109,7 @@ class TestSpillCapableOperatorsDownstream:
         import polars as pl
 
         df = _make_df(300)
-        sum_pipe = Pipeline().source("image_bytes").grayscale().reduce_sum()
+        sum_pipe = Pipeline().source("image_bytes").grayscale().reduce("sum")
         blob_pipe = (
             Pipeline().source("image_bytes").resize(height=4, width=4).grayscale()
         )

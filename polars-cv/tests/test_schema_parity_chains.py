@@ -150,7 +150,7 @@ def test_grayscale_is_fixed_one_channel_and_drops_alpha(channels: int) -> None:
 #: Steps with no ``OpShape`` (graph-level), which wipe the H/W hints.
 #: After one of these the array sink has no shape to plan and must refuse.
 _HINT_INVALIDATING = {
-    "reduce_sum": lambda p: p.reduce_sum(),
+    "reduce": lambda p: p.reduce("sum"),
     "reduce_argmax": lambda p: p.reduce_argmax(axis=0),
     "perceptual_hash": lambda p: p.perceptual_hash(),
     "extract_shape": lambda p: p.extract_shape(),
@@ -185,7 +185,7 @@ def test_array_sink_refuses_after_a_hint_invalidating_step(name: str) -> None:
         # set one — so a sink keyword rename, or any unrelated build error,
         # would have kept this test green while testing nothing.
         # A scalar has no array form at all: that is the reason, not a shape.
-        expected = "cannot write a scalar output" if name == "reduce_sum" else "shape"
+        expected = "cannot write a scalar output" if name == "reduce" else "shape"
         assert expected in (result.reason or "").lower(), (
             f"{name}: the array sink was refused, but not for an unknown "
             f"shape. Reason: {result.reason!r}"
@@ -383,7 +383,7 @@ def test_image_codec_carve_out_is_still_narrow() -> None:
     assert encodable_by_image_codec(_base())
     assert encodable_by_image_codec(_base().grayscale())
     assert not encodable_by_image_codec(_base().cast("f32"))
-    assert not encodable_by_image_codec(_base().reduce_sum())
+    assert not encodable_by_image_codec(_base().reduce("sum"))
 
 
 # ---------------------------------------------------------------------------
@@ -392,7 +392,7 @@ def test_image_codec_carve_out_is_still_narrow() -> None:
 
 
 @plugin_required
-@pytest.mark.parametrize("reducer", ["reduce_sum", "reduce_max", "reduce_min"])
+@pytest.mark.parametrize("reducer", ["sum", "max", "min"])
 def test_a_runtime_vector_reduces(reducer: str) -> None:
     """`extract_shape()` produces a runtime `NodeOutput::Vector`; a reduction
     over it must plan and execute the same scalar.
@@ -406,14 +406,14 @@ def test_a_runtime_vector_reduces(reducer: str) -> None:
     and `label_reduce` test sent the vector straight to a sink, so the fix
     could be reverted wholesale and the suite would stay green.
     """
-    pipe = getattr(_base().extract_shape(), reducer)()
+    pipe = _base().extract_shape().reduce(reducer)
     assert_plan_equals_exec(_df(), pl.col("img").cv.pipe(pipe).sink())
 
 
 @plugin_required
 def test_a_runtime_vector_reduces_to_the_right_value() -> None:
     """Plan/exec parity is not enough — check the arithmetic reaches the op."""
-    pipe = _base().extract_shape().reduce_sum()
+    pipe = _base().extract_shape().reduce("sum")
     got = _df().select(r=pl.col("img").cv.pipe(pipe).sink())["r"].to_list()
     assert got == [float(H + W + 3)] * _df().height, (
         f"expected the shape triple to sum to {H + W + 3}, got {got}"

@@ -206,11 +206,10 @@ class TestRefusals:
     @pytest.mark.parametrize(
         "build",
         [
-            lambda p: p.reduce_percentile(this.height),
             lambda p: p.normalize_percentile(low=1.0, high=this.width),
             lambda p: p.rank_filter(height=3, width=3, q=this.height // 2),
         ],
-        ids=["reduce_percentile", "normalize_percentile", "rank_filter"],
+        ids=["normalize_percentile", "rank_filter"],
     )
     def test_a_percentile_is_refused(self, build) -> None:
         """A percentile is a rank in the values, not a size: its type
@@ -279,7 +278,6 @@ class TestRefusals:
 #: Percentile fields, whose type takes no ``this``: the sweep below holds
 #: their annotations to it.
 PERCENTILES = {
-    ("reduce_percentile", "q"),
     ("rank_filter", "q"),
     ("normalize_percentile", "low"),
     ("normalize_percentile", "high"),

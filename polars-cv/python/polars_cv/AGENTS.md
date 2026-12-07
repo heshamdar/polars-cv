@@ -201,8 +201,7 @@ rank, or dtype**. Everything else follows from that one invariant.
    thresholds, contrast/gamma/brightness/sharpen factors, morphology
    ksize/iterations, channel_select index, rasterize
    `width`/`height`/`fill_value`/`background`, histogram
-   `range` (both ends), extract_contours `min_area`, reduce_percentile q,
-   reduce_std ddof.
+   `range` (both ends), extract_contours `min_area`, rank_filter q.
 2. *Per-element lists* — the list **length** stays structural while each
    element may be an expression: warp_affine `matrix`, `reshape` shape,
    convolve2d `kernel` (which is what makes `sharpen(strength)` dynamic),

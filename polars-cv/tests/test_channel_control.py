@@ -60,7 +60,7 @@ class TestGrayscaleKeepdims:
             .source("image_bytes")
             .grayscale(keepdims=False)
             .cast("f64")
-            .reduce_mean(axis=0)
+            .reduce("mean", axis=0)
         )
         (got,) = _run(pipe, RGB)
         np.testing.assert_allclose(got, _gray_of(RGB)[..., 0].mean(axis=0))

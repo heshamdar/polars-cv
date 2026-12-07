@@ -238,6 +238,8 @@ struct OpAttrs {
     python: Option<String>,
     /// A `Visibility` variant; `None` is `Public`.
     visibility: Option<Ident>,
+    /// The public op this `LazyOnly` op is the masked form of.
+    mask_of: Option<String>,
     sample: Option<TokenStream2>,
 }
 
@@ -246,6 +248,7 @@ fn op_attrs(attrs: &[Attribute]) -> syn::Result<OpAttrs> {
         name: None,
         python: None,
         visibility: None,
+        mask_of: None,
         sample: None,
     };
     for attr in attrs.iter().filter(|a| a.path().is_ident("op")) {
@@ -266,8 +269,12 @@ fn op_attrs(attrs: &[Attribute]) -> syn::Result<OpAttrs> {
                 out.name = Some(value.value());
             } else if m.path.is_ident("python") {
                 out.python = Some(value.value());
+            } else if m.path.is_ident("mask_of") {
+                out.mask_of = Some(value.value());
             } else {
-                return Err(m.error("unknown #[op] key (name, python, visibility, sample)"));
+                return Err(
+                    m.error("unknown #[op] key (name, python, visibility, mask_of, sample)")
+                );
             }
             Ok(())
         })?;
@@ -385,6 +392,18 @@ pub fn derive_ops(input: &DeriveInput) -> syn::Result<TokenStream2> {
         let visibility = attrs
             .visibility
             .unwrap_or_else(|| Ident::new("Public", proc_macro2::Span::call_site()));
+        // A masked form reads a mask node, so it is lazy-only, and it has no
+        // method of its own: its base op's lazy method reaches it.
+        if attrs.mask_of.is_some() && visibility != "LazyOnly" {
+            return Err(syn::Error::new(
+                span,
+                "#[op(mask_of = ...)] is a masked form: it is `visibility = LazyOnly`",
+            ));
+        }
+        let mask_of = match &attrs.mask_of {
+            Some(base) => quote!(::core::option::Option::Some(#base)),
+            None => quote!(::core::option::Option::None),
+        };
         let field_names: Vec<String> = named
             .iter()
             .map(|f| f.ident.as_ref().unwrap().unraw().to_string())
@@ -525,6 +544,7 @@ pub fn derive_ops(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 name: #wire_name,
                 python: #python,
                 visibility: ::view_buffer::mode::Visibility::#visibility,
+                mask_of: #mask_of,
                 doc: #doc,
                 fields: ::std::vec![#(#field_descs),*],
             }

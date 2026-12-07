@@ -51,16 +51,9 @@ def _array(pipe: Pipeline, arr: np.ndarray) -> np.ndarray:
 
 @plugin_required
 @pytest.mark.parity(
-    ops=[
-        "reduce_max",
-        "reduce_min",
-        "reduce_mean",
-        "reduce_std",
-        "reduce_sum",
-        "reduce_argmax",
-        "reduce_argmin",
-    ],
-    against="NumPy `np.max/min/mean/std/sum/argmax/argmin` on a random u8 RGB image",
+    ops=["reduce", "reduce_argmax", "reduce_argmin"],
+    against="NumPy `np.max/min/mean/std/sum/argmax/argmin` (std with ddof 0 and 1) "
+    "on a random u8 RGB image",
     tolerance="exact for max/min/argmax/argmin/sum; rtol 1e-9 for mean/std",
 )
 class TestReductionsReference:
@@ -80,54 +73,54 @@ class TestReductionsReference:
         """Global maximum across entire array: a single scalar."""
         expected = np.max(sample_image)
         assert expected == 255
-        assert _scalar(_src().reduce_max(), sample_image) == expected
+        assert _scalar(_src().reduce("max"), sample_image) == expected
 
     def test_max_per_channel_reference(self, sample_image: np.ndarray) -> None:
         """Maximum per channel (reduce over H, W): shape (3,) for RGB."""
         expected = np.max(sample_image, axis=(0, 1))
         assert expected.shape == (3,)
-        actual = _array(self._per_channel().reduce_max(axis=0), sample_image)
+        actual = _array(self._per_channel().reduce("max", axis=0), sample_image)
         np.testing.assert_array_equal(actual, expected)
 
     def test_max_per_row_reference(self, sample_image: np.ndarray) -> None:
         """Maximum per row (reduce over W axis)."""
         expected = np.max(sample_image, axis=1)
         assert expected.shape == (H, C)
-        actual = _array(_src().reduce_max(axis=1), sample_image)
+        actual = _array(_src().reduce("max", axis=1), sample_image)
         np.testing.assert_array_equal(actual, expected)
 
     def test_min_global_reference(self, sample_image: np.ndarray) -> None:
         """Global minimum across entire array."""
         expected = np.min(sample_image)
         assert expected == 0
-        assert _scalar(_src().reduce_min(), sample_image) == expected
+        assert _scalar(_src().reduce("min"), sample_image) == expected
 
     def test_min_per_channel_reference(self, sample_image: np.ndarray) -> None:
         """Minimum per channel."""
         expected = np.min(sample_image, axis=(0, 1))
         assert expected.shape == (3,)
-        actual = _array(self._per_channel().reduce_min(axis=0), sample_image)
+        actual = _array(self._per_channel().reduce("min", axis=0), sample_image)
         np.testing.assert_array_equal(actual, expected)
 
     def test_mean_global_reference(self, sample_image: np.ndarray) -> None:
         """Global mean across entire array (uniform [0,256) is about 127.5)."""
         expected = np.mean(sample_image)
         assert 120 < expected < 135
-        actual = _scalar(_src().reduce_mean(), sample_image)
+        actual = _scalar(_src().reduce("mean"), sample_image)
         np.testing.assert_allclose(actual, expected, rtol=1e-9)
 
     def test_mean_per_channel_reference(self, sample_image: np.ndarray) -> None:
         """Mean per channel."""
         expected = np.mean(sample_image, axis=(0, 1))
         assert expected.shape == (3,)
-        actual = _array(self._per_channel().reduce_mean(axis=0), sample_image)
+        actual = _array(self._per_channel().reduce("mean", axis=0), sample_image)
         np.testing.assert_allclose(actual, expected, rtol=1e-9)
 
     def test_std_population_reference(self, sample_image: np.ndarray) -> None:
         """Population standard deviation (ddof=0); uniform [0,256) is about 74."""
         expected = np.std(sample_image, ddof=0)
         assert 70 < expected < 78
-        actual = _scalar(_src().reduce_std(ddof=0), sample_image)
+        actual = _scalar(_src().reduce("std"), sample_image)
         np.testing.assert_allclose(actual, expected, rtol=1e-9)
 
     def test_std_sample_reference(self, sample_image: np.ndarray) -> None:
@@ -136,8 +129,8 @@ class TestReductionsReference:
         expected_sample = np.std(sample_image, ddof=1)
         assert expected_sample > expected_pop
 
-        actual_pop = _scalar(_src().reduce_std(ddof=0), sample_image)
-        actual_sample = _scalar(_src().reduce_std(ddof=1), sample_image)
+        actual_pop = _scalar(_src().reduce("std"), sample_image)
+        actual_sample = _scalar(_src().reduce("sample_std"), sample_image)
         np.testing.assert_allclose(actual_pop, expected_pop, rtol=1e-9)
         np.testing.assert_allclose(actual_sample, expected_sample, rtol=1e-9)
         assert actual_sample > actual_pop
@@ -146,29 +139,22 @@ class TestReductionsReference:
         """Standard deviation per channel."""
         expected = np.std(sample_image, axis=(0, 1))
         assert expected.shape == (3,)
-        actual = _array(self._per_channel().reduce_std(axis=0), sample_image)
+        actual = _array(self._per_channel().reduce("std", axis=0), sample_image)
         np.testing.assert_allclose(actual, expected, rtol=1e-9)
 
     def test_sum_global_reference(self, sample_image: np.ndarray) -> None:
         """Global sum across entire array (integer-exact in polars-cv's f64)."""
         expected = np.sum(sample_image, dtype=np.int64)
         assert abs(expected - H * W * C * 127.5) < H * W * C * 127.5 * 0.1
-        actual = _scalar(_src().reduce_sum(), sample_image)
+        actual = _scalar(_src().reduce("sum"), sample_image)
         assert actual == expected
 
     def test_sum_per_channel_reference(self, sample_image: np.ndarray) -> None:
-        """
-        Sum per channel.
-
-        ``reduce_sum`` has no ``axis``, so the per-channel sum is the per-channel
-        ``reduce_mean`` times the pixel count; the product is an exact integer in f64.
-        """
+        """Sum per channel (integer-exact in f64)."""
         expected = np.sum(sample_image, axis=(0, 1), dtype=np.int64)
         assert expected.shape == (3,)
-        mean = _array(self._per_channel().reduce_mean(axis=0), sample_image)
-        np.testing.assert_array_equal(
-            np.rint(mean * (H * W)).astype(np.int64), expected
-        )
+        actual = _array(self._per_channel().reduce("sum", axis=0), sample_image)
+        np.testing.assert_array_equal(actual, expected)
 
     def test_argmax_global_reference(self, sample_image: np.ndarray) -> None:
         """Index of global maximum (flattened); first occurrence on ties."""
@@ -207,7 +193,7 @@ class TestReductionsReference:
             {"x": [float_arr.astype(np.float64).tolist()]},
             schema={"x": pl.List(pl.List(pl.Float64))},
         )
-        pipe = Pipeline().source("list", dtype="f32").reduce_mean()
+        pipe = Pipeline().source("list", dtype="f32").reduce("mean")
         out = df.select(o=pl.col("x").cv.pipe(pipe).sink())
         assert out.schema["o"].is_float()
         np.testing.assert_allclose(
@@ -219,6 +205,6 @@ class TestReductionsReference:
         arr = np.random.default_rng(42).integers(0, 256, (10, 20, 3), dtype=np.uint8)
         expected = np.mean(arr, axis=1, keepdims=True)
         assert expected.shape == (10, 1, 3)
-        actual = _array(_src().reduce_mean(axis=1).expand_dims(axis=1), arr)
+        actual = _array(_src().reduce("mean", axis=1).expand_dims(axis=1), arr)
         assert actual.shape == expected.shape
         np.testing.assert_allclose(actual, expected, rtol=1e-9)
