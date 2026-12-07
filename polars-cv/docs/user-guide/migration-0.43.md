@@ -57,14 +57,18 @@ percentile now also take `axis`:
 | `reduce_masked(mask, reduction="median", axis=1)` | `reduce("median", axis=1, mask=mask)` |
 | `statistics_lazy()` | `statistics(prefix="stat_")` |
 
-**`statistics()` and `region_stats()` return a pipeline expression**, so sink
-them, or merge them with other outputs first. An un-sunk one given to
-`with_columns` raises `TypeError`.
+**`statistics()`, `region_stats()`, `mask_iou()`, `mask_dice()`,
+`hamming_distance()` and `hash_similarity()` return a pipeline expression**,
+so sink them, or merge them with other outputs first. An un-sunk one given to
+`with_columns` raises `TypeError`. The columns are as before: Float64, and
+UInt32 for `hamming_distance`.
 
 ```python
 stats = img.statistics(["mean", "p90"]).sink()
 both = img.merge_pipe(gray.statistics(prefix="stat_")).sink()
 regions = polars_cv.region_stats(pl.col("regions"), maps).sink()
+iou = polars_cv.mask_iou(pred, target).sink()
+bits = polars_cv.hamming_distance("hash", "hash_b").sink()
 ```
 
 ## `perceptual_hash(hash_size=)`

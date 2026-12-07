@@ -141,6 +141,7 @@ the same reason (its own output shape). All three share the one `Reduction`.
 | `.statistics(...)` used as a `pl.Expr` | `TypeError` from Polars | `.statistics(...).sink()` |
 | `.statistics_lazy(...)` | `AttributeError` | `.statistics(..., prefix="stat_")` |
 | `region_stats(...)` used as a `pl.Expr` | `TypeError` from Polars | `region_stats(...).sink()` |
+| `mask_iou`/`mask_dice`/`hamming_distance`/`hash_similarity` used as a `pl.Expr` | `TypeError` from Polars | add `.sink()` |
 | `reduce_min/max(axis=)` read as the input dtype | **f64, silently** | `.cast(<dtype>)` |
 | `reduce_min`/`max`/`percentile` over an empty axis | was refused at plan time; now NaN, as `reduce` always gave | check the extent |
 
@@ -161,10 +162,25 @@ No new kernel; every path runs the loops it ran before.
   same nodes as before. Identical.
 - A per-row percentile through a string column: one parse per row. Negligible.
 
+### Arithmetic on scalars, and lazy mask and hash metrics
+
+`mask_iou`, `mask_dice`, `hamming_distance` and `hash_similarity` sank their
+reductions and finished in Polars (`inter / (union + eps)`), because no op
+read a scalar. Now:
+
+- A single-buffer engine op that is pointwise with its shape preserved (read
+  off its contract: `step::reads_a_scalar`) takes a scalar and gives one; it
+  runs on a one-value buffer. An op that reads neighbours, channels or an
+  image shape refuses a scalar where it is built (`threshold`,
+  `channel_swap` and `normalize_preset` by their own shape checks).
+- A binary op takes two scalars. A scalar meets only a scalar, refused at
+  plan time even against a buffer of unknown rank.
+- A scalar output's column has its planned dtype (Float64 unless cast), so
+  `hamming_distance` keeps its UInt32 column as `reduce_popcount().cast("u32")`.
+
+All four helpers return a `LazyPipelineExpr` with the same values as before.
+
 ## Follow-ups (not in this change)
 
 - `normalize_percentile_masked` → `normalize_percentile(mask=)` through the
   same `mask_of` key.
-- `mask_iou`, `mask_dice`, `hamming_distance` and `hash_similarity` still sink
-  for the caller and return `pl.Expr`; lazy first would make them return a
-  pipeline expression too.

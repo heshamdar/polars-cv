@@ -689,6 +689,21 @@ pub(super) fn run_segment(
     if ops.is_empty() {
         return Ok((output, false));
     }
+    // A scalar runs as a one-value buffer and comes back a scalar: the
+    // planner admits only ops that map it value by value
+    // (`step::reads_a_scalar`).
+    if let NodeOutput::Scalar(value) = output {
+        let one = NodeOutput::from_buffer(ViewBuffer::from_scalar(value));
+        let (out, planned) = run_segment(one, ops, cache, cfg)?;
+        let value = out
+            .as_buffer()
+            .and_then(|b| b.scalar_f64())
+            .ok_or_else(|| {
+                "internal: a value-by-value segment over a scalar gave more than one value"
+                    .to_string()
+            })?;
+        return Ok((NodeOutput::Scalar(value), planned));
+    }
     // Taken by value, so a buffer nothing else holds reaches the segment as
     // its sole owner and a fused kernel can write it in place. Cloning it out
     // of a still-live `output` held a second reference for the whole run,

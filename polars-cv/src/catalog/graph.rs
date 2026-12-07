@@ -546,15 +546,18 @@ impl<M: Mode> GraphOp<M> {
     /// Every domain this op can consume.
     ///
     /// A set rather than a single domain because binary ops consume any
-    /// numeric container, which is `buffer` *and* `vector` (a perceptual hash
-    /// is a 1-D u8 buffer encoded as a vector — `hash_a ^ hash_b` is how the
-    /// library's own hamming distance starts). Declaring a single `Buffer`
-    /// read as "images only" and was wrong; accepting every domain would
-    /// stop rejecting `extract_contours()` into an element-wise op.
+    /// numeric container: `buffer`, `vector` (a perceptual hash is a 1-D u8
+    /// buffer encoded as a vector — `hash_a ^ hash_b` is how the library's
+    /// own hamming distance starts) and `scalar` (`inter / union`, two
+    /// reductions). Declaring a single `Buffer` read as "images only" and was
+    /// wrong; accepting every domain would stop rejecting
+    /// `extract_contours()` into an element-wise op. Both operands are held to
+    /// one shape, so a scalar meets only a scalar.
     pub fn input_domains(&self) -> Vec<Domain> {
         match self.role() {
+            Role::Binary(..) => vec![Domain::Buffer, Domain::Vector, Domain::Scalar],
             // A declaration describes whatever numeric container it follows.
-            Role::Binary(..) | Role::AssertShape { .. } => vec![Domain::Buffer, Domain::Vector],
+            Role::AssertShape { .. } => vec![Domain::Buffer, Domain::Vector],
             // Both sides are contour sets: the planner holds the operand to
             // this list too.
             Role::Regions(..) => vec![Domain::Contour],

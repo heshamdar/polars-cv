@@ -132,7 +132,7 @@ class TestHammingDistance:
         hash1 = pl.col("image1").cv.pipe(hash_pipe)
         hash2 = pl.col("image2").cv.pipe(hash_pipe)
 
-        result = df.with_columns(distance=hamming_distance(hash1, hash2))
+        result = df.with_columns(distance=hamming_distance(hash1, hash2).sink())
 
         # Identical images should have distance 0
         assert result["distance"][0] == 0.0
@@ -172,7 +172,7 @@ class TestHammingDistance:
         hash1 = pl.col("image1").cv.pipe(hash_pipe)
         hash2 = pl.col("image2").cv.pipe(hash_pipe)
 
-        result = df.with_columns(distance=hamming_distance(hash1, hash2))
+        result = df.with_columns(distance=hamming_distance(hash1, hash2).sink())
 
         # Structurally different images should have positive distance
         assert result["distance"][0] > 0, (
@@ -196,7 +196,7 @@ class TestHammingDistance:
         hash1 = pl.col("image1").cv.pipe(hash_pipe)
         hash2 = pl.col("image2").cv.pipe(hash_pipe)
 
-        result = df.with_columns(distance=hamming_distance(hash1, hash2))
+        result = df.with_columns(distance=hamming_distance(hash1, hash2).sink())
 
         # Similar images should have small distance (< 16 for 64-bit hash)
         assert result["distance"][0] <= 16
@@ -237,7 +237,7 @@ class TestHammingDistance:
         hash1 = pl.col("image1").cv.pipe(hash_pipe)
         hash2 = pl.col("image2").cv.pipe(hash_pipe)
 
-        result = df.with_columns(distance=hamming_distance(hash1, hash2))
+        result = df.with_columns(distance=hamming_distance(hash1, hash2).sink())
 
         # Distance should be positive for different images
         # Note: Maximum is 64 for 64-bit hash, but exact value depends on the algorithm
@@ -259,7 +259,7 @@ class TestHashSimilarity:
         hash1 = pl.col("image1").cv.pipe(hash_pipe)
         hash2 = pl.col("image2").cv.pipe(hash_pipe)
 
-        result = df.with_columns(similarity=hash_similarity(hash1, hash2))
+        result = df.with_columns(similarity=hash_similarity(hash1, hash2).sink())
 
         # Identical images should have 100% similarity
         assert result["similarity"][0] == 100.0
@@ -281,7 +281,7 @@ class TestHashSimilarity:
         hash1 = pl.col("image1").cv.pipe(hash_pipe)
         hash2 = pl.col("image2").cv.pipe(hash_pipe)
 
-        result = df.with_columns(similarity=hash_similarity(hash1, hash2))
+        result = df.with_columns(similarity=hash_similarity(hash1, hash2).sink())
 
         # Similar images should have > 75% similarity
         assert result["similarity"][0] >= 75.0
@@ -298,7 +298,7 @@ class TestHashSimilarity:
         hash1 = pl.col("image1").cv.pipe(hash_pipe)
         hash2 = pl.col("image2").cv.pipe(hash_pipe)
 
-        result = df.with_columns(similarity=hash_similarity(hash1, hash2))
+        result = df.with_columns(similarity=hash_similarity(hash1, hash2).sink())
 
         # Different solid colors may still have some similarity due to hash algorithm
         # Just verify the value is reasonable (between 0 and 100)
@@ -325,7 +325,8 @@ class TestHashSimilarity:
             hash1 = pl.col("image1").cv.pipe(pipe)
             hash2 = pl.col("image2").cv.pipe(pipe)
             out = df.select(
-                d=hamming_distance(hash1, hash2), s=hash_similarity(hash1, hash2)
+                d=hamming_distance(hash1, hash2).sink(),
+                s=hash_similarity(hash1, hash2).sink(),
             ).row(0, named=True)
             assert out["d"] > 0
             assert out["s"] == pytest.approx(100.0 * (1 - out["d"] / bits))
@@ -363,7 +364,7 @@ class TestHashComparisonBatch:
         hash1 = pl.col("image1").cv.pipe(hash_pipe)
         hash2 = pl.col("image2").cv.pipe(hash_pipe)
 
-        result = df.with_columns(distance=hamming_distance(hash1, hash2))
+        result = df.with_columns(distance=hamming_distance(hash1, hash2).sink())
 
         # First pair: identical images → distance 0
         assert result["distance"][0] == 0.0
@@ -399,7 +400,7 @@ class TestHashComparisonBatch:
         hash1 = pl.col("image1").cv.pipe(hash_pipe)
         hash2 = pl.col("image2").cv.pipe(hash_pipe)
 
-        result = df.with_columns(similarity=hash_similarity(hash1, hash2))
+        result = df.with_columns(similarity=hash_similarity(hash1, hash2).sink())
 
         # First pair: identical images → 100% similarity
         assert result["similarity"][0] == 100.0
@@ -447,7 +448,7 @@ class TestIntegrationWithPerceptualHash:
         img_hash = pl.col("image").cv.pipe(hash_pipe)
         ref_hash = pl.col("reference").cv.pipe(hash_pipe)
 
-        result = df.with_columns(similarity=hash_similarity(img_hash, ref_hash))
+        result = df.with_columns(similarity=hash_similarity(img_hash, ref_hash).sink())
 
         # Original vs Original: 100%
         assert result["similarity"][0] == 100.0
@@ -492,29 +493,29 @@ class TestHashColumns:
         expected = df.select(
             hamming_distance(
                 pl.col("image").cv.pipe(pipe), pl.col("image").reverse().cv.pipe(pipe)
-            )
+            ).sink()
         ).to_series()
         assert expected.to_list()[0] > 0
         for a, b in [("hash", "other"), (pl.col("hash"), pl.col("other"))]:
-            got = df.select(hamming_distance(a, b)).to_series()
+            got = df.select(hamming_distance(a, b).sink()).to_series()
             assert got.to_list() == expected.to_list()
 
     def test_a_pipeline_and_a_column_mix(self) -> None:
         df = self._hashes()
         pipe = Pipeline().source("image_bytes").perceptual_hash()
-        out = df.select(hamming_distance(pl.col("image").cv.pipe(pipe), "hash"))
+        out = df.select(hamming_distance(pl.col("image").cv.pipe(pipe), "hash").sink())
         assert out.to_series().to_list() == [0.0, 0.0]
         # The XOR is a vector when a pipeline's hash comes first, a buffer when
         # a stored one does; a stored hash's dtype is its column's to supply
         # either way, on whichever side it is.
         hashed = pl.col("image").cv.pipe(pipe)
         for a, b in [(hashed, "hash"), ("hash", hashed), ("hash", "hash")]:
-            out = df.select(hash_similarity(a, b))
+            out = df.select(hash_similarity(a, b).sink())
             assert out.to_series().to_list() == [100.0, 100.0]
 
     def test_array_hash_columns(self) -> None:
         df = self._hashes().with_columns(pl.col("hash").list.to_array(8))
-        out = df.select(hamming_distance("hash", pl.col("hash").reverse()))
+        out = df.select(hamming_distance("hash", pl.col("hash").reverse()).sink())
         assert out.to_series().to_list()[0] > 0
 
     def test_near_duplicate_pairs_by_cross_join(self) -> None:
@@ -523,8 +524,8 @@ class TestHashColumns:
             h.join(h, how="cross", suffix="_b")
             .filter(pl.col("name") <= pl.col("name_b"))
             .with_columns(
-                bits=hamming_distance("hash", "hash_b"),
-                similarity=hash_similarity("hash", "hash_b"),
+                bits=hamming_distance("hash", "hash_b").sink(),
+                similarity=hash_similarity("hash", "hash_b").sink(),
             )
             .sort("name", "name_b")
         )
@@ -538,7 +539,7 @@ class TestHashColumns:
             schema={"a": pl.List(pl.UInt8), "b": pl.List(pl.UInt8)},
         )
         with pytest.raises(pl.exceptions.ComputeError, match="same shape"):
-            df.select(hamming_distance("a", "b"))
+            df.select(hamming_distance("a", "b").sink())
 
 
 def test_hamming_distance_is_a_count() -> None:
@@ -547,7 +548,7 @@ def test_hamming_distance_is_a_count() -> None:
         {"a": [[0b1011_0000, 1]], "b": [[0b0011_0000, 1]]},
         schema={"a": pl.List(pl.UInt8), "b": pl.List(pl.UInt8)},
     )
-    out = df.select(d=hamming_distance("a", "b"))
+    out = df.select(d=hamming_distance("a", "b").sink())
     assert out.schema["d"] == pl.UInt32
     assert out["d"].to_list() == [1]
 

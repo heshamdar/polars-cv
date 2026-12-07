@@ -41,9 +41,10 @@ def _hash_xor(hash1: HashLike, hash2: HashLike) -> LazyPipelineExpr:
     return lift(hash1).bitwise_xor(lift(hash2))
 
 
-def hamming_distance(hash1: HashLike, hash2: HashLike) -> pl.Expr:
+def hamming_distance(hash1: HashLike, hash2: HashLike) -> LazyPipelineExpr:
     """
-    Compute Hamming distance between two perceptual hashes.
+    Hamming distance between two perceptual hashes: the number of differing
+    bits, one value per row.
 
     Either side may be a hash pipeline (``pl.col("img").cv.pipe(hash_pipe)``)
     or a stored hash: a ``list[u8]``/``Array[u8]`` column from
@@ -51,7 +52,7 @@ def hamming_distance(hash1: HashLike, hash2: HashLike) -> pl.Expr:
     near-duplicate search over stored hashes is a cross join:
 
         >>> pairs = h.join(h, how="cross", suffix="_b").with_columns(
-        ...     bits=hamming_distance("hash", "hash_b")
+        ...     bits=hamming_distance("hash", "hash_b").sink()
         ... )
 
     Args:
@@ -59,33 +60,30 @@ def hamming_distance(hash1: HashLike, hash2: HashLike) -> pl.Expr:
         hash2: Second hash, the same length as the first.
 
     Returns:
-        The number of differing bits (UInt32).
+        A scalar ``LazyPipelineExpr``; ``.sink()`` is a UInt32 column.
     """
-    # A scalar sinks as Float64, which holds any bit count exactly.
-    differing = _hash_xor(hash1, hash2).pipe(Pipeline().reduce_popcount())
-    return differing.sink().cast(pl.UInt32)
+    return _hash_xor(hash1, hash2).reduce_popcount().cast("u32")
 
 
-def hash_similarity(hash1: HashLike, hash2: HashLike) -> pl.Expr:
+def hash_similarity(hash1: HashLike, hash2: HashLike) -> LazyPipelineExpr:
     """
-    Compute similarity percentage [0, 100] between two hashes.
+    Similarity percentage [0, 100] between two hashes, one value per row.
 
     Takes the same hashes as :func:`hamming_distance`. The share of bits that
     agree, out of the hashes' own length: a 256-bit hash is scored out of 256
-    with nothing to say so.
+    with nothing to say so. ``100 * (1 - differing / bits)``, computed in the
+    pipeline.
 
     Args:
         hash1: First hash.
         hash2: Second hash, the same length as the first.
+
+    Returns:
+        A scalar ``LazyPipelineExpr``; ``.sink()`` is a Float64 column.
     """
     xor = _hash_xor(hash1, hash2)
-    # The XOR is as long as either hash, so its byte count is the hash length:
-    # one graph sinks it beside its popcount, and the length is never assumed.
-    differing = xor.pipe(Pipeline().reduce_popcount()).alias("differing")
-    counts = xor.alias("xor").merge_pipe(differing)
-    # Two pipelines' hashes XOR to a vector, which sinks as its own list; a
-    # stored hash is read as a buffer, which has no own type and sinks as one.
-    as_list = None if xor.current_domain() == "vector" else "list"
-    out = counts.sink({"xor": as_list, "differing": None})
-    bits = out.struct.field("xor").list.len() * 8
-    return 100.0 * (1.0 - out.struct.field("differing") / bits)
+    # The XOR is as long as either hash, so its byte count is the hash length,
+    # never assumed.
+    bits = xor.reduce("count").scale(8.0)
+    agree = xor.reduce_popcount().divide(bits).neg().add_constant(1.0)
+    return agree.scale(100.0)

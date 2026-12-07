@@ -25,7 +25,12 @@ flowchart LR
     Buffer -->|"histogram(), perceptual_hash(), label_reduce()"| Vector["vector"]
     Contour -->|"area(), perimeter(), centroid(), bounding_box()"| Vector
     Buffer -->|"reduce('sum'), reduce('mean'), ..."| Scalar["scalar"]
+    Scalar -->|"add_constant(), scale(), cast(), divide(other scalar), ..."| Scalar
 ```
+
+A scalar stays a pipeline value: a value-by-value op (`add_constant`, `scale`,
+`cast`, `abs`, ...) maps it as it maps each pixel, and a binary op combines
+two scalars. A scalar meets only a scalar.
 
 ### Buffer → Contour
 

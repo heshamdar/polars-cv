@@ -48,7 +48,9 @@ first, as imagehash's hex does. So `average` and `difference` read like
 
 Use `hamming_distance()` and `hash_similarity()` for batch comparison. Each
 side is either a hash pipeline or a stored hash: a column from `sink()`
-or `sink("array", ...)`, as an expression or a column name.
+or `sink("array", ...)`, as an expression or a column name. Each returns a
+pipeline expression: `.sink()` it (a UInt32 or Float64 column), or merge it
+with other outputs.
 
 ```python
 from polars_cv import hamming_distance, hash_similarity
@@ -58,7 +60,7 @@ result = df.with_columns(
     similarity=hash_similarity(
         pl.col("image_a").cv.pipe(hash_pipe),
         pl.col("image_b").cv.pipe(hash_pipe)
-    )
+    ).sink()
 )
 ```
 
@@ -70,7 +72,7 @@ hashes = df.select("path", hash=pl.col("image").cv.pipe(hash_pipe).sink())
 pairs = (
     hashes.join(hashes, how="cross", suffix="_b")
     .filter(pl.col("path") < pl.col("path_b"))
-    .with_columns(bits=hamming_distance("hash", "hash_b"))
+    .with_columns(bits=hamming_distance("hash", "hash_b").sink())
     .filter(pl.col("bits") <= 10)
 )
 ```

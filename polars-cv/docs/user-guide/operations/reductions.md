@@ -74,6 +74,28 @@ buffer op reads it, so a histogram of the masked values is a pipe away;
 heat.masked_select(breast).pipe(Pipeline().histogram(bins=32)).sink()
 ```
 
+### Arithmetic on reductions
+
+A reduction's value stays in the pipeline. A value-by-value op (`add_constant`,
+`scale`, `cast`, `abs`, `neg`, ...) maps a scalar as it maps each pixel, and a
+binary op (`add`, `subtract`, `multiply`, `divide`, `maximum`, `minimum`)
+combines two scalars, so a ratio of two reductions is one expression. A scalar
+combines only with a scalar; reduce the other side first. A scalar's column
+has its planned dtype: `.cast("u32")` gives a UInt32 column.
+
+```python
+heat = pl.col("heat").cv.pipe(Pipeline().source("array"))
+lesion = pl.col("lesion").cv.pipe(Pipeline().source("array"))
+
+inside = heat.reduce("mean", mask=lesion)
+everywhere = heat.reduce("mean")
+df.with_columns(contrast=inside.divide(everywhere.add_constant(1e-7)).sink())
+```
+
+`mask_iou`, `mask_dice`, `hamming_distance` and `hash_similarity` are built
+this way, so each returns a pipeline expression too: sink it, or merge it with
+other outputs.
+
 ## `statistics`
 
 Several reductions of one buffer at once. The result is a pipeline
