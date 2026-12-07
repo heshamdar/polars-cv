@@ -9,11 +9,16 @@ Memory is the peak **PSS** (proportional set size) summed over the process and
 every descendant, sampled every ``SAMPLE_S`` seconds from
 ``/proc/<pid>/smaps_rollup``. PSS divides a shared page between the processes
 mapping it, so a ``fork``-ed worker pool is not charged for the parent's pages
-once per worker, as summing RSS would. Off Linux it falls back to RSS.
+once per worker, as summing RSS would. On macOS, which has no PSS, it is the
+physical footprint (``proc_pid_rusage``): the private memory, compressed
+pages included, that macOS itself counts when it runs short. RSS leaves the
+compressed pages out, so a process can grow far past a cap on RSS without its
+RSS reaching it.
 """
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import platform
@@ -59,7 +64,49 @@ def pinned_env(threads: int) -> dict[str, str]:
     return env
 
 
+class _RusageInfoV2(ctypes.Structure):
+    """``struct rusage_info_v2`` from macOS ``<sys/resource.h>``."""
+
+    _fields_ = [("ri_uuid", ctypes.c_uint8 * 16)] + [
+        (name, ctypes.c_uint64)
+        for name in (
+            "ri_user_time",
+            "ri_system_time",
+            "ri_pkg_idle_wkups",
+            "ri_interrupt_wkups",
+            "ri_pageins",
+            "ri_wired_size",
+            "ri_resident_size",
+            "ri_phys_footprint",
+            "ri_proc_start_abstime",
+            "ri_proc_exit_abstime",
+            "ri_child_user_time",
+            "ri_child_system_time",
+            "ri_child_pkg_idle_wkups",
+            "ri_child_interrupt_wkups",
+            "ri_child_pageins",
+            "ri_child_elapsed_abstime",
+            "ri_diskio_bytesread",
+            "ri_diskio_byteswritten",
+        )
+    ]
+
+
+_RUSAGE_INFO_V2 = 2
+_LIBC = ctypes.CDLL(None) if sys.platform == "darwin" else None
+
+
+def footprint_bytes(pid: int) -> int:
+    """macOS: the physical footprint of ``pid`` (0 once it has exited)."""
+    info = _RusageInfoV2()
+    if _LIBC.proc_pid_rusage(pid, _RUSAGE_INFO_V2, ctypes.byref(info)) != 0:
+        return 0
+    return info.ri_phys_footprint
+
+
 def _pss_kb(pid: int) -> int:
+    if sys.platform == "darwin":
+        return footprint_bytes(pid) // 1024
     try:
         with open(f"/proc/{pid}/smaps_rollup") as f:
             for line in f:
@@ -71,6 +118,25 @@ def _pss_kb(pid: int) -> int:
         return psutil.Process(pid).memory_info().rss // 1024
     except psutil.Error:
         return 0
+
+
+def system_free_fraction() -> float:
+    """The share of the machine's memory still free for new allocations.
+
+    macOS: ``kern.memorystatus_level``, the free percentage the kernel's
+    memory-pressure handling acts on (``memory_pressure`` prints it).
+    Elsewhere: psutil's ``available`` over the total.
+    """
+    if sys.platform == "darwin":
+        level = ctypes.c_int()
+        size = ctypes.c_size_t(ctypes.sizeof(level))
+        if _LIBC.sysctlbyname(
+            b"kern.memorystatus_level", ctypes.byref(level), ctypes.byref(size), None, 0
+        ):
+            raise OSError(ctypes.get_errno(), "sysctlbyname(kern.memorystatus_level)")
+        return level.value / 100
+    vm = psutil.virtual_memory()
+    return vm.available / vm.total
 
 
 def tree_pss_bytes(proc: psutil.Process | None = None) -> int:

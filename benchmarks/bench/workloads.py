@@ -546,10 +546,10 @@ def _torchvision(workload: str, source: str, m: pl.DataFrame, threads: int) -> J
 
 _DAFT_THREADS: int | None = None
 
-#: Rows per partition of a workflow's Daft frame (``DataFrame.into_batches``,
-#: Daft's way to split a frame on the native runner, where ``into_partitions``
-#: is a no-op). Left as one partition, an in-memory frame ran prep 4x slower
-#: here, and crops decoded every object's image before resizing any.
+#: Rows per partition of every Daft frame (``DataFrame.into_batches``, Daft's
+#: way to split a frame on the native runner, where ``into_partitions`` is a
+#: no-op). Left as one partition, an in-memory frame ran prep 4x slower here,
+#: and decoded every image before resizing any: w1 from bytes passed 33 GiB.
 DAFT_BATCH = 64
 
 
@@ -571,6 +571,7 @@ def _daft(workload: str, source: str, m: pl.DataFrame, threads: int) -> Job:
     _daft_threads(threads)
     items = load_items(m, source)
     df = daft.from_pydict({"id": m["id"].to_list(), "src": items})
+    df = df.into_batches(DAFT_BATCH)
     raw = col("src") if source == "bytes" else F.download(col("src"))
 
     if workload == "w1":
@@ -578,8 +579,8 @@ def _daft(workload: str, source: str, m: pl.DataFrame, threads: int) -> Job:
         q = df.select(F.image_to_tensor(img).alias("x"))
 
         def job():
-            arr = q.to_arrow()["x"].combine_chunks()
-            return np.stack(arr.to_numpy(zero_copy_only=False))
+            # A fixed-shape tensor column: pyarrow hands it over as one array.
+            return q.to_arrow()["x"].combine_chunks().to_numpy_ndarray()
 
         return job
 
