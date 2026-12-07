@@ -205,13 +205,23 @@ fn metas(
                 .transpose()
                 .map_err(|e| polars_err!(ComputeError: "{}: {}", name, e))?;
             let fetcher = crate::fetch::HeaderFetcher::new(ca, options.as_ref(), &policy);
-            (0..ca.len())
-                .map(|row| match fetcher.header(row, extract) {
-                    Ok(meta) => Ok(meta),
-                    Err(_) if null_on_error => Ok(None),
-                    Err(e) => Err(polars_err!(ComputeError: "{}: {}", name, e)),
-                })
-                .collect()
+            // Each local row opens and reads its file, so the rows are split
+            // over the plugin's pool as a pipeline's are; in one thread a
+            // path column's header ran at one file open at a time.
+            let parts = crate::row_split::run_split(ca.len(), |_, range| {
+                range
+                    .map(|row| match fetcher.header(row, extract) {
+                        Ok(meta) => Ok(meta),
+                        Err(_) if null_on_error => Ok(None),
+                        Err(e) => Err(polars_err!(ComputeError: "{}: {}", name, e)),
+                    })
+                    .collect::<PolarsResult<Vec<_>>>()
+            });
+            let mut rows = Vec::with_capacity(ca.len());
+            for part in parts {
+                rows.extend(part?);
+            }
+            Ok(rows)
         }
         other => polars_bail!(ComputeError:
             "{} takes a Binary column of image bytes or a String column of paths, got {}",

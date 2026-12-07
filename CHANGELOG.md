@@ -88,6 +88,8 @@ is in the git history of this file.
 - `equalize_histogram` is about 3× faster, with identical output.
 - `convolve2d` (and `sobel`, `laplacian`, `sharpen`) is 1.4–2.4× faster on
   images of 256×256 and above, with identical output.
+- `.cv.width()`, `height()`, `channels()` and `image_info()` read a path
+  column's headers on every core: one call is about 3.5× faster.
 
 ## [0.42.0] — 2026-11-15
 
