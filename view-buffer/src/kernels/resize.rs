@@ -52,6 +52,10 @@ pub(crate) fn resize_strided(
     if filter == FilterType::Area {
         return super::resample::resample(&buf, w as usize, h as usize, filter);
     }
+    // A two-tap kernel is fir's slowest case (`kernels::bilinear`).
+    if super::bilinear::serves(&buf, filter) {
+        return super::bilinear::resize(&buf, w as usize, h as usize);
+    }
     let channels = buf.shape().get(2).copied().unwrap_or(1);
     match (buf.dtype(), channels) {
         (DType::U8, 1) => resize_pixels::<U8>(buf, w, h, filter, None),
