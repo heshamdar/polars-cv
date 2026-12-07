@@ -39,48 +39,76 @@ detected from the bytes.
 ## Quickstart
 
 A `Pipeline` describes the work, `.cv.pipe()` applies it to a column, and
-`.sink()` picks the output format. The query is lazy, and `.collect()` runs it
-on Polars' streaming engine.
+`.sink()` picks the output format. Here the images come with a labels table:
+keep the training split, drop images too small to use (from the header, before
+any decode), centre-crop each to a square sized from its own dimensions, and
+return a batch with its labels. The query is lazy, and `.collect()` runs it on
+Polars' streaming engine.
 
 ```python
-from pathlib import Path
-
-import polars as pl
-from polars_cv import Pipeline
-
-pipe = (
-    Pipeline()
-    .source("file_path", dtype="u8", allowed_roots=["photos"])
-    .resize(height=224, width=224)
-    .grayscale()
-)
-lf = pl.LazyFrame({"path": sorted(str(p) for p in Path("photos").glob("*.jpg"))})
-out = lf.with_columns(
-    x=pl.col("path").cv.pipe(pipe).sink("array", shape=[224, 224, 1])
-).collect()
-batch = out["x"].to_numpy()  # (n_images, 224, 224, 1) uint8; torch.from_numpy(batch)
-```
-
-Without polars-cv, the same job is a process pool, and keeping the arrays in
-step with the rows is up to you:
-
-```python
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
+import polars as pl
+from polars_cv import Pipeline, numpy_from_column
+
+# Your labels table; here, a stand-in with one row per photo.
+paths = sorted(str(p) for p in Path("photos").glob("*.jpg"))
+labels = pl.LazyFrame({
+    "path": paths,
+    "label": [i % 2 for i in range(len(paths))],
+    "split": ["train"] * len(paths),
+})
+
+# A centre square, sized from each image's own header, resized to 224 x 224.
+side = pl.min_horizontal("width", "height")
+pipe = (
+    Pipeline()
+    .source("file_path", dtype="u8", channels="rgb", allowed_roots=["photos"])
+    .crop(top=(pl.col("height") - side) // 2, left=(pl.col("width") - side) // 2,
+          height=side, width=side)
+    .resize(height=224, width=224, filter="bilinear")
+)
+train = (
+    labels.filter(pl.col("split") == "train")
+    .with_columns(pl.col("path").cv.image_info(allowed_roots=["photos"]).struct.unnest())
+    .filter(side >= 128)  # read from the header: small images are never decoded
+    .with_columns(x=pl.col("path").cv.pipe(pipe).sink("tensor"))
+    .collect()
+)
+X = np.stack(numpy_from_column(train["x"]))  # (n, 224, 224, 3) uint8
+y = train["label"].to_numpy()  # in step with X: one table holds both
+```
+
+Without polars-cv, the pixel work leaves the table: a function per image in a
+process pool, and the labels are matched back to the arrays by hand.
+
+```python
+from concurrent.futures import ProcessPoolExecutor
+
+import numpy as np
+import polars as pl
 from PIL import Image
 
 
-def load(path: str) -> np.ndarray:
-    with Image.open(path) as im:
-        return np.asarray(im.resize((224, 224)).convert("L"))
+def load(path: str) -> np.ndarray | None:
+    with Image.open(path) as im:  # reads the header only
+        w, h = im.size
+        side = min(w, h)
+        if side < 128:
+            return None
+        left, top = (w - side) // 2, (h - side) // 2
+        im = im.convert("RGB").crop((left, top, left + side, top + side))
+        return np.asarray(im.resize((224, 224), Image.Resampling.BILINEAR))
 
 
 if __name__ == "__main__":
-    paths = sorted(str(p) for p in Path("photos").glob("*.jpg"))
+    labels = pl.read_parquet("labels.parquet").filter(pl.col("split") == "train")
     with ProcessPoolExecutor() as pool:
-        batch = np.stack(list(pool.map(load, paths, chunksize=64)))
+        arrays = list(pool.map(load, labels["path"], chunksize=64))
+    kept = [a is not None for a in arrays]
+    X = np.stack([a for a in arrays if a is not None])
+    y = labels.filter(pl.Series(kept))["label"].to_numpy()
 ```
 
 Sources include `image_bytes`, local paths and `s3://`/`gs://`/`az://`/`http(s)://`
@@ -126,10 +154,9 @@ polars-cv makes the pixel work part of the query.
 | Daft or Ray Data | Multimodal data across a cluster | Beyond a few native image functions, a step there is a Python function in a worker; every polars-cv op is native and takes per-row parameters, on one machine. |
 | Hugging Face `datasets` | Publishing and loading datasets | `map` runs Python per image in worker processes; polars-cv reads the same Parquet and does the pixel work in Rust. |
 
-What it is not: it runs on the **CPU only** (for GPU decoding and
-augmentation inside a training loop, use NVIDIA DALI or torchvision on the
-GPU), on **one machine**, and its **JPEG encoder** is slower than
-libjpeg-turbo's, so writing JPEGs is where OpenCV still leads.
+What it is not: a GPU library. polars-cv runs on the **CPU only**; for GPU
+decoding and augmentation inside a training loop, use NVIDIA DALI or
+torchvision on the GPU.
 
 ## Crops from annotations
 
@@ -219,13 +246,16 @@ and [Multi-output pipelines](https://heshamdar.github.io/polars-cv/user-guide/co
 ## Streaming into training
 
 `.collect_batches()` hands a lazy query's result over one batch at a time, so
-a dataset larger than memory feeds a training loop as it is read:
+a dataset larger than memory feeds a training loop as it is read. The
+`tensor` sink hands each row's array over without copying, and
+`numpy_from_column` reads them as NumPy views:
 
 ```python
 from pathlib import Path
 
+import numpy as np
 import polars as pl
-from polars_cv import Pipeline
+from polars_cv import Pipeline, numpy_from_column
 
 pipe = (
     Pipeline()
@@ -233,27 +263,30 @@ pipe = (
     .resize(height=64, width=64)
 )
 lf = pl.LazyFrame({"path": sorted(str(p) for p in Path("photos").glob("*.jpg"))})
-for batch in (
-    lf.select(x=pl.col("path").cv.pipe(pipe).sink("array", shape=[64, 64, 3]))
-    .collect_batches(chunk_size=256)
+for batch in lf.select(x=pl.col("path").cv.pipe(pipe).sink("tensor")).collect_batches(
+    chunk_size=256
 ):
-    x = batch["x"].to_numpy()  # (rows, 64, 64, 3) uint8
+    x = np.stack(numpy_from_column(batch["x"]))  # (rows, 64, 64, 3) uint8
 ```
 
-The same expressions run eagerly on a `DataFrame`, which suits a notebook;
+On 3,000 COCO images this is 1.2× the throughput of `sink("array")` and
+`.to_numpy()` for `u8` output, and 1.7× for `f32`. The same expressions run
+eagerly on a `DataFrame`, which suits a notebook;
 for anything larger, start from a `LazyFrame` or a `scan_*`. Thread counts,
 morsel sizing and memory budgets are covered in
 [Streaming & Scaling](https://heshamdar.github.io/polars-cv/user-guide/concepts/streaming/).
 
 ## Pipelines are graphs
 
-Pipelines branch and rejoin: two branches can read one decode, and binary ops
-(`maximum`, `add`, `channel_merge`, ...) bring them back together. The
+Pipelines branch and rejoin, and binary ops (`maximum`, `add`,
+`channel_merge`, ...) bring branches back together. Each branch is written as
+if it stood alone, and the optimiser finds the work they share: what you
+would arrange by hand with OpenCV (decode once, pass the array to each step)
+happens however the code is organised. The
 [cutout example](https://heshamdar.github.io/polars-cv/user-guide/composition/cutout/)
 finds a cup and saucer from two cues, traces their outline and rasterizes it
-back into an alpha channel. Written out, that is eight nodes with three
-decodes; the optimiser runs it as six with one, with byte-identical output,
-and `explain()` prints the graph that runs.
+back into an alpha channel; three pipelines start from the same `base`, and
+the graph that runs decodes once. `explain()` prints that graph.
 
 ![A photo of an espresso cup on a saucer on a wooden table, and the same photo with the table made transparent.](https://raw.githubusercontent.com/heshamdar/polars-cv/main/polars-cv/docs/assets/readme-cutout.png)
 
@@ -297,7 +330,7 @@ has the method, every table and the commands to reproduce them.
 | Colour & intensity | `grayscale`, `to_hsv`, `to_lab`, `adjust_contrast`, `adjust_gamma`, `equalize_histogram` |
 | Filters & morphology | `blur`, `sharpen`, `sobel`, `canny`, `convolve2d`, `median_filter`/`rank_filter`, `background_divide`, `erode`/`dilate` (square or disk), `distance_transform` |
 | Arithmetic | `normalize`/`normalize_preset`/`normalize_percentile`, `cast`, `clamp`, element-wise math, and `add`/`blend`/`apply_mask` between pipelines |
-| Analysis | `histogram`, `perceptual_hash`, `reduce`/`reduce_mean`/`max`/`percentile`/…, `reduce_masked`, `block_reduce`, `statistics(mask=)`, `region_stats` |
+| Analysis | `reduce` (any statistic or percentile, over the image or an axis), its masked, per-block and per-region forms (`reduce_masked`, `block_reduce`, `region_stats`), `statistics` (several at once), `histogram`, `perceptual_hash` |
 | Contours, points, boxes | `extract_contours`, `area`, `iou`, `hausdorff_distance`, `pairwise_iou` via `.contour`/`.point`/`.bbox` |
 | Drawing | `rasterize` (anti-aliased), `stroke`, `offset`, `smooth`, `union`/`intersection`/`difference`, `coordinate_grid`, `apply_lut` palettes |
 | Metadata & display | `.cv.image_info()`, `.cv.width()`, `.cv.height()` without decoding; `show_images()` renders an image column in a notebook |
