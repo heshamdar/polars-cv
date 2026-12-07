@@ -81,6 +81,85 @@ class TestAreaResize:
         np.testing.assert_allclose(got, want, rtol=1e-9)
 
 
+def _linear_weights(n_in: int, n_out: int) -> np.ndarray:
+    """``[n_out, n_in]``: bilinear without antialiasing, as OpenCV's
+    ``INTER_LINEAR`` defines it — output ``j`` samples ``(j + 1/2) s - 1/2``,
+    clamped to the image, from the two pixels around it."""
+    s = n_in / n_out
+    x = np.clip((np.arange(n_out) + 0.5) * s - 0.5, 0, n_in - 1)
+    i = np.floor(x).astype(int)
+    f = x - i
+    m = np.zeros((n_out, n_in))
+    np.add.at(m, (np.arange(n_out), i), 1 - f)
+    np.add.at(m, (np.arange(n_out), np.minimum(i + 1, n_in - 1)), f)
+    return m
+
+
+# Shrinking by 2x-7x (where antialiasing would widen the kernel) and
+# enlarging, from the 37x53 image.
+LINEAR_SIZES = [(10, 13), (5, 7), (18, 26), (12, 53), (74, 159)]
+
+
+class TestLinearResize:
+    @pytest.mark.parametrize(("h", "w"), LINEAR_SIZES)
+    def test_u8_rgb_matches_opencv_inter_linear(self, h: int, w: int) -> None:
+        cv2 = pytest.importorskip("cv2")
+        pipe = (
+            Pipeline().source("image_bytes").resize(height=h, width=w, filter="linear")
+        )
+        got = _run_bytes(pipe, RGB)
+        want = cv2.resize(RGB, (w, h), interpolation=cv2.INTER_LINEAR)
+        assert np.abs(got.astype(int) - want.astype(int)).max() <= 1
+
+    @pytest.mark.parametrize(("h", "w"), LINEAR_SIZES)
+    def test_u8_gray_matches_opencv_inter_linear(self, h: int, w: int) -> None:
+        # OpenCV's single-channel u8 kernel rounds its weights coarser: up to
+        # 3 levels from the exact value on this noise, where ours stays
+        # within 1 (the exact-value test below), so the bound is OpenCV's.
+        cv2 = pytest.importorskip("cv2")
+        gray = np.ascontiguousarray(RGB[..., 0])
+        got = _run_array(
+            Pipeline().source("array").resize(height=h, width=w, filter="linear"),
+            gray[..., None],
+        )
+        want = cv2.resize(gray, (w, h), interpolation=cv2.INTER_LINEAR)
+        assert np.abs(got[..., 0].astype(int) - want.astype(int)).max() <= 3
+
+    @pytest.mark.parametrize(("h", "w"), LINEAR_SIZES)
+    def test_u8_is_the_exact_value_rounded(self, h: int, w: int) -> None:
+        pipe = (
+            Pipeline().source("image_bytes").resize(height=h, width=w, filter="linear")
+        )
+        got = _run_bytes(pipe, RGB).astype(float)
+        exact = np.einsum(
+            "ij,kl,jlc->ikc",
+            _linear_weights(RGB.shape[0], h),
+            _linear_weights(RGB.shape[1], w),
+            RGB.astype(float),
+        )
+        assert np.abs(got - exact).max() <= 1
+
+    @pytest.mark.parametrize(("h", "w"), [(5, 7), (7, 11), (46, 60)])
+    def test_float_is_the_exact_interpolation(self, h: int, w: int) -> None:
+        pipe = Pipeline().source("array").resize(height=h, width=w, filter="linear")
+        got = _run_array(pipe, MAP)
+        want = (
+            _linear_weights(MAP.shape[0], h) @ MAP @ _linear_weights(MAP.shape[1], w).T
+        )
+        np.testing.assert_allclose(got, want, rtol=1e-12)
+
+    def test_shrinking_differs_from_antialiased_bilinear(self) -> None:
+        """The two filters agree only where the kernel would not widen."""
+
+        def run(h: int, w: int, f: str) -> np.ndarray:
+            return _run_array(
+                Pipeline().source("array").resize(height=h, width=w, filter=f), MAP
+            )
+
+        assert not np.allclose(run(5, 7, "linear"), run(5, 7, "bilinear"))
+        np.testing.assert_allclose(run(46, 60, "linear"), run(46, 60, "bilinear"))
+
+
 def _blocks(arr: np.ndarray, bh: int, bw: int, fn) -> np.ndarray:
     h, w = arr.shape[:2]
     out = np.empty((math.ceil(h / bh), math.ceil(w / bw), *arr.shape[2:]))

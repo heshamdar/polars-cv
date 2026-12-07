@@ -217,6 +217,7 @@ class FilterType(str, Enum):
     """Image resize filter types.
 
     - AREA: when shrinking, each output pixel is the overlap-weighted mean of the input pixels its footprint covers (OpenCV's ``INTER_AREA``), with no aliasing at large factors; when enlarging, bilinear.
+    - LINEAR: bilinear without antialiasing (OpenCV's ``INTER_LINEAR``): when shrinking, each output pixel blends only the 2x2 input pixels around its centre, so it is cheaper than BILINEAR but aliases fine detail; when enlarging, the same as BILINEAR.
     """
 
     NEAREST = "nearest"
@@ -225,6 +226,7 @@ class FilterType(str, Enum):
     GAUSSIAN = "gaussian"
     LANCZOS3 = "lanczos3"
     AREA = "area"
+    LINEAR = "linear"
 
 
 class Footprint(str, Enum):
@@ -982,6 +984,7 @@ OP_FIELDS: dict[str, dict[str, Any]] = {
                 "gaussian",
                 "lanczos3",
                 "area",
+                "linear",
             ],
         },
     },
@@ -1156,6 +1159,7 @@ OP_FIELDS: dict[str, dict[str, Any]] = {
                 "gaussian",
                 "lanczos3",
                 "area",
+                "linear",
             ],
         },
     },
@@ -1455,6 +1459,7 @@ OP_FIELDS: dict[str, dict[str, Any]] = {
                 "gaussian",
                 "lanczos3",
                 "area",
+                "linear",
             ],
         },
     },
@@ -1472,6 +1477,7 @@ OP_FIELDS: dict[str, dict[str, Any]] = {
                 "gaussian",
                 "lanczos3",
                 "area",
+                "linear",
             ],
         },
     },
@@ -1489,6 +1495,7 @@ OP_FIELDS: dict[str, dict[str, Any]] = {
                 "gaussian",
                 "lanczos3",
                 "area",
+                "linear",
             ],
         },
     },
@@ -1506,6 +1513,7 @@ OP_FIELDS: dict[str, dict[str, Any]] = {
                 "gaussian",
                 "lanczos3",
                 "area",
+                "linear",
             ],
         },
     },
@@ -1524,6 +1532,7 @@ OP_FIELDS: dict[str, dict[str, Any]] = {
                 "gaussian",
                 "lanczos3",
                 "area",
+                "linear",
             ],
         },
     },
@@ -1541,6 +1550,7 @@ OP_FIELDS: dict[str, dict[str, Any]] = {
                 "gaussian",
                 "lanczos3",
                 "area",
+                "linear",
             ],
         },
     },
@@ -1558,6 +1568,7 @@ OP_FIELDS: dict[str, dict[str, Any]] = {
                 "gaussian",
                 "lanczos3",
                 "area",
+                "linear",
             ],
         },
     },

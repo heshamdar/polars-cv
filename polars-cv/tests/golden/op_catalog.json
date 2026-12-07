@@ -1444,7 +1444,8 @@
             "catmullrom",
             "gaussian",
             "lanczos3",
-            "area"
+            "area",
+            "linear"
           ]
         }
       }
@@ -2128,7 +2129,8 @@
             "catmullrom",
             "gaussian",
             "lanczos3",
-            "area"
+            "area",
+            "linear"
           ]
         }
       }
@@ -3238,7 +3240,8 @@
             "catmullrom",
             "gaussian",
             "lanczos3",
-            "area"
+            "area",
+            "linear"
           ]
         }
       }
@@ -3278,7 +3281,8 @@
             "catmullrom",
             "gaussian",
             "lanczos3",
-            "area"
+            "area",
+            "linear"
           ]
         }
       }
@@ -3321,7 +3325,8 @@
             "catmullrom",
             "gaussian",
             "lanczos3",
-            "area"
+            "area",
+            "linear"
           ]
         }
       }
@@ -3364,7 +3369,8 @@
             "catmullrom",
             "gaussian",
             "lanczos3",
-            "area"
+            "area",
+            "linear"
           ]
         }
       }
@@ -3417,7 +3423,8 @@
             "catmullrom",
             "gaussian",
             "lanczos3",
-            "area"
+            "area",
+            "linear"
           ]
         }
       }
@@ -3460,7 +3467,8 @@
             "catmullrom",
             "gaussian",
             "lanczos3",
-            "area"
+            "area",
+            "linear"
           ]
         }
       }
@@ -3503,7 +3511,8 @@
             "catmullrom",
             "gaussian",
             "lanczos3",
-            "area"
+            "area",
+            "linear"
           ]
         }
       }

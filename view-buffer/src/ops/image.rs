@@ -486,16 +486,22 @@ pub enum FilterType {
     /// is the overlap-weighted mean of the input pixels its footprint covers;
     /// enlarging, bilinear.
     Area,
+    /// Bilinear without antialiasing (OpenCV's `INTER_LINEAR`): the
+    /// triangle kernel keeps its 1-pixel radius at every scale, so each
+    /// output pixel blends the 2x2 input pixels around its centre. Same as
+    /// `Triangle` when enlarging.
+    Linear,
 }
 
 // `Triangle` is surfaced under its API name "bilinear".
-crate::naming::named_variants!(FilterType: "Image resize filter types.\n\n- AREA: when shrinking, each output pixel is the overlap-weighted mean of the input pixels its footprint covers (OpenCV's ``INTER_AREA``), with no aliasing at large factors; when enlarging, bilinear." {
+crate::naming::named_variants!(FilterType: "Image resize filter types.\n\n- AREA: when shrinking, each output pixel is the overlap-weighted mean of the input pixels its footprint covers (OpenCV's ``INTER_AREA``), with no aliasing at large factors; when enlarging, bilinear.\n- LINEAR: bilinear without antialiasing (OpenCV's ``INTER_LINEAR``): when shrinking, each output pixel blends only the 2x2 input pixels around its centre, so it is cheaper than BILINEAR but aliases fine detail; when enlarging, the same as BILINEAR." {
     "nearest" => Nearest,
     "bilinear" => Triangle,
     "catmullrom" => CatmullRom,
     "gaussian" => Gaussian,
     "lanczos3" => Lanczos3,
     "area" => Area,
+    "linear" => Linear,
 });
 
 /// The structuring element of `erode`, `dilate` and `morphology_gradient`.
