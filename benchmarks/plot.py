@@ -249,7 +249,7 @@ def workflows(cells, threads: int, out: Path) -> None:
         ax.set_title(title, loc="left", fontsize=9, color=INK)
         ax.set_xlabel(f"{unit}, higher is better")
     fig.suptitle(
-        f"COCO val2017 on {threads} threads (Apple M4 Max), median of 3 runs",
+        f"COCO val2017 on {threads} threads (Apple M4 Max), faster of two runs, each a median of 3",
         x=0.01,
         ha="left",
         fontsize=10,

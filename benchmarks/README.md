@@ -41,100 +41,104 @@ and each library written the way that library is meant to be used.
 - **Every library at its best, on every core.** PIL and OpenCV run in a fork
   pool, and OpenCV also in a thread pool (`opencv-threads`), since it releases
   the GIL. torchvision uses a `DataLoader` with a worker per core. HF
-  `datasets` runs `map(num_proc=N)` over a memory-mapped dataset.
+  `datasets` runs `map(num_proc=N)` over a memory-mapped dataset and writes
+  its output to memory-mapped cache files, as its docs recommend. Daft splits
+  each frame into 64-row partitions (`into_batches`).
 - **Inputs read inside the timer.** The `parquet` source (prep) reads one
   Parquet file of encoded images inside the timed job, as datasets are
   usually shipped.
 
 ### Results (Apple M4 Max, macOS)
 
-Apple M4 Max (14 cores), macOS, 2026-12-03. polars 2.2.0, torch 2.15.0 /
-torchvision 0.29.2, opencv-contrib 5.1.0, Pillow 13.0.0, datasets 5.2.0, daft
-0.7.26. Median of 3 runs after a warm-up, all 14 threads, files in the page
-cache. Raw cells: [`results/workflows-m4max.json`](results/workflows-m4max.json),
-which records this paragraph's facts in its `environment` block.
+Apple M4 Max (14 cores), macOS, on AC power, 2026-12-07. polars 2.2.0, torch
+2.15.0 / torchvision 0.29.2, opencv-contrib 5.1.0, Pillow 13.0.0, datasets
+5.2.0, daft 0.7.26. All 14 threads, files in the page cache. Each cell is the
+median of 3 runs after a warm-up, and the faster of two such runs: the laptop
+was in use, and other processes slowed some cells of each run by up to 2x. Raw
+cells: [`results/workflows-m4max.json`](results/workflows-m4max.json), which
+records this paragraph's facts in its `environment` block and each cell's
+other run.
 
 polars-cv here is a **development build**: a `maturin build --release` wheel of
 the development branch (0.42.0 plus `source(channels="rgb")`, `crops()`,
 the kernel optimisations and the vendored zune-core reader, plugin source
-hash `1bcfa8ee4463e900`). The HF `datasets` cells were measured the same day
-on the same machine and harness, in an earlier run (they do not use
-polars-cv).
+hash `1bcfa8ee4463e900`).
 
 macOS is the reference platform for these numbers. It has no PSS, so the
 summed RSS of a worker pool counts shared pages once per worker. Memory is left
-out here, and the `memory-limit` cells (24 GiB of summed RSS) are not comparable
-either; a fair memory comparison needs a Linux run.
+out here; a fair memory comparison needs a Linux run. Every cell finished under
+the 24 GiB cap on summed RSS.
 
 **prep**, images/s:
 
 | Library | path | bytes | parquet |
 |---|---:|---:|---:|
-| polars-cv, in-memory | 3,010 | **4,700** | **4,638** |
-| polars-cv, streaming | 3,404 | 4,096 | 4,147 |
-| polars-cv, streaming, no row pool | 3,357 | 4,037 | 3,204 |
-| torchvision `DataLoader` | **3,548** | 3,725 | 3,150 |
-| OpenCV, threads | 2,654 | 2,963 | 2,890 |
-| OpenCV, processes | 1,846 | 1,982 | 1,387 |
-| PIL, processes | 2,000 | 1,873 | 1,657 |
-| Daft | 531 | 246 | 492 |
-| HF datasets | memory-limit | memory-limit | memory-limit |
+| polars-cv, in-memory | 3,031 | **4,572** | **4,602** |
+| polars-cv, streaming | 3,432 | 4,021 | 4,165 |
+| polars-cv, streaming, no row pool | 3,381 | 4,128 | 3,301 |
+| torchvision `DataLoader` | **3,469** | 3,765 | 3,353 |
+| OpenCV, threads | 3,000 | 3,220 | 3,095 |
+| OpenCV, processes | 1,851 | 1,928 | 1,773 |
+| PIL, processes | 1,915 | 1,966 | 1,757 |
+| Daft | 961 | 1,027 | 848 |
+| HF datasets | 2,544 | 2,427 | 2,428 |
 
 **curate**, images/s (duplicate recall against the 250 injected copies,
 precision 1.0 for all):
 
 | Library | path | bytes | recall |
 |---|---:|---:|---:|
-| polars-cv, in-memory | 3,085 | 4,934 | 0.73 |
-| polars-cv, streaming | 4,421 | **5,352** | 0.73 |
-| polars-cv, streaming, no row pool | 4,025 | 5,098 | 0.73 |
+| polars-cv, in-memory | 3,045 | 4,952 | 0.73 |
+| polars-cv, streaming | 4,465 | 5,293 | 0.73 |
+| polars-cv, streaming, no row pool | 4,171 | 5,054 | 0.73 |
 | torchvision `DataLoader` | n/a | n/a | |
-| OpenCV, threads | 4,152 | 4,847 | 0.69 |
-| OpenCV, processes | **4,815** | 5,333 | 0.69 |
-| PIL, processes | 2,679 | 3,194 | 0.73 |
-| Daft | 1,711 | 293 | 0.74 |
-| HF datasets | 3,013 | 3,014 | 0.73 |
+| OpenCV, threads | 4,166 | 5,050 | 0.69 |
+| OpenCV, processes | **5,495** | **5,861** | 0.69 |
+| PIL, processes | 3,121 | 3,403 | 0.73 |
+| Daft | 1,847 | 2,298 | 0.74 |
+| HF datasets | 3,084 | 3,013 | 0.73 |
 
 **crops**, objects/s:
 
 | Library | path | bytes |
 |---|---:|---:|
-| polars-cv, in-memory | 21,911 | 23,776 |
-| polars-cv, streaming | **22,455** | **25,024** |
-| polars-cv, streaming, no row pool | 21,688 | 23,454 |
-| torchvision `DataLoader` | 9,593 | 9,460 |
-| OpenCV, threads | 17,863 | 19,625 |
-| OpenCV, processes | 14,040 | 14,930 |
-| PIL, processes | 14,092 | 15,639 |
-| Daft | 3,190 | memory-limit |
-| HF datasets | memory-limit | memory-limit |
+| polars-cv, in-memory | 22,213 | 23,647 |
+| polars-cv, streaming | **23,278** | **24,855** |
+| polars-cv, streaming, no row pool | 20,618 | 21,672 |
+| torchvision `DataLoader` | 9,524 | 9,732 |
+| OpenCV, threads | 17,853 | 20,352 |
+| OpenCV, processes | 12,927 | 13,997 |
+| PIL, processes | 13,683 | 14,418 |
+| Daft | 3,078 | 3,959 |
+| HF datasets | 9,291 | 8,800 |
 
 
 **What these say**
 
 - **prep.**
-  - **Parquet input:** polars-cv's in-memory engine is 47% ahead of
+  - **Parquet input:** polars-cv's in-memory engine is 37% ahead of
     torchvision: it reads the file and preprocesses in one query, with no
     worker processes to feed.
-  - **A directory of JPEGs:** torchvision's `DataLoader` is 4% ahead of
-    polars-cv streaming.
+  - **Bytes in memory:** polars-cv's in-memory engine is 21% ahead of
+    torchvision.
+  - **A directory of JPEGs:** torchvision's `DataLoader` and polars-cv
+    streaming are level (1% apart).
   - **Eager vs streaming:** the in-memory engine leads on bytes and Parquet
     but trails streaming on paths, the known thread-scaling issue of eager
     calls (#205).
-- **curate.** OpenCV's process pool leads on paths (9% ahead of polars-cv
-  streaming); on bytes the two are level. One decode feeds polars-cv's blur,
-  brightness and pHash (a multi-output sink). OpenCV's own pHash is cheaper
-  than imagehash's algorithm, and it finds 6% fewer of the injected
-  duplicates.
-- **crops.** polars-cv is 26-28% ahead of OpenCV's thread pool and 2.3-2.6x
+- **curate.** OpenCV's process pool leads: 23% ahead of polars-cv streaming
+  on paths, 11% on bytes. One decode feeds polars-cv's blur, brightness and
+  pHash (a multi-output sink). OpenCV's own pHash is cheaper than imagehash's
+  algorithm, and it finds 6% fewer of the injected duplicates.
+- **crops.** polars-cv is 22-30% ahead of OpenCV's thread pool and 2.4-2.6x
   torchvision. `crops()` decodes each image once for all its objects.
+- **HF `datasets`** runs PIL in `num_proc` worker processes. It is 23-38%
+  ahead of the PIL and OpenCV process pools on prep, 1-12% behind the PIL
+  pool on curate, and 2-10% behind torchvision on crops.
 - **Daft** is slowest throughout. Its decode, crop, fixed-size resize and
   pHash are native; prep's aspect-keeping resize and normalisation and
   curate's brightness and blur score are `@daft.func`s, as a Daft user writes
-  them. In crops it decodes per object. Its bytes source is far slower than its
-  path source (its crops bytes cell passed the memory cap), and a Daft user
-  cannot split an in-memory frame on the native runner: `into_partitions` is
-  a no-op there, as Daft warns.
+  them. In crops it decodes per object.
 
 ## Single-operation workloads (w1–w4, polars-cv 0.38.0)
 
@@ -419,6 +423,34 @@ code is in [`bench/workloads.py`](bench/workloads.py).
 `pil` and `opencv` run at 1 thread only (a loop is one process), and `pil-mp`
 and `opencv-mp` at all cores only (a pool of one is the loop plus overhead), so
 each library's 1-thread and N-thread rows are the loop and the pool.
+
+The workflows (prep, curate, crops; [`bench/prep.py`](bench/prep.py),
+[`bench/curate.py`](bench/curate.py), [`bench/crops.py`](bench/crops.py)) use
+the same libraries with these differences:
+
+- **HF `datasets`**: one `map` call, [`bench/hf.py`](bench/hf.py). Its output
+  goes to Arrow cache files in the job's temporary directory and is
+  memory-mapped back (`keep_in_memory` left at its default, `False`), with
+  `batch_size` and `writer_batch_size` at 64 rows (16 images for crops)
+  rather than 1000, which the docs call "expensive if you are storing
+  images". The output column is read with one slice,
+  `with_format("numpy")[:]`, since `ds["x"]` is a lazy `Column`. With
+  `keep_in_memory=True`, as before, each worker held its share of the output
+  in memory and sent it back to the parent. One prep run then peaked at
+  20.6 GiB of summed RSS (workers 19.2 GiB, parent 8.2 GiB) and took 11.3 s.
+  It now takes 1.8 s and peaks at 12.1 GiB. Over a warm-up and 3 runs, the
+  old call passed the 24 GiB cap on prep and crops.
+- **Daft**: each frame is split into 64-row partitions with
+  `into_batches(64)`. A frame built in memory is otherwise one partition,
+  and `into_partitions` is a no-op on the native runner. That single
+  partition ran prep 4x slower, and on crops it decoded every object's
+  image before resizing any (its bytes cell passed the cap). The output is
+  a fixed-shape tensor column, read with pyarrow's `to_numpy_ndarray()`.
+  `@daft.func` keeps Daft's default `use_process`.
+- **torchvision**: `DataLoader(batch_size=64, num_workers=N)` (16 images for
+  crops), `fork` workers, `decode_image` and v2 transforms.
+  `persistent_workers` and `pin_memory` stay off: one pass over the data, no
+  GPU.
 
 **Not applicable**, rather than replaced with something else:
 
