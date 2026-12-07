@@ -53,7 +53,7 @@ pub(crate) fn resize_strided(
         return super::resample::resample(&buf, w as usize, h as usize, filter);
     }
     // A two-tap kernel is fir's slowest case (`kernels::bilinear`).
-    if super::bilinear::serves(&buf, filter) {
+    if super::bilinear::serves(&buf, w, h, filter) {
         return super::bilinear::resize(&buf, w as usize, h as usize);
     }
     let channels = buf.shape().get(2).copied().unwrap_or(1);

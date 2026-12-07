@@ -4,6 +4,10 @@
 //! engine's row reads: by fast_image_resize's own `ImageRef` for the
 //! convolution filters, and by an exact pixel-centre gather for nearest
 //! (which the engine computes in integers, not by fir's floating-point steps).
+//! The one exception is bilinear that does not shrink a u8 gray or RGB image,
+//! which the engine's own two-tap kernel computes (`kernels::bilinear`),
+//! rounding up to 1 level differently from fir: there the view must give
+//! exactly the bytes of the same pixels packed, and stay within 1 of fir.
 //!
 //! Every native fast_image_resize pixel type (u8/u16/f32 × 1–4 channels) and a
 //! rank-2 image are covered, each through downscale and upscale with the
@@ -102,6 +106,17 @@ fn nearest_reference(packed: &ViewBuffer, h: u32, w: u32) -> Vec<u8> {
     out
 }
 
+/// Whether the engine's two-tap kernel resamples this, not fir: bilinear
+/// that shrinks neither axis of a u8 image with 1 or 3 channels.
+fn two_tap_kernel(packed: &ViewBuffer, h: u32, w: u32, filter: FilterType) -> bool {
+    let channels = packed.shape().get(2).copied().unwrap_or(1);
+    filter == FilterType::Triangle
+        && packed.dtype() == DType::U8
+        && matches!(channels, 1 | 3)
+        && h as usize >= packed.shape()[0]
+        && w as usize >= packed.shape()[1]
+}
+
 /// The oracle for `filter` on `packed`'s pixels.
 fn reference(packed: &ViewBuffer, h: u32, w: u32, filter: FilterType) -> Vec<u8> {
     match filter {
@@ -180,6 +195,22 @@ fn resizing_a_view_matches_resizing_it_packed() {
                         shape[..2].copy_from_slice(&[h as usize, w as usize]);
                         assert_eq!(got.shape(), shape, "{label}: shape");
                         assert_eq!(got.dtype(), dtype, "{label}: dtype");
+                        if two_tap_kernel(&packed, h, w, filter) {
+                            let packed_out = resize(packed.clone(), h, w, filter);
+                            assert!(
+                                bytes(&got) == bytes(&packed_out),
+                                "{label}: pixels differ from the packed pixels'"
+                            );
+                            let fir = fir_reference(&packed, h, w, filter);
+                            assert!(
+                                bytes(&got)
+                                    .iter()
+                                    .zip(&fir)
+                                    .all(|(a, b)| a.abs_diff(*b) <= 1),
+                                "{label}: more than 1 level from fast_image_resize"
+                            );
+                            continue;
+                        }
                         assert!(
                             bytes(&got) == reference(&packed, h, w, filter),
                             "{label}: pixels differ"
