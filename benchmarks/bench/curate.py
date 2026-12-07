@@ -176,7 +176,7 @@ def polars_cv_job(
     brightness = gray.pipe(Pipeline().reduce("mean")).alias("brightness")
     phash = img.pipe(Pipeline().perceptual_hash()).alias("phash")
     pixels = blur.merge_pipe(brightness, phash).sink(
-        {"blur": "native", "brightness": "native", "phash": "list"}
+        {"blur": None, "brightness": None, "phash": None}
     )
     info = pl.col("src").cv.image_info()
     # The hash's 8 bytes, most significant first, as one integer.
