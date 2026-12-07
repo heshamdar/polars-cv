@@ -1,4 +1,4 @@
-"""The one ``datasets.map`` call of the workflow benchmarks (prep, curate, crops).
+"""The one ``datasets.map`` call of every HF ``datasets`` benchmark.
 
 Written as the ``datasets`` documentation recommends for an image job:
 
