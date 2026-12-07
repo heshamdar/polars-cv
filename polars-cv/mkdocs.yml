@@ -101,6 +101,7 @@ nav:
       - Chaining: user-guide/composition/chaining.md
       - Multi-Output: user-guide/composition/multi-output.md
       - Binary Operations: user-guide/composition/binary-ops.md
+      - "Worked Example: a Cutout": user-guide/composition/cutout.md
     - Drawing: user-guide/drawing.md
     - Augmentation: user-guide/augmentation.md
     - Parity Report: user-guide/parity.md

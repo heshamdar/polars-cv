@@ -4,7 +4,8 @@
 
 <p align="center">
   <strong>Image processing as Polars expressions: decode, transform and analyse
-  images in a DataFrame column, in Rust, on every core, without a Python loop.</strong>
+  images in a DataFrame column, in Rust, on every core, streamed through the
+  same lazy query as the rest of your data.</strong>
 </p>
 
 <p align="center">
@@ -16,12 +17,13 @@
   <a href="https://pypi.org/project/polars-cv/"><img alt="Python" src="https://img.shields.io/pypi/pyversions/polars-cv"></a>
 </p>
 
-![Top row: one graph that decodes the image once and produces five outputs (source, grayscale, blur, canny edges, histogram equalisation). Bottom row: one pipeline whose rotation angle and blur sigma come from per-row columns.](https://raw.githubusercontent.com/heshamdar/polars-cv/main/polars-cv/docs/assets/readme-figure.png)
-
-<sub>Every panel is computed by polars-cv from a CC0 photo
-([`scripts/make_readme_figure.py`](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/scripts/make_readme_figure.py)).
-`equalize_histogram()` is a contrast stretch: it remaps intensities so they
-spread evenly over 0–255.</sub>
+> **Status:** pre-1.0 and actively developed, largely with AI coding agents.
+> Every op is checked in CI against OpenCV, SciPy, NumPy or a written
+> definition (the [parity report](https://heshamdar.github.io/polars-cv/user-guide/parity/)).
+> A minor release may still change the API; each breaking change is in the
+> [changelog](https://github.com/heshamdar/polars-cv/blob/main/CHANGELOG.md)
+> with a [migration guide](https://heshamdar.github.io/polars-cv/user-guide/migration/),
+> so pin a minor version (`polars-cv~=0.43.0`, say) if you depend on it.
 
 ## Install
 
@@ -31,12 +33,14 @@ pip install polars-cv      # or: uv add polars-cv
 
 Wheels for Linux and Windows (x86_64, aarch64) and macOS (Apple silicon),
 CPython 3.11+, Polars 2.0+. Other platforms build from source with Rust
-1.96+.
+1.96+. Decodes PNG, JPEG, WebP, TIFF (8/16-bit and float), BMP, GIF and PNM,
+detected from the bytes.
 
 ## Quickstart
 
 A `Pipeline` describes the work, `.cv.pipe()` applies it to a column, and
-`.sink()` picks the output format.
+`.sink()` picks the output format. The query is lazy, and `.collect()` runs it
+on Polars' streaming engine.
 
 ```python
 from pathlib import Path
@@ -44,15 +48,39 @@ from pathlib import Path
 import polars as pl
 from polars_cv import Pipeline
 
-df = pl.DataFrame({"path": sorted(str(p) for p in Path("photos").glob("*.jpg"))})
-
 pipe = (
     Pipeline()
-    .source("file_path", allowed_roots=["photos"])
+    .source("file_path", dtype="u8", allowed_roots=["photos"])
     .resize(height=224, width=224)
     .grayscale()
 )
-out = df.with_columns(gray=pl.col("path").cv.pipe(pipe).sink("tensor"))
+lf = pl.LazyFrame({"path": sorted(str(p) for p in Path("photos").glob("*.jpg"))})
+out = lf.with_columns(
+    x=pl.col("path").cv.pipe(pipe).sink("array", shape=[224, 224, 1])
+).collect()
+batch = out["x"].to_numpy()  # (n_images, 224, 224, 1) uint8; torch.from_numpy(batch)
+```
+
+Without polars-cv, the same job is a process pool, and keeping the arrays in
+step with the rows is up to you:
+
+```python
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+
+def load(path: str) -> np.ndarray:
+    with Image.open(path) as im:
+        return np.asarray(im.resize((224, 224)).convert("L"))
+
+
+if __name__ == "__main__":
+    paths = sorted(str(p) for p in Path("photos").glob("*.jpg"))
+    with ProcessPoolExecutor() as pool:
+        batch = np.stack(list(pool.map(load, paths, chunksize=64)))
 ```
 
 Sources include `image_bytes`, local paths and `s3://`/`gs://`/`az://`/`http(s)://`
@@ -68,26 +96,26 @@ Image work rarely stops at pixels. A training set is images joined to labels,
 boxes and splits; a curation pass is per-image features feeding a
 de-duplication and a filter; an export is crops written next to their
 metadata. The usual stack splits each of these in two: a DataFrame for the
-table, and a Python loop over PIL or OpenCV in a process pool for the pixels,
-with a list of arrays kept in step with the rows by hand.
+table, and a Python loop over PIL or OpenCV in a process pool for the pixels.
 
 polars-cv makes the pixel work part of the query.
 
-- **Declared, then planned.** A pipeline is a value, not a loop. Before an
-  image is read, the planner checks every step's dtype and shape, computes
-  work that several outputs share once (one decode for many outputs), and
-  fuses chains of steps.
-- **Run by Polars, in Rust, on every core.** Pipelines are expressions, so
-  they run in the in-memory or streaming engine next to the joins, filters
-  and `group_by`s on the rest of the data. There are no worker processes, no
-  pickling and no Python per image, and results land in Arrow columns.
+- **Lazy and streaming.** A pipeline is an expression, so it runs in Polars'
+  streaming engine next to the scans, joins, filters and `group_by`s on the
+  rest of the data, from `scan_parquet` to `sink_parquet`, in batches that
+  fit in memory however large the dataset is.
+- **Declared, then planned.** Before an image is read, the planner checks
+  every step's dtype and shape, computes work that several outputs share once
+  (one decode for many outputs), and fuses chains of steps.
+- **In Rust, on every core.** There are no worker processes, no pickling and
+  no Python per image, and results land in Arrow columns.
 - **Parameters per row.** Any parameter that doesn't change the output's type
   can be an expression: crop boxes from annotations, sizes from the image
   header, thresholds from a lookup table.
-- **Well beyond resize and crop.** Filters, morphology, colour spaces,
-  histograms, perceptual hashes, contours and their measures, rasterising,
-  masked and region statistics, each held to OpenCV, SciPy, NumPy or a
-  written definition by [reference tests](#checked-against-opencv-scipy-numpy-pil-and-imagehash).
+- **Checked.** Filters, morphology, colour spaces, histograms, perceptual
+  hashes, contours, rasterising and region statistics are each held to
+  OpenCV, SciPy, NumPy or a written definition by
+  [reference tests](#checked-against-opencv-scipy-numpy-pil-and-imagehash).
 
 ### Where it fits
 
@@ -95,13 +123,139 @@ polars-cv makes the pixel work part of the query.
 |---|---|---|
 | PIL or OpenCV in a loop or a process pool | Any operation on one image, with libjpeg-turbo's speed | The pool, the pickling and the bookkeeping between arrays and rows go: the pipeline is an expression over a column. |
 | torchvision `Dataset` + `DataLoader` | Feeding a training loop, sample by sample | Dataset-level jobs (curation, feature tables, crops from annotations, precomputed tensors) are one query, not a loop over a `Dataset`. |
-| Daft or Ray Data | Multimodal data across a cluster | Daft has a few native image functions (decode, encode, colour mode, fixed-size resize, crop, hash); any other step, in Daft or Ray, is a Python function in a worker. polars-cv's ops are all native and take per-row parameters, on one machine. |
+| Daft or Ray Data | Multimodal data across a cluster | Beyond a few native image functions, a step there is a Python function in a worker; every polars-cv op is native and takes per-row parameters, on one machine. |
 | Hugging Face `datasets` | Publishing and loading datasets | `map` runs Python per image in worker processes; polars-cv reads the same Parquet and does the pixel work in Rust. |
 
 What it is not: it runs on the **CPU only** (for GPU decoding and
 augmentation inside a training loop, use NVIDIA DALI or torchvision on the
 GPU), on **one machine**, and its **JPEG encoder** is slower than
 libjpeg-turbo's, so writing JPEGs is where OpenCV still leads.
+
+## Crops from annotations
+
+Annotations come one row per object. A `group_by` gathers each image's boxes,
+`crops()` cuts all of them from a single decode, and `explode` returns to one
+row per object, with its label, streamed to Parquet.
+
+```python
+from pathlib import Path
+
+import polars as pl
+from polars_cv import Pipeline
+
+# Annotations, one row per object, as a labelling tool exports them.
+a, b = sorted(str(p) for p in Path("photos").glob("*.jpg"))[:2]
+objects = pl.LazyFrame({
+    "path": [a, a, b],
+    "label": ["cat", "dog", "cat"],
+    "box": [
+        {"x": 10.0, "y": 20.0, "width": 120.0, "height": 100.0},
+        {"x": 200.0, "y": 60.0, "width": 150.0, "height": 180.0},
+        {"x": 40.0, "y": 30.0, "width": 200.0, "height": 160.0},
+    ],
+})
+
+crop = (
+    Pipeline()
+    .source("file_path", dtype="u8", allowed_roots=["photos"])
+    .crops(regions=pl.col("box"), height=128, width=128, filter="bilinear")
+)
+(
+    objects.group_by("path", maintain_order=True).agg("label", "box")
+    .with_columns(crop=pl.col("path").cv.pipe(crop).sink("list"))
+    .explode("label", "box", "crop")  # back to one row per object
+    .sink_parquet("crops.parquet")
+)
+```
+
+On COCO this is 2.3× torchvision and 1.26× OpenCV's thread pool
+([benchmarks](#benchmarks)).
+
+## Curating a dataset
+
+One decode per image feeds a perceptual hash, a brightness and a sharpness
+score; the features are written to Parquet, and a second lazy query drops
+dark, blurry and near-duplicate images.
+
+```python
+from pathlib import Path
+
+import polars as pl
+from polars_cv import Pipeline, hamming_distance
+
+img = pl.col("path").cv.pipe(Pipeline().source("file_path", allowed_roots=["photos"]))
+gray = img.pipe(Pipeline().grayscale())
+hash_ = img.pipe(Pipeline().perceptual_hash()).alias("hash")
+brightness = gray.pipe(Pipeline().reduce_mean()).alias("brightness")
+sharpness = gray.pipe(Pipeline().laplacian().reduce_std()).alias("sharpness")
+features = hash_.merge_pipe(brightness, sharpness).sink()  # a struct of all three
+
+paths = sorted(str(p) for p in Path("photos").glob("*.jpg"))
+(
+    pl.LazyFrame({"path": paths})
+    .with_columns(f=features)
+    .unnest("f")
+    .sink_parquet("features.parquet")
+)
+
+# Keep well-exposed, sharp images, and one of each pair of near-duplicates.
+good = pl.scan_parquet("features.parquet").filter(
+    pl.col("brightness").is_between(20, 235), pl.col("sharpness") > 1
+)
+dupes = (
+    good.join(good, how="cross", suffix="_b")
+    .filter(pl.col("path") < pl.col("path_b"))
+    .filter(hamming_distance("hash", "hash_b") <= 6)
+    .select(path="path_b")
+)
+good.join(dupes, on="path", how="anti").sink_parquet("manifest.parquet")
+```
+
+The cross join compares every pair, which suits thousands of images; for more,
+join on a prefix of the hash first. See
+[Hashing](https://heshamdar.github.io/polars-cv/user-guide/operations/hashing/)
+and [Multi-output pipelines](https://heshamdar.github.io/polars-cv/user-guide/composition/multi-output/).
+
+## Streaming into training
+
+`.collect_batches()` hands a lazy query's result over one batch at a time, so
+a dataset larger than memory feeds a training loop as it is read:
+
+```python
+from pathlib import Path
+
+import polars as pl
+from polars_cv import Pipeline
+
+pipe = (
+    Pipeline()
+    .source("file_path", dtype="u8", allowed_roots=["photos"])
+    .resize(height=64, width=64)
+)
+lf = pl.LazyFrame({"path": sorted(str(p) for p in Path("photos").glob("*.jpg"))})
+for batch in (
+    lf.select(x=pl.col("path").cv.pipe(pipe).sink("array", shape=[64, 64, 3]))
+    .collect_batches(chunk_size=256)
+):
+    x = batch["x"].to_numpy()  # (rows, 64, 64, 3) uint8
+```
+
+The same expressions run eagerly on a `DataFrame`, which suits a notebook;
+for anything larger, start from a `LazyFrame` or a `scan_*`. Thread counts,
+morsel sizing and memory budgets are covered in
+[Streaming & Scaling](https://heshamdar.github.io/polars-cv/user-guide/concepts/streaming/).
+
+## Pipelines are graphs
+
+Pipelines branch and rejoin: two branches can read one decode, and binary ops
+(`maximum`, `add`, `channel_merge`, ...) bring them back together. The
+[cutout example](https://heshamdar.github.io/polars-cv/user-guide/composition/cutout/)
+finds a cup and saucer from two cues, traces their outline and rasterizes it
+back into an alpha channel. Written out, that is eight nodes with three
+decodes; the optimiser runs it as six with one, with byte-identical output,
+and `explain()` prints the graph that runs.
+
+![A photo of an espresso cup on a saucer on a wooden table, and the same photo with the table made transparent.](https://raw.githubusercontent.com/heshamdar/polars-cv/main/polars-cv/docs/assets/readme-cutout.png)
 
 ## Benchmarks
 
@@ -119,148 +273,40 @@ before anything is timed.
 | **curate**, images/s | 4,421 | n/a | 4,152 | **4,815** | 2,679 | 1,711 | 3,013 |
 | **crops**, objects/s | **22,455** | 9,593 | 17,863 | 14,040 | 14,092 | 3,190 | memory cap |
 
-<sub>polars-cv: the faster of its in-memory and streaming engines. Median of
-three runs after a warm-up; n/a means the library has no such operation (no
-pHash in torchvision).</sub>
+- **prep:** torchvision's ImageNet recipe (shorter side to 256, centre crop
+  224, normalise) into one float32 array, for 5,000 images.
+- **curate:** size, brightness, a blur score and a pHash per image, then
+  de-duplication and a filter, for 5,250 images.
+- **crops:** all 21,221 annotated objects, each with 10% context, at 128×128.
 
-- **prep** is torchvision's ImageNet recipe stated exactly (decode as RGB,
-  shorter side to 256, centre crop 224, normalise) into one `(N, 3, 224, 224)`
-  float32 array, for 5,000 images.
-- **curate** computes size, file size, brightness, a blur score and a pHash
-  per image, drops near-duplicates and low-quality images, and writes a
-  Parquet manifest: 5,250 images, 250 of them injected near-duplicates.
-- **crops** cuts every annotated COCO object (21,221 boxes on 4,847 images)
-  with 10% context, resizes it to 128×128 and keeps its label.
-
-Where polars-cv leads, it is the query doing the work:
-
-- **crops (1.26× OpenCV's thread pool, 2.3× torchvision).** A `group_by`
-  turns the annotation rows into one list of boxes per image, and `crops()`
-  cuts every box from a single decode, in the same query.
-- **prep from Parquet (1.47× torchvision).** Reading the file and
-  preprocessing are one query: no worker processes to start or feed.
-
-Where it doesn't:
-
-- **prep from JPEG files:** torchvision's `DataLoader` is 4% faster.
-- **curate:** OpenCV's process pool is 9% faster. Its pHash is a cheaper
-  variant, and it finds fewer of the injected duplicates (69% against 73%).
-- **Daft** is the slowest throughout. Decode, crop, a fixed-size resize and
-  pHash are native; the steps it has no function for (prep's aspect-keeping
-  resize and normalisation, curate's brightness and blur score) are Python
-  functions, and in crops, native end to end, it decodes the image once per
-  object.
-- **HF `datasets`** passed the 24 GiB memory cap on prep and crops (macOS
-  counts each worker's shared pages, so this overstates it).
-
-The numbers come from one machine and from a build of the development branch
-(polars-cv 0.42.0 plus unreleased changes); macOS reports no shared-memory
-accounting, so memory is not compared here.
+polars-cv leads where the query does the work: crops (one decode per image)
+and prep from Parquet (no worker processes to feed). torchvision's
+`DataLoader` is 4% ahead on prep from files, and OpenCV's process pool 9%
+ahead on curate, with a cheaper pHash that finds fewer of the duplicates.
+The numbers are from one machine and a development build after 0.42.0;
 [`benchmarks/`](https://github.com/heshamdar/polars-cv/tree/main/benchmarks)
-has the method, every table, the parity tolerances and the commands to
-reproduce them. (`polars-cv/benchmarks/` is a separate suite that measures
-the checkout for regressions.)
+has the method, every table and the commands to reproduce them.
 
-## One decode, several outputs, per-row parameters
+## What's included
 
-A folder of photos to centre-cropped 224×224 training tensors plus JPEG
-thumbnails. Each file is decoded once and feeds both outputs, and the crop box
-is computed per row from each image's header.
+![Top row: one graph that decodes the image once and produces five outputs (source, grayscale, blur, canny edges, histogram equalisation). Bottom row: one pipeline whose rotation angle and blur sigma come from per-row columns.](https://raw.githubusercontent.com/heshamdar/polars-cv/main/polars-cv/docs/assets/readme-figure.png)
 
-```python
-from pathlib import Path
+| Area | Examples |
+|---|---|
+| Resize & geometry | `resize` (incl. `filter="area"`), `resize_max`, `resize_like`, `crop`/`crops`/`crop_clip`/`crop_pad`, `pad`, `letterbox`, `rotate`, `flip`, `warp_affine` |
+| Colour & intensity | `grayscale`, `to_hsv`, `to_lab`, `adjust_contrast`, `adjust_gamma`, `equalize_histogram` |
+| Filters & morphology | `blur`, `sharpen`, `sobel`, `canny`, `convolve2d`, `median_filter`/`rank_filter`, `background_divide`, `erode`/`dilate` (square or disk), `distance_transform` |
+| Arithmetic | `normalize`/`normalize_preset`/`normalize_percentile`, `cast`, `clamp`, element-wise math, and `add`/`blend`/`apply_mask` between pipelines |
+| Analysis | `histogram`, `perceptual_hash`, `reduce`/`reduce_mean`/`max`/`percentile`/…, `reduce_masked`, `block_reduce`, `statistics(mask=)`, `region_stats` |
+| Contours, points, boxes | `extract_contours`, `area`, `iou`, `hausdorff_distance`, `pairwise_iou` via `.contour`/`.point`/`.bbox` |
+| Drawing | `rasterize` (anti-aliased), `stroke`, `offset`, `smooth`, `union`/`intersection`/`difference`, `coordinate_grid`, `apply_lut` palettes |
+| Metadata & display | `.cv.image_info()`, `.cv.width()`, `.cv.height()` without decoding; `show_images()` renders an image column in a notebook |
 
-import polars as pl
-from polars_cv import Pipeline, Sink
-
-df = pl.DataFrame({"path": sorted(str(p) for p in Path("photos").glob("*.jpg"))})
-df = df.with_columns(pl.col("path").cv.image_info(allowed_roots=["photos"]).struct.unnest())  # header only
-
-side = pl.min_horizontal("width", "height")  # a per-row value
-img = pl.col("path").cv.pipe(
-    Pipeline().source("file_path", dtype="u8", allowed_roots=["photos"])
-)
-x = img.pipe(
-    Pipeline()
-    .crop(top=(pl.col("height") - side) // 2, left=(pl.col("width") - side) // 2,
-          height=side, width=side)
-    .resize(height=224, width=224, filter="bilinear")
-).alias("x")
-thumb = img.pipe(Pipeline().resize_max(128)).alias("thumb")
-
-out = df.with_columns(
-    o=x.merge_pipe(thumb).sink({
-        "x": Sink.array(shape=[224, 224, 3]),
-        "thumb": Sink.jpeg(quality=85),
-    })
-).unnest("o")
-batch = out["x"].to_numpy()  # (n_images, 224, 224, 3) uint8
-```
-
-Any parameter that does not change the output's rank, dtype or domain accepts
-a Polars expression. See
-[Multi-output pipelines](https://heshamdar.github.io/polars-cv/user-guide/composition/multi-output/).
-
-## Branch, rejoin, optimise: cutting out the foreground
-
-Pipelines compose into a graph. This one cuts a cup and saucer out of a photo
-with a transparent background: two cues find the china (bright pixels, and the
-saturated red that the brown table lacks), their union is traced to an outline,
-and the outline is rasterized back into an alpha channel for the photo.
-
-![A photo of an espresso cup on a saucer on a wooden table, and the same photo with the table made transparent.](https://raw.githubusercontent.com/heshamdar/polars-cv/main/polars-cv/docs/assets/readme-cutout.png)
-
-```python
-from pathlib import Path
-
-import polars as pl
-from polars_cv import Pipeline
-
-base = Pipeline().source("file_path", allowed_roots=["photos"]).resize_max(512)
-img = pl.col("path").cv
-
-# Two cues, each written as if it stood alone. The threshold is a column.
-bright = img.pipe(base.grayscale().threshold(190))
-saturated = img.pipe(
-    base.to_hsv().channel_select(1).threshold(pl.col("min_saturation"))
-)
-
-# Rejoin: either cue, cleaned up and traced; keep the largest outline's hull.
-outline = bright.maximum(saturated).pipe(
-    Pipeline().morphology_open(ksize=5).extract_contours().largest().convex_hull()
-)
-
-# The outline as an anti-aliased alpha channel joined to the photo's colours.
-photo = img.pipe(base)
-alpha = outline.rasterize(shape=photo, supersample=4)
-cutout = photo.channel_merge(alpha).alias("cutout")
-
-expr = cutout.merge_pipe(outline.area().alias("area"))
-paths = sorted(str(p) for p in Path("photos").glob("*.jpg"))
-out = (
-    pl.LazyFrame({"path": paths, "min_saturation": 210})
-    .with_columns(o=expr.sink({"cutout": "png", "area": None}))
-    .unnest("o")
-    .collect()
-)
-```
-
-`expr.explain({"cutout": "png", "area": None})` prints the graph that
-runs, with each op's planned dtype and shape; `expr.show_graph(...)` draws it
-(that needs `polars-cv[viz]` and Graphviz's `dot`):
-
-![The optimised graph: one source node reads and resizes the image; one branch converts it to HSV and thresholds the saturation; a second node thresholds the brightness, takes the maximum with the saturation branch, cleans it up and traces the outline's hull; the hull feeds an area node and a rasterize node, whose alpha the photo's channels are merged with into the cutout.](https://raw.githubusercontent.com/heshamdar/polars-cv/main/polars-cv/docs/assets/readme-cutout-graph.svg)
-
-Written out, this is eight nodes with three decodes; it runs as six with one.
-The optimiser computes each distinct value once: the three pipelines built from `base` share one read
-and resize (node `n0`), and each linear run of steps that nothing else
-reads becomes a single node, so the brightness threshold runs straight through
-`maximum` to the hull in one (`|` marks the ops that run fused).
-`explain(..., optimized=False)` shows the graph as written; the outputs are
-byte for byte the same. The whole graph is
-one Polars expression: it runs in the lazy and streaming engines, per row,
-with `min_saturation` read from each row's column, and returns the PNG and the
-outline's area together.
+The full list is in the
+[operations guide](https://heshamdar.github.io/polars-cv/user-guide/operations/image-ops/)
+and the [API reference](https://heshamdar.github.io/polars-cv/api/pipeline/);
+the [drawing guide](https://heshamdar.github.io/polars-cv/user-guide/drawing/)
+builds the logo above from these ops.
 
 ## Checked against OpenCV, SciPy, NumPy, PIL and imagehash
 
@@ -270,18 +316,6 @@ outline's area together.
 (NumPy, OpenCV, SciPy, imagehash, matplotlib) or to a written definition, and all of them pass.
 Each test states what it compares and how close the outputs must be, and
 the [parity report](https://heshamdar.github.io/polars-cv/user-guide/parity/) lists every comparison with its tolerance.
-
-| Checked against | Tests passing | Ops |
-|---|---:|---|
-| NumPy | 688 | 66 |
-| Definition | 202 | 51 |
-| OpenCV | 160 | 38 |
-| Hand-computed | 48 | 21 |
-| SciPy | 47 | 3 |
-| Python | 22 | 2 |
-| imagehash | 22 | 1 |
-| matplotlib | 20 | 1 |
-| Cross-check | 1 | 3 |
 
 End to end, the [benchmark](https://github.com/heshamdar/polars-cv/tree/main/benchmarks)
 holds every library to PIL's output before timing it. Mean / worst difference
@@ -298,66 +332,6 @@ OpenCV's larger gap is its `INTER_LINEAR` resize, which doesn't antialias when
 downscaling, not a bug. polars-cv and Daft decode JPEGs with pure-Rust
 decoders, so they differ from libjpeg-turbo by a level or two at chroma edges.
 <!-- parity:end -->
-
-## What's included
-
-| Area | Examples |
-|---|---|
-| Resize & geometry | `resize` (incl. `filter="area"`), `resize_max`, `resize_like`, `crop`/`crop_clip`/`crop_pad`, `pad`, `letterbox`, `rotate`, `flip`, `warp_affine` |
-| Colour & intensity | `grayscale`, `to_hsv`, `to_lab`, `adjust_contrast`, `adjust_gamma`, `equalize_histogram` |
-| Filters & morphology | `blur`, `sharpen`, `sobel`, `canny`, `convolve2d`, `median_filter`/`rank_filter`, `background_divide`, `erode`/`dilate` (square or disk), `distance_transform` |
-| Arithmetic | `normalize`/`normalize_preset`/`normalize_percentile`, `cast`, `clamp`, element-wise math, and `add`/`blend`/`apply_mask` between pipelines |
-| Analysis | `histogram`, `perceptual_hash`, `reduce`/`reduce_mean`/`max`/`percentile`/…, `reduce_masked`, `block_reduce`, `statistics(mask=)`, `region_stats` |
-| Contours, points, boxes | `extract_contours`, `area`, `iou`, `hausdorff_distance`, `pairwise_iou` via `.contour`/`.point`/`.bbox` |
-| Drawing | `rasterize` (anti-aliased), `stroke`, `offset`, `smooth`, `union`/`intersection`/`difference`, `coordinate_grid`, `apply_lut` palettes |
-| Header metadata | `.cv.image_info()`, `.cv.width()`, `.cv.height()` without decoding |
-
-The full list is in the
-[operations guide](https://heshamdar.github.io/polars-cv/user-guide/operations/image-ops/)
-and the [API reference](https://heshamdar.github.io/polars-cv/api/pipeline/);
-the [drawing guide](https://heshamdar.github.io/polars-cv/user-guide/drawing/)
-builds the logo above from these ops.
-
-## Larger-than-memory data
-
-Eager calls already use every core. For data that does not fit in memory, use
-a `LazyFrame`: `.collect()` streams by default, and `.collect_batches()` hands
-you one batch at a time.
-
-```python
-from pathlib import Path
-
-import polars as pl
-from polars_cv import Pipeline
-
-pipe = (
-    Pipeline()
-    .source("file_path", dtype="u8", allowed_roots=["photos"])
-    .resize(height=64, width=64)
-)
-lf = pl.LazyFrame({"path": sorted(str(p) for p in Path("photos").glob("*.jpg"))})
-for batch in (
-    lf.select(x=pl.col("path").cv.pipe(pipe).sink("array", shape=[64, 64, 3]))
-    .collect_batches(chunk_size=2)
-):
-    x = batch["x"].to_numpy()  # (rows, 64, 64, 3) uint8
-```
-
-Thread counts, morsel sizing and memory budgets are covered in
-[Streaming & Scaling](https://heshamdar.github.io/polars-cv/user-guide/concepts/streaming/).
-
-## Project status
-
-> **ℹ️ Note:** This is a largely AI-developed project and still in its early
-> stages. Use at your own discretion. What keeps it honest is the
-> [parity report](https://heshamdar.github.io/polars-cv/user-guide/parity/):
-> every op is checked in CI against an independent implementation.
-
-polars-cv is 0.x, and there is no stable API until 1.0: a minor release may
-break any of it. Breaking changes are
-listed in the [changelog](https://github.com/heshamdar/polars-cv/blob/main/CHANGELOG.md),
-each with a [migration guide](https://heshamdar.github.io/polars-cv/user-guide/migration/).
-Pin a minor version (`polars-cv~=0.42.0`) if you depend on it.
 
 ## Contributing
 

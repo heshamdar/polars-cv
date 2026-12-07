@@ -1,10 +1,11 @@
-"""Generate the README's cutout example: its figure and its graph.
+"""Generate the cutout example's figure and graph (the README shows the figure).
 
 The input is scikit-image's ``coffee.png`` (CC0, photographer Rachel Michetti),
 fetched from a pinned scikit-image tag and checked against its SHA-256.
-``cutout()`` is the README's example as it runs here: two cues computed from
-one decode, joined into a mask, traced to an outline, rasterized back into an
-alpha channel and stacked under the photo's colour channels. The figure shows
+``cutout()`` is the example in ``docs/user-guide/composition/cutout.md`` as it
+runs here: two cues computed from one decode, joined into a mask, traced to an
+outline, rasterized back into an alpha channel and stacked under the photo's
+colour channels. The figure shows
 the input beside the cutout (over a checkerboard, so the transparency shows);
 the graph is the example's ``show_graph()``.
 
@@ -12,9 +13,9 @@ the graph is the example's ``show_graph()``.
     uv run --no-sync python scripts/make_readme_cutout.py
 
 Writes ``docs/assets/readme-cutout.png`` and ``docs/assets/readme-cutout-graph.svg``
-(``show_graph()`` needs the ``viz`` extra and Graphviz's ``dot``). The README
-embeds both through absolute ``raw.githubusercontent.com`` URLs so that PyPI
-renders them too.
+(``show_graph()`` needs the ``viz`` extra and Graphviz's ``dot``). The guide
+embeds both; the README embeds the figure through an absolute
+``raw.githubusercontent.com`` URL so that PyPI renders it too.
 """
 
 from __future__ import annotations
@@ -62,7 +63,7 @@ def fetch_source(cache: Path) -> bytes:
 
 
 def cutout() -> LazyPipelineExpr:
-    """The README's example, up to the sink."""
+    """The cutout guide's example, up to the sink."""
     base = Pipeline().source("file_path", allowed_roots=["*"]).resize_max(512)
     img = pl.col("path").cv
 

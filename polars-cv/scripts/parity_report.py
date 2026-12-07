@@ -161,15 +161,14 @@ def _versions_line(ref: dict) -> str:
     return ", ".join(f"{k} {v[k]}" for k in VERSIONED if k in v)
 
 
-def library_table(ref: dict, *, names: bool) -> str:
-    """Tests and ops per reference; ``names`` lists the ops, else counts them."""
+def library_table(ref: dict) -> str:
+    """Tests per reference, with the ops each one checks."""
     _, _, ops_by_lib, tests_by_lib = _summary(ref)
     order = sorted(ops_by_lib, key=lambda lib: -tests_by_lib[lib])
     lines = ["| Checked against | Tests passing | Ops |", "|---|---:|---|"]
     for lib in order:
-        ops = sorted(ops_by_lib[lib])
-        cell = _code_list(ops) if names else f"{len(ops)}"
-        lines.append(f"| {lib} | {tests_by_lib[lib]:,} | {cell} |")
+        ops = _code_list(sorted(ops_by_lib[lib]))
+        lines.append(f"| {lib} | {tests_by_lib[lib]:,} | {ops} |")
     return "\n".join(lines)
 
 
@@ -198,8 +197,6 @@ def readme_block(ref: dict, bench: dict) -> str:
 ({", ".join(sorted(libs))}) or to a written definition, and all of them pass.
 Each test states what it compares and how close the outputs must be, and
 the [parity report]({DOCS_URL}) lists every comparison with its tolerance.
-
-{library_table(ref, names=False)}
 
 End to end, the [benchmark](https://github.com/heshamdar/polars-cv/tree/main/benchmarks)
 holds every library to PIL's output before timing it. Mean / worst difference
@@ -244,7 +241,7 @@ coverage. CI runs every one of these tests on every push.
 
 ## By reference
 
-{library_table(ref, names=True)}
+{library_table(ref)}
 
 ## End to end against PIL
 
