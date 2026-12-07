@@ -11,9 +11,10 @@
 //! is sampled across once and two such rows are blended, so a row read by
 //! several output rows is resampled once.
 //!
-//! It serves `filter="linear"`. `"bilinear"` has the same two taps when
-//! neither axis shrinks, but stays with fir, whose rounding there it would
-//! change by up to 1 level (`tests/it/resize_views.rs` pins it). Output
+//! It serves the resizes whose kernel has two taps on both axes:
+//! `filter="linear"` at any scale, and `"bilinear"` when neither axis
+//! shrinks (the triangle kernel then keeps its 1-pixel radius; this rounds
+//! up to 1 level differently from fir there). Output
 //! pixel `j` samples `(j + 1/2) * in / out - 1/2`, clamped to the image,
 //! from the two pixels around it. Weights are Q11 (sum 2048) on each axis
 //! and the result is rounded once, so it is within 1 of the exact value.
@@ -71,11 +72,17 @@ fn taps(in_size: usize, out_size: usize) -> Vec<Tap> {
         .collect()
 }
 
-/// Whether [`resize`] computes this resize of `buf`: `linear`, of a u8
-/// image with 1 or 3 channels.
-pub(crate) fn serves(buf: &ViewBuffer, filter: FilterType) -> bool {
-    let channels = buf.shape().get(2).copied().unwrap_or(1);
-    filter == FilterType::Linear && buf.dtype() == DType::U8 && matches!(channels, 1 | 3)
+/// Whether [`resize`] computes this resize of `buf`: u8 with 1 or 3
+/// channels, and a kernel of two taps on both axes.
+pub(crate) fn serves(buf: &ViewBuffer, width: u32, height: u32, filter: FilterType) -> bool {
+    let shape = buf.shape();
+    let channels = shape.get(2).copied().unwrap_or(1);
+    let two_taps = match filter {
+        FilterType::Linear => true,
+        FilterType::Triangle => width as usize >= shape[1] && height as usize >= shape[0],
+        _ => false,
+    };
+    buf.dtype() == DType::U8 && matches!(channels, 1 | 3) && two_taps
 }
 
 /// Resize `buf` (u8, `[H, W]` or `[H, W, C]` with C 1 or 3) to `width` x
