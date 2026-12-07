@@ -138,6 +138,7 @@ the same reason (its own output shape). All three share the one `Reduction`.
 |---|---|---|
 | `.reduce_sum()`, `.reduce_mean()`, `.reduce_min()`, `.reduce_max()`, `.reduce_std()`, `.reduce_percentile()` | `AttributeError`; on the wire, unknown op | `reduce(name)` |
 | `.reduce_masked(m, reduction=r, axis=a)` | `AttributeError` | `.reduce(r, axis=a, mask=m)` |
+| `.normalize_percentile_masked(m, low=, high=)` | `AttributeError` | `.normalize_percentile(low=, high=, mask=m)` |
 | `.statistics(...)` used as a `pl.Expr` | `TypeError` from Polars | `.statistics(...).sink()` |
 | `.statistics_lazy(...)` | `AttributeError` | `.statistics(..., prefix="stat_")` |
 | `region_stats(...)` used as a `pl.Expr` | `TypeError` from Polars | `region_stats(...).sink()` |
@@ -180,7 +181,9 @@ read a scalar. Now:
 
 All four helpers return a `LazyPipelineExpr` with the same values as before.
 
-## Follow-ups (not in this change)
+### `normalize_percentile(mask=)`
 
-- `normalize_percentile_masked` → `normalize_percentile(mask=)` through the
-  same `mask_of` key.
+`normalize_percentile_masked` took the same key: its fields were already
+`normalize_percentile`'s plus `mask`, so `mask_of = "normalize_percentile"`
+is the whole change, and its method is gone. No op has a `_masked` method
+now.

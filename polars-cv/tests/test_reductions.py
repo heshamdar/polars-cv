@@ -541,7 +541,7 @@ class TestNormalizeWindows:
 
 
 class TestNormalizePercentileMasked:
-    """``normalize_percentile_masked``: ``normalize_percentile``'s window
+    """``normalize_percentile(mask=)``: ``normalize_percentile``'s window
     taken from the pixels a mask selects (a lesion's 1st-99th percentile),
     applied to the whole image."""
 
@@ -551,7 +551,7 @@ class TestNormalizePercentileMasked:
         frame = _masked_frame(mask=mask, img=img).with_columns(lo=2.0, hi=90.0)
         image = pl.col("a").cv.pipe(Pipeline().source("array"))
         selector = pl.col("m").cv.pipe(Pipeline().source("array"))
-        expr = image.normalize_percentile_masked(selector, low=low, high=high, **kw)
+        expr = image.normalize_percentile(low=low, high=high, mask=selector, **kw)
         return numpy_from_struct(frame.select(expr.sink("tensor")).item())
 
     @pytest.mark.parametrize(("low", "high"), [(2.0, 98.0), (0.0, 100.0), (25.0, 30.0)])
@@ -602,7 +602,7 @@ class TestNormalizePercentileMasked:
         image = pl.col("a").cv.pipe(Pipeline().source("array"))
         selector = pl.col("m").cv.pipe(Pipeline().source("array"))
         with pytest.raises(ValueError, match=match):
-            image.normalize_percentile_masked(selector, low=low, high=high)
+            image.normalize_percentile(low=low, high=high, mask=selector)
 
     def test_another_mask_dtype_is_refused(self) -> None:
         with pytest.raises(pl.exceptions.ComputeError, match="mask"):

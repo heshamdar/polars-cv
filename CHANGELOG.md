@@ -24,7 +24,8 @@ is in the git history of this file.
 - `reduce_sum`, `reduce_mean`, `reduce_min`, `reduce_max`, `reduce_std` and
   `reduce_percentile` are gone: write `reduce("sum")`, `reduce("p95")`, ...
   Along an axis min and max are now f64; `.cast()` them back.
-- `reduce_masked(mask, reduction=r)` is `reduce(r, mask=mask)`.
+- `reduce_masked(mask, reduction=r)` is `reduce(r, mask=mask)`, and
+  `normalize_percentile_masked(mask, ...)` is `normalize_percentile(..., mask=mask)`.
 - `statistics()` and `region_stats()` return a pipeline expression: add
   `.sink()`. `statistics_lazy()` is `statistics(prefix="stat_")`.
 - `mask_iou`, `mask_dice`, `hamming_distance` and `hash_similarity` return a

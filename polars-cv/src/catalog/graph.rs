@@ -316,23 +316,19 @@ pub enum GraphOp<M: Mode = Exec> {
         /// The mask's node.
         mask: NodeRef,
     },
-    /// ``normalize_percentile`` with its window from the pixels a mask
-    /// selects: the ``low`` and ``high`` percentiles of the masked values
-    /// (a lesion's 1st-99th) mapped to [0, 1] across the whole image,
-    /// clipped outside it.
-    ///
-    /// A pixel counts where the mask (u8 or float, ``[H, W]`` or
-    /// ``[H, W, 1]`` of the image's size) is > 0, every channel together,
-    /// as ``masked_select`` selects it. A constant selection gives the empty
-    /// window's zeros, and no selected pixel an unknown (NaN) window, as
-    /// ``normalize_percentile`` over the same values.
-    ///
-    /// Example:
-    ///     >>> ct.normalize_percentile_masked(lesion, low=1.0, high=99.0)
+    /// ``normalize_percentile(low=, high=, mask=)``: the window from the
+    /// pixels a mask selects, the ``low`` and ``high`` percentiles of the
+    /// masked values (a lesion's 1st-99th), mapped to [0, 1] across the whole
+    /// image, clipped outside it.
     #[op(name = "normalize_percentile_masked", visibility = LazyOnly,
+         mask_of = "normalize_percentile",
          sample = {"mask": "n0", "low": 2.0, "high": 98.0})]
     NormalizePercentileMasked {
-        /// The mask's node.
+        /// Take the window from the pixels this mask selects (u8 or float,
+        /// ``[H, W]`` or ``[H, W, 1]`` of the image's size, set where > 0,
+        /// every channel together, as ``masked_select`` selects them), then
+        /// apply it to the whole image. A constant selection gives the empty
+        /// window's zeros, and no selected pixel an unknown (NaN) window.
         mask: NodeRef,
         /// The window's lower percentile, in [0, 100]. Accepts a Polars
         /// expression.

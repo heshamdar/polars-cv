@@ -4378,38 +4378,42 @@ class _LazyOpsMixin:
         """
         return self._node_op("multiply", {"other": other})
 
-    def normalize_percentile_masked(
+    def normalize_percentile(
         self,
-        mask: LazyPipelineExpr,
         *,
         low: FloatOrExpr,
         high: FloatOrExpr,
         out_dtype: str | None = None,
+        mask: LazyPipelineExpr | None = None,
     ) -> LazyPipelineExpr:
-        """``normalize_percentile`` with its window from the pixels a mask
-        selects: the ``low`` and ``high`` percentiles of the masked values
-        (a lesion's 1st-99th) mapped to [0, 1] across the whole image,
-        clipped outside it.
-
-        A pixel counts where the mask (u8 or float, ``[H, W]`` or
-        ``[H, W, 1]`` of the image's size) is > 0, every channel together,
-        as ``masked_select`` selects it. A constant selection gives the empty
-        window's zeros, and no selected pixel an unknown (NaN) window, as
-        ``normalize_percentile`` over the same values.
+        """Map the window between the image's own ``low``-th and ``high``-th
+        percentiles (every channel together, NumPy's linear interpolation) to
+        [0, 1], clipping outside it: windowing that adapts to each image, as
+        across devices. An image with a NaN pixel has no window and is NaN.
 
         Domain: buffer → buffer
 
         Args:
-            mask: The mask's node.
             low: The window's lower percentile, in [0, 100]. Accepts a Polars
                 expression.
             high: The window's upper percentile, in [0, 100] and above ``low``. Accepts
                 a Polars expression.
             out_dtype: Output dtype (default f32), as ``normalize``'s.
+            mask: Take the window from the pixels this mask selects (u8 or float, ``[H,
+                W]`` or ``[H, W, 1]`` of the image's size, set where > 0, every channel
+                together, as ``masked_select`` selects them), then apply it to the whole
+                image. A constant selection gives the empty window's zeros, and no
+                selected pixel an unknown (NaN) window.
 
         Example:
-            >>> ct.normalize_percentile_masked(lesion, low=1.0, high=99.0)
+            >>> Pipeline().source("array").normalize_percentile(low=1.0, high=99.0)
         """
+        if mask is None:
+            return self.pipe(
+                self._continuation().normalize_percentile(
+                    low=low, high=high, out_dtype=out_dtype
+                )
+            )
         return self._node_op(
             "normalize_percentile_masked",
             {"mask": mask, "low": low, "high": high, "out_dtype": out_dtype},

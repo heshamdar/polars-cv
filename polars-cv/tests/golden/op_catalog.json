@@ -2422,11 +2422,12 @@
     "name": "normalize_percentile_masked",
     "python": "normalize_percentile_masked",
     "visibility": "lazy_only",
-    "doc": "``normalize_percentile`` with its window from the pixels a mask\nselects: the ``low`` and ``high`` percentiles of the masked values\n(a lesion's 1st-99th) mapped to [0, 1] across the whole image,\nclipped outside it.\n\nA pixel counts where the mask (u8 or float, ``[H, W]`` or\n``[H, W, 1]`` of the image's size) is > 0, every channel together,\nas ``masked_select`` selects it. A constant selection gives the empty\nwindow's zeros, and no selected pixel an unknown (NaN) window, as\n``normalize_percentile`` over the same values.\n\nExample:\n    >>> ct.normalize_percentile_masked(lesion, low=1.0, high=99.0)",
+    "mask_of": "normalize_percentile",
+    "doc": "``normalize_percentile(low=, high=, mask=)``: the window from the\npixels a mask selects, the ``low`` and ``high`` percentiles of the\nmasked values (a lesion's 1st-99th), mapped to [0, 1] across the whole\nimage, clipped outside it.",
     "fields": [
       {
         "name": "mask",
-        "doc": "The mask's node.",
+        "doc": "Take the window from the pixels this mask selects (u8 or float,\n``[H, W]`` or ``[H, W, 1]`` of the image's size, set where > 0,\nevery channel together, as ``masked_select`` selects them), then\napply it to the whole image. A constant selection gives the empty\nwindow's zeros, and no selected pixel an unknown (NaN) window.",
         "type": {
           "kind": "node"
         }
