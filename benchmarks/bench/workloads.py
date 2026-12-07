@@ -373,15 +373,11 @@ def _per_image(library: str, fns: dict, workload: str, source: str, m, threads) 
 
             def job():
                 items = prep.read_parquet_images(path)
-                return np.stack(
-                    _loop_or_pool(fn, items, None, processes, pool_threads)
-                )
+                return np.stack(_loop_or_pool(fn, items, None, processes, pool_threads))
 
             return job
         items = load_items(m, source)
-        return lambda: np.stack(
-            _loop_or_pool(fn, items, None, processes, pool_threads)
-        )
+        return lambda: np.stack(_loop_or_pool(fn, items, None, processes, pool_threads))
     items = load_items(m, source)
     if workload == "curate":
         ids, out = m["id"].to_list(), DATA_TMP / f"curate-{library}.parquet"
@@ -524,7 +520,10 @@ def _torchvision(workload: str, source: str, m: pl.DataFrame, threads: int) -> J
 
         def job():
             loader = DataLoader(
-                Images(), batch_size=64, num_workers=workers, multiprocessing_context=ctx
+                Images(),
+                batch_size=64,
+                num_workers=workers,
+                multiprocessing_context=ctx,
             )
             return torch.cat(list(loader)).numpy()
 
@@ -546,6 +545,12 @@ def _torchvision(workload: str, source: str, m: pl.DataFrame, threads: int) -> J
 # --- Daft -------------------------------------------------------------------------
 
 _DAFT_THREADS: int | None = None
+
+#: Rows per partition of a workflow's Daft frame (``DataFrame.into_batches``,
+#: Daft's way to split a frame on the native runner, where ``into_partitions``
+#: is a no-op). Left as one partition, an in-memory frame ran prep 4x slower
+#: here, and crops decoded every object's image before resizing any.
+DAFT_BATCH = 64
 
 
 def _daft_threads(threads: int) -> None:

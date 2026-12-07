@@ -277,17 +277,19 @@ def daft_job(source: str, items: list | Path, threads: int) -> Job:
 
     if source != "parquet":
         df = daft.from_pydict({"id": list(range(len(items))), "src": items})
+        df = df.into_batches(workloads.DAFT_BATCH)
         raw = col("src") if source == "bytes" else F.download(col("src"))
 
     def job() -> np.ndarray:
         if source == "parquet":
-            frame, data = daft.read_parquet(str(items)), col("image")
+            frame = daft.read_parquet(str(items)).into_batches(workloads.DAFT_BATCH)
+            data = col("image")
         else:
             frame, data = df, raw
         q = frame.select("id", recipe(F.decode_image(data, mode="RGB")).alias("x"))
         t = q.sort("id").to_arrow()
-        x = np.stack(t["x"].combine_chunks().to_numpy(zero_copy_only=False))
-        return x.reshape(len(x), 3, CROP, CROP)
+        # A fixed-shape tensor column: pyarrow hands it over as one array.
+        return t["x"].combine_chunks().to_numpy_ndarray()
 
     return job
 
@@ -300,7 +302,8 @@ def _hf_batch(batch: dict) -> dict:
 
 
 def hf_job(source: str, items: list | Path, threads: int, tmp_dir: str) -> Job:
-    """``datasets.map`` with a PIL transform over a memory-mapped dataset.
+    """``datasets.map`` (``bench.hf.hf_map``) with a PIL transform over a
+    memory-mapped dataset, its output written to memory-mapped cache files.
 
     The Parquet source is read with ``Dataset.from_parquet`` inside the job,
     which is how a Parquet dataset is opened in ``datasets``.
@@ -308,9 +311,10 @@ def hf_job(source: str, items: list | Path, threads: int, tmp_dir: str) -> Job:
     import datasets
     from datasets import Array3D, Dataset, Features, Image, Value, load_from_disk
 
+    from bench.hf import hf_map
+
     datasets.disable_progress_bars()
     datasets.disable_caching()
-    num_proc = None if threads == 1 else threads
     features = Features(
         {"id": Value("int64"), "x": Array3D((3, CROP, CROP), "float32")}
     )
@@ -334,15 +338,16 @@ def hf_job(source: str, items: list | Path, threads: int, tmp_dir: str) -> Job:
             ds = ds.cast_column("image", Image())
         else:
             ds = on_disk
-        out = ds.map(
+        out = hf_map(
+            ds,
             _hf_batch,
-            batched=True,
-            batch_size=64,
-            num_proc=num_proc,
-            remove_columns=["image"],
+            tmp_dir=tmp_dir,
+            threads=threads,
             features=features,
-            keep_in_memory=True,
+            remove_columns=["image"],
         )
-        return out.with_format("numpy")["x"]
+        # A slice reads the whole column as one array; ``out["x"]`` alone is
+        # a lazy ``Column``.
+        return out.with_format("numpy")[:]["x"]
 
     return job

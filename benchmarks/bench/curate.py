@@ -290,7 +290,7 @@ def daft_job(source: str, items: list, ids: list[int], threads: int, out: Path) 
             "blur": _interior_laplacian_var(gray),
         }
 
-    df = daft.from_pydict({"id": ids, "src": items})
+    df = daft.from_pydict({"id": ids, "src": items}).into_batches(workloads.DAFT_BATCH)
     raw = col("src") if source == "bytes" else F.download(col("src"))
     img = F.decode_image(raw, mode=None)
 
@@ -329,10 +329,13 @@ def _hf_batch(batch: dict) -> dict:
 
 
 def hf_job(items: list, ids: list[int], threads: int, tmp_dir: str, out: Path) -> Job:
-    """``datasets.map`` over a memory-mapped dataset of undecoded images (the
-    file size needs the encoded bytes), PIL and imagehash inside."""
+    """``datasets.map`` (``bench.hf.hf_map``) over a memory-mapped dataset of
+    undecoded images (the file size needs the encoded bytes), PIL and
+    imagehash inside."""
     import datasets
     from datasets import Dataset, Features, Image, Value, load_from_disk
+
+    from bench.hf import hf_map
 
     datasets.disable_progress_bars()
     datasets.disable_caching()
@@ -360,14 +363,13 @@ def hf_job(items: list, ids: list[int], threads: int, tmp_dir: str, out: Path) -
     )
 
     def job() -> tuple[pl.DataFrame, pl.DataFrame]:
-        mapped = ds.map(
+        mapped = hf_map(
+            ds,
             _hf_batch,
-            batched=True,
-            batch_size=64,
-            num_proc=None if threads == 1 else threads,
-            remove_columns=["image"],
+            tmp_dir=tmp_dir,
+            threads=threads,
             features=features,
-            keep_in_memory=True,
+            remove_columns=["image"],
         )
         feats = mapped.to_polars().with_columns(
             pl.col("hash").str.to_integer(base=16, dtype=pl.UInt64)
