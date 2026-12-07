@@ -1,0 +1,3061 @@
+{
+ "environment": {
+  "cpu": "arm",
+  "logical_cpus": 14,
+  "physical_cpus": 14,
+  "affinity_cpus": null,
+  "memory_bytes": 38654705664,
+  "os": "macOS-26.5.2-arm64-arm-64bit",
+  "python": "3.12.9",
+  "libraries": {
+   "polars-cv": "0.42.0",
+   "polars": "2.2.0",
+   "numpy": "2.5.5",
+   "pillow": "13.0.0",
+   "opencv-contrib-python-headless": "5.1.0.95",
+   "torch": "2.15.0",
+   "torchvision": "0.29.2",
+   "daft": "0.7.26",
+   "datasets": "5.2.0",
+   "imagehash": "4.3.2",
+   "pyarrow": "25.0.1",
+   "psutil": "7.2.2"
+  },
+  "uv_lock": {
+   "daft": "0.7.26",
+   "datasets": "5.2.0",
+   "imagehash": "4.3.2",
+   "numpy": "2.5.5",
+   "opencv-contrib-python-headless": "5.1.0.95",
+   "pillow": "13.0.0",
+   "polars": "2.2.0",
+   "polars-cv": "0.42.0",
+   "psutil": "7.2.2",
+   "pyarrow": "25.0.1",
+   "torch": "2.15.0",
+   "torchvision": "0.29.2"
+  },
+  "git_commit": "e58a192ee845a06180e2fcdb760affac3c03688c",
+  "timestamp": "2026-12-07T17:44:12+0900",
+  "polars_cv_build": "the benchmark venv's polars-cv: a maturin build --release wheel of the development branch reporting 0.42.0, plugin source hash 1bcfa8ee4463e900 (the build the workflows use); not a PyPI release",
+  "power": "AC power",
+  "method": "two full runs on 2026-12-07, each cell the median of 5 timed runs after 1 warm-up; each cell reported is the faster of its two runs (the other is in other_run_images_per_s)",
+  "memory": "peak physical footprint (macOS proc_pid_rusage) summed over the process tree; macOS has no PSS, so a forked worker's copy-on-write pages are counted per process that dirties them; not comparable with the Linux PSS columns of coco-5k.json"
+ },
+ "args": {
+  "workload": "w1,w2,w3,w4",
+  "library": "all",
+  "threads": "max",
+  "source": "bytes,path",
+  "dataset": "coco-5k",
+  "runs": 5,
+  "warmup": 1,
+  "timeout": 3600,
+  "mem_limit_gib": 16.0,
+  "min_free_pct": 20,
+  "start_free_pct": 50,
+  "out": "results/w1-w4-m4max.json"
+ },
+ "second_run_args": {
+  "workload": "w1,w2,w3,w4",
+  "library": "all",
+  "threads": "max",
+  "source": "bytes,path",
+  "dataset": "coco-5k",
+  "runs": 5,
+  "warmup": 1,
+  "timeout": 3600,
+  "mem_limit_gib": 16.0,
+  "min_free_pct": 20,
+  "start_free_pct": 50,
+  "out": "/private/tmp/claude-501/s/112726504721/scratchpad/w/run-b.json"
+ },
+ "cells": [
+  {
+   "workload": "w1",
+   "library": "polars-cv-eager",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.7103599590000158,
+   "status": "ok",
+   "times_s": [
+    0.8395072920000075,
+    0.8504417080000621,
+    0.8657042910001564,
+    0.8477047919998313,
+    0.8383916669999962
+   ],
+   "median_s": 0.8477047919998313,
+   "q1_s": 0.8395072920000075,
+   "q3_s": 0.8504417080000621,
+   "iqr_s": 0.010934416000054625,
+   "min_s": 0.8383916669999962,
+   "max_s": 0.8657042910001564,
+   "images_per_s": 5898.2797398189,
+   "peak_pss_bytes": 2165131264,
+   "baseline_pss_bytes": 1747666944,
+   "added_pss_bytes": 417464320,
+   "output": {
+    "shape": [
+     5000,
+     224,
+     224,
+     1
+    ]
+   },
+   "other_run_images_per_s": 5868.55119961516,
+   "other_run_times_s": [
+    0.8519990419999885,
+    0.8477467919997252,
+    0.843749791999926,
+    0.8537002910002229,
+    0.8588624590001928
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "polars-cv-eager",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.037430583000059414,
+   "status": "ok",
+   "times_s": [
+    0.8949802499996622,
+    0.9313078750001296,
+    0.9064217919999464,
+    0.930014791999838,
+    0.9085676670001703
+   ],
+   "median_s": 0.9085676670001703,
+   "q1_s": 0.9064217919999464,
+   "q3_s": 0.930014791999838,
+   "iqr_s": 0.023592999999891617,
+   "min_s": 0.8949802499996622,
+   "max_s": 0.9313078750001296,
+   "images_per_s": 5503.167437719378,
+   "peak_pss_bytes": 740688896,
+   "baseline_pss_bytes": 73760768,
+   "added_pss_bytes": 666928128,
+   "output": {
+    "shape": [
+     5000,
+     224,
+     224,
+     1
+    ]
+   },
+   "other_run_images_per_s": 5487.650707186994,
+   "other_run_times_s": [
+    0.9370017920000464,
+    0.9041284170000381,
+    0.922804916999894,
+    0.9074327090002043,
+    0.9111367079999582
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "polars-cv-streaming",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.7133932920000916,
+   "status": "ok",
+   "times_s": [
+    0.782315834000201,
+    0.7888961660000859,
+    0.7963339159998668,
+    0.7865307499998835,
+    0.7969991659999778
+   ],
+   "median_s": 0.7888961660000859,
+   "q1_s": 0.7865307499998835,
+   "q3_s": 0.7963339159998668,
+   "iqr_s": 0.009803165999983321,
+   "min_s": 0.782315834000201,
+   "max_s": 0.7969991659999778,
+   "images_per_s": 6337.969704367222,
+   "peak_pss_bytes": 2667318272,
+   "baseline_pss_bytes": 1747257344,
+   "added_pss_bytes": 920060928,
+   "output": {
+    "shape": [
+     5000,
+     224,
+     224,
+     1
+    ]
+   },
+   "other_run_images_per_s": 6202.218042427691,
+   "other_run_times_s": [
+    0.7987580419999176,
+    0.835173124999983,
+    0.8061632089998056,
+    0.8036608749998777,
+    0.8128678340003717
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "polars-cv-streaming",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.0319891250001092,
+   "status": "ok",
+   "times_s": [
+    0.8653357910002342,
+    0.8588398329998199,
+    0.8583616249998158,
+    0.8938725829998475,
+    0.8792127920000894
+   ],
+   "median_s": 0.8653357910002342,
+   "q1_s": 0.8588398329998199,
+   "q3_s": 0.8792127920000894,
+   "iqr_s": 0.020372959000269475,
+   "min_s": 0.8583616249998158,
+   "max_s": 0.8938725829998475,
+   "images_per_s": 5778.1037742822855,
+   "peak_pss_bytes": 962872320,
+   "baseline_pss_bytes": 72859648,
+   "added_pss_bytes": 890012672,
+   "output": {
+    "shape": [
+     5000,
+     224,
+     224,
+     1
+    ]
+   },
+   "other_run_images_per_s": 5720.819982565178,
+   "other_run_times_s": [
+    0.8740005829999973,
+    0.8582615830000577,
+    0.87027045800005,
+    0.8850891249999222,
+    0.9291611670000748
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "polars-cv-streaming-nopool",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.6944264159997147,
+   "status": "ok",
+   "times_s": [
+    0.8095705420000741,
+    0.8125124170001072,
+    0.8472544999999627,
+    0.8602129170003536,
+    0.8190444169999864
+   ],
+   "median_s": 0.8190444169999864,
+   "q1_s": 0.8125124170001072,
+   "q3_s": 0.8472544999999627,
+   "iqr_s": 0.034742082999855484,
+   "min_s": 0.8095705420000741,
+   "max_s": 0.8602129170003536,
+   "images_per_s": 6104.675028875855,
+   "peak_pss_bytes": 2631911424,
+   "baseline_pss_bytes": 1747683328,
+   "added_pss_bytes": 884228096,
+   "output": {
+    "shape": [
+     5000,
+     224,
+     224,
+     1
+    ]
+   },
+   "other_run_images_per_s": 6068.005968140688,
+   "other_run_times_s": [
+    0.8124949160001051,
+    0.8239939160000631,
+    0.7941737080000166,
+    0.8329518329999246,
+    0.8638352919999761
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "polars-cv-streaming-nopool",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.03410945800033005,
+   "status": "ok",
+   "times_s": [
+    0.8590122499999779,
+    0.8628546250001818,
+    0.8598836659998597,
+    0.8791550410001037,
+    0.8694953340000211
+   ],
+   "median_s": 0.8628546250001818,
+   "q1_s": 0.8598836659998597,
+   "q3_s": 0.8694953340000211,
+   "iqr_s": 0.009611668000161444,
+   "min_s": 0.8590122499999779,
+   "max_s": 0.8791550410001037,
+   "images_per_s": 5794.718896012114,
+   "peak_pss_bytes": 939295744,
+   "baseline_pss_bytes": 72777728,
+   "added_pss_bytes": 866518016,
+   "output": {
+    "shape": [
+     5000,
+     224,
+     224,
+     1
+    ]
+   },
+   "other_run_images_per_s": 5338.829719748417,
+   "other_run_times_s": [
+    0.8865270420001252,
+    1.0523056669999278,
+    0.9318731249998109,
+    0.9558203750000303,
+    0.9365348329999961
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "pil",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "pil is a single-process loop; see pil-mp"
+  },
+  {
+   "workload": "w1",
+   "library": "pil",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "pil is a single-process loop; see pil-mp"
+  },
+  {
+   "workload": "w1",
+   "library": "pil-mp",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.6331795830001283,
+   "status": "ok",
+   "times_s": [
+    0.9867618749999565,
+    0.9850817499996083,
+    0.9680019170000378,
+    0.9712082500000179,
+    0.9843170829999508
+   ],
+   "median_s": 0.9843170829999508,
+   "q1_s": 0.9712082500000179,
+   "q3_s": 0.9850817499996083,
+   "iqr_s": 0.013873499999590422,
+   "min_s": 0.9680019170000378,
+   "max_s": 0.9867618749999565,
+   "images_per_s": 5079.663948085975,
+   "peak_pss_bytes": 3231171584,
+   "baseline_pss_bytes": 921994240,
+   "added_pss_bytes": 2309177344,
+   "output": {
+    "shape": [
+     5000,
+     224,
+     224
+    ]
+   },
+   "other_run_images_per_s": 4959.385317278695,
+   "other_run_times_s": [
+    0.9999792080000134,
+    1.0305279579999933,
+    1.0407675420001397,
+    1.0081894590000502,
+    1.006651624999904
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "pil-mp",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.00016654199998811237,
+   "status": "ok",
+   "times_s": [
+    1.0917257920000338,
+    1.0373501670001133,
+    1.0371437500002685,
+    1.0288322090000293,
+    1.0430328749998807
+   ],
+   "median_s": 1.0373501670001133,
+   "q1_s": 1.0371437500002685,
+   "q3_s": 1.0430328749998807,
+   "iqr_s": 0.00588912499961225,
+   "min_s": 1.0288322090000293,
+   "max_s": 1.0917257920000338,
+   "images_per_s": 4819.973196186369,
+   "peak_pss_bytes": 1503904768,
+   "baseline_pss_bytes": 62881792,
+   "added_pss_bytes": 1441022976,
+   "output": {
+    "shape": [
+     5000,
+     224,
+     224
+    ]
+   },
+   "other_run_images_per_s": 4322.775292146995,
+   "other_run_times_s": [
+    1.2283651669999927,
+    1.1323297500000535,
+    1.1566643329999806,
+    1.1542799590001778,
+    1.2076432079998085
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "opencv",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "opencv is a single-process loop; see opencv-mp"
+  },
+  {
+   "workload": "w1",
+   "library": "opencv",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "opencv is a single-process loop; see opencv-mp"
+  },
+  {
+   "workload": "w1",
+   "library": "opencv-mp",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.6235853329999372,
+   "status": "ok",
+   "times_s": [
+    0.6798873749999075,
+    0.6475833330000569,
+    0.6746859170002608,
+    0.7025715830000081,
+    0.7094566249998024
+   ],
+   "median_s": 0.6798873749999075,
+   "q1_s": 0.6746859170002608,
+   "q3_s": 0.7025715830000081,
+   "iqr_s": 0.02788566599974729,
+   "min_s": 0.6475833330000569,
+   "max_s": 0.7094566249998024,
+   "images_per_s": 7354.159209090594,
+   "peak_pss_bytes": 2988967936,
+   "baseline_pss_bytes": 928957440,
+   "added_pss_bytes": 2060010496,
+   "output": {
+    "shape": [
+     5000,
+     224,
+     224
+    ]
+   },
+   "other_run_images_per_s": 7030.874970932019,
+   "other_run_times_s": [
+    0.7206435839998449,
+    0.6833270409999841,
+    0.6729066670000066,
+    0.7111490419999882,
+    0.7157596250001461
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "opencv-mp",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.02708904099972642,
+   "status": "ok",
+   "times_s": [
+    0.765463666999949,
+    0.7642101249998632,
+    0.7665872919997128,
+    0.7619658329999766,
+    0.7821790409998357
+   ],
+   "median_s": 0.765463666999949,
+   "q1_s": 0.7642101249998632,
+   "q3_s": 0.7665872919997128,
+   "iqr_s": 0.002377166999849578,
+   "min_s": 0.7619658329999766,
+   "max_s": 0.7821790409998357,
+   "images_per_s": 6531.9886698166865,
+   "peak_pss_bytes": 1196344320,
+   "baseline_pss_bytes": 69697536,
+   "added_pss_bytes": 1126646784,
+   "output": {
+    "shape": [
+     5000,
+     224,
+     224
+    ]
+   },
+   "other_run_images_per_s": 4914.646914210839,
+   "other_run_times_s": [
+    1.0173670839999431,
+    0.9190246249997926,
+    1.1201689590000115,
+    1.4024727500000154,
+    0.8832662909999272
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "opencv-threads",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.6299257919999945,
+   "status": "ok",
+   "times_s": [
+    0.6106146669999362,
+    0.6232119159999456,
+    0.6160323329995663,
+    0.6192394580002656,
+    0.6217539580002267
+   ],
+   "median_s": 0.6192394580002656,
+   "q1_s": 0.6160323329995663,
+   "q3_s": 0.6217539580002267,
+   "iqr_s": 0.005721625000660424,
+   "min_s": 0.6106146669999362,
+   "max_s": 0.6232119159999456,
+   "images_per_s": 8074.420864824566,
+   "peak_pss_bytes": 1557219328,
+   "baseline_pss_bytes": 928826368,
+   "added_pss_bytes": 628392960,
+   "output": {
+    "shape": [
+     5000,
+     224,
+     224
+    ]
+   },
+   "other_run_images_per_s": 7845.857152047573,
+   "other_run_times_s": [
+    0.639846624999791,
+    0.637279000000035,
+    0.675977290999981,
+    0.6363454580000507,
+    0.6313599160000649
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "opencv-threads",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.01939962500000547,
+   "status": "ok",
+   "times_s": [
+    0.7605627089997142,
+    0.7501680829996076,
+    0.7509986670002036,
+    0.752799832999699,
+    0.7588097920001928
+   ],
+   "median_s": 0.752799832999699,
+   "q1_s": 0.7509986670002036,
+   "q3_s": 0.7588097920001928,
+   "iqr_s": 0.007811124999989261,
+   "min_s": 0.7501680829996076,
+   "max_s": 0.7605627089997142,
+   "images_per_s": 6641.871824116091,
+   "peak_pss_bytes": 749749248,
+   "baseline_pss_bytes": 69566464,
+   "added_pss_bytes": 680182784,
+   "output": {
+    "shape": [
+     5000,
+     224,
+     224
+    ]
+   },
+   "other_run_images_per_s": 6540.427332318605,
+   "other_run_times_s": [
+    0.7644760420000694,
+    0.7573427910001556,
+    0.7616139169999769,
+    0.7708121250000204,
+    0.7788805000000139
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "torchvision",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 1.8558899590000237,
+   "status": "ok",
+   "times_s": [
+    0.8842427499998848,
+    0.8477070410001488,
+    0.8539975420001156,
+    0.8628596660000767,
+    0.851178832999949
+   ],
+   "median_s": 0.8539975420001156,
+   "q1_s": 0.851178832999949,
+   "q3_s": 0.8628596660000767,
+   "iqr_s": 0.011680833000127677,
+   "min_s": 0.8477070410001488,
+   "max_s": 0.8842427499998848,
+   "images_per_s": 5854.817788221834,
+   "peak_pss_bytes": 2922615808,
+   "baseline_pss_bytes": 1137050624,
+   "added_pss_bytes": 1785565184,
+   "output": {
+    "shape": [
+     5000,
+     1,
+     224,
+     224
+    ]
+   },
+   "other_run_images_per_s": 5851.22357130219,
+   "other_run_times_s": [
+    0.8446005840000907,
+    0.8545221250001305,
+    0.8429017080002268,
+    0.920460667000043,
+    0.8672453750000386
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "torchvision",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 1.2239711249999345,
+   "status": "ok",
+   "times_s": [
+    0.9621883750000961,
+    0.9084613330001048,
+    0.907267624999804,
+    0.9104601250000997,
+    0.9015650420001293
+   ],
+   "median_s": 0.9084613330001048,
+   "q1_s": 0.907267624999804,
+   "q3_s": 0.9104601250000997,
+   "iqr_s": 0.003192500000295695,
+   "min_s": 0.9015650420001293,
+   "max_s": 0.9621883750000961,
+   "images_per_s": 5503.811574993499,
+   "peak_pss_bytes": 1169245184,
+   "baseline_pss_bytes": 281625600,
+   "added_pss_bytes": 887619584,
+   "output": {
+    "shape": [
+     5000,
+     1,
+     224,
+     224
+    ]
+   },
+   "other_run_images_per_s": 5467.893078632018,
+   "other_run_times_s": [
+    0.9476793339999858,
+    0.9085960419999992,
+    0.9099343749999207,
+    0.9258149579998189,
+    0.9144289999999273
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "daft",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 2.175272958000278,
+   "status": "ok",
+   "times_s": [
+    1.2343767910001588,
+    1.2914073749998352,
+    1.2504883749998044,
+    1.3034387089996926,
+    1.2465401250001378
+   ],
+   "median_s": 1.2504883749998044,
+   "q1_s": 1.2465401250001378,
+   "q3_s": 1.2914073749998352,
+   "iqr_s": 0.04486724999969738,
+   "min_s": 1.2343767910001588,
+   "max_s": 1.3034387089996926,
+   "images_per_s": 3998.4378103481226,
+   "peak_pss_bytes": 5532850176,
+   "baseline_pss_bytes": 2515094528,
+   "added_pss_bytes": 3017755648,
+   "output": {
+    "shape": [
+     5000,
+     224,
+     224,
+     1
+    ]
+   },
+   "other_run_images_per_s": 3833.6949509543965,
+   "other_run_times_s": [
+    1.2911951669998416,
+    1.3464097920000313,
+    1.2918832079999447,
+    1.3298221249999642,
+    1.3042247920000136
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "daft",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 1.3938689169999634,
+   "status": "ok",
+   "times_s": [
+    1.910081834000266,
+    1.947456708000118,
+    1.9719704579997597,
+    1.9064188750003268,
+    1.9859536249996381
+   ],
+   "median_s": 1.947456708000118,
+   "q1_s": 1.910081834000266,
+   "q3_s": 1.9719704579997597,
+   "iqr_s": 0.061888623999493575,
+   "min_s": 1.9064188750003268,
+   "max_s": 1.9859536249996381,
+   "images_per_s": 2567.4511682134385,
+   "peak_pss_bytes": 3762361344,
+   "baseline_pss_bytes": 258130944,
+   "added_pss_bytes": 3504230400,
+   "output": {
+    "shape": [
+     5000,
+     224,
+     224,
+     1
+    ]
+   },
+   "other_run_images_per_s": 2525.5245293462394,
+   "other_run_times_s": [
+    1.958519416000172,
+    2.0741683749999993,
+    1.8628825829998732,
+    1.9797867500001303,
+    2.0322778749998633
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "hf-datasets",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 2.3860572079997837,
+   "status": "ok",
+   "times_s": [
+    1.3295632080003088,
+    1.2209459589998914,
+    1.2651179999998021,
+    1.2426539170000979,
+    1.2480202499996267
+   ],
+   "median_s": 1.2480202499996267,
+   "q1_s": 1.2426539170000979,
+   "q3_s": 1.2651179999998021,
+   "iqr_s": 0.02246408299970426,
+   "min_s": 1.2209459589998914,
+   "max_s": 1.3295632080003088,
+   "images_per_s": 4006.3452496075247,
+   "peak_pss_bytes": 10502462464,
+   "baseline_pss_bytes": 5312500736,
+   "added_pss_bytes": 5189961728,
+   "output": {
+    "shape": [
+     5000,
+     224,
+     224
+    ]
+   },
+   "other_run_images_per_s": 3838.925099989588,
+   "other_run_times_s": [
+    1.3171362919999865,
+    1.2712440000000242,
+    1.293086416999813,
+    1.3579799589999766,
+    1.3024479169998813
+   ]
+  },
+  {
+   "workload": "w1",
+   "library": "hf-datasets",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 2.0784480420002183,
+   "status": "ok",
+   "times_s": [
+    1.2374181250002039,
+    1.2051699999997254,
+    1.2055119159999776,
+    1.2307361250000213,
+    1.2043278330002067
+   ],
+   "median_s": 1.2055119159999776,
+   "q1_s": 1.2051699999997254,
+   "q3_s": 1.2307361250000213,
+   "iqr_s": 0.02556612500029587,
+   "min_s": 1.2043278330002067,
+   "max_s": 1.2374181250002039,
+   "images_per_s": 4147.615576120189,
+   "peak_pss_bytes": 5825416192,
+   "baseline_pss_bytes": 639763456,
+   "added_pss_bytes": 5185652736,
+   "output": {
+    "shape": [
+     5000,
+     224,
+     224
+    ]
+   },
+   "other_run_images_per_s": 3973.2832461244766,
+   "other_run_times_s": [
+    1.2939397500001633,
+    1.2584051250000812,
+    1.2881330829998205,
+    1.2477804580000793,
+    1.2383042500000556
+   ]
+  },
+  {
+   "workload": "w2",
+   "library": "polars-cv-eager",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.7010070000001178,
+   "status": "ok",
+   "times_s": [
+    1.0070451250003316,
+    0.9968494169997939,
+    0.9916305000001557,
+    1.0856153750000885,
+    1.0071934169995984
+   ],
+   "median_s": 1.0070451250003316,
+   "q1_s": 0.9968494169997939,
+   "q3_s": 1.0071934169995984,
+   "iqr_s": 0.01034399999980451,
+   "min_s": 0.9916305000001557,
+   "max_s": 1.0856153750000885,
+   "images_per_s": 4965.0208077799425,
+   "peak_pss_bytes": 1986643968,
+   "baseline_pss_bytes": 1747273728,
+   "added_pss_bytes": 239370240,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 4779.108414313183,
+   "other_run_times_s": [
+    1.0268235410001125,
+    1.0336857079998936,
+    1.0794333339999866,
+    1.046220250000033,
+    1.0469767910001337
+   ]
+  },
+  {
+   "workload": "w2",
+   "library": "polars-cv-eager",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.04139529199983372,
+   "status": "ok",
+   "times_s": [
+    1.6588819589997001,
+    1.6238218339999548,
+    1.6337470829998892,
+    1.6081697079998776,
+    1.6095966670000053
+   ],
+   "median_s": 1.6238218339999548,
+   "q1_s": 1.6095966670000053,
+   "q3_s": 1.6337470829998892,
+   "iqr_s": 0.02415041599988399,
+   "min_s": 1.6081697079998776,
+   "max_s": 1.6588819589997001,
+   "images_per_s": 3079.1555423808513,
+   "peak_pss_bytes": 303694848,
+   "baseline_pss_bytes": 72531968,
+   "added_pss_bytes": 231162880,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 3066.7154757740796,
+   "other_run_times_s": [
+    1.6300912080000671,
+    1.6304088330000468,
+    1.6299994999999399,
+    1.633311625000033,
+    1.661274666000054
+   ]
+  },
+  {
+   "workload": "w2",
+   "library": "polars-cv-streaming",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.7245514169999296,
+   "status": "ok",
+   "times_s": [
+    0.9589307500000359,
+    0.9621953750001921,
+    0.9790522920002331,
+    0.9633668750002471,
+    0.9696572909997485
+   ],
+   "median_s": 0.9633668750002471,
+   "q1_s": 0.9621953750001921,
+   "q3_s": 0.9696572909997485,
+   "iqr_s": 0.007461915999556368,
+   "min_s": 0.9589307500000359,
+   "max_s": 0.9790522920002331,
+   "images_per_s": 5190.13070695286,
+   "peak_pss_bytes": 2024179712,
+   "baseline_pss_bytes": 1747306496,
+   "added_pss_bytes": 276873216,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 4972.998483110972,
+   "other_run_times_s": [
+    1.0019069580000632,
+    1.0106512500001372,
+    1.0054296250000334,
+    1.0018487909999294,
+    1.009180416999925
+   ]
+  },
+  {
+   "workload": "w2",
+   "library": "polars-cv-streaming",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.042487833999985014,
+   "status": "ok",
+   "times_s": [
+    1.3597115419997863,
+    1.3530560419999347,
+    1.3671547500002816,
+    1.340158208000048,
+    1.3503976669999247
+   ],
+   "median_s": 1.3530560419999347,
+   "q1_s": 1.3503976669999247,
+   "q3_s": 1.3597115419997863,
+   "iqr_s": 0.009313874999861582,
+   "min_s": 1.340158208000048,
+   "max_s": 1.3671547500002816,
+   "images_per_s": 3695.3384374305474,
+   "peak_pss_bytes": 342656000,
+   "baseline_pss_bytes": 72941568,
+   "added_pss_bytes": 269714432,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 3605.3800932554695,
+   "other_run_times_s": [
+    1.5734757079999326,
+    1.3868163330000698,
+    1.3803954580000664,
+    1.391406957999834,
+    1.3719468749998214
+   ]
+  },
+  {
+   "workload": "w2",
+   "library": "polars-cv-streaming-nopool",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.7176037919998635,
+   "status": "ok",
+   "times_s": [
+    1.033609417000207,
+    1.01434562500026,
+    1.036752333000095,
+    0.9957035419997737,
+    1.0662400420001177
+   ],
+   "median_s": 1.033609417000207,
+   "q1_s": 1.01434562500026,
+   "q3_s": 1.036752333000095,
+   "iqr_s": 0.022406707999834907,
+   "min_s": 0.9957035419997737,
+   "max_s": 1.0662400420001177,
+   "images_per_s": 4837.417227206821,
+   "peak_pss_bytes": 1951664128,
+   "baseline_pss_bytes": 1747486720,
+   "added_pss_bytes": 204177408,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 4788.304852695171,
+   "other_run_times_s": [
+    1.0016578330000812,
+    1.0769228750000366,
+    1.0442108750000898,
+    1.0818625419999535,
+    0.9952036669999416
+   ]
+  },
+  {
+   "workload": "w2",
+   "library": "polars-cv-streaming-nopool",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.039156457999979466,
+   "status": "ok",
+   "times_s": [
+    1.436641624999993,
+    1.4337152909997712,
+    1.3663592500001869,
+    1.3459026659998017,
+    1.3656851249997999
+   ],
+   "median_s": 1.3663592500001869,
+   "q1_s": 1.3656851249997999,
+   "q3_s": 1.4337152909997712,
+   "iqr_s": 0.06803016599997136,
+   "min_s": 1.3459026659998017,
+   "max_s": 1.436641624999993,
+   "images_per_s": 3659.3597181702517,
+   "peak_pss_bytes": 274531328,
+   "baseline_pss_bytes": 72581120,
+   "added_pss_bytes": 201950208,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 3646.1654120264166,
+   "other_run_times_s": [
+    1.3713036669998928,
+    1.3548487089999526,
+    1.3777592909998475,
+    1.3783015829999385,
+    1.3465181669998856
+   ]
+  },
+  {
+   "workload": "w2",
+   "library": "pil",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "pil is a single-process loop; see pil-mp"
+  },
+  {
+   "workload": "w2",
+   "library": "pil",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "pil is a single-process loop; see pil-mp"
+  },
+  {
+   "workload": "w2",
+   "library": "pil-mp",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.6092107919998853,
+   "status": "ok",
+   "times_s": [
+    1.0143995419998646,
+    1.004707041999609,
+    1.0314399170001707,
+    1.0333753750001051,
+    1.034400457999709
+   ],
+   "median_s": 1.0314399170001707,
+   "q1_s": 1.0143995419998646,
+   "q3_s": 1.0333753750001051,
+   "iqr_s": 0.018975833000240527,
+   "min_s": 1.004707041999609,
+   "max_s": 1.034400457999709,
+   "images_per_s": 4847.592106520318,
+   "peak_pss_bytes": 2440512512,
+   "baseline_pss_bytes": 922305536,
+   "added_pss_bytes": 1518206976,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 4840.225567367038,
+   "other_run_times_s": [
+    1.0274934999999914,
+    1.019854708000139,
+    1.0523494579999806,
+    1.0330097080000087,
+    1.0487344160001157
+   ]
+  },
+  {
+   "workload": "w2",
+   "library": "pil-mp",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.00013087500019537401,
+   "status": "ok",
+   "times_s": [
+    1.0823319169999195,
+    1.0856715840000106,
+    1.140358500000275,
+    1.0984457909999037,
+    1.0807307080003739
+   ],
+   "median_s": 1.0856715840000106,
+   "q1_s": 1.0823319169999195,
+   "q3_s": 1.0984457909999037,
+   "iqr_s": 0.016113873999984207,
+   "min_s": 1.0807307080003739,
+   "max_s": 1.140358500000275,
+   "images_per_s": 4605.444292442631,
+   "peak_pss_bytes": 706822144,
+   "baseline_pss_bytes": 63471616,
+   "added_pss_bytes": 643350528,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 4529.037472207709,
+   "other_run_times_s": [
+    1.102587332999974,
+    1.0996159579999585,
+    1.1243201670001781,
+    1.1039873330000773,
+    1.123544332999927
+   ]
+  },
+  {
+   "workload": "w2",
+   "library": "opencv",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "opencv is a single-process loop; see opencv-mp"
+  },
+  {
+   "workload": "w2",
+   "library": "opencv",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "opencv is a single-process loop; see opencv-mp"
+  },
+  {
+   "workload": "w2",
+   "library": "opencv-mp",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.6591842500001803,
+   "status": "ok",
+   "times_s": [
+    0.6622882500000742,
+    0.6410752920000959,
+    0.647977708000326,
+    0.6789727079999466,
+    0.6776322089999667
+   ],
+   "median_s": 0.6622882500000742,
+   "q1_s": 0.647977708000326,
+   "q3_s": 0.6776322089999667,
+   "iqr_s": 0.02965450099964073,
+   "min_s": 0.6410752920000959,
+   "max_s": 0.6789727079999466,
+   "images_per_s": 7549.582828925985,
+   "peak_pss_bytes": 2181891072,
+   "baseline_pss_bytes": 928646144,
+   "added_pss_bytes": 1253244928,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 7521.077824361787,
+   "other_run_times_s": [
+    0.6692390000000614,
+    0.6478684579999481,
+    0.6747902079998767,
+    0.6604224999998678,
+    0.6647983330001352
+   ]
+  },
+  {
+   "workload": "w2",
+   "library": "opencv-mp",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.019446958000116865,
+   "status": "ok",
+   "times_s": [
+    0.7866723750003075,
+    0.7729598750001969,
+    0.7614717080000446,
+    0.7509306249999099,
+    0.7550219580002704
+   ],
+   "median_s": 0.7614717080000446,
+   "q1_s": 0.7550219580002704,
+   "q3_s": 0.7729598750001969,
+   "iqr_s": 0.01793791699992653,
+   "min_s": 0.7509306249999099,
+   "max_s": 0.7866723750003075,
+   "images_per_s": 6566.232136361536,
+   "peak_pss_bytes": 437011456,
+   "baseline_pss_bytes": 69681152,
+   "added_pss_bytes": 367330304,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 6502.516422484839,
+   "other_run_times_s": [
+    0.7689330830000927,
+    0.7659764170000471,
+    0.7689788329998919,
+    0.792269916999885,
+    0.7587068749999162
+   ]
+  },
+  {
+   "workload": "w2",
+   "library": "opencv-threads",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.6456100420000439,
+   "status": "ok",
+   "times_s": [
+    0.6757020830000329,
+    0.6565127079998092,
+    0.653475083000103,
+    0.6473713330001374,
+    0.65466995900033
+   ],
+   "median_s": 0.65466995900033,
+   "q1_s": 0.653475083000103,
+   "q3_s": 0.6565127079998092,
+   "iqr_s": 0.0030376249997061677,
+   "min_s": 0.6473713330001374,
+   "max_s": 0.6757020830000329,
+   "images_per_s": 7637.436132910262,
+   "peak_pss_bytes": 1071547392,
+   "baseline_pss_bytes": 928941056,
+   "added_pss_bytes": 142606336,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 7551.474630594388,
+   "other_run_times_s": [
+    0.6489012500001081,
+    0.6621223330000703,
+    0.650020042000051,
+    0.6778448340000978,
+    0.6623852920001809
+   ]
+  },
+  {
+   "workload": "w2",
+   "library": "opencv-threads",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.027642041000035533,
+   "status": "ok",
+   "times_s": [
+    0.7838062079999872,
+    0.8288391249998313,
+    0.7753756249999242,
+    0.7871055829996294,
+    0.7878438750003625
+   ],
+   "median_s": 0.7871055829996294,
+   "q1_s": 0.7838062079999872,
+   "q3_s": 0.7878438750003625,
+   "iqr_s": 0.004037667000375222,
+   "min_s": 0.7753756249999242,
+   "max_s": 0.8288391249998313,
+   "images_per_s": 6352.387923542849,
+   "peak_pss_bytes": 215565312,
+   "baseline_pss_bytes": 69779456,
+   "added_pss_bytes": 145785856,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 6334.6055860766755,
+   "other_run_times_s": [
+    0.7828905409999152,
+    0.7904018340000221,
+    0.7863505420000365,
+    0.8123328330000277,
+    0.7893151250000301
+   ]
+  },
+  {
+   "workload": "w2",
+   "library": "torchvision",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 1.8999612079999224,
+   "status": "ok",
+   "times_s": [
+    0.8335462089999055,
+    0.831800499999872,
+    0.8162527500001033,
+    0.8553017919998638,
+    0.8609936670000025
+   ],
+   "median_s": 0.8335462089999055,
+   "q1_s": 0.831800499999872,
+   "q3_s": 0.8553017919998638,
+   "iqr_s": 0.023501291999991736,
+   "min_s": 0.8162527500001033,
+   "max_s": 0.8609936670000025,
+   "images_per_s": 5998.467686631356,
+   "peak_pss_bytes": 2647632896,
+   "baseline_pss_bytes": 1139098624,
+   "added_pss_bytes": 1508534272,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 5974.3628095339855,
+   "other_run_times_s": [
+    0.840344957999605,
+    0.8251234169997588,
+    0.8386052079999899,
+    0.8275921660001586,
+    0.8369093339997562
+   ]
+  },
+  {
+   "workload": "w2",
+   "library": "torchvision",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 1.3125856249998833,
+   "status": "ok",
+   "times_s": [
+    0.8955368749998343,
+    0.9066110420003497,
+    0.9342712499997106,
+    0.8782838340002854,
+    0.8957572499998605
+   ],
+   "median_s": 0.8957572499998605,
+   "q1_s": 0.8955368749998343,
+   "q3_s": 0.9066110420003497,
+   "iqr_s": 0.011074167000515445,
+   "min_s": 0.8782838340002854,
+   "max_s": 0.9342712499997106,
+   "images_per_s": 5581.869418305884,
+   "peak_pss_bytes": 943113216,
+   "baseline_pss_bytes": 281707520,
+   "added_pss_bytes": 661405696,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 5503.345869740311,
+   "other_run_times_s": [
+    0.8983843329999672,
+    0.9240091659996779,
+    0.9026305420002245,
+    0.9085382089997438,
+    0.9246514579999712
+   ]
+  },
+  {
+   "workload": "w2",
+   "library": "daft",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "daft resize() takes literal width and height, so it cannot keep each image's aspect ratio, and encode_image() has no JPEG quality setting"
+  },
+  {
+   "workload": "w2",
+   "library": "daft",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "daft resize() takes literal width and height, so it cannot keep each image's aspect ratio, and encode_image() has no JPEG quality setting"
+  },
+  {
+   "workload": "w2",
+   "library": "hf-datasets",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 2.3683365000001686,
+   "status": "ok",
+   "times_s": [
+    1.190922582999974,
+    1.1704608329996518,
+    1.1937766669998382,
+    1.191217874999893,
+    1.240232707999894
+   ],
+   "median_s": 1.191217874999893,
+   "q1_s": 1.190922582999974,
+   "q3_s": 1.1937766669998382,
+   "iqr_s": 0.0028540839998640877,
+   "min_s": 1.1704608329996518,
+   "max_s": 1.240232707999894,
+   "images_per_s": 4197.384966205656,
+   "peak_pss_bytes": 8413828096,
+   "baseline_pss_bytes": 5308388352,
+   "added_pss_bytes": 3105439744,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 4154.170257863937,
+   "other_run_times_s": [
+    1.1445549579998442,
+    1.2255421249997198,
+    1.2144371669996872,
+    1.1762920000001031,
+    1.203609791999952
+   ]
+  },
+  {
+   "workload": "w2",
+   "library": "hf-datasets",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 2.050646916000005,
+   "status": "ok",
+   "times_s": [
+    1.1756670830000076,
+    1.1728295000002618,
+    1.212910582999939,
+    1.1845867090000866,
+    1.199265958000069
+   ],
+   "median_s": 1.1845867090000866,
+   "q1_s": 1.1756670830000076,
+   "q3_s": 1.199265958000069,
+   "iqr_s": 0.023598875000061525,
+   "min_s": 1.1728295000002618,
+   "max_s": 1.212910582999939,
+   "images_per_s": 4220.881394339226,
+   "peak_pss_bytes": 3605727232,
+   "baseline_pss_bytes": 640370688,
+   "added_pss_bytes": 2965356544,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 4209.755265877751,
+   "other_run_times_s": [
+    1.1877174999999625,
+    1.1858082080002532,
+    1.1863737500002571,
+    1.2022210420000192,
+    1.1972221669998362
+   ]
+  },
+  {
+   "workload": "w3",
+   "library": "polars-cv-eager",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.727243916000134,
+   "status": "ok",
+   "times_s": [
+    0.710314582999672,
+    0.6988575410000522,
+    0.7437567500001023,
+    0.7339250420000099,
+    0.724602292000327
+   ],
+   "median_s": 0.724602292000327,
+   "q1_s": 0.710314582999672,
+   "q3_s": 0.7339250420000099,
+   "iqr_s": 0.02361045900033787,
+   "min_s": 0.6988575410000522,
+   "max_s": 0.7437567500001023,
+   "images_per_s": 6900.3369920305795,
+   "peak_pss_bytes": 1867646976,
+   "baseline_pss_bytes": 1748224000,
+   "added_pss_bytes": 119422976,
+   "output": {
+    "duplicate_groups": 0
+   },
+   "other_run_images_per_s": 6830.27994843348,
+   "other_run_times_s": [
+    0.7635873750000428,
+    0.7228887080000277,
+    0.7631974999999329,
+    0.73203441700025,
+    0.7127005839997764
+   ]
+  },
+  {
+   "workload": "w3",
+   "library": "polars-cv-eager",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.038519290999829536,
+   "status": "ok",
+   "times_s": [
+    1.1064765830001306,
+    1.0878171669996846,
+    1.0958702920001997,
+    1.1577915000002577,
+    1.0845184579998204
+   ],
+   "median_s": 1.0958702920001997,
+   "q1_s": 1.0878171669996846,
+   "q3_s": 1.1064765830001306,
+   "iqr_s": 0.018659416000446072,
+   "min_s": 1.0845184579998204,
+   "max_s": 1.1577915000002577,
+   "images_per_s": 4562.5837624213,
+   "peak_pss_bytes": 188400640,
+   "baseline_pss_bytes": 73007104,
+   "added_pss_bytes": 115393536,
+   "output": {
+    "duplicate_groups": 0
+   },
+   "other_run_images_per_s": 4330.812272519497,
+   "other_run_times_s": [
+    1.1545178330002273,
+    1.1101590419998502,
+    1.1577288329999647,
+    1.142141041999821,
+    1.1952440830000342
+   ]
+  },
+  {
+   "workload": "w3",
+   "library": "polars-cv-streaming",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.7049412499995924,
+   "status": "ok",
+   "times_s": [
+    0.6913800419997642,
+    0.6978470409999318,
+    0.7131572909997885,
+    0.6916676669998196,
+    0.688333791000332
+   ],
+   "median_s": 0.6916676669998196,
+   "q1_s": 0.6913800419997642,
+   "q3_s": 0.6978470409999318,
+   "iqr_s": 0.0064669990001675615,
+   "min_s": 0.688333791000332,
+   "max_s": 0.7131572909997885,
+   "images_per_s": 7228.905207739462,
+   "peak_pss_bytes": 1914587136,
+   "baseline_pss_bytes": 1747650560,
+   "added_pss_bytes": 166936576,
+   "output": {
+    "duplicate_groups": 0
+   },
+   "other_run_images_per_s": 7052.972051893758,
+   "other_run_times_s": [
+    0.7123775840000235,
+    0.7037930410001536,
+    0.7089209999999184,
+    0.7252591669998765,
+    0.7063398340001186
+   ]
+  },
+  {
+   "workload": "w3",
+   "library": "polars-cv-streaming",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.04320504199995412,
+   "status": "ok",
+   "times_s": [
+    1.2169564170003468,
+    1.2309152079997148,
+    1.234802416999628,
+    1.2219562499999483,
+    1.2491424999998344
+   ],
+   "median_s": 1.2309152079997148,
+   "q1_s": 1.2219562499999483,
+   "q3_s": 1.234802416999628,
+   "iqr_s": 0.012846166999679554,
+   "min_s": 1.2169564170003468,
+   "max_s": 1.2491424999998344,
+   "images_per_s": 4062.01821823714,
+   "peak_pss_bytes": 236127232,
+   "baseline_pss_bytes": 73891840,
+   "added_pss_bytes": 162235392,
+   "output": {
+    "duplicate_groups": 0
+   },
+   "other_run_images_per_s": 3990.2384148132874,
+   "other_run_times_s": [
+    1.2530579580002268,
+    1.3147558329997082,
+    1.2684125830000994,
+    1.2388992499995766,
+    1.243802125000002
+   ]
+  },
+  {
+   "workload": "w3",
+   "library": "polars-cv-streaming-nopool",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.6979165829998237,
+   "status": "ok",
+   "times_s": [
+    0.7934679590002816,
+    0.7550921249999192,
+    0.7592647919996125,
+    0.7460320000000138,
+    0.7512355419999039
+   ],
+   "median_s": 0.7550921249999192,
+   "q1_s": 0.7512355419999039,
+   "q3_s": 0.7592647919996125,
+   "iqr_s": 0.008029249999708554,
+   "min_s": 0.7460320000000138,
+   "max_s": 0.7934679590002816,
+   "images_per_s": 6621.708576288668,
+   "peak_pss_bytes": 1853081600,
+   "baseline_pss_bytes": 1747470336,
+   "added_pss_bytes": 105611264,
+   "output": {
+    "duplicate_groups": 0
+   },
+   "other_run_images_per_s": 6453.320951559659,
+   "other_run_times_s": [
+    0.7877477919996636,
+    0.7642589170000065,
+    0.7258844999996654,
+    0.7747948750002251,
+    0.8248908750001647
+   ]
+  },
+  {
+   "workload": "w3",
+   "library": "polars-cv-streaming-nopool",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.0366341660001126,
+   "status": "ok",
+   "times_s": [
+    1.253170124999997,
+    1.2218886659998134,
+    1.2285080829997241,
+    1.2323006669998904,
+    1.2454190419998667
+   ],
+   "median_s": 1.2323006669998904,
+   "q1_s": 1.2285080829997241,
+   "q3_s": 1.2454190419998667,
+   "iqr_s": 0.01691095900014261,
+   "min_s": 1.2218886659998134,
+   "max_s": 1.253170124999997,
+   "images_per_s": 4057.4513460037306,
+   "peak_pss_bytes": 171639808,
+   "baseline_pss_bytes": 73777152,
+   "added_pss_bytes": 97862656,
+   "output": {
+    "duplicate_groups": 0
+   },
+   "other_run_images_per_s": 4017.378911202813,
+   "other_run_times_s": [
+    1.248650041000019,
+    1.239473000000089,
+    1.2358866250001483,
+    1.2459472079999614,
+    1.2445925839997471
+   ]
+  },
+  {
+   "workload": "w3",
+   "library": "pil",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "pil is a single-process loop; see pil-mp"
+  },
+  {
+   "workload": "w3",
+   "library": "pil",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "pil is a single-process loop; see pil-mp"
+  },
+  {
+   "workload": "w3",
+   "library": "pil-mp",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.6194224170003508,
+   "status": "ok",
+   "times_s": [
+    1.054953249999926,
+    1.0728321670003425,
+    1.053490666000016,
+    1.0530194579996532,
+    1.0685042919999432
+   ],
+   "median_s": 1.054953249999926,
+   "q1_s": 1.053490666000016,
+   "q3_s": 1.0685042919999432,
+   "iqr_s": 0.015013625999927172,
+   "min_s": 1.0530194579996532,
+   "max_s": 1.0728321670003425,
+   "images_per_s": 4739.546515450188,
+   "peak_pss_bytes": 2696037376,
+   "baseline_pss_bytes": 922141696,
+   "added_pss_bytes": 1773895680,
+   "output": {
+    "duplicate_groups": 0
+   },
+   "other_run_images_per_s": 4732.192040166005,
+   "other_run_times_s": [
+    1.052734750000127,
+    1.0645153749997007,
+    1.0724071660001755,
+    1.0492789170002652,
+    1.056592792000174
+   ]
+  },
+  {
+   "workload": "w3",
+   "library": "pil-mp",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.00013879199968869216,
+   "status": "ok",
+   "times_s": [
+    1.1995351669997945,
+    1.231796416999714,
+    1.185090124999988,
+    1.1872943329999543,
+    1.1831694170000446
+   ],
+   "median_s": 1.1872943329999543,
+   "q1_s": 1.185090124999988,
+   "q3_s": 1.1995351669997945,
+   "iqr_s": 0.014445041999806563,
+   "min_s": 1.1831694170000446,
+   "max_s": 1.231796416999714,
+   "images_per_s": 4211.25567690231,
+   "peak_pss_bytes": 978255872,
+   "baseline_pss_bytes": 62734336,
+   "added_pss_bytes": 915521536,
+   "output": {
+    "duplicate_groups": 0
+   },
+   "other_run_images_per_s": 4149.732011469864,
+   "other_run_times_s": [
+    1.20489708399964,
+    1.2061032910000904,
+    1.197676040999795,
+    1.19846704199972,
+    1.2150389169996743
+   ]
+  },
+  {
+   "workload": "w3",
+   "library": "opencv",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "opencv is a single-process loop; see opencv-mp"
+  },
+  {
+   "workload": "w3",
+   "library": "opencv",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "opencv is a single-process loop; see opencv-mp"
+  },
+  {
+   "workload": "w3",
+   "library": "opencv-mp",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.6328754999999546,
+   "status": "ok",
+   "times_s": [
+    0.5950366669999312,
+    0.5989553750000596,
+    0.5809315410001545,
+    0.6031871669997599,
+    0.578325667000172
+   ],
+   "median_s": 0.5950366669999312,
+   "q1_s": 0.5809315410001545,
+   "q3_s": 0.5989553750000596,
+   "iqr_s": 0.018023833999905037,
+   "min_s": 0.578325667000172,
+   "max_s": 0.6031871669997599,
+   "images_per_s": 8402.843517541714,
+   "peak_pss_bytes": 2034451456,
+   "baseline_pss_bytes": 928875520,
+   "added_pss_bytes": 1105575936,
+   "output": {
+    "duplicate_groups": 0
+   },
+   "other_run_images_per_s": 8350.18330739614,
+   "other_run_times_s": [
+    0.5821418339996853,
+    0.5863358339997831,
+    0.598789250000209,
+    0.6007810000000973,
+    0.6001302499998928
+   ]
+  },
+  {
+   "workload": "w3",
+   "library": "opencv-mp",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.027765166999870416,
+   "status": "ok",
+   "times_s": [
+    0.700738999999885,
+    0.6942089579997628,
+    0.6972090419999404,
+    0.6887468340000851,
+    0.7112412090000362
+   ],
+   "median_s": 0.6972090419999404,
+   "q1_s": 0.6942089579997628,
+   "q3_s": 0.700738999999885,
+   "iqr_s": 0.006530042000122194,
+   "min_s": 0.6887468340000851,
+   "max_s": 0.7112412090000362,
+   "images_per_s": 7171.450309447403,
+   "peak_pss_bytes": 323239936,
+   "baseline_pss_bytes": 69566464,
+   "added_pss_bytes": 253673472,
+   "output": {
+    "duplicate_groups": 0
+   },
+   "other_run_images_per_s": 7070.906037431002,
+   "other_run_times_s": [
+    0.6989984580000055,
+    0.7071229590001167,
+    0.7118771249997735,
+    0.7140880830002061,
+    0.7056305830001293
+   ]
+  },
+  {
+   "workload": "w3",
+   "library": "opencv-threads",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.6630446250001114,
+   "status": "ok",
+   "times_s": [
+    0.5989436670001851,
+    0.5954649580003206,
+    0.598792875000072,
+    0.5907387920001383,
+    0.5973492090001855
+   ],
+   "median_s": 0.5973492090001855,
+   "q1_s": 0.5954649580003206,
+   "q3_s": 0.598792875000072,
+   "iqr_s": 0.0033279169997513236,
+   "min_s": 0.5907387920001383,
+   "max_s": 0.5989436670001851,
+   "images_per_s": 8370.313251722155,
+   "peak_pss_bytes": 993002496,
+   "baseline_pss_bytes": 928891904,
+   "added_pss_bytes": 64110592,
+   "output": {
+    "duplicate_groups": 0
+   },
+   "other_run_images_per_s": 8253.16643500963,
+   "other_run_times_s": [
+    0.6098537090001628,
+    0.6058280829997784,
+    0.6298484169997209,
+    0.5996827079998184,
+    0.6052674169995953
+   ]
+  },
+  {
+   "workload": "w3",
+   "library": "opencv-threads",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.02030766699999731,
+   "status": "ok",
+   "times_s": [
+    0.7501239170001099,
+    0.7399834590000864,
+    0.732821624999815,
+    0.7267062500000065,
+    0.7249221249999209
+   ],
+   "median_s": 0.732821624999815,
+   "q1_s": 0.7267062500000065,
+   "q3_s": 0.7399834590000864,
+   "iqr_s": 0.013277209000079893,
+   "min_s": 0.7249221249999209,
+   "max_s": 0.7501239170001099,
+   "images_per_s": 6822.942759094019,
+   "peak_pss_bytes": 140002304,
+   "baseline_pss_bytes": 70877184,
+   "added_pss_bytes": 69125120,
+   "output": {
+    "duplicate_groups": 0
+   },
+   "other_run_images_per_s": 6538.3098370997495,
+   "other_run_times_s": [
+    0.7647236249999878,
+    0.7440221669999119,
+    0.740127209000093,
+    0.7711939579999125,
+    0.7863698749997639
+   ]
+  },
+  {
+   "workload": "w3",
+   "library": "torchvision",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "torchvision has no perceptual hash; a torchvision user would call imagehash on PIL images, which is the PIL benchmark"
+  },
+  {
+   "workload": "w3",
+   "library": "torchvision",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "torchvision has no perceptual hash; a torchvision user would call imagehash on PIL images, which is the PIL benchmark"
+  },
+  {
+   "workload": "w3",
+   "library": "daft",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 1.0258006670001123,
+   "status": "ok",
+   "times_s": [
+    0.9293288329999996,
+    0.9534137910000027,
+    0.9449740410000231,
+    0.9618366249997052,
+    0.9408659579999039
+   ],
+   "median_s": 0.9449740410000231,
+   "q1_s": 0.9408659579999039,
+   "q3_s": 0.9534137910000027,
+   "iqr_s": 0.012547833000098763,
+   "min_s": 0.9293288329999996,
+   "max_s": 0.9618366249997052,
+   "images_per_s": 5291.150638073324,
+   "peak_pss_bytes": 5425928192,
+   "baseline_pss_bytes": 2242152448,
+   "added_pss_bytes": 3183775744,
+   "output": {
+    "duplicate_groups": 0
+   },
+   "other_run_images_per_s": 5059.022778962849,
+   "other_run_times_s": [
+    1.045885707999787,
+    1.0134423750000678,
+    0.9883331660003023,
+    0.9775962500002606,
+    0.9631032500001311
+   ]
+  },
+  {
+   "workload": "w3",
+   "library": "daft",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 1.3336579580000034,
+   "status": "ok",
+   "times_s": [
+    1.5952762080000866,
+    1.5246463329999642,
+    1.6144100829997114,
+    1.648045583000112,
+    1.6391832089998388
+   ],
+   "median_s": 1.6144100829997114,
+   "q1_s": 1.5952762080000866,
+   "q3_s": 1.6391832089998388,
+   "iqr_s": 0.0439070009997522,
+   "min_s": 1.5246463329999642,
+   "max_s": 1.648045583000112,
+   "images_per_s": 3097.1065237090033,
+   "peak_pss_bytes": 3257684992,
+   "baseline_pss_bytes": 258475008,
+   "added_pss_bytes": 2999209984,
+   "output": {
+    "duplicate_groups": 0
+   },
+   "other_run_images_per_s": 3075.112624708137,
+   "other_run_times_s": [
+    1.55871391699975,
+    1.6333025000003545,
+    1.6259567080001034,
+    1.6192875410001761,
+    1.648916958999962
+   ]
+  },
+  {
+   "workload": "w3",
+   "library": "hf-datasets",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 2.375622375000148,
+   "status": "ok",
+   "times_s": [
+    1.2340621250000368,
+    1.2114894999999706,
+    1.1974721670003419,
+    1.2091102090003005,
+    1.1876637500004108
+   ],
+   "median_s": 1.2091102090003005,
+   "q1_s": 1.1974721670003419,
+   "q3_s": 1.2114894999999706,
+   "iqr_s": 0.014017332999628707,
+   "min_s": 1.1876637500004108,
+   "max_s": 1.2340621250000368,
+   "images_per_s": 4135.272337278526,
+   "peak_pss_bytes": 8315687936,
+   "baseline_pss_bytes": 5307995136,
+   "added_pss_bytes": 3007692800,
+   "output": {
+    "duplicate_groups": 0
+   },
+   "other_run_images_per_s": 4115.753794161936,
+   "other_run_times_s": [
+    1.1904107089999343,
+    1.2006907499999215,
+    1.2475016250000408,
+    1.3152611250002337,
+    1.2148442910001904
+   ]
+  },
+  {
+   "workload": "w3",
+   "library": "hf-datasets",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 2.1274084169999696,
+   "status": "ok",
+   "times_s": [
+    1.3935562910000954,
+    1.197346665999703,
+    1.1862010419999933,
+    1.1763859170000615,
+    1.2109030419996998
+   ],
+   "median_s": 1.197346665999703,
+   "q1_s": 1.1862010419999933,
+   "q3_s": 1.2109030419996998,
+   "iqr_s": 0.02470199999970646,
+   "min_s": 1.1763859170000615,
+   "max_s": 1.3935562910000954,
+   "images_per_s": 4175.900047982628,
+   "peak_pss_bytes": 3718562816,
+   "baseline_pss_bytes": 640992256,
+   "added_pss_bytes": 3077570560,
+   "output": {
+    "duplicate_groups": 0
+   },
+   "other_run_images_per_s": 4150.844884303519,
+   "other_run_times_s": [
+    1.1841039999999339,
+    1.2784836670002733,
+    1.224768832999871,
+    1.1984250420000535,
+    1.2045740419998765
+   ]
+  },
+  {
+   "workload": "w4",
+   "library": "polars-cv-eager",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.7155972499999734,
+   "status": "ok",
+   "times_s": [
+    0.7575566669997897,
+    0.8250660839999,
+    0.74623583399989,
+    0.8129032080000798,
+    0.7601082500000302
+   ],
+   "median_s": 0.7601082500000302,
+   "q1_s": 0.7575566669997897,
+   "q3_s": 0.8129032080000798,
+   "iqr_s": 0.05534654100029002,
+   "min_s": 0.74623583399989,
+   "max_s": 0.8250660839999,
+   "images_per_s": 6578.0104346976905,
+   "peak_pss_bytes": 2618625024,
+   "baseline_pss_bytes": 1747781632,
+   "added_pss_bytes": 870843392,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 6362.952006165774,
+   "other_run_times_s": [
+    0.7524866250000741,
+    0.7497845420002704,
+    0.7948474169998008,
+    0.8138541660000556,
+    0.7857987920001506
+   ]
+  },
+  {
+   "workload": "w4",
+   "library": "polars-cv-eager",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.03197966700008692,
+   "status": "ok",
+   "times_s": [
+    0.8148814999999558,
+    0.8401732080001239,
+    0.8177443750000748,
+    0.8257955419999234,
+    0.8320920419996582
+   ],
+   "median_s": 0.8257955419999234,
+   "q1_s": 0.8177443750000748,
+   "q3_s": 0.8320920419996582,
+   "iqr_s": 0.014347666999583453,
+   "min_s": 0.8148814999999558,
+   "max_s": 0.8401732080001239,
+   "images_per_s": 6054.7674886824025,
+   "peak_pss_bytes": 927482880,
+   "baseline_pss_bytes": 72777728,
+   "added_pss_bytes": 854705152,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 6022.997007174028,
+   "other_run_times_s": [
+    0.8325110420000783,
+    0.830151499999829,
+    0.8505764579999777,
+    0.8223097079999206,
+    0.8221865000000435
+   ]
+  },
+  {
+   "workload": "w4",
+   "library": "polars-cv-streaming",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.6893506249998609,
+   "status": "ok",
+   "times_s": [
+    0.7364678750000166,
+    0.7397253750000345,
+    0.740381958999933,
+    0.74124616600011,
+    0.7483231249998425
+   ],
+   "median_s": 0.740381958999933,
+   "q1_s": 0.7397253750000345,
+   "q3_s": 0.74124616600011,
+   "iqr_s": 0.0015207910000754055,
+   "min_s": 0.7364678750000166,
+   "max_s": 0.7483231249998425,
+   "images_per_s": 6753.270982931193,
+   "peak_pss_bytes": 2612268032,
+   "baseline_pss_bytes": 1747437568,
+   "added_pss_bytes": 864830464,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 6693.261977236932,
+   "other_run_times_s": [
+    0.7529122500000085,
+    0.746000458999788,
+    0.7476527909998367,
+    0.7470199159997719,
+    0.7371526669999184
+   ]
+  },
+  {
+   "workload": "w4",
+   "library": "polars-cv-streaming",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.043409584000073664,
+   "status": "ok",
+   "times_s": [
+    0.8428916670000035,
+    0.8198741670003074,
+    0.837433124999734,
+    0.8183634160000111,
+    0.8110487920002925
+   ],
+   "median_s": 0.8198741670003074,
+   "q1_s": 0.8183634160000111,
+   "q3_s": 0.837433124999734,
+   "iqr_s": 0.019069708999722934,
+   "min_s": 0.8110487920002925,
+   "max_s": 0.8428916670000035,
+   "images_per_s": 6098.496819693217,
+   "peak_pss_bytes": 887014400,
+   "baseline_pss_bytes": 72548352,
+   "added_pss_bytes": 814466048,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 6086.891901176378,
+   "other_run_times_s": [
+    0.8165478330001861,
+    0.8241885830002502,
+    0.8271621250000862,
+    0.8162029579998489,
+    0.8214372920001551
+   ]
+  },
+  {
+   "workload": "w4",
+   "library": "polars-cv-streaming-nopool",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.6882267500000125,
+   "status": "ok",
+   "times_s": [
+    0.7632136669999454,
+    0.788395041000058,
+    0.7552509170000121,
+    0.7660961659998975,
+    0.7670910420001746
+   ],
+   "median_s": 0.7660961659998975,
+   "q1_s": 0.7632136669999454,
+   "q3_s": 0.7670910420001746,
+   "iqr_s": 0.0038773750002292218,
+   "min_s": 0.7552509170000121,
+   "max_s": 0.788395041000058,
+   "images_per_s": 6526.595774662405,
+   "peak_pss_bytes": 2554136576,
+   "baseline_pss_bytes": 1747781632,
+   "added_pss_bytes": 806354944,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 6500.0769232120665,
+   "other_run_times_s": [
+    0.8682989999997517,
+    0.7528920830000061,
+    0.8072029999998449,
+    0.7585844590003035,
+    0.7692216659997939
+   ]
+  },
+  {
+   "workload": "w4",
+   "library": "polars-cv-streaming-nopool",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.03243404099976033,
+   "status": "ok",
+   "times_s": [
+    0.8323400829999628,
+    0.8294852499998342,
+    0.803394125000068,
+    0.8164473329998145,
+    0.8129702500000349
+   ],
+   "median_s": 0.8164473329998145,
+   "q1_s": 0.8129702500000349,
+   "q3_s": 0.8294852499998342,
+   "iqr_s": 0.01651499999979933,
+   "min_s": 0.803394125000068,
+   "max_s": 0.8323400829999628,
+   "images_per_s": 6124.0937386969645,
+   "peak_pss_bytes": 871105536,
+   "baseline_pss_bytes": 72613888,
+   "added_pss_bytes": 798491648,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 6120.06434023724,
+   "other_run_times_s": [
+    0.8355498330001865,
+    0.8169848749998891,
+    0.8520448750000469,
+    0.8124691250000069,
+    0.816926500000136
+   ]
+  },
+  {
+   "workload": "w4",
+   "library": "pil",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "pil is a single-process loop; see pil-mp"
+  },
+  {
+   "workload": "w4",
+   "library": "pil",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "pil is a single-process loop; see pil-mp"
+  },
+  {
+   "workload": "w4",
+   "library": "pil-mp",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.6305151250003291,
+   "status": "ok",
+   "times_s": [
+    0.9271387089997916,
+    0.9095882919996257,
+    0.9166305419998935,
+    0.9342355419998967,
+    0.9250832500001707
+   ],
+   "median_s": 0.9250832500001707,
+   "q1_s": 0.9166305419998935,
+   "q3_s": 0.9271387089997916,
+   "iqr_s": 0.010508166999898094,
+   "min_s": 0.9095882919996257,
+   "max_s": 0.9342355419998967,
+   "images_per_s": 5404.918962697765,
+   "peak_pss_bytes": 4139578368,
+   "baseline_pss_bytes": 923026432,
+   "added_pss_bytes": 3216551936,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 5373.780226584201,
+   "other_run_times_s": [
+    0.9304437079999843,
+    0.9195826249997481,
+    0.9181903749999947,
+    0.9383466670001326,
+    0.9308842919999734
+   ]
+  },
+  {
+   "workload": "w4",
+   "library": "pil-mp",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.0011963339998146694,
+   "status": "ok",
+   "times_s": [
+    0.9778732500003571,
+    0.9625802919999842,
+    0.9643847080001251,
+    0.9861143339999217,
+    0.9708659579996493
+   ],
+   "median_s": 0.9708659579996493,
+   "q1_s": 0.9643847080001251,
+   "q3_s": 0.9778732500003571,
+   "iqr_s": 0.013488542000231973,
+   "min_s": 0.9625802919999842,
+   "max_s": 0.9861143339999217,
+   "images_per_s": 5150.041526125697,
+   "peak_pss_bytes": 1758577664,
+   "baseline_pss_bytes": 63864832,
+   "added_pss_bytes": 1694712832,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 5132.811060159529,
+   "other_run_times_s": [
+    0.9637162919998445,
+    0.9741250829997625,
+    0.9791973339997639,
+    0.9607212920000165,
+    0.980662041999949
+   ]
+  },
+  {
+   "workload": "w4",
+   "library": "opencv",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "opencv is a single-process loop; see opencv-mp"
+  },
+  {
+   "workload": "w4",
+   "library": "opencv",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "opencv is a single-process loop; see opencv-mp"
+  },
+  {
+   "workload": "w4",
+   "library": "opencv-mp",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.6622833329997775,
+   "status": "ok",
+   "times_s": [
+    0.714658166999925,
+    0.6977055840002322,
+    0.7215170829999806,
+    0.7045321669997975,
+    0.709226917000251
+   ],
+   "median_s": 0.709226917000251,
+   "q1_s": 0.7045321669997975,
+   "q3_s": 0.714658166999925,
+   "iqr_s": 0.010126000000127533,
+   "min_s": 0.6977055840002322,
+   "max_s": 0.7215170829999806,
+   "images_per_s": 7049.929832257382,
+   "peak_pss_bytes": 3301345280,
+   "baseline_pss_bytes": 929432576,
+   "added_pss_bytes": 2371912704,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 6941.072317266867,
+   "other_run_times_s": [
+    0.6941725000001497,
+    0.7263242499998341,
+    0.7058717499999148,
+    0.7203497919999791,
+    0.7220104170000923
+   ]
+  },
+  {
+   "workload": "w4",
+   "library": "opencv-mp",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.030539875000158645,
+   "status": "ok",
+   "times_s": [
+    0.8260631250000188,
+    0.7822564580001199,
+    0.8145450420001907,
+    0.7881111249998867,
+    0.788438208000116
+   ],
+   "median_s": 0.788438208000116,
+   "q1_s": 0.7881111249998867,
+   "q3_s": 0.8145450420001907,
+   "iqr_s": 0.026433917000304064,
+   "min_s": 0.7822564580001199,
+   "max_s": 0.8260631250000188,
+   "images_per_s": 6341.651063160126,
+   "peak_pss_bytes": 1979646976,
+   "baseline_pss_bytes": 71843840,
+   "added_pss_bytes": 1907803136,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 6267.251259318394,
+   "other_run_times_s": [
+    0.7833028750001176,
+    0.8012907910001559,
+    0.7819313750001129,
+    0.8004042499997013,
+    0.7977979170000253
+   ]
+  },
+  {
+   "workload": "w4",
+   "library": "opencv-threads",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.658408416000384,
+   "status": "ok",
+   "times_s": [
+    0.6100307500000781,
+    0.6047614580002119,
+    0.6246596250002767,
+    0.6062626660000205,
+    0.6058941249998497
+   ],
+   "median_s": 0.6062626660000205,
+   "q1_s": 0.6058941249998497,
+   "q3_s": 0.6100307500000781,
+   "iqr_s": 0.004136625000228378,
+   "min_s": 0.6047614580002119,
+   "max_s": 0.6246596250002767,
+   "images_per_s": 8247.250375796406,
+   "peak_pss_bytes": 1569081344,
+   "baseline_pss_bytes": 929547264,
+   "added_pss_bytes": 639534080,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 8193.547990633822,
+   "other_run_times_s": [
+    0.6090199169998414,
+    0.614718959000129,
+    0.6109539169997333,
+    0.6069487909999225,
+    0.6102362500000709
+   ]
+  },
+  {
+   "workload": "w4",
+   "library": "opencv-threads",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 0.030741459000182658,
+   "status": "ok",
+   "times_s": [
+    0.7412299590000657,
+    0.759187416000259,
+    0.7538302090001707,
+    0.7397143749999486,
+    0.7462783339997259
+   ],
+   "median_s": 0.7462783339997259,
+   "q1_s": 0.7412299590000657,
+   "q3_s": 0.7538302090001707,
+   "iqr_s": 0.012600250000105007,
+   "min_s": 0.7397143749999486,
+   "max_s": 0.759187416000259,
+   "images_per_s": 6699.913118477102,
+   "peak_pss_bytes": 797508608,
+   "baseline_pss_bytes": 70844416,
+   "added_pss_bytes": 726664192,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 6691.526427876321,
+   "other_run_times_s": [
+    0.7399576669999988,
+    0.7752458750001097,
+    0.7529140840001673,
+    0.747213666999869,
+    0.7322447910000847
+   ]
+  },
+  {
+   "workload": "w4",
+   "library": "torchvision",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 1.9296267919999082,
+   "status": "ok",
+   "times_s": [
+    1.026416958000027,
+    1.0614390830000957,
+    1.0337284580000414,
+    1.0357842079997681,
+    1.0521609170000374
+   ],
+   "median_s": 1.0357842079997681,
+   "q1_s": 1.0337284580000414,
+   "q3_s": 1.0521609170000374,
+   "iqr_s": 0.018432458999996015,
+   "min_s": 1.026416958000027,
+   "max_s": 1.0614390830000957,
+   "images_per_s": 4827.260312894363,
+   "peak_pss_bytes": 4439392256,
+   "baseline_pss_bytes": 1136968704,
+   "added_pss_bytes": 3302423552,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 4823.407032734386,
+   "other_run_times_s": [
+    1.0366116660002263,
+    1.0258408750000854,
+    1.0201987499999632,
+    1.0547104589995797,
+    1.1529462919997968
+   ]
+  },
+  {
+   "workload": "w4",
+   "library": "torchvision",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 1.3080273750001652,
+   "status": "ok",
+   "times_s": [
+    1.074577541999588,
+    1.1102359170004092,
+    1.1016331659998286,
+    1.1138977909999994,
+    1.0978414169999269
+   ],
+   "median_s": 1.1016331659998286,
+   "q1_s": 1.0978414169999269,
+   "q3_s": 1.1102359170004092,
+   "iqr_s": 0.012394500000482367,
+   "min_s": 1.074577541999588,
+   "max_s": 1.1138977909999994,
+   "images_per_s": 4538.715930417783,
+   "peak_pss_bytes": 2653035520,
+   "baseline_pss_bytes": 281216000,
+   "added_pss_bytes": 2371819520,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 4461.906032397378,
+   "other_run_times_s": [
+    1.086314625000341,
+    1.1205973329997505,
+    1.105362249999871,
+    1.2419144589998723,
+    1.3600024170000324
+   ]
+  },
+  {
+   "workload": "w4",
+   "library": "daft",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "daft resize() takes literal width and height; a per-row target size needs a Python UDF around PIL, which is the PIL benchmark"
+  },
+  {
+   "workload": "w4",
+   "library": "daft",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "status": "n/a",
+   "reason": "daft resize() takes literal width and height; a per-row target size needs a Python UDF around PIL, which is the PIL benchmark"
+  },
+  {
+   "workload": "w4",
+   "library": "hf-datasets",
+   "threads": 14,
+   "source": "bytes",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 2.3577849580001384,
+   "status": "ok",
+   "times_s": [
+    1.092447208000067,
+    1.0884304169999268,
+    1.0757354170000326,
+    1.0565974590003862,
+    1.0440672090003318
+   ],
+   "median_s": 1.0757354170000326,
+   "q1_s": 1.0565974590003862,
+   "q3_s": 1.0884304169999268,
+   "iqr_s": 0.03183295799954067,
+   "min_s": 1.0440672090003318,
+   "max_s": 1.092447208000067,
+   "images_per_s": 4647.983064407973,
+   "peak_pss_bytes": 9062749184,
+   "baseline_pss_bytes": 5311992832,
+   "added_pss_bytes": 3750756352,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 4633.919042536126,
+   "other_run_times_s": [
+    1.0376433330002328,
+    1.0946091659998274,
+    1.0790002919998187,
+    1.083569790999718,
+    1.0787470000000212
+   ]
+  },
+  {
+   "workload": "w4",
+   "library": "hf-datasets",
+   "threads": 14,
+   "source": "path",
+   "dataset": "coco-5k",
+   "runs": 5,
+   "warmup": 1,
+   "n_images": 5000,
+   "prepare_s": 2.054496083000231,
+   "status": "ok",
+   "times_s": [
+    1.03535945800013,
+    1.0547424589999537,
+    1.058172249999643,
+    1.073764874999597,
+    1.0651836669999284
+   ],
+   "median_s": 1.058172249999643,
+   "q1_s": 1.0547424589999537,
+   "q3_s": 1.0651836669999284,
+   "iqr_s": 0.010441207999974722,
+   "min_s": 1.03535945800013,
+   "max_s": 1.073764874999597,
+   "images_per_s": 4725.128635722291,
+   "peak_pss_bytes": 5340597248,
+   "baseline_pss_bytes": 644154368,
+   "added_pss_bytes": 4696442880,
+   "output": {
+    "items": 5000
+   },
+   "other_run_images_per_s": 4710.951150157754,
+   "other_run_times_s": [
+    1.046331083000041,
+    1.0613567919999696,
+    1.1433179170003314,
+    1.0932320419997268,
+    1.0507834999998522
+   ]
+  }
+ ]
+}
