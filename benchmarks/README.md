@@ -13,11 +13,12 @@ not the local checkout. The regression suite that measures the checkout lives
 in [`polars-cv/benchmarks/`](../polars-cv/benchmarks/).
 
 The pin is polars-cv `0.42.0`, with every competitor at its current release.
-The workflow results below are from a development build instead (see their
-section), and the single-operation results (w1–w4) were measured earlier,
-before 0.38.0 reached PyPI, with a wheel built from the 0.38.0 release commit
-by `maturin build --release`, the profile the published wheels use (source
-hash `51bf4cc9965f3148`), and have not been re-run.
+The workflow and single-operation (w1–w4) results below are from a
+development build instead (see the workflows' section). The older w1–w4
+results kept for the 50k set and the 1-thread cells were measured before
+0.38.0 reached PyPI, with a wheel built from the 0.38.0 release commit by
+`maturin build --release`, the profile the published wheels use (source hash
+`51bf4cc9965f3148`).
 
 ## Workflows
 
@@ -140,13 +141,180 @@ precision 1.0 for all):
   curate's brightness and blur score are `@daft.func`s, as a Daft user writes
   them. In crops it decodes per object.
 
-## Single-operation workloads (w1–w4, polars-cv 0.38.0)
+## Single-operation workloads (w1–w4)
+
+Apple M4 Max (14 cores), macOS, on AC power, 2026-12-07: the machine,
+library versions and polars-cv development build of the workflows above.
+COCO val2017, 5,000 images, all 14 threads. Each cell is the median of 5 runs
+after a warm-up, and the faster of two such runs (they agree within 10%
+except in two process-pool cells). Peak memory is the physical footprint of
+the process and its workers: their private memory, compressed pages included.
+macOS has no PSS, so these figures are not comparable with the Linux tables
+further down. Raw cells: [`results/w1-w4-m4max.json`](results/w1-w4-m4max.json).
+
+![Throughput per workload at 14 threads, from file paths](results/summary.svg)
+
+| Workload (5,000 images, from paths) | polars-cv eager / streaming | Best other | Next best | polars-cv peak memory |
+|---|---:|---:|---:|---:|
+| **w1** decode → 224² → gray → numpy | 5,503 / 5,778 | **OpenCV threads 6,642** | OpenCV processes 6,532 | 706–918 MiB (OpenCV threads 715, torchvision 1,115) |
+| **w2** thumbnail → JPEG | 3,079 / 3,695 | **OpenCV processes 6,566** | OpenCV threads 6,352 | 290–327 MiB (OpenCV threads 206) |
+| **w3** size + pHash → duplicate groups | 4,563 / 4,062 | **OpenCV processes 7,171** | OpenCV threads 6,823 | 180–225 MiB (OpenCV threads 134) |
+| **w4** per-row crop + resize | 6,055 / 6,098 | **OpenCV threads 6,700** | OpenCV processes 6,342 | 846–885 MiB (OpenCV threads 761, torchvision 2,530) |
+
+**What these say**
+
+- **OpenCV leads every workload on 14 cores.** On w1 and w4 polars-cv is
+  13% and 9% behind OpenCV's thread pool from paths, and 22% and 18% from
+  bytes. There OpenCV does less work: `INTER_LINEAR` does not antialias when
+  it shrinks (see Caveats).
+- **w2: OpenCV is 1.5–1.8x faster.** polars-cv's JPEG encoder, the pure-Rust
+  `image` crate's, is the cost, as on the older machine below.
+- **w3: OpenCV is 1.2x faster from bytes and 1.6x from paths.** Its pHash is
+  another, cheaper algorithm than imagehash's, which polars-cv computes.
+- **Against the rest**, polars-cv is ahead of torchvision on w1 (5-8%) and w4
+  (34-40%), and of the PIL pool, Daft and HF `datasets` on w1, w3 and w4.
+  torchvision is ahead on w2, and from paths so are the PIL pool and HF
+  `datasets`.
+- **Memory**: polars-cv and OpenCV's thread pool have the smallest
+  footprints. Process pools pay for each worker's copy of what it touches,
+  and HF `datasets`, at 3.4–10.0 GiB, the most.
+- **The ranking changed with the machine.** On the 4-vCPU container below,
+  polars-cv led w1 and w4 by 1.4–1.5x. With 14 cores the thread and process
+  pools scale further.
+- **polars-cv's own pool** (`polars-cv-streaming-nopool` turns it off): within
+  9% of `polars-cv-streaming` on every workload, and never more than 1%
+  faster.
+
+<details>
+<summary>Full tables (M4 Max, 14 threads)</summary>
+
+#### coco-5k, w1, bytes source
+
+| library | img/s (IQR) | peak MiB |
+|---|---:|---:|
+| polars-cv-eager | 5,898 (5,879–5,956) | 2,065 |
+| polars-cv-streaming | 6,338 (6,279–6,357) | 2,544 |
+| polars-cv-streaming-nopool | 6,105 (5,901–6,154) | 2,510 |
+| pil-mp | 5,080 (5,076–5,148) | 3,081 |
+| opencv-mp | 7,354 (7,117–7,411) | 2,851 |
+| opencv-threads | 8,074 (8,042–8,116) | 1,485 |
+| torchvision | 5,855 (5,795–5,874) | 2,787 |
+| daft | 3,998 (3,872–4,011) | 5,277 |
+| hf-datasets | 4,006 (3,952–4,024) | 10,016 |
+
+#### coco-5k, w2, bytes source
+
+| library | img/s (IQR) | peak MiB |
+|---|---:|---:|
+| polars-cv-eager | 4,965 (4,964–5,016) | 1,895 |
+| polars-cv-streaming | 5,190 (5,156–5,196) | 1,930 |
+| polars-cv-streaming-nopool | 4,837 (4,823–4,929) | 1,861 |
+| pil-mp | 4,848 (4,839–4,929) | 2,327 |
+| opencv-mp | 7,550 (7,379–7,716) | 2,081 |
+| opencv-threads | 7,637 (7,616–7,651) | 1,022 |
+| torchvision | 5,998 (5,846–6,011) | 2,525 |
+| daft | n/a | — |
+| hf-datasets | 4,197 (4,188–4,198) | 8,024 |
+
+#### coco-5k, w3, bytes source
+
+| library | img/s (IQR) | peak MiB |
+|---|---:|---:|
+| polars-cv-eager | 6,900 (6,813–7,039) | 1,781 |
+| polars-cv-streaming | 7,229 (7,165–7,232) | 1,826 |
+| polars-cv-streaming-nopool | 6,622 (6,585–6,656) | 1,767 |
+| pil-mp | 4,740 (4,679–4,746) | 2,571 |
+| opencv-mp | 8,403 (8,348–8,607) | 1,940 |
+| opencv-threads | 8,370 (8,350–8,397) | 947 |
+| torchvision | n/a | — |
+| daft | 5,291 (5,244–5,314) | 5,175 |
+| hf-datasets | 4,135 (4,127–4,175) | 7,930 |
+
+#### coco-5k, w4, bytes source
+
+| library | img/s (IQR) | peak MiB |
+|---|---:|---:|
+| polars-cv-eager | 6,578 (6,151–6,600) | 2,497 |
+| polars-cv-streaming | 6,753 (6,745–6,759) | 2,491 |
+| polars-cv-streaming-nopool | 6,527 (6,518–6,551) | 2,436 |
+| pil-mp | 5,405 (5,393–5,455) | 3,948 |
+| opencv-mp | 7,050 (6,996–7,097) | 3,148 |
+| opencv-threads | 8,247 (8,196–8,252) | 1,496 |
+| torchvision | 4,827 (4,752–4,837) | 4,234 |
+| daft | n/a | — |
+| hf-datasets | 4,648 (4,594–4,732) | 8,643 |
+
+#### coco-5k, w1, path source
+
+| library | img/s (IQR) | peak MiB |
+|---|---:|---:|
+| polars-cv-eager | 5,503 (5,376–5,516) | 706 |
+| polars-cv-streaming | 5,778 (5,687–5,822) | 918 |
+| polars-cv-streaming-nopool | 5,795 (5,750–5,815) | 896 |
+| pil-mp | 4,820 (4,794–4,821) | 1,434 |
+| opencv-mp | 6,532 (6,522–6,543) | 1,141 |
+| opencv-threads | 6,642 (6,589–6,658) | 715 |
+| torchvision | 5,504 (5,492–5,511) | 1,115 |
+| daft | 2,567 (2,536–2,618) | 3,588 |
+| hf-datasets | 4,148 (4,063–4,149) | 5,556 |
+
+#### coco-5k, w2, path source
+
+| library | img/s (IQR) | peak MiB |
+|---|---:|---:|
+| polars-cv-eager | 3,079 (3,060–3,106) | 290 |
+| polars-cv-streaming | 3,695 (3,677–3,703) | 327 |
+| polars-cv-streaming-nopool | 3,659 (3,487–3,661) | 262 |
+| pil-mp | 4,605 (4,552–4,620) | 674 |
+| opencv-mp | 6,566 (6,469–6,622) | 417 |
+| opencv-threads | 6,352 (6,346–6,379) | 206 |
+| torchvision | 5,582 (5,515–5,583) | 899 |
+| daft | n/a | — |
+| hf-datasets | 4,221 (4,169–4,253) | 3,439 |
+
+#### coco-5k, w3, path source
+
+| library | img/s (IQR) | peak MiB |
+|---|---:|---:|
+| polars-cv-eager | 4,563 (4,519–4,596) | 180 |
+| polars-cv-streaming | 4,062 (4,049–4,092) | 225 |
+| polars-cv-streaming-nopool | 4,057 (4,015–4,070) | 164 |
+| pil-mp | 4,211 (4,168–4,219) | 933 |
+| opencv-mp | 7,171 (7,135–7,202) | 308 |
+| opencv-threads | 6,823 (6,757–6,880) | 134 |
+| torchvision | n/a | — |
+| daft | 3,097 (3,050–3,134) | 3,107 |
+| hf-datasets | 4,176 (4,129–4,215) | 3,546 |
+
+#### coco-5k, w4, path source
+
+| library | img/s (IQR) | peak MiB |
+|---|---:|---:|
+| polars-cv-eager | 6,055 (6,009–6,114) | 885 |
+| polars-cv-streaming | 6,098 (5,971–6,110) | 846 |
+| polars-cv-streaming-nopool | 6,124 (6,028–6,150) | 831 |
+| pil-mp | 5,150 (5,113–5,185) | 1,677 |
+| opencv-mp | 6,342 (6,138–6,344) | 1,888 |
+| opencv-threads | 6,700 (6,633–6,746) | 761 |
+| torchvision | 4,539 (4,504–4,554) | 2,530 |
+| daft | n/a | — |
+| hf-datasets | 4,725 (4,694–4,740) | 5,093 |
+
+</details>
+
+Charts: [throughput, 5k, paths](results/throughput-coco-5k-path.svg) ·
+[throughput, 5k, bytes](results/throughput-coco-5k-bytes.svg)
+
+### Earlier results: 4-vCPU Linux container, polars-cv 0.38.0
+
+These ran before the M4 Max runs above, on another machine and wheel, and
+with the earlier HF `datasets` and Daft code (`keep_in_memory=True`, one
+Daft partition). They are kept for the 50k set, the 1-thread cells and
+memory as PSS, which the M4 Max runs do not cover.
 
 4 threads (all cores), COCO val2017, files read from paths, polars-cv 0.38.0.
 Images per second is the median of 5 runs, with the interquartile range in the
 full tables. Peak memory is the PSS of the process and its workers.
-
-![Throughput per workload at 4 threads](results/summary.svg)
 
 | Workload (5,000 images) | polars-cv eager / streaming | Best other | Next best | polars-cv peak memory |
 |---|---:|---:|---:|---:|
@@ -155,7 +323,7 @@ full tables. Peak memory is the PSS of the process and its workers.
 | **w3** size + pHash → duplicate groups | 1,098 / 1,048 | **OpenCV 1,180** | PIL 650 | 138–143 MiB (OpenCV 120) |
 | **w4** per-row crop + resize | **1,119 / 1,132** | OpenCV 751 | torchvision 704 | **678–686 MiB** (OpenCV 2,238, torchvision 1,879) |
 
-**Where polars-cv wins**
+**Where polars-cv won (4 vCPU)**
 
 - **w1 and w4 run 1.4–1.5× faster than the best alternative, in less
   memory**: w1 in up to 40% less than torchvision, w4 in under a third of
@@ -171,7 +339,7 @@ full tables. Peak memory is the PSS of the process and its workers.
   polars-cv and OpenCV are level (1,077–1,122 against 1,119 img/s), and every
   library finds the same 5,000 duplicate groups.
 
-**Where polars-cv loses, and why**
+**Where polars-cv lost, and why (4 vCPU)**
 
 - **w2: OpenCV is 1.3× faster.** polars-cv decodes and resizes as fast as
   OpenCV, but its JPEG encoder, the pure-Rust `image` crate's, takes 3.2 ms
@@ -198,7 +366,7 @@ full tables. Peak memory is the PSS of the process and its workers.
   same-session A/B of the two wheels, alternated over three rounds, put
   0.38.0 at or above 0.37.0 on w1 and w4.
 
-**polars-cv's own pool, on and off**
+**polars-cv's own pool, on and off (4 vCPU)**
 
 `polars-cv-streaming-nopool` is the streaming engine with
 `polars_cv.set_row_parallelism(False)`: each plugin call runs its rows on the
@@ -214,7 +382,7 @@ Every result, with both sources and both thread counts (the 1-thread cells
 were measured for the 5k set), is in the tables below and in `results/*.json`.
 
 <details>
-<summary>Full tables</summary>
+<summary>Full tables (4 vCPU)</summary>
 
 #### coco-50k, w1, path source
 
@@ -350,9 +518,7 @@ wrote SVGs to /tmp/claude-0/-home-user-polars-cv/dd6d2399-d7a6-5794-b2e6-273873b
 
 </details>
 
-Charts: [throughput, 5k, paths](results/throughput-coco-5k-path.svg) ·
-[throughput, 5k, bytes](results/throughput-coco-5k-bytes.svg) ·
-[throughput, 50k](results/throughput-coco-50k-path.svg) ·
+Charts (this machine): [throughput, 50k](results/throughput-coco-50k-path.svg) ·
 [memory, 5k](results/memory-coco-5k.svg) · [memory, 50k](results/memory-coco-50k.svg)
 
 
@@ -363,9 +529,10 @@ cd benchmarks
 uv sync                                   # exact versions from uv.lock
 uv run python -m bench.data --scale 50000 # COCO val2017 images (815 MB) and annotations (253 MB), checksummed;
                                           # the Parquet, curate and crops sets; a 50k set
-uv run python run.py --workload prep,curate,crops --threads max   # the workflows
 uv run --group dev pytest                 # parity first; -m "not slow" skips the 5k-image check
-uv run python run.py --threads 1,max --out results/coco-5k.json
+uv run python run.py --workload prep,curate,crops --mem-limit-gib 24   # the workflows
+uv run python run.py --workload w1,w2,w3,w4 --source bytes,path --mem-limit-gib 16
+uv run python run.py --threads 1,max --out results/coco-5k.json   # the older 5k run, with 1 thread
 uv run python run.py --dataset coco-50k --source path --workload w1,w3 \
     --mem-limit-gib 12 --out results/coco-50k.json
 uv run python plot.py results/*.json
@@ -417,8 +584,8 @@ code is in [`bench/workloads.py`](bench/workloads.py).
 | `pil` / `pil-mp` | A loop over `Image.open`. `-mp` is a `fork` `multiprocessing.Pool` sent indices, with the inputs inherited through the fork, so only results are pickled. w2 uses `Image.thumbnail` (which calls `draft()`), and w3 uses `imagehash.phash`. |
 | `opencv` / `opencv-mp` | `cv2.imdecode`/`imread` (EXIF orientation off, as PIL), `cv2.resize(INTER_LINEAR)`, `cvtColor`, `imencode`. w3 uses `cv2.img_hash.pHash` (opencv-contrib). Workers call `cv2.setNumThreads(1)`. |
 | `torchvision` | A `Dataset` + `DataLoader(batch_size=64, num_workers=N)` (0 workers at 1 thread), `torchvision.io.decode_image`, transforms v2 `Resize(antialias=True)`/`Grayscale`, `encode_jpeg`. |
-| `daft` | The native runner (`set_runner_native(num_threads=N)`) with `decode_image`, `resize`, `convert_image`, `crop`, `image_hash`, and `download` for paths. w3 groups with Daft's `groupby`. A step Daft has no function for is a `@daft.func`, as its users write it: prep's aspect-keeping resize, crop and normalisation (PIL inside), and curate's brightness and blur score (NumPy inside, on a BT.601 gray). |
-| `hf-datasets` | A memory-mapped `Dataset` with an `Image()` feature and `map(batched=True, num_proc=N, keep_in_memory=True)` calling PIL, with caching disabled. w3 groups with `to_polars()`. w4 returns raw bytes and a shape, which avoids the per-element NumPy formatter. |
+| `daft` | The native runner (`set_runner_native(num_threads=N)`), each frame split into 64-row partitions (`into_batches(64)`), with `decode_image`, `resize`, `convert_image`, `crop`, `image_hash`, and `download` for paths. w3 groups with Daft's `groupby`. A step Daft has no function for is a `@daft.func`, as its users write it: prep's aspect-keeping resize, crop and normalisation (PIL inside), and curate's brightness and blur score (NumPy inside, on a BT.601 gray). |
+| `hf-datasets` | A memory-mapped `Dataset` with an `Image()` feature and `map(batched=True, num_proc=N)` calling PIL ([`bench/hf.py`](bench/hf.py), the same call as the workflows'), its output written to memory-mapped cache files, caching disabled. w3 groups with `to_polars()`. w4 returns raw bytes and a shape, which avoids the per-element NumPy formatter. |
 
 `pil` and `opencv` run at 1 thread only (a loop is one process), and `pil-mp`
 and `opencv-mp` at all cores only (a pool of one is the loop plus overhead), so
@@ -515,17 +682,24 @@ max 3); the installed version decides which bound applies.
   materialised result. That includes starting any process pool, as a one-shot
   batch job would. Reported: the median, the IQR (Q1–Q3 of the 5 runs), and
   images/s = N / median.
-- **Memory cap.** With `--mem-limit-gib`, a cell whose process tree passes the
-  limit is killed and recorded as `memory-limit`, rather than letting the
-  kernel's OOM killer take the run down. The 50k run used 12 GiB of the
-  machine's 15.7.
-- **Memory.** Peak **PSS** of the process plus all its workers, sampled every
-  50 ms from `/proc/<pid>/smaps_rollup` during the timed runs. PSS splits a
-  shared page between the processes that map it, so forked workers are not
-  charged for the parent's memory once each, as summed RSS would charge them.
-  Each cell also records its baseline (after imports and input loading) and the
-  amount the job added.
-- **Environment.** The runs here: 4 vCPUs (Intel Xeon @ 2.80GHz), 15.7 GiB,
+- **Memory guard.** Every 0.25 s, a cell is killed and recorded as
+  `memory-limit` if its process tree passes `--mem-limit-gib`, or if the
+  machine's free memory falls below `--min-free-pct` (20% by default),
+  whatever holds it. A run stops rather than start a cell with less than
+  `--start-free-pct` (50%) free. This fails the cell alone, instead of the
+  kernel killing other processes or hanging. The 50k run used a 12 GiB cap
+  on a 15.7 GiB machine.
+- **Memory.** Peak memory of the process plus all its workers, sampled every
+  50 ms during the timed runs. On Linux it is **PSS**, from
+  `/proc/<pid>/smaps_rollup`: a shared page is split between the processes
+  that map it, so forked workers are not charged for the parent's memory once
+  each, as summed RSS would charge them. macOS has no PSS. There it is the
+  **physical footprint** (`proc_pid_rusage`): each process's private memory,
+  compressed pages included, the figure macOS itself acts on when memory runs
+  short. RSS would leave the compressed pages out. Each cell also records its
+  baseline (after imports and input loading) and the amount the job added.
+- **Environment.** The M4 Max runs are described with their results, and
+  their results files record it. The older runs: 4 vCPUs (Intel Xeon @ 2.80GHz), 15.7 GiB,
   Linux 6.18, Python 3.12.3, polars 2.0.0, Pillow 12.3.0, OpenCV 5.0.0
   (contrib), torch 2.14.1, torchvision 0.29.1, Daft 0.7.26, datasets 5.1.0,
   imagehash 4.3.2, polars-cv 0.38.0 (see above), commit `49c4cec`. A
@@ -538,10 +712,12 @@ max 3); the installed version decides which bound applies.
 
 ## Caveats
 
-- **One machine.** A 4-vCPU cloud container (Intel Xeon @ 2.80GHz, 15 GiB). The
-  ranking at 4 cores need not hold at 32, where process pools pay more for
-  pickling and polars-cv's single process may hit memory bandwidth sooner.
-  Shared-tenancy noise is visible in some IQRs.
+- **Two machines, and the ranking moved between them.** The current numbers
+  are from a 14-core Apple M4 Max laptop in use, the older w1–w4 tables from
+  a 4-vCPU cloud container (Intel Xeon @ 2.80GHz, 15 GiB). On 4 cores
+  polars-cv led w1 and w4; on 14, OpenCV's pools do. Neither need hold on
+  another core count or OS. The laptop's other processes moved some cells by
+  up to 2x, which the best of two runs reduces but cannot rule out.
 - **OpenCV does less work in w1, w2 and w4.** `INTER_LINEAR` samples 2×2 pixels
   without antialiasing when downscaling, which is cheaper and visibly aliased
   (mean difference 4–6 levels against ~0.2 for polars-cv). `INTER_AREA` would
