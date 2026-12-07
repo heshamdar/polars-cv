@@ -122,3 +122,22 @@ class TestMetadataFromPaths:
         df = pl.DataFrame({"p": [files["png"]]})
         with pytest.raises(pl.exceptions.ComputeError, match="path column"):
             df.select(pl.col("p").cv.read_bytes().cv.width(on_error="null"))
+
+    def test_many_paths_keep_row_order_and_the_first_error(self, tmp_path) -> None:
+        # Enough rows for the call to split them over the pool: each row's
+        # value must still be its own file's, and an error the earliest row's.
+        paths = []
+        for i in range(400):
+            p = tmp_path / f"{i}.png"
+            Image.new("L", (i + 1, 2)).save(p)
+            paths.append(str(p))
+        df = pl.DataFrame({"p": paths})
+        widths = df.select(pl.col("p").cv.width(allowed_roots=["*"])).to_series()
+        assert widths.to_list() == list(range(1, 401))
+        broken = paths.copy()
+        broken[150] = str(tmp_path / "missing-150.png")
+        broken[350] = str(tmp_path / "missing-350.png")
+        with pytest.raises(pl.exceptions.ComputeError, match="missing-150"):
+            pl.DataFrame({"p": broken}).select(
+                pl.col("p").cv.width(allowed_roots=["*"])
+            )
