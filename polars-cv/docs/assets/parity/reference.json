@@ -1,13 +1,13 @@
 {
- "generated": "2026-11-17",
- "commit": "4cbfee0",
+ "generated": "2026-12-07",
+ "commit": "8d95ce45",
  "versions": {
   "polars-cv": "0.42.0",
-  "polars": "2.1.0",
+  "polars": "2.2.0",
   "numpy": "2.5.3",
-  "opencv-python": "4.11.0.86",
+  "opencv-python": "5.1.0.95",
   "scipy": "1.16.3",
-  "pillow": "12.0.0",
+  "pillow": "13.0.0",
   "imagehash": "4.3.2"
  },
  "groups": [
@@ -1972,8 +1972,8 @@
     "perceptual_hash"
    ],
    "tolerance": "Hamming bits: phash <= 4 (<= 12 on a colour gradient), 256-bit <= 40, average/difference <= 10 on smooth images",
-   "tests": 18,
-   "passed": 18,
+   "tests": 17,
+   "passed": 17,
    "failed": 0,
    "skipped": 0
   },
