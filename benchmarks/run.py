@@ -52,13 +52,40 @@ def _kill_tree(proc: psutil.Process) -> None:
             p.kill()
 
 
-def run_cell(cfg: dict, timeout: float, mem_limit: float | None = None) -> dict:
+#: How often a running cell's memory is checked.
+POLL_S = 0.25
+
+
+def memory_breach(
+    tree: psutil.Process, mem_limit: float | None, min_free: float
+) -> str | None:
+    """Why the cell must be stopped now, or ``None``.
+
+    Two limits: the cell's own process tree past ``mem_limit`` bytes (PSS on
+    Linux, physical footprint on macOS; see ``harness``), and the machine's
+    free memory below ``min_free``, whatever is using it. The second is what
+    keeps the machine up when something else (a VM, a browser) already holds
+    much of it.
+    """
+    if mem_limit is not None:
+        used = harness.tree_pss_bytes(tree)
+        if used > mem_limit:
+            return f"process tree memory passed {mem_limit / 2**30:.1f} GiB"
+    free = harness.system_free_fraction()
+    if free < min_free:
+        return f"system free memory fell to {free:.0%} (floor {min_free:.0%})"
+    return None
+
+
+def run_cell(
+    cfg: dict, timeout: float, mem_limit: float | None = None, min_free: float = 0.2
+) -> dict:
     """Run one cell in a fresh interpreter.
 
-    With ``mem_limit`` (bytes), the cell's process tree PSS is polled every
-    second and the whole tree killed past it, recorded as ``memory-limit``:
-    a cell that would exhaust the machine fails alone instead of the kernel's
-    OOM killer choosing a victim.
+    Every ``POLL_S`` seconds, the cell's whole process tree is killed and the
+    cell recorded as ``memory-limit`` if ``memory_breach`` says so: a cell that
+    would exhaust the machine fails alone, before the kernel starts killing
+    other processes or hangs.
     """
     env = harness.pinned_env(cfg["threads"])
     cmd = [sys.executable, "-m", "bench.cell", json.dumps(cfg)]
@@ -67,23 +94,18 @@ def run_cell(cfg: dict, timeout: float, mem_limit: float | None = None) -> dict:
             cmd, cwd=ROOT, env=env, stdout=out, stderr=err, text=True
         )
         tree = psutil.Process(child.pid)
-        start, peak = time.monotonic(), 0
+        start = time.monotonic()
         while child.poll() is None:
             if time.monotonic() - start > timeout:
                 _kill_tree(tree)
                 child.wait()
                 return dict(cfg, status="timeout", reason=f"exceeded {timeout:.0f}s")
-            if mem_limit is not None:
-                peak = max(peak, harness.tree_pss_bytes(tree))
-                if peak > mem_limit:
-                    _kill_tree(tree)
-                    child.wait()
-                    return dict(
-                        cfg,
-                        status="memory-limit",
-                        reason=f"process tree PSS passed {mem_limit / 2**30:.1f} GiB",
-                    )
-            time.sleep(1.0 if mem_limit is not None else 0.2)
+            breach = memory_breach(tree, mem_limit, min_free)
+            if breach is not None:
+                _kill_tree(tree)
+                child.wait()
+                return dict(cfg, status="memory-limit", reason=breach)
+            time.sleep(POLL_S)
         out.seek(0)
         err.seek(0)
         proc = subprocess.CompletedProcess(
@@ -114,7 +136,19 @@ def main() -> None:
         "--mem-limit-gib",
         type=float,
         default=None,
-        help="kill a cell whose process tree PSS passes this (recorded as memory-limit)",
+        help="kill a cell whose process tree memory passes this (recorded as memory-limit)",
+    )
+    p.add_argument(
+        "--min-free-pct",
+        type=float,
+        default=20,
+        help="kill a cell when the machine's free memory falls below this percentage",
+    )
+    p.add_argument(
+        "--start-free-pct",
+        type=float,
+        default=50,
+        help="stop the run rather than start a cell with less free memory than this",
     )
     p.add_argument("--out", type=Path, default=None, help="results JSON path")
     args = p.parse_args()
@@ -147,8 +181,15 @@ def main() -> None:
         "cells": [],
     }
     for i, cfg in enumerate(cells, 1):
+        free = harness.system_free_fraction()
+        if free < args.start_free_pct / 100:
+            raise SystemExit(
+                f"stopping before cell {i}/{len(cells)}: the machine has {free:.0%} "
+                f"of its memory free, under --start-free-pct {args.start_free_pct:g}; "
+                f"{len(data['cells'])} cells are in {out}"
+            )
         limit = args.mem_limit_gib * 2**30 if args.mem_limit_gib else None
-        res = run_cell(cfg, args.timeout, limit)
+        res = run_cell(cfg, args.timeout, limit, args.min_free_pct / 100)
         # A cell killed at the memory limit or the timeout cannot clean up
         # its own temporary files (the HF dataset copy is ~8 GB at 50k).
         for leftover in TMP.glob("*"):

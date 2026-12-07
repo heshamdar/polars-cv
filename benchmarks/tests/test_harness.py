@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import time
 
 import numpy as np
 import polars as pl
+import psutil
 import pytest
 from PIL import Image
 
+import run
 from bench import harness, workloads
 from bench.workloads import thumb_size
 
@@ -123,3 +127,61 @@ def test_streaming_nopool_is_not_applicable_before_the_switch() -> None:
     the pool on under a name that says it is off."""
     for w in workloads.WORKLOADS:
         assert ("polars-cv-streaming-nopool", w) in workloads.NOT_APPLICABLE
+
+
+# --- The memory guard -------------------------------------------------------
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical footprint")
+def test_footprint_sees_an_allocation() -> None:
+    """The figure the macOS cap reads grows with a touched 300 MiB array.
+
+    In a fresh interpreter: pages an earlier test freed stay in this
+    process's footprint until reused, so here the array could add nothing.
+    """
+    code = (
+        "import os, numpy as np; from bench import harness; "
+        "b = harness.footprint_bytes(os.getpid()); a = np.ones(300 * 2**20, np.uint8); "
+        "print(harness.footprint_bytes(os.getpid()) - b)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert int(out.stdout) > 250 * 2**20
+
+
+def test_system_free_fraction_is_a_fraction() -> None:
+    assert 0.0 < harness.system_free_fraction() <= 1.0
+
+
+def test_memory_breach_names_each_limit() -> None:
+    me = psutil.Process()
+    assert run.memory_breach(me, None, 0.0) is None
+    assert "process tree memory passed" in run.memory_breach(me, 1.0, 0.0)
+    assert "system free memory fell" in run.memory_breach(me, None, 1.01)
+
+
+_CELL = {
+    "workload": "w3",
+    "library": "polars-cv-eager",
+    "threads": 1,
+    "source": "path",
+    "dataset": "coco-5k",
+    "runs": 1,
+    "warmup": 0,
+}
+
+
+@pytest.mark.parametrize(
+    ("limits", "reason"),
+    [
+        ({"mem_limit": 10 * 2**20}, "process tree memory passed"),
+        ({"min_free": 1.01}, "system free memory fell"),
+    ],
+)
+def test_run_cell_kills_a_cell_past_a_limit(manifest, limits, reason) -> None:
+    """A real cell, its interpreter alone past a 10 MiB cap or the machine
+    under an unreachable floor, is killed and recorded as ``memory-limit``."""
+    res = run.run_cell(dict(_CELL), timeout=120, **limits)
+    assert res["status"] == "memory-limit"
+    assert reason in res["reason"]
