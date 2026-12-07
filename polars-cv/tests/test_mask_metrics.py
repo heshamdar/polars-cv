@@ -1,8 +1,8 @@
 """
-Tests for binary mask metrics (IoU, Dice), bitwise operations, and reduce_sum.
+Tests for binary mask metrics (IoU, Dice), bitwise operations, and reduce("sum").
 
 These tests verify that:
-1. reduce_sum() correctly reduces an array to a scalar
+1. reduce("sum") correctly reduces an array to a scalar
 2. Bitwise operations (AND, OR, XOR) work correctly on binary masks
 3. mask_iou() and mask_dice() compute correct metrics
 4. Edge cases (empty masks, full overlap, no overlap) are handled
@@ -43,10 +43,10 @@ def create_mask_bytes(mask_array: list[list[int]]) -> bytes:
 
 
 class TestReduceSum:
-    """Test reduce_sum operation."""
+    """Test reduce("sum")."""
 
     def test_reduce_sum_basic(self) -> None:
-        """Test basic reduce_sum on a simple image."""
+        """Test a basic reduce("sum") on a simple image."""
         # Create a 4x4 image with known sum
         # 4 pixels at 255 = 1020
         mask = [
@@ -59,7 +59,7 @@ class TestReduceSum:
 
         df = pl.DataFrame({"mask": [mask_bytes]})
 
-        pipe = Pipeline().source("image_bytes").grayscale().reduce_sum()
+        pipe = Pipeline().source("image_bytes").grayscale().reduce("sum")
         result = df.select(total=pl.col("mask").cv.pipe(pipe).sink())
 
         # 4 corners * 255 = 1020
@@ -67,26 +67,26 @@ class TestReduceSum:
         assert total == 1020.0, f"Expected 1020.0, got {total}"
 
     def test_reduce_sum_all_zeros(self) -> None:
-        """Test reduce_sum on an all-zero image."""
+        """Test reduce("sum") on an all-zero image."""
         mask = [[0] * 10 for _ in range(10)]
         mask_bytes = create_mask_bytes(mask)
 
         df = pl.DataFrame({"mask": [mask_bytes]})
 
-        pipe = Pipeline().source("image_bytes").grayscale().reduce_sum()
+        pipe = Pipeline().source("image_bytes").grayscale().reduce("sum")
         result = df.select(total=pl.col("mask").cv.pipe(pipe).sink())
 
         total = result.row(0)[0]
         assert total == 0.0, f"Expected 0.0, got {total}"
 
     def test_reduce_sum_all_ones(self) -> None:
-        """Test reduce_sum on an all-255 image."""
+        """Test reduce("sum") on an all-255 image."""
         mask = [[255] * 10 for _ in range(10)]
         mask_bytes = create_mask_bytes(mask)
 
         df = pl.DataFrame({"mask": [mask_bytes]})
 
-        pipe = Pipeline().source("image_bytes").grayscale().reduce_sum()
+        pipe = Pipeline().source("image_bytes").grayscale().reduce("sum")
         result = df.select(total=pl.col("mask").cv.pipe(pipe).sink())
 
         # 100 pixels * 255 = 25500
@@ -255,9 +255,9 @@ class TestBitwiseOperations:
         m1 = pl.col("mask1").cv.pipe(pipe)
         m2 = pl.col("mask2").cv.pipe(pipe)
 
-        # Use reduce_sum to verify the intersection
+        # Use reduce("sum") to verify the intersection
         result = df.select(
-            intersection_sum=m1.bitwise_and(m2).pipe(Pipeline().reduce_sum()).sink()
+            intersection_sum=m1.bitwise_and(m2).pipe(Pipeline().reduce("sum")).sink()
         )
 
         # The intersection should have non-zero values only in top-left quarter
@@ -288,9 +288,9 @@ class TestBitwiseOperations:
         m1 = pl.col("mask1").cv.pipe(pipe)
         m2 = pl.col("mask2").cv.pipe(pipe)
 
-        # Use reduce_sum to verify the union
+        # Use reduce("sum") to verify the union
         result = df.select(
-            union_sum=m1.bitwise_or(m2).pipe(Pipeline().reduce_sum()).sink()
+            union_sum=m1.bitwise_or(m2).pipe(Pipeline().reduce("sum")).sink()
         )
 
         # The union should have non-zero values in:
@@ -320,9 +320,9 @@ class TestBitwiseOperations:
         m1 = pl.col("mask1").cv.pipe(pipe)
         m2 = pl.col("mask2").cv.pipe(pipe)
 
-        # Use reduce_sum to verify the XOR
+        # Use reduce("sum") to verify the XOR
         result = df.select(
-            xor_sum=m1.bitwise_xor(m2).pipe(Pipeline().reduce_sum()).sink()
+            xor_sum=m1.bitwise_xor(m2).pipe(Pipeline().reduce("sum")).sink()
         )
 
         # The XOR should have non-zero values in:

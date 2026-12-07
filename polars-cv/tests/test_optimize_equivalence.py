@@ -132,7 +132,7 @@ _OP_FAMILY_CASES: list[tuple[str, object, str]] = [
     ("dilate", lambda p: p.grayscale().dilate(ksize=3, iterations=1), "tensor"),
     ("canny", lambda p: p.grayscale().canny(), "tensor"),
     ("rotate_lone", lambda p: p.rotate(30.0), "tensor"),
-    ("reduce_sum", lambda p: p.reduce_sum(), None),
+    ("reduce", lambda p: p.reduce("sum"), None),
     ("histogram", lambda p: p.grayscale().histogram(bins=8), None),
     ("perceptual_hash", lambda p: p.perceptual_hash(), None),
 ]

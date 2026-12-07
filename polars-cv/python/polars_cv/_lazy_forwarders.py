@@ -799,15 +799,6 @@ class _LazyForwardersMixin:
         """
         return self.pipe(self._continuation().reciprocal())
 
-    def reduce(
-        self, reduction: str | pl.Expr, *, axis: int | None = None
-    ) -> LazyPipelineExpr:
-        """Reduce every value (every channel) to one, or along one axis, by any
-
-        Lazy form of :meth:`Pipeline.reduce` on this expression's output.
-        """
-        return self.pipe(self._continuation().reduce(reduction=reduction, axis=axis))
-
     def reduce_argmax(self, axis: int) -> LazyPipelineExpr:
         """Index of the maximum value along an axis.
 
@@ -822,56 +813,12 @@ class _LazyForwardersMixin:
         """
         return self.pipe(self._continuation().reduce_argmin(axis=axis))
 
-    def reduce_max(self, *, axis: int | None = None) -> LazyPipelineExpr:
-        """Reduce buffer by computing the maximum value.
-
-        Lazy form of :meth:`Pipeline.reduce_max` on this expression's output.
-        """
-        return self.pipe(self._continuation().reduce_max(axis=axis))
-
-    def reduce_mean(self, *, axis: int | None = None) -> LazyPipelineExpr:
-        """Compute arithmetic mean.
-
-        Lazy form of :meth:`Pipeline.reduce_mean` on this expression's output.
-        """
-        return self.pipe(self._continuation().reduce_mean(axis=axis))
-
-    def reduce_min(self, *, axis: int | None = None) -> LazyPipelineExpr:
-        """Reduce buffer by computing the minimum value.
-
-        Lazy form of :meth:`Pipeline.reduce_min` on this expression's output.
-        """
-        return self.pipe(self._continuation().reduce_min(axis=axis))
-
-    def reduce_percentile(self, q: FloatOrExpr) -> LazyPipelineExpr:
-        """Compute the q-th percentile of all values (linear interpolation, as
-
-        Lazy form of :meth:`Pipeline.reduce_percentile` on this expression's output.
-        """
-        return self.pipe(self._continuation().reduce_percentile(q=q))
-
     def reduce_popcount(self) -> LazyPipelineExpr:
         """Count set bits (1s) in the buffer.
 
         Lazy form of :meth:`Pipeline.reduce_popcount` on this expression's output.
         """
         return self.pipe(self._continuation().reduce_popcount())
-
-    def reduce_std(
-        self, *, axis: int | None = None, ddof: IntOrThisOrExpr = 0
-    ) -> LazyPipelineExpr:
-        """Reduce buffer by computing the standard deviation.
-
-        Lazy form of :meth:`Pipeline.reduce_std` on this expression's output.
-        """
-        return self.pipe(self._continuation().reduce_std(axis=axis, ddof=ddof))
-
-    def reduce_sum(self) -> LazyPipelineExpr:
-        """Sum all elements in the buffer.
-
-        Lazy form of :meth:`Pipeline.reduce_sum` on this expression's output.
-        """
-        return self.pipe(self._continuation().reduce_sum())
 
     def relu(self) -> LazyPipelineExpr:
         """Apply ReLU activation (max(0, x)): negative values become zero.

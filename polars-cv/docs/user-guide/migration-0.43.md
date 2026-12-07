@@ -1,8 +1,8 @@
 # Migrating from 0.42 to 0.43
 
 0.43 makes a sink's format optional, so an output with one form is written
-with `sink()`, and narrows `perceptual_hash(hash_size=)` to the sizes every
-algorithm hashes exactly. This page lists what to check coming from 0.42; the
+with `sink()`, gives every reduction one method, `reduce`, and narrows
+`perceptual_hash(hash_size=)` to the sizes every algorithm hashes exactly. This page lists what to check coming from 0.42; the
 [changelog](../changelog.md) has the full list, including the new
 `Pipeline.crops`, `source(channels="rgb")` and `decode_from_plan`.
 
@@ -30,6 +30,42 @@ them before; any format is now refused.
 An image still needs a format (`tensor`, `png`, `list`, ...): `sink()` on one
 raises and names the formats it takes. Sink keywords (`shape=`, `dtype=`, ...)
 with no format raise too.
+
+## One reduction method: `reduce`
+
+**`reduce("min"/"max", axis=)` is f64.** `reduce_min`/`reduce_max` along an
+axis kept the input's dtype. Cast back for it; the values are exact. A
+whole-image min or max was already a Float64 column. This is the one change
+here that does not raise:
+
+```python
+rows = gray.reduce("max", axis=1).cast("u8")
+```
+
+**The dedicated reductions, `reduce_masked` and `statistics_lazy` are gone.**
+`"sample_std"` is the sample standard deviation (`ddof=1`), and a sum and a
+percentile now also take `axis`:
+
+| 0.42 | 0.43 |
+|---|---|
+| `reduce_sum()` | `reduce("sum")` |
+| `reduce_mean(axis=2)` | `reduce("mean", axis=2)` |
+| `reduce_min(axis=1)`, `reduce_max(axis=1)` | `reduce("min", axis=1)`, `reduce("max", axis=1)`, then `.cast()` |
+| `reduce_std()`, `reduce_std(ddof=1)` | `reduce("std")`, `reduce("sample_std")` |
+| `reduce_percentile(q=95)` | `reduce("p95")` |
+| `reduce_percentile(pl.col("q"))` | `reduce(pl.format("p{}", pl.col("q")))` |
+| `reduce_masked(mask, reduction="median", axis=1)` | `reduce("median", axis=1, mask=mask)` |
+| `statistics_lazy()` | `statistics(prefix="stat_")` |
+
+**`statistics()` and `region_stats()` return a pipeline expression**, so sink
+them, or merge them with other outputs first. An un-sunk one given to
+`with_columns` raises `TypeError`.
+
+```python
+stats = img.statistics(["mean", "p90"]).sink()
+both = img.merge_pipe(gray.statistics(prefix="stat_")).sink()
+regions = polars_cv.region_stats(pl.col("regions"), maps).sink()
+```
 
 ## `perceptual_hash(hash_size=)`
 

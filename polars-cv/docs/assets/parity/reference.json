@@ -1,6 +1,6 @@
 {
  "generated": "2026-12-07",
- "commit": "8d95ce45",
+ "commit": "2e06c7aa",
  "versions": {
   "polars-cv": "0.42.0",
   "polars": "2.2.0",
@@ -2532,14 +2532,10 @@
    "skipped": 0
   },
   {
-   "against": "NumPy `np.max/min/mean/std/sum/argmax/argmin` on a random u8 RGB image",
+   "against": "NumPy `np.max/min/mean/std/sum/argmax/argmin` (std with ddof 0 and 1) on a random u8 RGB image",
    "file": "tests/reference/test_reductions_ref.py",
    "ops": [
-    "reduce_max",
-    "reduce_min",
-    "reduce_mean",
-    "reduce_std",
-    "reduce_sum",
+    "reduce",
     "reduce_argmax",
     "reduce_argmin"
    ],

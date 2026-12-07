@@ -1801,7 +1801,7 @@ mod validation_soundness {
             serde_json::json!({"op": "crop", "top": 2, "left": 0, "height": 1}),
             serde_json::json!({"op": "reshape", "shape": [3, 5]}),
             serde_json::json!({"op": "transpose", "axes": [1, 0]}),
-            serde_json::json!({"op": "reduce_max", "axis": 3}),
+            serde_json::json!({"op": "reduce", "reduction": "max", "axis": 3}),
         ]
         .into_iter()
         .map(|v| serde_json::from_value(v).unwrap())

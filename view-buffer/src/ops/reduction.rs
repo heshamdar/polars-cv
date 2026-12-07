@@ -27,23 +27,26 @@ pub enum Statistic {
     Max,
     /// Population standard deviation (NumPy's default, `ddof=0`).
     Std,
+    /// Sample standard deviation (`ddof=1`, Polars' default).
+    SampleStd,
     Median,
     /// How many values there are.
     Count,
 }
 
-crate::naming::named_variants!(Statistic: "A named reduction of a set of pixel values to one (``reduce``, ``label_reduce``, ``reduce_masked``, ``block_reduce``). A percentile is spelled beside these as ``\"pNN\"``: ``\"p90\"``, ``\"p62.5\"`` (its digits only; NumPy's linear interpolation). An op that chooses a reduction takes one of these; an op that is a percentile (``reduce_percentile``, ``rank_filter``, ``normalize_percentile``) takes ``q`` instead.\n\n- SUM, MEAN, MIN, MAX\n- STD: population standard deviation\n- MEDIAN\n- COUNT: how many pixels\n\nOver no pixels each is NaN, except SUM and COUNT (0)." {
+crate::naming::named_variants!(Statistic: "A named reduction of a set of pixel values to one (``reduce``, ``block_reduce``, ``label_reduce``, ``statistics``). A percentile is spelled beside these as ``\"pNN\"``: ``\"p90\"``, ``\"p62.5\"`` (its digits only; NumPy's linear interpolation). An op that chooses a reduction takes one of these; an op that is a percentile (``rank_filter``, ``normalize_percentile``) takes ``q`` instead.\n\n- SUM, MEAN, MIN, MAX\n- STD: population standard deviation\n- SAMPLE_STD: sample standard deviation (``ddof=1``); NaN over one pixel\n- MEDIAN\n- COUNT: how many pixels\n\nOver no pixels each is NaN, except SUM and COUNT (0)." {
     "sum" => Sum,
     "mean" => Mean,
     "min" => Min,
     "max" => Max,
     "std" => Std,
+    "sample_std" => SampleStd,
     "median" => Median,
     "count" => Count,
 });
 
 /// A percentile: `q` in `[0, 100]`. The one percentile type: a reduction's
-/// `"pNN"`, `reduce_percentile(q)`, `rank_filter(q)` and
+/// `"pNN"`, `rank_filter(q)` and
 /// `normalize_percentile`'s edges all hold one, so each is checked by the
 /// same rule as it is read (literal or per row), and none can skip it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -123,9 +126,14 @@ impl Reduction {
             Statistic::Mean => values.iter().sum::<f64>() / n as f64,
             Statistic::Min => values.iter().copied().fold(values[0], minimum),
             Statistic::Max => values.iter().copied().fold(values[0], maximum),
-            Statistic::Std => {
+            Statistic::Std | Statistic::SampleStd => {
+                let ddof = usize::from(stat == Statistic::SampleStd);
+                if n <= ddof {
+                    return f64::NAN;
+                }
                 let mean = values.iter().sum::<f64>() / n as f64;
-                (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n as f64).sqrt()
+                let squares = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>();
+                (squares / (n - ddof) as f64).sqrt()
             }
             Statistic::Median => percentile_of(values, 50.0),
             Statistic::Count | Statistic::Sum => unreachable!("answered above"),
@@ -190,7 +198,7 @@ impl crate::naming::WireScalar for Reduction {
 
 /// The `q`-th percentile of `values` (reordered in place) by NumPy's default
 /// linear interpolation; NaN if any value is NaN or there are none. The one
-/// interpolation `reduce_percentile` and every [`Reduction`] read.
+/// interpolation every [`Reduction`] reads.
 pub fn percentile_of(values: &mut [f64], q: f64) -> f64 {
     if values.is_empty() || q.is_nan() || values.iter().any(|v| v.is_nan()) {
         return f64::NAN;
@@ -370,43 +378,6 @@ pub fn normalize_percentile_masked(
 /// The reductions: one variant per wire op (see `crate::mode`).
 #[derive(Debug, Clone, PartialEq, Ops, Resolve)]
 pub enum ReductionOp<M: Mode = Exec> {
-    /// Reduce buffer by computing the maximum value.
-    #[op(name = "reduce_max", sample = {"axis": 0})]
-    Max {
-        /// Axis to reduce along. None for global reduction. It fixes the
-        /// output rank, so it is literal-only.
-        axis: Option<M::L<u32>>,
-    },
-    /// Reduce buffer by computing the minimum value.
-    #[op(name = "reduce_min", sample = {"axis": 0})]
-    Min {
-        /// Axis to reduce along. None for global reduction. It fixes the
-        /// output rank, so it is literal-only.
-        axis: Option<M::L<u32>>,
-    },
-    /// Compute arithmetic mean.
-    #[op(name = "reduce_mean", sample = {"axis": 1})]
-    Mean {
-        /// Axis to reduce along. None for global reduction. It fixes the
-        /// output rank, so it is literal-only.
-        axis: Option<M::L<u32>>,
-    },
-    /// Reduce buffer by computing the standard deviation.
-    ///
-    /// Example:
-    ///     >>> pipe = Pipeline().source("image_bytes").reduce_std(ddof=1)
-    #[op(name = "reduce_std", sample = {"axis": 0, "ddof": 1})]
-    Std {
-        /// Axis to reduce along. None for global reduction.
-        axis: Option<M::L<u32>>,
-        /// Delta degrees of freedom. 0 for population std (default), 1 for sample
-        /// std. Accepts a Polars expression for per-row dynamic values.
-        #[param(default = 0)]
-        ddof: M::V<u8>,
-    },
-    /// Sum all elements in the buffer.
-    #[op(name = "reduce_sum", sample = {})]
-    Sum,
     /// Index of the maximum value along an axis.
     ///
     /// Unlike other reductions it always requires an axis: a global index
@@ -445,35 +416,27 @@ pub enum ReductionOp<M: Mode = Exec> {
         /// Block width in pixels. Accepts a Polars expression.
         width: M::V<u32>,
         /// The reduction: "sum", "mean" (default), "min", "max", "std",
-        /// "median", "count", or a percentile "pNN" ("p90", "p62.5").
+        /// "sample_std", "median", "count", or a percentile "pNN" ("p90",
+        /// "p62.5").
         #[param(default = "mean")]
         reduction: M::V<Reduction>,
     },
     /// Reduce every value (every channel) to one, or along one axis, by any
-    /// reduction: the statistic named, or a percentile "pNN". Each is
-    /// computed by its dedicated op's kernel (``reduce("mean")`` is
-    /// ``reduce_mean()``'s value, in f64). Over no values: NaN, or 0 for
-    /// "sum" and "count".
+    /// reduction: the statistic named, or a percentile "pNN". The result is
+    /// f64 (``.cast()`` a min or max back to the input's dtype). Over no
+    /// values: NaN, or 0 for "sum" and "count".
     ///
     /// Example:
     ///     >>> Pipeline().source("image_bytes").reduce("p90")
     #[op(name = "reduce", sample = {"reduction": "p90", "axis": 0})]
     By {
-        /// "sum", "mean", "min", "max", "std" (population), "median",
-        /// "count", or a percentile "pNN" ("p90", "p62.5"). Accepts a Polars
-        /// expression for a per-row choice.
+        /// "sum", "mean", "min", "max", "std" (population), "sample_std",
+        /// "median", "count", or a percentile "pNN" ("p90", "p62.5"). Accepts
+        /// a Polars expression for a per-row choice.
         reduction: M::V<Reduction>,
         /// Axis to reduce along. None for global reduction. It fixes the
         /// output rank, so it is literal-only.
         axis: Option<M::L<u32>>,
-    },
-    /// Compute the q-th percentile of all values (linear interpolation, as
-    /// numpy's default). Along an axis, ``reduce("pNN", axis=)``.
-    #[op(name = "reduce_percentile", sample = {"q": 50.0})]
-    Percentile {
-        /// Percentile to compute, in [0, 100]. Accepts a Polars expression for
-        /// per-row dynamic values.
-        q: M::V<Percent>,
     },
 }
 
@@ -490,13 +453,7 @@ impl<M: Mode> ReductionOp<M> {
                 }
                 Ok(())
             }
-            ReductionOp::Max { .. }
-            | ReductionOp::Percentile { .. }
-            | ReductionOp::Min { .. }
-            | ReductionOp::Mean { .. }
-            | ReductionOp::Sum
-            | ReductionOp::Std { .. }
-            | ReductionOp::ArgMax { .. }
+            ReductionOp::ArgMax { .. }
             | ReductionOp::ArgMin { .. }
             | ReductionOp::PopCount
             | ReductionOp::By { .. } => Ok(()),
@@ -506,18 +463,11 @@ impl<M: Mode> ReductionOp<M> {
     /// The axis reduced, `None` for a global reduction.
     pub fn axis(&self) -> Option<usize> {
         match self {
-            ReductionOp::Max { axis }
-            | ReductionOp::Min { axis }
-            | ReductionOp::Mean { axis }
-            | ReductionOp::By { axis, .. }
-            | ReductionOp::Std { axis, .. } => axis.as_ref().map(|a| M::lit(a) as usize),
+            ReductionOp::By { axis, .. } => axis.as_ref().map(|a| M::lit(a) as usize),
             ReductionOp::ArgMax { axis } | ReductionOp::ArgMin { axis } => {
                 Some(M::lit(axis) as usize)
             }
-            ReductionOp::Sum
-            | ReductionOp::PopCount
-            | ReductionOp::Percentile { .. }
-            | ReductionOp::Blocks { .. } => None,
+            ReductionOp::PopCount | ReductionOp::Blocks { .. } => None,
         }
     }
 
@@ -562,27 +512,12 @@ impl ReductionOp {
             return reduce_by(&contig, *reduction, *axis);
         }
 
-        // PopCount has special handling for each type
-        if matches!(self, ReductionOp::PopCount) {
-            return self.execute_popcount(&contig);
-        }
-
-        // Percentile has special handling (needs selection)
-        if let ReductionOp::Percentile { q } = self {
-            return self.execute_percentile(&contig, q.q());
-        }
-
-        match buffer.dtype() {
-            DType::U8 => self.execute_typed::<u8>(&contig),
-            DType::I8 => self.execute_typed::<i8>(&contig),
-            DType::U16 => self.execute_typed::<u16>(&contig),
-            DType::I16 => self.execute_typed::<i16>(&contig),
-            DType::U32 => self.execute_typed::<u32>(&contig),
-            DType::I32 => self.execute_typed::<i32>(&contig),
-            DType::U64 => self.execute_typed::<u64>(&contig),
-            DType::I64 => self.execute_typed::<i64>(&contig),
-            DType::F32 => self.execute_typed::<f32>(&contig),
-            DType::F64 => self.execute_typed::<f64>(&contig),
+        match self {
+            ReductionOp::PopCount => self.execute_popcount(&contig),
+            ReductionOp::ArgMax { .. } | ReductionOp::ArgMin { .. } => self.execute_arg(&contig),
+            ReductionOp::Blocks { .. } | ReductionOp::By { .. } => {
+                unreachable!("blocks and reduce return above")
+            }
         }
     }
 }
@@ -591,16 +526,10 @@ impl ReductionOp {
 impl<M: Mode> Op for ReductionOp<M> {
     fn name(&self) -> &'static str {
         match self {
-            ReductionOp::Max { .. } => "Max",
-            ReductionOp::Min { .. } => "Min",
-            ReductionOp::Mean { .. } => "Mean",
-            ReductionOp::Std { .. } => "Std",
-            ReductionOp::Sum => "Sum",
             ReductionOp::ArgMax { .. } => "ArgMax",
             ReductionOp::ArgMin { .. } => "ArgMin",
             ReductionOp::PopCount => "PopCount",
             ReductionOp::Blocks { .. } => "BlockReduce",
-            ReductionOp::Percentile { .. } => "Percentile",
             ReductionOp::By { .. } => "Reduce",
         }
     }
@@ -628,16 +557,10 @@ impl<M: Mode> Op for ReductionOp<M> {
         // Matched exhaustively (not a blanket) so a new variant must reconfirm
         // this rather than silently inherit Global.
         match self {
-            ReductionOp::Max { .. }
-            | ReductionOp::Min { .. }
-            | ReductionOp::Mean { .. }
-            | ReductionOp::Std { .. }
-            | ReductionOp::Sum
-            | ReductionOp::ArgMax { .. }
+            ReductionOp::ArgMax { .. }
             | ReductionOp::ArgMin { .. }
             | ReductionOp::PopCount
             | ReductionOp::Blocks { .. }
-            | ReductionOp::Percentile { .. }
             | ReductionOp::By { .. } => SpatialDependency::Global,
         }
     }
@@ -669,14 +592,10 @@ impl<M: Mode> Op for ReductionOp<M> {
             }
         }
         // An ordering reduction over nothing has no answer (numpy raises);
-        // sum, mean and std are defined over nothing (0, NaN, NaN).
+        // `reduce` is defined over nothing (NaN, or 0 for a sum and a count).
         let orders = matches!(
             self,
-            ReductionOp::Max { .. }
-                | ReductionOp::Min { .. }
-                | ReductionOp::ArgMax { .. }
-                | ReductionOp::ArgMin { .. }
-                | ReductionOp::Percentile { .. }
+            ReductionOp::ArgMax { .. } | ReductionOp::ArgMin { .. }
         );
         let reduced: &[crate::ops::Dim] = match self.axis() {
             Some(ax) => &shape[ax..=ax],
@@ -701,15 +620,10 @@ impl<M: Mode> Op for ReductionOp<M> {
 
     fn output_dtype_rule(&self) -> OutputDTypeRule {
         match self {
-            ReductionOp::Mean { .. }
-            | ReductionOp::Std { .. }
-            | ReductionOp::Sum
-            | ReductionOp::PopCount
-            | ReductionOp::Blocks { .. }
-            | ReductionOp::Percentile { .. }
-            | ReductionOp::By { .. } => OutputDTypeRule::ForceF64,
+            ReductionOp::PopCount | ReductionOp::Blocks { .. } | ReductionOp::By { .. } => {
+                OutputDTypeRule::ForceF64
+            }
             ReductionOp::ArgMax { .. } | ReductionOp::ArgMin { .. } => OutputDTypeRule::ForceI64,
-            ReductionOp::Max { .. } | ReductionOp::Min { .. } => OutputDTypeRule::PreserveInput,
         }
     }
 }
@@ -718,13 +632,19 @@ impl<M: Mode> Op for ReductionOp<M> {
 mod tests {
     use super::*;
 
+    fn by(name: &str, axis: Option<u32>) -> ReductionOp {
+        ReductionOp::By {
+            reduction: Reduction::parse(name).unwrap(),
+            axis,
+        }
+    }
+
     #[test]
     fn test_global_max() {
         let data = vec![1u8, 5, 3, 9, 2];
         let buffer = ViewBuffer::from_vec_with_shape(data, vec![5]);
-        let op = ReductionOp::Max { axis: None };
-        let result = op.execute(&buffer);
-        assert_eq!(result.as_slice::<u8>()[0], 9);
+        let result = by("max", None).execute(&buffer);
+        assert_eq!(result.as_slice::<f64>()[0], 9.0);
     }
 
     #[test]
@@ -733,19 +653,11 @@ mod tests {
         // shape clamp fed the coordinate mapping a phantom dimension. The
         // result is a rank-1 single-slot buffer, per ReduceByOne's clamp.
         let buffer = ViewBuffer::from_vec_with_shape(vec![1.0f32, 5.0, 3.0], vec![3]);
-        for (op, expected) in [
-            (ReductionOp::Max { axis: Some(0) }, 5.0f32),
-            (ReductionOp::Min { axis: Some(0) }, 1.0),
-        ] {
-            let result = op.execute(&buffer);
+        for (name, expected) in [("max", 5.0), ("min", 1.0), ("mean", 3.0)] {
+            let result = by(name, Some(0)).execute(&buffer);
             assert_eq!(result.shape(), &[1]);
-            assert_eq!(result.as_slice::<f32>(), &[expected]);
+            assert_eq!(result.as_slice::<f64>(), &[expected]);
         }
-
-        // Mean computes in f64 along an axis.
-        let result = ReductionOp::Mean { axis: Some(0) }.execute(&buffer);
-        assert_eq!(result.shape(), &[1]);
-        assert!((result.as_slice::<f64>()[0] - 3.0).abs() < 1e-10);
 
         let argmax = ReductionOp::ArgMax { axis: 0 }.execute(&buffer);
         assert_eq!(argmax.shape(), &[1]);
@@ -756,7 +668,7 @@ mod tests {
     /// ("zero-size array to reduction operation maximum which has no
     /// identity", "attempt to get argmax of an empty sequence"). The
     /// contract refuses it; `argmax` over an empty axis panicked the engine.
-    /// `sum` (0), `mean` and `std` (NaN) are defined over nothing.
+    /// `reduce` is defined over nothing (NaN, or 0 for a sum and a count).
     #[test]
     fn an_ordering_reduction_over_nothing_is_refused() {
         use crate::ops::{Dim, Op};
@@ -771,15 +683,6 @@ mod tests {
             for op in [
                 ReductionOp::ArgMax { axis: empty_axis },
                 ReductionOp::ArgMin { axis: empty_axis },
-                ReductionOp::Max {
-                    axis: Some(empty_axis),
-                },
-                ReductionOp::Min {
-                    axis: Some(empty_axis),
-                },
-                ReductionOp::Max { axis: None },
-                ReductionOp::Min { axis: None },
-                ReductionOp::Percentile { q: Percent::MEDIAN },
             ] {
                 let err = check(&op, &shape).expect_err(&format!("{op:?} on {shape:?}"));
                 assert!(err.to_string().contains("empty"), "{op:?}: {err}");
@@ -787,15 +690,11 @@ mod tests {
             // Reducing a non-empty axis of an empty image is fine (empty out).
             let other = 2;
             assert!(check(&ReductionOp::ArgMax { axis: other }, &shape).is_ok());
-            for op in [
-                ReductionOp::Sum,
-                ReductionOp::Mean { axis: None },
-                ReductionOp::Std {
-                    axis: None,
-                    ddof: 0,
-                },
-            ] {
-                assert!(check(&op, &shape).is_ok(), "{op:?}");
+            for name in ["sum", "mean", "std", "min", "max", "p50"] {
+                for axis in [None, Some(empty_axis)] {
+                    let op = by(name, axis);
+                    assert!(check(&op, &shape).is_ok(), "{op:?}");
+                }
             }
         }
     }
@@ -814,19 +713,12 @@ mod tests {
         ] {
             let nan_at = data.iter().position(|x| x.is_nan()).unwrap();
             let buffer = ViewBuffer::from_vec_with_shape(data.clone(), vec![4]);
-            for op in [
-                ReductionOp::Max { axis: None },
-                ReductionOp::Min { axis: None },
-                ReductionOp::Max { axis: Some(0) },
-                ReductionOp::Min { axis: Some(0) },
-            ] {
-                let out = op.execute(&buffer);
-                assert!(out.as_slice::<f32>()[0].is_nan(), "{op:?} of {data:?}");
-            }
-            for q in [0.0, 50.0, 100.0] {
-                let q = Percent::new(q).unwrap();
-                let out = ReductionOp::Percentile { q }.execute(&buffer);
-                assert!(out.as_slice::<f64>()[0].is_nan(), "{q:?} of {data:?}");
+            for name in ["max", "min", "p0", "p50", "p100"] {
+                for axis in [None, Some(0)] {
+                    let op = by(name, axis);
+                    let out = op.execute(&buffer);
+                    assert!(out.as_slice::<f64>()[0].is_nan(), "{op:?} of {data:?}");
+                }
             }
             for op in [
                 ReductionOp::ArgMax { axis: 0 },
@@ -845,10 +737,7 @@ mod tests {
             .map(|i| if i % 3 == 0 { f64::NAN } else { i as f64 })
             .collect();
         let buffer = ViewBuffer::from_vec_with_shape(data, vec![64]);
-        let out = ReductionOp::Percentile {
-            q: Percent::new(25.0).unwrap(),
-        }
-        .execute(&buffer);
+        let out = by("p25", None).execute(&buffer);
         assert!(out.as_slice::<f64>()[0].is_nan());
     }
 
@@ -856,8 +745,7 @@ mod tests {
     fn test_global_mean() {
         let data = vec![1.0f64, 2.0, 3.0, 4.0, 5.0];
         let buffer = ViewBuffer::from_vec_with_shape(data, vec![5]);
-        let op = ReductionOp::Mean { axis: None };
-        let result = op.execute(&buffer);
+        let result = by("mean", None).execute(&buffer);
         assert!((result.as_slice::<f64>()[0] - 3.0).abs() < 1e-10);
     }
 
@@ -953,7 +841,7 @@ mod reduction_value_tests {
 mod one_implementation_tests {
     use super::*;
 
-    /// Every reduction of a whole buffer (`reduce`, through the dedicated
+    /// Every reduction of a whole buffer (`reduce`, over its own typed
     /// kernels) is [`Reduction::of`] over the same values (the masks',
     /// regions' and blocks' reduction): globally and per line, on integers,
     /// floats with a NaN, and no values. Swept over every `Statistic`, so a
@@ -1042,17 +930,13 @@ mod small_fix_tests {
         let sum = Reduction::Named(Statistic::Sum);
         assert!(sum.of(&mut []).to_bits() == 0.0f64.to_bits());
         let empty = ViewBuffer::from_vec_with_shape(Vec::<f32>::new(), vec![0, 4]);
-        for op in [
-            ReductionOp::Sum,
-            ReductionOp::By {
-                reduction: sum,
-                axis: None,
-            },
-        ] {
-            let out = op.execute(&empty);
-            let got = out.to_contiguous().as_slice::<f64>()[0];
-            assert_eq!(got.to_bits(), 0.0f64.to_bits(), "{op:?}: {got}");
+        let out = ReductionOp::By {
+            reduction: sum,
+            axis: None,
         }
+        .execute(&empty);
+        let got = out.to_contiguous().as_slice::<f64>()[0];
+        assert_eq!(got.to_bits(), 0.0f64.to_bits(), "{got}");
         let lines = ReductionOp::By {
             reduction: sum,
             axis: Some(0),

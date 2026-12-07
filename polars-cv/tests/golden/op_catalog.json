@@ -367,7 +367,7 @@
       },
       {
         "name": "reduction",
-        "doc": "The reduction: \"sum\", \"mean\" (default), \"min\", \"max\", \"std\",\n\"median\", \"count\", or a percentile \"pNN\" (\"p90\", \"p62.5\").",
+        "doc": "The reduction: \"sum\", \"mean\" (default), \"min\", \"max\", \"std\",\n\"sample_std\", \"median\", \"count\", or a percentile \"pNN\" (\"p90\",\n\"p62.5\").",
         "default": "mean",
         "type": {
           "kind": "scalar",
@@ -380,6 +380,7 @@
             "min",
             "max",
             "std",
+            "sample_std",
             "median",
             "count"
           ]
@@ -1964,7 +1965,7 @@
       },
       {
         "name": "reduction",
-        "doc": "Reduction over each region's pixel values: \"sum\", \"mean\", \"min\",\n\"max\" (default), \"std\", \"median\", \"count\", or a percentile \"pNN\"\n(\"p90\", \"p62.5\").",
+        "doc": "Reduction over each region's pixel values: \"sum\", \"mean\", \"min\",\n\"max\" (default), \"std\", \"sample_std\", \"median\", \"count\", or a\npercentile \"pNN\" (\"p90\", \"p62.5\").",
         "default": "max",
         "type": {
           "kind": "scalar",
@@ -1977,6 +1978,7 @@
             "min",
             "max",
             "std",
+            "sample_std",
             "median",
             "count"
           ]
@@ -2858,11 +2860,11 @@
     "name": "reduce",
     "python": "reduce",
     "visibility": "public",
-    "doc": "Reduce every value (every channel) to one, or along one axis, by any\nreduction: the statistic named, or a percentile \"pNN\". Each is\ncomputed by its dedicated op's kernel (``reduce(\"mean\")`` is\n``reduce_mean()``'s value, in f64). Over no values: NaN, or 0 for\n\"sum\" and \"count\".\n\nExample:\n    >>> Pipeline().source(\"image_bytes\").reduce(\"p90\")",
+    "doc": "Reduce every value (every channel) to one, or along one axis, by any\nreduction: the statistic named, or a percentile \"pNN\". The result is\nf64 (``.cast()`` a min or max back to the input's dtype). Over no\nvalues: NaN, or 0 for \"sum\" and \"count\".\n\nExample:\n    >>> Pipeline().source(\"image_bytes\").reduce(\"p90\")",
     "fields": [
       {
         "name": "reduction",
-        "doc": "\"sum\", \"mean\", \"min\", \"max\", \"std\" (population), \"median\",\n\"count\", or a percentile \"pNN\" (\"p90\", \"p62.5\"). Accepts a Polars\nexpression for a per-row choice.",
+        "doc": "\"sum\", \"mean\", \"min\", \"max\", \"std\" (population), \"sample_std\",\n\"median\", \"count\", or a percentile \"pNN\" (\"p90\", \"p62.5\"). Accepts\na Polars expression for a per-row choice.",
         "type": {
           "kind": "scalar",
           "per_row": true,
@@ -2874,6 +2876,7 @@
             "min",
             "max",
             "std",
+            "sample_std",
             "median",
             "count"
           ]
@@ -2896,9 +2899,23 @@
     "domains": [
       {
         "input": "buffer",
+        "output": "scalar"
+      },
+      {
+        "input": "vector",
+        "output": "scalar"
+      },
+      {
+        "with": [
+          "``axis``"
+        ],
+        "input": "buffer",
         "output": "buffer"
       },
       {
+        "with": [
+          "``axis``"
+        ],
         "input": "vector",
         "output": "buffer"
       }
@@ -2964,19 +2981,19 @@
     "name": "reduce_masked",
     "python": "reduce_masked",
     "visibility": "lazy_only",
-    "doc": "Reduce this image over the pixels a mask selects: all of them (one\nvalue), or along ``axis`` 0 (one value per column) or 1 (per row).\n\nA pixel counts where the mask (u8 or float, ``[H, W]`` or\n``[H, W, 1]`` of the image's size) is > 0, so ``apply_mask``'s\nzeros are not counted. Channels are reduced together, or kept along\nan axis. A line with no masked pixel is NaN (0 for \"sum\" and\n\"count\"). Over every masked pixel (``axis=None``) it is\n``masked_select(mask)`` then ``reduce(reduction)``, which it runs.\n\nExample:\n    >>> heat.reduce_masked(breast, reduction=\"median\", axis=1)  # per-row median",
+    "mask_of": "reduce",
+    "doc": "``reduce(reduction, axis=, mask=)``: this image reduced over the\npixels a mask selects, all of them (one value), or along ``axis`` 0\n(one value per column) or 1 (per row).\n\nA pixel counts where the mask (u8 or float, ``[H, W]`` or\n``[H, W, 1]`` of the image's size) is > 0, so ``apply_mask``'s\nzeros are not counted. Channels are reduced together, or kept along\nan axis. A line with no masked pixel is NaN (0 for \"sum\" and\n\"count\"). Over every masked pixel (``axis=None``) it is\n``masked_select(mask)`` then ``reduce(reduction)``, which it runs.",
     "fields": [
       {
         "name": "mask",
-        "doc": "The mask's node.",
+        "doc": "Reduce only the pixels this mask selects (u8 or float, ``[H, W]``\nor ``[H, W, 1]`` of the image's size, set where > 0): every one,\nor along ``axis`` 0 or 1. A line with no masked pixel is NaN (0\nfor \"sum\" and \"count\").",
         "type": {
           "kind": "node"
         }
       },
       {
         "name": "reduction",
-        "doc": "The reduction: \"sum\", \"mean\" (default), \"min\", \"max\", \"std\",\n\"median\", \"count\", or a percentile \"pNN\" (\"p90\", \"p62.5\").",
-        "default": "mean",
+        "doc": "As ``reduce``'s.",
         "type": {
           "kind": "scalar",
           "per_row": true,
@@ -2988,6 +3005,7 @@
             "min",
             "max",
             "std",
+            "sample_std",
             "median",
             "count"
           ]
@@ -2995,34 +3013,7 @@
       },
       {
         "name": "axis",
-        "doc": "None for one value over every masked pixel, 0 for one per column,\n1 for one per row. It fixes the output rank, so it is literal-only.",
-        "type": {
-          "kind": "optional",
-          "inner": {
-            "kind": "scalar",
-            "per_row": false,
-            "py": "int",
-            "this": false
-          }
-        }
-      }
-    ],
-    "domains": [
-      {
-        "input": "buffer",
-        "output": "buffer"
-      }
-    ]
-  },
-  {
-    "name": "reduce_max",
-    "python": "reduce_max",
-    "visibility": "public",
-    "doc": "Reduce buffer by computing the maximum value.",
-    "fields": [
-      {
-        "name": "axis",
-        "doc": "Axis to reduce along. None for global reduction. It fixes the\noutput rank, so it is literal-only.",
+        "doc": "As ``reduce``'s; under a mask, 0 or 1 of an ``[H, W]`` or\n``[H, W, C]`` image.",
         "type": {
           "kind": "optional",
           "inner": {
@@ -3040,140 +3031,11 @@
         "output": "scalar"
       },
       {
-        "input": "vector",
-        "output": "scalar"
-      },
-      {
         "with": [
           "``axis``"
         ],
         "input": "buffer",
         "output": "buffer"
-      },
-      {
-        "with": [
-          "``axis``"
-        ],
-        "input": "vector",
-        "output": "buffer"
-      }
-    ]
-  },
-  {
-    "name": "reduce_mean",
-    "python": "reduce_mean",
-    "visibility": "public",
-    "doc": "Compute arithmetic mean.",
-    "fields": [
-      {
-        "name": "axis",
-        "doc": "Axis to reduce along. None for global reduction. It fixes the\noutput rank, so it is literal-only.",
-        "type": {
-          "kind": "optional",
-          "inner": {
-            "kind": "scalar",
-            "per_row": false,
-            "py": "int",
-            "this": false
-          }
-        }
-      }
-    ],
-    "domains": [
-      {
-        "input": "buffer",
-        "output": "scalar"
-      },
-      {
-        "input": "vector",
-        "output": "scalar"
-      },
-      {
-        "with": [
-          "``axis``"
-        ],
-        "input": "buffer",
-        "output": "buffer"
-      },
-      {
-        "with": [
-          "``axis``"
-        ],
-        "input": "vector",
-        "output": "buffer"
-      }
-    ]
-  },
-  {
-    "name": "reduce_min",
-    "python": "reduce_min",
-    "visibility": "public",
-    "doc": "Reduce buffer by computing the minimum value.",
-    "fields": [
-      {
-        "name": "axis",
-        "doc": "Axis to reduce along. None for global reduction. It fixes the\noutput rank, so it is literal-only.",
-        "type": {
-          "kind": "optional",
-          "inner": {
-            "kind": "scalar",
-            "per_row": false,
-            "py": "int",
-            "this": false
-          }
-        }
-      }
-    ],
-    "domains": [
-      {
-        "input": "buffer",
-        "output": "scalar"
-      },
-      {
-        "input": "vector",
-        "output": "scalar"
-      },
-      {
-        "with": [
-          "``axis``"
-        ],
-        "input": "buffer",
-        "output": "buffer"
-      },
-      {
-        "with": [
-          "``axis``"
-        ],
-        "input": "vector",
-        "output": "buffer"
-      }
-    ]
-  },
-  {
-    "name": "reduce_percentile",
-    "python": "reduce_percentile",
-    "visibility": "public",
-    "doc": "Compute the q-th percentile of all values (linear interpolation, as\nnumpy's default). Along an axis, ``reduce(\"pNN\", axis=)``.",
-    "fields": [
-      {
-        "name": "q",
-        "doc": "Percentile to compute, in [0, 100]. Accepts a Polars expression for\nper-row dynamic values.",
-        "type": {
-          "kind": "scalar",
-          "per_row": true,
-          "py": "float",
-          "this": false
-        }
-      }
-    ],
-    "domains": [
-      {
-        "input": "buffer",
-        "output": "scalar"
-      },
-      {
-        "input": "vector",
-        "output": "scalar"
       }
     ]
   },
@@ -3182,79 +3044,6 @@
     "python": "reduce_popcount",
     "visibility": "public",
     "doc": "Count set bits (1s) in the buffer.",
-    "fields": [],
-    "domains": [
-      {
-        "input": "buffer",
-        "output": "scalar"
-      },
-      {
-        "input": "vector",
-        "output": "scalar"
-      }
-    ]
-  },
-  {
-    "name": "reduce_std",
-    "python": "reduce_std",
-    "visibility": "public",
-    "doc": "Reduce buffer by computing the standard deviation.\n\nExample:\n    >>> pipe = Pipeline().source(\"image_bytes\").reduce_std(ddof=1)",
-    "fields": [
-      {
-        "name": "axis",
-        "doc": "Axis to reduce along. None for global reduction.",
-        "type": {
-          "kind": "optional",
-          "inner": {
-            "kind": "scalar",
-            "per_row": false,
-            "py": "int",
-            "this": false
-          }
-        }
-      },
-      {
-        "name": "ddof",
-        "doc": "Delta degrees of freedom. 0 for population std (default), 1 for sample\nstd. Accepts a Polars expression for per-row dynamic values.",
-        "default": 0,
-        "type": {
-          "kind": "scalar",
-          "per_row": true,
-          "py": "int",
-          "this": true
-        }
-      }
-    ],
-    "domains": [
-      {
-        "input": "buffer",
-        "output": "scalar"
-      },
-      {
-        "input": "vector",
-        "output": "scalar"
-      },
-      {
-        "with": [
-          "``axis``"
-        ],
-        "input": "buffer",
-        "output": "buffer"
-      },
-      {
-        "with": [
-          "``axis``"
-        ],
-        "input": "vector",
-        "output": "buffer"
-      }
-    ]
-  },
-  {
-    "name": "reduce_sum",
-    "python": "reduce_sum",
-    "visibility": "public",
-    "doc": "Sum all elements in the buffer.",
     "fields": [],
     "domains": [
       {

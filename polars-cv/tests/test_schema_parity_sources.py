@@ -287,7 +287,7 @@ def test_auto_list_sink_resolves_rank_from_a_columnar_source() -> None:
         (lambda p: p, pl.UInt8),  # PreserveInput: the column's own leaf type
         (lambda p: p.scale(factor=2.0), pl.Float32),  # PromoteToFloat
         (lambda p: p.cast("i16"), pl.Int16),  # Fixed
-        (lambda p: p.reduce_sum(), pl.Float64),  # ForceF64
+        (lambda p: p.reduce("sum"), pl.Float64),  # ForceF64
     ],
 )
 def test_auto_dtype_is_folded_through_the_ops_not_taken_from_the_column(

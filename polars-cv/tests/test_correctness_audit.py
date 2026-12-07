@@ -954,7 +954,7 @@ class TestPipelineValidation:
                 .grayscale()
                 .threshold(128)
                 .extract_contours()
-                .reduce_mean()
+                .reduce("mean")
             )
 
 
@@ -1057,7 +1057,7 @@ class TestMultiRowCorrectness:
 
         df = pl.DataFrame({"img": [encode_png(img1), encode_png(img2)]})
 
-        pipe = Pipeline().source("image_bytes").reduce_max()
+        pipe = Pipeline().source("image_bytes").reduce("max")
         result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
 
         assert result["out"][0] == 100.0
@@ -1328,7 +1328,7 @@ class TestNonFiniteAndEmptyInputs:
 
 @plugin_required
 class TestReducePercentileCorrectness:
-    """Verify reduce_percentile with known inputs."""
+    """Verify reduce("pNN") with known inputs."""
 
     def test_percentile_50_is_median(self, encode_png: Callable) -> None:
         """50th percentile should be the median."""
@@ -1338,7 +1338,7 @@ class TestReducePercentileCorrectness:
         png = encode_png(arr)
         df = pl.DataFrame({"img": [png]})
 
-        pipe = Pipeline().source("image_bytes").grayscale().reduce_percentile(50)
+        pipe = Pipeline().source("image_bytes").grayscale().reduce("p50")
         result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
 
         # Median of 0-99 = 49.5
@@ -1352,8 +1352,8 @@ class TestReducePercentileCorrectness:
         png = encode_png(arr)
         df = pl.DataFrame({"img": [png]})
 
-        pipe_min = Pipeline().source("image_bytes").reduce_min()
-        pipe_p0 = Pipeline().source("image_bytes").reduce_percentile(0)
+        pipe_min = Pipeline().source("image_bytes").reduce("min")
+        pipe_p0 = Pipeline().source("image_bytes").reduce("p0")
 
         result_min = df.select(out=pl.col("img").cv.pipe(pipe_min).sink())
         result_p0 = df.select(out=pl.col("img").cv.pipe(pipe_p0).sink())
@@ -1367,8 +1367,8 @@ class TestReducePercentileCorrectness:
         png = encode_png(arr)
         df = pl.DataFrame({"img": [png]})
 
-        pipe_max = Pipeline().source("image_bytes").reduce_max()
-        pipe_p100 = Pipeline().source("image_bytes").reduce_percentile(100)
+        pipe_max = Pipeline().source("image_bytes").reduce("max")
+        pipe_p100 = Pipeline().source("image_bytes").reduce("p100")
 
         result_max = df.select(out=pl.col("img").cv.pipe(pipe_max).sink())
         result_p100 = df.select(out=pl.col("img").cv.pipe(pipe_p100).sink())
@@ -1479,8 +1479,8 @@ class TestBlurCorrectness:
         png = encode_png(arr)
         df = pl.DataFrame({"img": [png]})
 
-        pipe_orig = Pipeline().source("image_bytes").reduce_std()
-        pipe_blur = Pipeline().source("image_bytes").blur(3.0).reduce_std()
+        pipe_orig = Pipeline().source("image_bytes").reduce("std")
+        pipe_blur = Pipeline().source("image_bytes").blur(3.0).reduce("std")
 
         r_orig = df.select(out=pl.col("img").cv.pipe(pipe_orig).sink())
         r_blur = df.select(out=pl.col("img").cv.pipe(pipe_blur).sink())

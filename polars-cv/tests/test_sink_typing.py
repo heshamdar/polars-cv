@@ -314,17 +314,17 @@ class TestNativeSinkTypes:
         """
         Scalar reduction with native sink should return Float64.
 
-        reduce_sum() transitions to scalar domain, native sink should
+        reduce("sum") transitions to scalar domain, native sink should
         return Float64.
         """
         df = pl.DataFrame({"image": [simple_image_bytes]})
 
-        pipe = Pipeline().source("image_bytes").grayscale().reduce_sum()
+        pipe = Pipeline().source("image_bytes").grayscale().reduce("sum")
         result = df.with_columns(pixel_sum=pl.col("image").cv.pipe(pipe).sink())
 
         sum_col = result["pixel_sum"]
         assert sum_col.dtype == pl.Float64, (
-            f"Expected Float64 for reduce_sum native, got {sum_col.dtype}"
+            f"Expected Float64 for reduce('sum'), got {sum_col.dtype}"
         )
 
         # Value should be positive (sum of grayscale pixels)
@@ -431,7 +431,7 @@ class TestUnifiedGraphEntry:
         """
         df = pl.DataFrame({"image": [simple_image_bytes]})
 
-        pipe = Pipeline().source("image_bytes").grayscale().reduce_sum()
+        pipe = Pipeline().source("image_bytes").grayscale().reduce("sum")
         result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink())
 
         output_col = result["output"]
@@ -491,7 +491,7 @@ class TestUnifiedGraphEntry:
             .alias("mask")
         )
 
-        pixel_sum = base.pipe(Pipeline().reduce_sum()).alias("sum")
+        pixel_sum = base.pipe(Pipeline().reduce("sum")).alias("sum")
 
         result = df.with_columns(
             outputs=pixel_sum.sink({"mask": "tensor", "sum": None})

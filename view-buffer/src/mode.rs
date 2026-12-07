@@ -880,6 +880,11 @@ pub struct OpDesc {
     /// The Python method name.
     pub python: &'static str,
     pub visibility: Visibility,
+    /// `#[op(mask_of = "...")]`: this `LazyOnly` op is the named public op
+    /// restricted to a mask's pixels, reached as that op's lazy method with
+    /// `mask=` rather than by a method of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mask_of: Option<&'static str>,
     pub doc: &'static str,
     pub fields: Vec<FieldDesc>,
 }

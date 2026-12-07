@@ -30,10 +30,10 @@ def mask_iou(
     # Compute intersection and union, then reduce to scalars
     intersection = (
         pred.bitwise_and(target)
-        .pipe(Pipeline().reduce_sum())
+        .pipe(Pipeline().reduce("sum"))
         .alias("_iou_intersection")
     )
-    union = pred.bitwise_or(target).pipe(Pipeline().reduce_sum()).alias("_iou_union")
+    union = pred.bitwise_or(target).pipe(Pipeline().reduce("sum")).alias("_iou_union")
 
     # Sink both as native scalars (Float64)
     result = intersection.merge_pipe(union).sink(
@@ -66,11 +66,11 @@ def mask_dice(
     # Compute intersection, pred sum, and target sum as scalars
     intersection = (
         pred.bitwise_and(target)
-        .pipe(Pipeline().reduce_sum())
+        .pipe(Pipeline().reduce("sum"))
         .alias("_dice_intersection")
     )
-    pred_sum = pred.pipe(Pipeline().reduce_sum()).alias("_dice_pred")
-    target_sum = target.pipe(Pipeline().reduce_sum()).alias("_dice_target")
+    pred_sum = pred.pipe(Pipeline().reduce("sum")).alias("_dice_pred")
+    target_sum = target.pipe(Pipeline().reduce("sum")).alias("_dice_target")
 
     # Sink all three as native scalars (Float64)
     result = intersection.merge_pipe(pred_sum, target_sum).sink(
@@ -93,7 +93,7 @@ def region_stats(
     maps: "dict[str, tuple[LazyPipelineExpr, str]]",
     *,
     region_mode: str = "interior",
-) -> pl.Expr:
+) -> LazyPipelineExpr:
     """
     Reduce several per-pixel maps over each contour region: regionprops for
     any map.
@@ -112,7 +112,8 @@ def region_stats(
             "boundary" or "bbox", as ``label_reduce``.
 
     Returns:
-        A ``Struct`` expression with one ``List(Float64)`` field per entry.
+        A merged ``LazyPipelineExpr``, one output per entry: ``.sink()``
+        writes a ``Struct`` with one ``List(Float64)`` field per entry.
 
     Example:
         ```python
@@ -121,7 +122,7 @@ def region_stats(
         ...     "heat_p90": (heat, "p90"),
         ...     "skin_min": (skin_distance, "min"),
         ... })
-        >>> df.with_columns(stats=stats).unnest("stats").explode(
+        >>> df.with_columns(stats=stats.sink()).unnest("stats").explode(
         ...     ["heat_max", "heat_p90", "skin_min"])
         ```
     """
@@ -131,5 +132,5 @@ def region_stats(
     for name, (image, stat) in maps.items():
         step = Pipeline().label_reduce(regions, reduction=stat, region_mode=region_mode)
         nodes.append(image.pipe(step).alias(name))
-    merged = nodes[0] if len(nodes) == 1 else nodes[0].merge_pipe(*nodes[1:])
-    return merged.sink({name: None for name in maps})
+    # Always a merge, so `.sink()` is a struct even for one entry.
+    return nodes[0].merge_pipe(*nodes[1:])

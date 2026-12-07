@@ -1,8 +1,8 @@
 """
 Tests filling gaps in statistical reduction coverage.
 
-Covers: reduce_argmax/argmin with axis=None (global), reduce_std with
-various ddof values, multi-channel extract_shape, axis edge cases, and
+Covers: reduce_argmax/argmin with axis=None (global), reduce("std") and
+reduce("sample_std"), multi-channel extract_shape, axis edge cases, and
 NumPy reference comparisons for all axis variants.
 """
 
@@ -59,13 +59,13 @@ class TestReductionAxisReference:
 
 
 # ---------------------------------------------------------------------------
-# Plugin: reduce_mean with all axis options
+# Plugin: reduce("mean") with all axis options
 # ---------------------------------------------------------------------------
 
 
 @plugin_required
 class TestReduceMeanAxes:
-    """Test reduce_mean with different axis values."""
+    """Test reduce("mean") with different axis values."""
 
     @pytest.fixture
     def img_png(self, encode_png: Callable) -> bytes:
@@ -75,7 +75,7 @@ class TestReduceMeanAxes:
     def test_reduce_mean_global(self, img_png: bytes) -> None:
         """Global mean (axis=None) should return a scalar value."""
         df = pl.DataFrame({"img": [img_png]})
-        pipe = Pipeline().source("image_bytes").reduce_mean()
+        pipe = Pipeline().source("image_bytes").reduce("mean")
         result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
         # Global reduction returns a scalar via native format
         val = result.row(0)[0]
@@ -84,7 +84,7 @@ class TestReduceMeanAxes:
     def test_reduce_mean_axis0(self, img_png: bytes) -> None:
         """Mean along axis 0 should reduce height dimension."""
         df = pl.DataFrame({"img": [img_png]})
-        pipe = Pipeline().source("image_bytes").reduce_mean(axis=0)
+        pipe = Pipeline().source("image_bytes").reduce("mean", axis=0)
         result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
         arr = numpy_from_struct(result.row(0)[0])
         # Should have reduced the height (axis 0)
@@ -93,20 +93,20 @@ class TestReduceMeanAxes:
     def test_reduce_mean_axis1(self, img_png: bytes) -> None:
         """Mean along axis 1 should reduce width dimension."""
         df = pl.DataFrame({"img": [img_png]})
-        pipe = Pipeline().source("image_bytes").reduce_mean(axis=1)
+        pipe = Pipeline().source("image_bytes").reduce("mean", axis=1)
         result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape[0] == 32 or arr.ndim < 3
 
 
 # ---------------------------------------------------------------------------
-# Plugin: reduce_std with ddof
+# Plugin: reduce("std") and reduce("sample_std")
 # ---------------------------------------------------------------------------
 
 
 @plugin_required
 class TestReduceStdDdof:
-    """Test reduce_std with ddof=0 (population) and ddof=1 (sample)."""
+    """Test reduce("std") (population) and reduce("sample_std") (sample)."""
 
     @pytest.fixture
     def img_png(self, encode_png: Callable) -> bytes:
@@ -117,8 +117,8 @@ class TestReduceStdDdof:
         """Sample std (ddof=1) should be slightly larger than population (ddof=0)."""
         df = pl.DataFrame({"img": [img_png]})
 
-        pipe_pop = Pipeline().source("image_bytes").reduce_std(ddof=0)
-        pipe_sample = Pipeline().source("image_bytes").reduce_std(ddof=1)
+        pipe_pop = Pipeline().source("image_bytes").reduce("std")
+        pipe_sample = Pipeline().source("image_bytes").reduce("sample_std")
 
         r_pop = df.select(out=pl.col("img").cv.pipe(pipe_pop).sink())
         r_sample = df.select(out=pl.col("img").cv.pipe(pipe_sample).sink())
@@ -131,7 +131,7 @@ class TestReduceStdDdof:
     def test_std_axis0(self, img_png: bytes) -> None:
         """Per-row std should produce a reduction."""
         df = pl.DataFrame({"img": [img_png]})
-        pipe = Pipeline().source("image_bytes").reduce_std(axis=0)
+        pipe = Pipeline().source("image_bytes").reduce("std", axis=0)
         result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
         arr = numpy_from_struct(result.row(0)[0])
         # Should have reduced the height axis

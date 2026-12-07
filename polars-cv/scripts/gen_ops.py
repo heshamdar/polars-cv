@@ -30,8 +30,11 @@ compiled extension, so it runs without a build. It writes:
 - ``_LazyOpsMixin``: that lazy method, for every ``lazy_only`` op: its node
   fields positional ``LazyPipelineExpr`` operands, every other field
   keyword-only with the type and default a ``Pipeline`` method would have,
-  all built by ``LazyPipelineExpr._node_op``. ``LazyPipelineExpr`` inherits
-  it;
+  all built by ``LazyPipelineExpr._node_op``. A ``mask_of`` op (the masked
+  form of a public op, ``reduce_masked`` of ``reduce``) has no method of its
+  own: its base op's lazy method is generated here instead, with a ``mask=``
+  keyword that appends the masked op, and generation fails unless the two
+  ops' fields agree. ``LazyPipelineExpr`` inherits it;
 - ``_ContourOpsMixin``, ``_PointOpsMixin``, ``_BBoxOpsMixin``: every
   ``.contour``/``.point``/``.bbox`` accessor method, from
   ``tests/golden/geom_catalog.json`` (the Rust ``namespaces::fns`` definitions, pinned
@@ -642,6 +645,63 @@ def lazy_method(op: dict[str, Any]) -> str:
     )
 
 
+def _signature_of(field: dict[str, Any]) -> tuple[Any, ...]:
+    """What a field contributes to a signature: name, type and default."""
+    return (field["name"], field["type"], field.get("default"))
+
+
+def masked_method(masked: dict[str, Any], catalog: list[dict[str, Any]]) -> str:
+    """Render a ``mask_of`` op's entry: its base op's ``LazyPipelineExpr``
+    method with a ``mask=`` keyword, which appends the masked op when given.
+
+    The masked op has no method of its own. Its fields must be exactly the
+    base op's plus ``mask: <node>`` (same names, types and defaults), so the
+    one signature is both ops': any drift between them fails generation.
+    """
+    name = masked["mask_of"]
+    bases = [op for op in catalog if op["name"] == name]
+    if len(bases) != 1 or bases[0]["visibility"] != "public":
+        msg = f"{masked['name']!r} is the masked form of {name!r}, not a public op"
+        raise ValueError(msg)
+    (base,) = bases
+    nodes = [f for f in masked["fields"] if f["type"]["kind"] == "node"]
+    rest = [f for f in masked["fields"] if f["type"]["kind"] != "node"]
+    if [f["name"] for f in nodes] != ["mask"] or [_signature_of(f) for f in rest] != [
+        _signature_of(f) for f in base["fields"]
+    ]:
+        msg = (
+            f"{masked['name']!r} must have {name!r}'s fields plus `mask: node`; got "
+            f"{[_signature_of(f) for f in masked['fields']]} for "
+            f"{[_signature_of(f) for f in base['fields']]}"
+        )
+        raise ValueError(msg)
+    (mask,) = nodes
+    signature = method(base).split("\n", 1)[0]
+    params = signature[signature.index("(") + 1 : signature.rindex(") -> Pipeline:")]
+    if "*" not in params.split(", "):
+        params += ", *"
+    params += ", mask: LazyPipelineExpr | None = None"
+    doc_op = {**base, "fields": [*base["fields"], mask]}
+    doc = _indent(docstring(doc_op), "        ").lstrip()
+    args = ", ".join(f"{f['name']}={f['name']}" for f in base["fields"])
+    values = ", ".join(f'"{f["name"]}": {f["name"]}' for f in masked["fields"])
+    return (
+        f"    def {base['python']}({params}) -> LazyPipelineExpr:\n"
+        f'        """{doc}\n        """\n'
+        "        if mask is None:\n"
+        f"            return self.pipe(self._continuation().{base['python']}({args}))\n"
+        f'        return self._node_op("{masked["name"]}", {{{values}}})\n'
+    )
+
+
+def lazy_entry(op: dict[str, Any], catalog: list[dict[str, Any]]) -> str:
+    """A ``lazy_only`` op's ``LazyPipelineExpr`` method: its own, or, for a
+    masked form, its base op's with ``mask=``."""
+    if "mask_of" in op:
+        return masked_method(op, catalog)
+    return lazy_method(op)
+
+
 def _imports(methods: str) -> str:
     """The import block: only what the rendered methods name (ruff F401)."""
     aliases = sorted(
@@ -761,7 +821,7 @@ def render(
         sink_method(io)
         + "\n"
         + "\n".join(
-            lazy_method(op) for op in catalog if op["visibility"] == "lazy_only"
+            lazy_entry(op, catalog) for op in catalog if op["visibility"] == "lazy_only"
         )
     )
     sink_value = sink_class(io)
@@ -841,6 +901,8 @@ def render(
         + '    """The generated ``lazy_only`` op methods ``LazyPipelineExpr`` inherits."""\n\n'
         + "    if TYPE_CHECKING:\n\n"
         + "        def _node_op(\n            self, op: str, values: dict[str, Any]\n        ) -> LazyPipelineExpr: ...\n"
+        + "        def pipe(self, pipeline: Pipeline) -> LazyPipelineExpr: ...\n"
+        + "        def _continuation(self) -> Pipeline: ...\n"
         + "        def _sink(\n            self,\n            format: Any,\n            values: dict[str, Any],\n"
         + "            opt_flags: OptFlags | bool | None,\n"
         + "        ) -> pl.Expr: ...\n\n"
@@ -971,6 +1033,7 @@ def render_forwarders() -> str:
         # exist; any earlier version imports (a forwarder only reaches
         # `Pipeline` when called).
         FORWARDERS.write_text("class _LazyForwardersMixin:\n    pass\n")
+    from polars_cv._ops_generated import _LazyOpsMixin
     from polars_cv.lazy import LazyPipelineExpr, _chainable_pipeline_ops
     from polars_cv.pipeline import Pipeline
 
@@ -979,6 +1042,8 @@ def render_forwarders() -> str:
     for name in _chainable_pipeline_ops():
         if name in vars(LazyPipelineExpr):
             continue  # hand-written: it takes another node as an operand
+        if name in vars(_LazyOpsMixin):
+            continue  # generated with its masked form (`mask=`)
         text, names = forwarder(name, getattr(Pipeline, name))
         methods.append(text)
         used |= names

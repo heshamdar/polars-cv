@@ -387,7 +387,7 @@ fn every_graph_step_variant_executes() {
         r#"{
                 "version": 2,
                 "nodes": {"n0": {"input": {"decode": {"column": 0, "source": {"format": "blob"}}},
-                                  "ops": [{"op": "reduce_sum"}]}},
+                                  "ops": [{"op": "reduce", "reduction": "sum"}]}},
                 "outputs": {"_output": {"node": "n0"}}
             }"#,
         &[Series::new("b".into(), std::slice::from_ref(&f32_blob))],
@@ -556,7 +556,7 @@ fn axis_reduction_of_1d_buffer_stays_buffer() {
         r#"{
                 "version": 2,
                 "nodes": {"n0": {"input": {"decode": {"column": 0, "source": {"format": "blob"}}},
-                                  "ops": [{"op": "reduce_max",
+                                  "ops": [{"op": "reduce", "reduction": "max",
                                            "axis": 0}]}},
                 "outputs": {"_output": {"node": "n0", "sink": {"format": "blob"}}}
             }"#,
@@ -564,7 +564,7 @@ fn axis_reduction_of_1d_buffer_stays_buffer() {
     );
     let buf = ViewBuffer::from_blob(out.binary().unwrap().get(0).unwrap()).unwrap();
     assert_eq!(buf.shape(), &[1], "axis reduction must stay a buffer");
-    assert_eq!(buf.as_slice::<f32>(), &[5.0]);
+    assert_eq!(buf.as_slice::<f64>(), &[5.0]);
 }
 
 /// Percentile is a global scalar reduction end-to-end (regression for the
@@ -576,8 +576,8 @@ fn percentile_reduction_is_scalar() {
         r#"{
                 "version": 2,
                 "nodes": {"n0": {"input": {"decode": {"column": 0, "source": {"format": "blob"}}},
-                                  "ops": [{"op": "reduce_percentile",
-                                           "q": 50.0}]}},
+                                  "ops": [{"op": "reduce",
+                                           "reduction": "p50"}]}},
                 "outputs": {"_output": {"node": "n0"}}
             }"#,
         &[Series::new("b".into(), &[blob])],

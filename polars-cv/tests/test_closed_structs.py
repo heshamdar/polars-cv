@@ -346,7 +346,9 @@ def test_every_lazy_only_op_is_a_generated_lazy_method() -> None:
     lazy_only = [op for op in catalog if op["visibility"] == "lazy_only"]
     assert lazy_only, "no lazy_only op in the catalogue — the scan matched nothing"
     for op in lazy_only:
-        name = op["python"]
+        # A masked form is reached through its base op's generated lazy
+        # method, with `mask=` (`tests/test_masked_form.py`).
+        name = op.get("mask_of", op["python"])
         assert name in vars(_LazyOpsMixin), (
             f"lazy_only op {op['name']!r} has no generated lazy method"
         )
@@ -354,7 +356,9 @@ def test_every_lazy_only_op_is_a_generated_lazy_method() -> None:
             f"lazy_only op {op['name']!r} is hand-written on LazyPipelineExpr, "
             "shadowing the generated method"
         )
-        assert not hasattr(Pipeline, name), (
+        # A masked form's base op is public, and a Pipeline method; the op
+        # itself has no method of either kind.
+        assert not hasattr(Pipeline, op["python"]), (
             f"lazy_only op {op['name']!r} must not be a Pipeline method"
         )
         assert op["name"] in TYPED_OPS

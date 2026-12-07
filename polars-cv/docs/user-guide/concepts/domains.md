@@ -12,7 +12,7 @@ the pipeline is built, not when it runs. Each method's docstring in the
 |--------|-------------|--------------|
 | `buffer` | An N-dimensional array | Decoded pixels, masks, tensors, distance fields |
 | `contour` | Geometry: regions (with holes) and open lines, one or a set per row | Traced outlines, annotations, strokes |
-| `scalar` | A single number | A global `reduce_sum()`, `reduce_mean()` |
+| `scalar` | A single number | A global `reduce("sum")`, `reduce("mean")` |
 | `vector` | A 1-D array of numbers | Histogram buckets, a perceptual hash, per-contour areas, a shape |
 
 ## Domain Transitions
@@ -24,7 +24,7 @@ flowchart LR
     Contour -->|"offset(), stroke(), smooth(), union_all(), ..."| Contour
     Buffer -->|"histogram(), perceptual_hash(), label_reduce()"| Vector["vector"]
     Contour -->|"area(), perimeter(), centroid(), bounding_box()"| Vector
-    Buffer -->|"reduce_sum(), reduce_mean(), ..."| Scalar["scalar"]
+    Buffer -->|"reduce('sum'), reduce('mean'), ..."| Scalar["scalar"]
 ```
 
 ### Buffer → Contour

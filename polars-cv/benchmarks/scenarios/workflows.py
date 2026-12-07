@@ -93,7 +93,7 @@ def _etl_polars() -> pl.Expr:
     thumb = gray.pipe(Pipeline().resize(height=64, width=64, filter="bilinear")).alias(
         "thumb"
     )
-    mean = gray.pipe(Pipeline().reduce_mean()).alias("mean")
+    mean = gray.pipe(Pipeline().reduce("mean")).alias("mean")
     return tensor.merge_pipe(thumb, mean).sink(
         {"tensor": "tensor", "thumb": "tensor", "mean": None}
     )
@@ -201,7 +201,7 @@ def _masked_polars() -> pl.Expr:
 
     gray = _source().pipe(Pipeline().grayscale()).alias("gray")
     mask = gray.pipe(Pipeline().threshold(value=MASK_THRESHOLD)).alias("mask")
-    return gray.apply_mask(mask).statistics(include=["mean", "max"])
+    return gray.apply_mask(mask).statistics(include=["mean", "max"]).sink()
 
 
 def _masked_extract(row: dict[str, Any]) -> Outputs:

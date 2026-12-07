@@ -1,121 +1,119 @@
 # Reductions
 
-Reduction operations transform an entire buffer or a specific axis into a single numeric result.
+A reduction summarises pixel values. There is one method for each shape of
+result:
 
-## Global Reductions
+| Result | Method |
+|---|---|
+| one value, or one per line along an axis | `reduce(reduction, axis=None, mask=None)` |
+| several of those at once, as a struct | `statistics(include, mask=None, prefix="")` |
+| one value per block | `block_reduce(height=, width=, reduction=)` |
+| one value per contour region | `label_reduce(contours, reduction=)`, `region_stats(...)` |
 
-Global reductions return a single scalar value per row.
-
-```python
-Pipeline().source("image_bytes").grayscale().reduce_sum()
-Pipeline().source("image_bytes").grayscale().reduce_mean()
-Pipeline().source("image_bytes").grayscale().reduce_max()
-Pipeline().source("image_bytes").grayscale().reduce_min()
-Pipeline().source("image_bytes").grayscale().reduce_std()
-
-# Any reduction by name: a statistic, or a percentile spelled "pNN"
-Pipeline().source("image_bytes").grayscale().reduce("p90")
-Pipeline().source("image_bytes").grayscale().reduce(pl.col("which"))  # per row
-Pipeline().source("image_bytes").grayscale().reduce("p90", axis=0)  # per column
-```
-
-`reduce("mean")` is `reduce_mean()`'s value, computed by the same kernel, in
-f64. The dedicated ops remain for what a per-row reduction cannot be:
-`reduce_min`/`reduce_max` along an axis keep the input's dtype, and
-`reduce_std` takes `ddof`.
-
-Every reduction parameter (`reduce`, `reduce_masked`, `block_reduce`,
-`label_reduce`) takes the same spellings: `"sum"`, `"mean"`, `"min"`, `"max"`,
-`"std"` (population), `"median"`, `"count"`, or a percentile `"pNN"` (`"p90"`,
+Each takes the same reduction names: `"sum"`, `"mean"`, `"min"`, `"max"`,
+`"std"` (population, NumPy's default), `"sample_std"` (`ddof=1`, Polars'
+default), `"median"`, `"count"`, or a percentile `"pNN"` (`"p90"`,
 `"p62.5"`: digits only, NumPy's linear interpolation). Every percentile —
-`"pNN"`, `reduce_percentile(q)`, `rank_filter(q)`, `normalize_percentile`'s
-edges — is refused outside [0, 100] by the same rule. Over no values
-each is NaN, except `"sum"` and `"count"` (0).
+`"pNN"`, `rank_filter(q)`, `normalize_percentile`'s edges — is refused
+outside [0, 100] by the same rule. Over no values each is NaN, except
+`"sum"` and `"count"` (0); `"sample_std"` is NaN over one value.
 
-## Axis Reductions
-
-Reducing along an axis decreases the dimensionality of the array.
+## `reduce`
 
 ```python
-# Compute per-channel mean (axis 2 for HWC images)
-Pipeline().source("image_bytes").reduce_mean(axis=2)
+gray = Pipeline().source("image_bytes").grayscale()
 
-# Compute max value for each row of pixels (axis 1)
-Pipeline().source("image_bytes").grayscale().reduce_max(axis=1)
+gray.reduce("mean")                    # one value per row
+gray.reduce("p90")                     # a percentile
+gray.reduce("sample_std")              # ddof=1
+gray.reduce(pl.col("which"))           # a reduction chosen per row
+gray.reduce(pl.format("p{}", pl.col("q")))  # a percentile chosen per row
 ```
 
-## Argmax / Argmin
-
-Find the index of the maximum or minimum value along an axis.
+With `axis`, the axis is reduced away and the rest stay:
 
 ```python
-# Find the column index with the highest intensity per row
-Pipeline().source("image_bytes").grayscale().reduce_argmax(axis=1)
-
-# Find the column index with the lowest intensity per row
-Pipeline().source("image_bytes").grayscale().reduce_argmin(axis=1)
+Pipeline().source("image_bytes").reduce("mean", axis=2)               # [H, W]: per pixel over channels
+Pipeline().source("image_bytes").grayscale().reduce("max", axis=1)    # one per row of pixels
+Pipeline().source("image_bytes").grayscale(keepdims=False).reduce("median", axis=0)  # one per column
 ```
 
-## Percentile
-
-Compute the q-th percentile of all values using linear interpolation (matching NumPy's default behavior).
+The result is f64, so a min or max of a u8 image is a float. When you need
+the input's dtype, cast it back; the value is exact, since a min or max is
+one of the input's values:
 
 ```python
-# Compute median (50th percentile)
-Pipeline().source("image_bytes").grayscale().reduce_percentile(q=50)
-
-# Compute 95th percentile
-Pipeline().source("image_bytes").grayscale().reduce_percentile(q=95)
-
-# Along an axis, by reduce(): per row (axis=1) or per column (axis=0)
-Pipeline().source("image_bytes").grayscale(keepdims=False).reduce("median", axis=1)
+gray.reduce("max", axis=1).cast("u8")
 ```
 
-## Masked Reductions
+### Under a mask
 
-`apply_mask` zeroes outside a mask, and a reduction then counts the zeros.
-`reduce_masked` reduces only the pixels the mask selects (u8 or float, set
-where > 0): every masked pixel, or one value per column (`axis=0`) or row
-(`axis=1`). A line with no masked pixel is NaN (0 for `"sum"` and `"count"`).
+`reduce(mask=)` reduces only the pixels a mask selects (u8 or float,
+`[H, W]` or `[H, W, 1]`, set where > 0): every one, or one value per column
+(`axis=0`) or row (`axis=1`). A line with no masked pixel is NaN (0 for
+`"sum"` and `"count"`). `apply_mask` zeroes outside a mask, and a reduction
+then counts those zeros; `mask=` does not. A mask is another expression, so
+`mask=` exists on the expression (`LazyPipelineExpr.reduce`), not on a
+`Pipeline`.
 
 ```python
 heat = pl.col("heat").cv.pipe(Pipeline().source("array"))
 breast = pl.col("breast").cv.pipe(Pipeline().source("array"))
 
-heat.reduce_masked(breast, reduction="median", axis=1).sink("tensor")    # per row
-heat.reduce_masked(breast, reduction="p75", axis=0).sink("tensor")
-heat.statistics(include=["mean", "median", "p10", "p90", "count"], mask=breast)
+heat.reduce("median", axis=1, mask=breast).sink("tensor")    # per row
+heat.reduce("p75", axis=0, mask=breast).sink("tensor")
 ```
 
 `masked_select` is the selection itself, NumPy's `image[mask > 0].ravel()`:
 a 1-D buffer of the image's dtype, as long as the row's selection. Any
-buffer op reads it, so a histogram or a reduction of the masked values is a
-pipe away; `reduce_masked(mask, reduction=r)` with no axis is
-`masked_select(mask)` then `reduce(r)`.
+buffer op reads it, so a histogram of the masked values is a pipe away;
+`reduce(r, mask=mask)` with no axis is `masked_select(mask)` then
+`reduce(r)`.
 
 ```python
 heat.masked_select(breast).pipe(Pipeline().histogram(bins=32)).sink()
 ```
 
-## Popcount
+## `statistics`
 
-Count the number of set bits (1s) in the buffer. Useful for binary masks or Hamming distances.
+Several reductions of one buffer at once. The result is a pipeline
+expression like any other: `.sink()` writes a struct with a field per
+statistic, and `merge_pipe` composes it with other outputs. The buffer is
+computed once for all of them, and under `mask=` the masked values are
+gathered once.
 
 ```python
-Pipeline().source("image_bytes").threshold(128).reduce_popcount()
+img = pl.col("image").cv.pipe(Pipeline().source("image_bytes").grayscale())
+
+df.with_columns(stats=img.statistics().sink())  # {mean, std, min, max}
+df.with_columns(stats=heat.statistics(["mean", "median", "p10", "p90", "count"], mask=breast).sink())
+
+# With other outputs in one struct: prefix the fields so they cannot collide
+thumb = img.pipe(Pipeline().resize(height=64, width=64)).alias("thumb")
+df.with_columns(out=thumb.merge_pipe(img.statistics(["mean", "p90"], prefix="stat_")).sink(
+    {"thumb": "png", "stat_mean": None, "stat_p90": None}
+))
 ```
 
-## Label Reduce
+## `block_reduce`
 
-Score contour regions against a buffer (e.g., extract detection scores from a heatmap). Returns a vector of scores, one per contour.
+Each `height` x `width` block reduced to one value per channel, so
+`[H, W, C]` becomes `[ceil(H / height), ceil(W / width), C]`. The last row
+and column of blocks are partial when the size does not divide.
 
 ```python
-import polars as pl
-from polars_cv import Pipeline
+Pipeline().source("array").block_reduce(height=20, width=20, reduction="mean")
+```
 
-# Score each contour region against a heatmap
+## Per region: `label_reduce` and `region_stats`
+
+`label_reduce` scores each contour of a row against the buffer: one value
+per contour, a list per row. The contours are a column (`List[Contour]`),
+read alongside the image.
+
+```python
 pipe = Pipeline().source("image_bytes").grayscale().normalize()
-result = df.with_columns(
+df.with_columns(
     scores=pl.col("heatmap").cv.pipe(pipe).label_reduce(
         contours=pl.col("contours"),
         reduction="max",
@@ -124,26 +122,11 @@ result = df.with_columns(
 )
 ```
 
-**Reductions:** `"sum"`, `"mean"`, `"min"`, `"max"` (default), `"std"`
-(population), `"median"`, a percentile `"pNN"` and `"count"` — the same
-set `reduce_masked` takes.
-**Region modes:** `"interior"` (filled area), `"boundary"` (contour edge), `"bbox"` (bounding rectangle).
+**Region modes:** `"interior"` (filled area), `"boundary"` (with the
+contour edge), `"bbox"` (bounding rectangle).
 
-## Convenience Methods
-
-The `LazyPipelineExpr` provides a `statistics()` method to compute common metrics in a single pass.
-
-```python
-df.with_columns(
-    stats=pl.col("image").cv.pipe(pipe).statistics()
-)
-# Returns a struct with {mean, std, min, max}
-```
-
-`include=` also takes `"sum"`, `"median"`, `"pNN"` (any percentile, e.g.
-`"p97.5"`) and, with `mask=`, `"count"`.
-
-Several maps over each region at once — regionprops for any per-pixel map:
+`region_stats` reduces several maps over the same regions — regionprops for
+any per-pixel map. Like `statistics`, it returns a pipeline expression:
 
 ```python
 stats = polars_cv.region_stats(pl.col("regions"), {
@@ -151,5 +134,13 @@ stats = polars_cv.region_stats(pl.col("regions"), {
     "heat_p90": (heat, "p90"),
     "skin_min": (skin_distance, "min"),
 })
-df.with_columns(stats=stats).unnest("stats").explode(["heat_max", "heat_p90", "skin_min"])
+df.with_columns(stats=stats.sink()).unnest("stats").explode(["heat_max", "heat_p90", "skin_min"])
+```
+
+## Not reductions by name
+
+```python
+gray.reduce_argmax(axis=1)   # index of the maximum along an axis (i64)
+gray.reduce_argmin(axis=1)   # index of the minimum
+Pipeline().source("image_bytes").threshold(128).reduce_popcount()  # set bits
 ```

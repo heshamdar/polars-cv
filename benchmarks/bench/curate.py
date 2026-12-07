@@ -172,8 +172,8 @@ def polars_cv_job(
     )
     img = pl.col("src").cv.pipe(Pipeline().source("image_bytes")).alias("img")
     gray = img.pipe(Pipeline().grayscale()).alias("gray")
-    blur = gray.pipe(Pipeline().laplacian()).pipe(interior.reduce_std()).alias("blur")
-    brightness = gray.pipe(Pipeline().reduce_mean()).alias("brightness")
+    blur = gray.pipe(Pipeline().laplacian()).pipe(interior.reduce("std")).alias("blur")
+    brightness = gray.pipe(Pipeline().reduce("mean")).alias("brightness")
     phash = img.pipe(Pipeline().perceptual_hash()).alias("phash")
     pixels = blur.merge_pipe(brightness, phash).sink(
         {"blur": "native", "brightness": "native", "phash": "list"}

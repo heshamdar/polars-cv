@@ -21,6 +21,12 @@ is in the git history of this file.
   default, and the only form a scalar, contour or histogram has). A vector
   takes `sink()` or `sink("array")`, not `sink("list")`; an image still needs
   a format.
+- `reduce_sum`, `reduce_mean`, `reduce_min`, `reduce_max`, `reduce_std` and
+  `reduce_percentile` are gone: write `reduce("sum")`, `reduce("p95")`, ...
+  Along an axis min and max are now f64; `.cast()` them back.
+- `reduce_masked(mask, reduction=r)` is `reduce(r, mask=mask)`.
+- `statistics()` and `region_stats()` return a pipeline expression: add
+  `.sink()`. `statistics_lazy()` is `statistics(prefix="stat_")`.
 
 ### Added
 
@@ -35,6 +41,7 @@ is in the git history of this file.
 - `decode_from_plan="approximate"` on image sources skips decode work the first
   steps discard: a JPEG decodes scaled before a `resize` or as luma before a
   `grayscale`, a PNG only down to a leading `crop`'s last row. Off by default.
+- A `"sample_std"` reduction (`ddof=1`), wherever a reduction is named.
 
 ### Changed
 

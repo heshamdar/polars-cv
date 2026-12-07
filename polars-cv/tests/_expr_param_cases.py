@@ -1052,22 +1052,10 @@ CASES: list[ExprCase] = [
     ),
     # --- reductions and vectors -------------------------------------------
     ExprCase(
-        "reduce_percentile",
-        "q",
-        lambda v: gray().reduce_percentile(v),
-        (0.1, 0.5, 0.9),
-    ),
-    ExprCase(
         "reduce",
         "reduction",
         lambda v: gray().reduce(v),
         ("mean", "p90", "max"),
-    ),
-    ExprCase(
-        "reduce_std",
-        "ddof",
-        lambda v: gray().reduce_std(ddof=v),
-        (0, 1, 2),
     ),
     ExprCase(
         "histogram",

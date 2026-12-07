@@ -424,7 +424,7 @@ fn operand_buffer(
 /// derives from *this* operand alone.
 ///
 /// - `Reduction` qualifies: rank and domain fold from its single input, so
-///   `extract_shape().reduce_sum()` plans and executes the same scalar.
+///   `extract_shape().reduce("sum")` plans and executes the same scalar.
 /// - `Binary` does **not**. Its output shape is both operands' one shape,
 ///   so it does not derive from this operand alone. (Coercing once let a
 ///   vector broadcast against a rank-3 image, executing at rank 3 after

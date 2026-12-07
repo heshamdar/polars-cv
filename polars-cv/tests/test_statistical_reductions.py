@@ -1,8 +1,8 @@
 """
 Tests for statistical reduction operations in polars-cv.
 
-These tests verify that the new reduce_max, reduce_min, reduce_mean, reduce_std,
-reduce_argmax, reduce_argmin, extract_shape, and statistics methods work correctly.
+These tests verify that ``reduce`` (by name), reduce_argmax, reduce_argmin,
+extract_shape, and statistics work correctly.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ class TestGlobalReductions:
         """Test global maximum reduction."""
         from polars_cv.pipeline import Pipeline
 
-        pipe = Pipeline().source("image_bytes").grayscale().reduce_max()
+        pipe = Pipeline().source("image_bytes").grayscale().reduce("max")
         df = pl.DataFrame({"image": [known_values_image]})
         result = df.select(max_val=pl.col("image").cv.pipe(pipe).sink())
 
@@ -55,7 +55,7 @@ class TestGlobalReductions:
         """Test global minimum reduction."""
         from polars_cv.pipeline import Pipeline
 
-        pipe = Pipeline().source("image_bytes").grayscale().reduce_min()
+        pipe = Pipeline().source("image_bytes").grayscale().reduce("min")
         df = pl.DataFrame({"image": [known_values_image]})
         result = df.select(min_val=pl.col("image").cv.pipe(pipe).sink())
 
@@ -66,7 +66,7 @@ class TestGlobalReductions:
         """Test global mean reduction."""
         from polars_cv.pipeline import Pipeline
 
-        pipe = Pipeline().source("image_bytes").grayscale().reduce_mean()
+        pipe = Pipeline().source("image_bytes").grayscale().reduce("mean")
         df = pl.DataFrame({"image": [known_values_image]})
         result = df.select(mean_val=pl.col("image").cv.pipe(pipe).sink())
 
@@ -78,7 +78,7 @@ class TestGlobalReductions:
         """Test population standard deviation (ddof=0)."""
         from polars_cv.pipeline import Pipeline
 
-        pipe = Pipeline().source("image_bytes").grayscale().reduce_std(ddof=0)
+        pipe = Pipeline().source("image_bytes").grayscale().reduce("std")
         df = pl.DataFrame({"image": [known_values_image]})
         result = df.select(std_val=pl.col("image").cv.pipe(pipe).sink())
 
@@ -91,7 +91,7 @@ class TestGlobalReductions:
         """Test sample standard deviation (ddof=1)."""
         from polars_cv.pipeline import Pipeline
 
-        pipe = Pipeline().source("image_bytes").grayscale().reduce_std(ddof=1)
+        pipe = Pipeline().source("image_bytes").grayscale().reduce("sample_std")
         df = pl.DataFrame({"image": [known_values_image]})
         result = df.select(std_val=pl.col("image").cv.pipe(pipe).sink())
 
@@ -104,7 +104,7 @@ class TestGlobalReductions:
         """Test global sum reduction."""
         from polars_cv.pipeline import Pipeline
 
-        pipe = Pipeline().source("image_bytes").grayscale().reduce_sum()
+        pipe = Pipeline().source("image_bytes").grayscale().reduce("sum")
         df = pl.DataFrame({"image": [known_values_image]})
         result = df.select(sum_val=pl.col("image").cv.pipe(pipe).sink())
 
@@ -136,7 +136,10 @@ class TestAxisReductions:
         from polars_cv.pipeline import Pipeline
 
         pipe = (
-            Pipeline().source("image_bytes", dtype="u8").grayscale().reduce_max(axis=0)
+            Pipeline()
+            .source("image_bytes", dtype="u8")
+            .grayscale()
+            .reduce("max", axis=0)
         )
         df = pl.DataFrame({"image": [simple_image]})
         result = df.select(output=pl.col("image").cv.pipe(pipe).sink("list"))
@@ -150,7 +153,7 @@ class TestAxisReductions:
         """Test mean reduction along axis 1 (width)."""
         from polars_cv.pipeline import Pipeline
 
-        pipe = Pipeline().source("image_bytes").grayscale().reduce_mean(axis=1)
+        pipe = Pipeline().source("image_bytes").grayscale().reduce("mean", axis=1)
         df = pl.DataFrame({"image": [simple_image]})
         result = df.select(output=pl.col("image").cv.pipe(pipe).sink("list"))
 
@@ -280,7 +283,7 @@ class TestStatisticsMethod:
         img_expr = pl.col("image").cv.pipe(pipe)
         stats_expr = img_expr.statistics()
 
-        result = df.select(stats=stats_expr)
+        result = df.select(stats=stats_expr.sink())
 
         # Should have mean, std, min, max fields
         stats_struct = result["stats"][0]
@@ -299,7 +302,7 @@ class TestStatisticsMethod:
         img_expr = pl.col("image").cv.pipe(pipe)
         stats_expr = img_expr.statistics(include=["mean", "sum"])
 
-        result = df.select(stats=stats_expr)
+        result = df.select(stats=stats_expr.sink())
 
         stats_struct = result["stats"][0]
         assert "mean" in stats_struct
@@ -321,8 +324,8 @@ class TestStatisticsMethod:
 
 
 @plugin_required
-class TestStatisticsLazy:
-    """Tests for the statistics_lazy() method for composition."""
+class TestStatisticsComposition:
+    """``statistics(prefix=)`` merged with other outputs."""
 
     @pytest.fixture
     def sample_image(self, encode_png: Callable[[np.ndarray], bytes]) -> bytes:
@@ -331,8 +334,8 @@ class TestStatisticsLazy:
         arr = rng.integers(0, 256, (50, 50, 3), dtype=np.uint8)
         return encode_png(arr)
 
-    def test_statistics_lazy_composable(self, sample_image: bytes) -> None:
-        """Test that statistics_lazy() can be composed with other outputs."""
+    def test_statistics_are_composable(self, sample_image: bytes) -> None:
+        """``statistics()`` merges with other outputs into one struct."""
         from polars_cv.pipeline import Pipeline
 
         pipe = Pipeline().source("image_bytes")
@@ -343,7 +346,7 @@ class TestStatisticsLazy:
         gray = img.pipe(Pipeline().grayscale()).alias("gray")
 
         # Get stats for the grayscale image
-        stats = gray.statistics_lazy(include=["mean", "max"])
+        stats = gray.statistics(include=["mean", "max"], prefix="stat_")
 
         # Merge and sink together
         merged = gray.merge_pipe(stats)
@@ -378,7 +381,7 @@ class TestReductionDomainTransitions:
         image_bytes = encode_png(np.stack([arr, arr, arr], axis=-1))
 
         # First verify normal reduction works on buffer
-        pipe_valid = Pipeline().source("image_bytes").reduce_mean()
+        pipe_valid = Pipeline().source("image_bytes").reduce("mean")
         df = pl.DataFrame({"image": [image_bytes]})
         result = df.select(pl.col("image").cv.pipe(pipe_valid).sink())
         assert result is not None
@@ -389,7 +392,7 @@ class TestReductionDomainTransitions:
         with pytest.raises(ValueError, match="expects buffer or vector input"):
             Pipeline().source("image_bytes").grayscale().threshold(
                 128
-            ).extract_contours().reduce_mean()
+            ).extract_contours().reduce("mean")
 
 
 @plugin_required
@@ -411,7 +414,7 @@ class TestMultipleRows:
             {"image": [encode_png(img1), encode_png(img2), encode_png(img3)]}
         )
 
-        pipe = Pipeline().source("image_bytes").reduce_mean()
+        pipe = Pipeline().source("image_bytes").reduce("mean")
         result = df.select(mean=pl.col("image").cv.pipe(pipe).sink())
 
         # All pixels in each image are the same, so mean = pixel value
@@ -449,6 +452,7 @@ def test_each_statistic_computes_its_own_reduction(encode_png: "Callable") -> No
         "max": float(ramp.max()),
         "sum": float(ramp.sum()),
         "std": float(ramp.std()),
+        "sample_std": float(ramp.std(ddof=1)),
         "median": float(np.median(ramp)),
         "count": float(ramp.size),
     }
@@ -463,16 +467,14 @@ def test_each_statistic_computes_its_own_reduction(encode_png: "Callable") -> No
 
     gray = Pipeline().source("image_bytes").grayscale()
     out = df.with_columns(
-        stats=pl.col("image").cv.pipe(gray).statistics(include=sorted(expected))
+        stats=pl.col("image").cv.pipe(gray).statistics(include=sorted(expected)).sink()
     )
     produced = out["stats"].to_list()[0]
 
     for stat, want in expected.items():
-        # 1% rather than something tighter: `std` may use a different ddof than
-        # numpy's, a ~0.2% difference on 256 samples. The values being told
-        # apart here differ by whole orders of magnitude, so the tolerance has
-        # room to be generous without weakening the test.
-        assert produced[stat] == pytest.approx(want, rel=1e-2), (
+        # `std` and `sample_std` differ by ~0.2% on 256 samples, so the
+        # tolerance must be tighter than that to tell them apart.
+        assert produced[stat] == pytest.approx(want, rel=1e-9), (
             f"'{stat}' produced {produced[stat]}, expected {want} — "
             f"the '{stat}' reduction is computing a different statistic"
         )

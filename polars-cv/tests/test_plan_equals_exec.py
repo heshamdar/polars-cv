@@ -110,7 +110,7 @@ def test_plan_equals_exec_array_sink():
 def test_plan_equals_exec_scalar_reduction():
     """Global reduction to a scalar: planned == realized."""
     df = pl.DataFrame({"out": [_png()]})
-    pipe = Pipeline().source("image_bytes").grayscale().reduce_sum()
+    pipe = Pipeline().source("image_bytes").grayscale().reduce("sum")
     expr = pl.col("out").cv.pipe(pipe).sink()
     planned, realized = _planned_and_realized(df, expr)
     assert planned == realized
