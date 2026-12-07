@@ -466,8 +466,11 @@ def sink_method(io: dict[str, Any]) -> str:
                 ":class:`polars_cv.SinkFormat` or a format name; or, for several "
                 "outputs, a dict from each alias to one of those (``None`` for "
                 "its own type), the result being a struct with a field per "
-                "alias. The keywords given here then apply to every output, and "
-                "one given both here and on an output's own ``Sink`` is refused. "
+                "alias. On a ``merge_pipe`` expression, which has no output of "
+                "its own, ``None`` or one format is every branch's, as the dict "
+                "from each branch's alias to it. The keywords given here then "
+                "apply to every output, and one given both here and on an "
+                "output's own ``Sink`` is refused. "
                 f"{formats}",
             },
             *({"name": name, "doc": doc} for name, _, _, doc in _SINK_OWN),

@@ -951,7 +951,9 @@ class TestCompositionAppliesTheOperandOnce:
         np.testing.assert_array_equal(masked, self._run(df, brighter))
 
     def test_merge_pipe(self, df: pl.DataFrame) -> None:
-        gray = self._gray()
-        brighter = gray.pipe(Pipeline().add_constant(50))
-        merged = self._run(df, brighter.merge_pipe(gray))
-        np.testing.assert_array_equal(merged, self._run(df, brighter))
+        gray = self._gray().alias("gray")
+        brighter = gray.pipe(Pipeline().add_constant(50)).alias("brighter")
+        merged = df.select(o=brighter.merge_pipe(gray).sink("tensor")).item()
+        np.testing.assert_array_equal(
+            numpy_from_struct(merged["brighter"]), self._run(df, brighter)
+        )

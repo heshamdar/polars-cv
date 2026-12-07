@@ -503,15 +503,14 @@ class TestMergePipeBranches:
         assert "gray" in df["outputs"].struct.fields
         assert "blurred" in df["outputs"].struct.fields
 
-    def test_merge_pipe_output_is_first_branch(self, sample_df: pl.DataFrame) -> None:
-        """Merged node outputs the same as self (first branch)."""
+    def test_merge_pipe_outputs_every_branch(self, sample_df: pl.DataFrame) -> None:
+        """One format on a merged node is each branch's, under its alias."""
         pipe1 = Pipeline().source("image_bytes").grayscale()
         pipe2 = Pipeline().source("image_bytes").blur(5)
 
-        img1 = pl.col("image").cv.pipe(pipe1)
-        img2 = pl.col("image").cv.pipe(pipe2)
+        img1 = pl.col("image").cv.pipe(pipe1).alias("gray")
+        img2 = pl.col("image").cv.pipe(pipe2).alias("blurred")
 
-        # Single output mode - should output img1's result
         merged = img1.merge_pipe(img2)
         expr = merged.sink("tensor")
 
@@ -521,7 +520,8 @@ class TestMergePipeBranches:
             merged=expr,
             direct=pl.col("image").cv.pipe(direct_pipe).sink("tensor"),
         )
-        assert df["merged"][0] == df["direct"][0]
+        assert set(df["merged"].struct.fields) == {"gray", "blurred"}
+        assert df["merged"][0]["gray"] == df["direct"][0]
 
     def test_merge_pipe_preserves_aliases(self, sample_df: pl.DataFrame) -> None:
         """All aliased nodes remain accessible after merge."""

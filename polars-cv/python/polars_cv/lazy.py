@@ -65,6 +65,10 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
     #: ``merge_pipe``'s other branches: kept reachable (so their aliases can
     #: be sunk) though no op reads them.
     _merged: tuple[LazyPipelineExpr, ...]
+    #: Made by ``merge_pipe``: its outputs are its branches' (``_input``, then
+    #: ``_merged``), not its own. A node that only keeps ``_merged`` reachable
+    #: (``apply_contour_mask``'s) has an output of its own.
+    _merge: bool
     _alias: str | None
 
     def __init__(
@@ -75,6 +79,7 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
         input: "LazyPipelineExpr | None" = None,  # noqa: A002
         merged: "tuple[LazyPipelineExpr, ...]" = (),
         alias: str | None = None,
+        merge: bool = False,
     ) -> None:
         """
         Initialize a LazyPipelineExpr.
@@ -91,6 +96,7 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
             input: The node a continuation reads.
             merged: ``merge_pipe``'s other branches.
             alias: Optional user-defined name for this node (for multi-output).
+            merge: Made by ``merge_pipe``: its outputs are its branches'.
 
         Raises:
             ValueError: If the node reads both a column and a node, or neither,
@@ -115,6 +121,7 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
         self._node_id = node_id or _generate_node_id()
         self._input = input
         self._merged = tuple(merged)
+        self._merge = merge
         self._alias = alias
 
     def _dependencies(self) -> "list[LazyPipelineExpr]":
@@ -173,6 +180,7 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
             input=self._input,
             merged=self._merged,
             alias=name,
+            merge=self._merge,
         )
 
     # --- Pipeline Chaining ---
@@ -267,6 +275,10 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
             graph.add_alias(alias, node_id)
 
         given = {name: value for name, value in shared.items() if value is not None}
+        if not isinstance(format, Mapping) and self._merge:
+            # A merged node has no output of its own: one format is every
+            # branch's, as the sink keywords are.
+            format = dict.fromkeys(self._branch_aliases(), format)
         if isinstance(format, Mapping):
             graph.set_multi_output(
                 {alias: as_sink(spec, given, alias) for alias, spec in format.items()}
@@ -419,49 +431,85 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
 
     def merge_pipe(self, *others: "LazyPipelineExpr") -> "LazyPipelineExpr":
         """
-        Merge multiple pipeline branches into a single terminal node.
+        Merge pipeline branches into one expression with an output per branch.
 
-        This creates a node that depends on self and all others, making them
-        all reachable for multi-output sinking. The merged node outputs the
-        same as self (the first/primary branch).
+        The merged expression's outputs are its branches': ``sink()`` writes
+        a struct with one field per branch, named by its alias, so every
+        branch must have one (``.alias()``). A merged branch adds its own
+        branches. Every other node the branches reach is in the graph too,
+        so a dict ``sink({alias: format, ...})`` may also pick any alias
+        upstream, and then only the outputs it names are written.
 
         Use this when you have branching pipelines that share a backbone and
-        want to sink multiple branches in a single expression.
+        want to sink multiple branches in a single expression: the shared
+        work runs once per row.
 
         Args:
-            others: Other LazyPipelineExpr nodes to include in the graph.
+            others: The other branches.
 
         Returns:
-            New LazyPipelineExpr with all branches as upstream dependencies.
+            New LazyPipelineExpr whose outputs are self and every other.
 
         Example:
             ```python
             >>> gray = pl.col("image").cv.pipe(gray_pipe).alias("gray")
-            >>> contours = gray.extract_contours().alias("contours")
-            >>> blurred = gray.blur(5).alias("blurred")
+            >>> hash_ = gray.perceptual_hash().alias("hash")
+            >>> brightness = gray.reduce_mean().alias("brightness")
             >>>
-            >>> # Merge branches for multi-output
-            >>> result = contours.merge_pipe(blurred)
-            >>> expr = result.sink({
+            >>> # One struct column: {brightness: Float64, hash: List(UInt8)}
+            >>> expr = hash_.merge_pipe(brightness).sink()
+            >>>
+            >>> # Chosen outputs, each in its own format, an upstream one too
+            >>> expr = hash_.merge_pipe(brightness).sink({
             ...     "gray": "png",
-            ...     "contours": None,
-            ...     "blurred": "tensor"
+            ...     "hash": None,
+            ...     "brightness": None,
             ... })
             ```
+
         Note:
+            - ``sink()`` with no format writes each branch as its own type,
+              as ``sink({alias: None, ...})`` does; one format
+              (``sink("png")``) is every branch's.
             - Safe to merge nodes that are already upstream (deduplication handled)
             - Can merge pipelines from different source columns (multi-source graph)
-            - The merged node's output is the same as self (first argument)
         """
-
-        # The merge node is a passthrough of self's output.
+        # The merge node runs nothing (its pipeline has no ops): it only
+        # names the branches whose outputs are its own.
         return LazyPipelineExpr(
             column=None,
             pipeline=self._receiving(),
             node_id=_generate_node_id(),
             input=self,
             merged=others,
+            merge=True,
         )
+
+    def _branch_aliases(self) -> list[str]:
+        """A merged node's outputs: each branch's alias, a merged branch
+        without one giving its own branches'.
+
+        Raises:
+            ValueError: If a branch has no alias, which would name no output.
+        """
+        branches = (self._input, *self._merged)
+        aliases: list[str] = []
+        for position, branch in enumerate(branches, 1):
+            assert branch is not None  # a merged node continues its first branch
+            if branch._alias is not None:
+                aliases.append(branch._alias)
+            elif branch._merge:
+                aliases.extend(branch._branch_aliases())
+            else:
+                msg = (
+                    f"merge_pipe() branch {position} of {len(branches)} (the "
+                    "expression it was called on is 1) has no alias: a merged "
+                    "expression writes one struct field per branch, named by "
+                    "its alias. Name it with .alias(...), or pick the outputs "
+                    "with a dict, sink({alias: format, ...})."
+                )
+                raise ValueError(msg)
+        return list(dict.fromkeys(aliases))
 
     def statistics(
         self,

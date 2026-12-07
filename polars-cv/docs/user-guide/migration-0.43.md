@@ -47,6 +47,16 @@ shifted past a null member; per-member results are null at a null member;
 `crops` and member-wise pipeline steps refuse a set with a null member.
 Sets without nulls are unchanged.
 
+**A `merge_pipe` expression writes every branch.** `sink()`, or one format
+such as `sink("png")`, now writes a struct with a field per branch alias, as
+the dict form does; it wrote the first branch alone. Sink that branch for its
+output alone, and alias every branch (or use a dict) or it is refused:
+
+```python
+first = hash_.sink()  # was hash_.merge_pipe(brightness).sink()
+both = hash_.merge_pipe(brightness).sink()  # {brightness, hash}
+```
+
 **An unknown output is refused where `.sink()` is written** when no input
 column can supply it (a PNG's dtype read with a list column, for instance);
 it used to pass there and fail when the query was planned.

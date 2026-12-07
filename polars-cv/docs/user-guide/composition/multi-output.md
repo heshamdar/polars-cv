@@ -44,6 +44,15 @@ result = df.with_columns(
 # outputs is a Struct column with fields: resized, gray, thresh
 ```
 
+Without a dict, a merged expression writes every branch it merges, one field
+per alias, so each branch needs one. `sink()` writes each as its own type and
+`sink("png")` writes each as PNG:
+
+```python
+# A Struct column with fields: thresh, gray (both PNG)
+outputs = merged.sink("png")
+```
+
 ## Extracting Outputs
 
 Access individual outputs from the Struct column:
