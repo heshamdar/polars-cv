@@ -4046,8 +4046,10 @@ class _LazyOpsMixin:
                 ``Sink.jpeg(quality=85)``), a :class:`polars_cv.SinkFormat` or a format
                 name; or, for several outputs, a dict from each alias to one of those
                 (``None`` for its own type), the result being a struct with a field per
-                alias. The keywords given here then apply to every output, and one given
-                both here and on an output's own ``Sink`` is refused. ``array``: A
+                alias. On a ``merge_pipe`` expression, which has no output of its own,
+                ``None`` or one format is every branch's, as the dict from each branch's
+                alias to it. The keywords given here then apply to every output, and one
+                given both here and on an output's own ``Sink`` is refused. ``array``: A
                 fixed-shape Polars `Array`. ``blob``: The self-describing VIEW protocol,
                 as `Binary`. ``jpeg``: Re-encoded as JPEG. ``list``: A nested Polars
                 `List`. ``long``: One struct per pixel, row-major: an ``[H, W]`` or

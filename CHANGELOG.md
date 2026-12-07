@@ -47,6 +47,9 @@ is in the git history of this file.
 - An output whose element type no input column can supply is refused where
   `.sink()` is written; it could pass there and fail when the query was
   planned.
+- `sink()` or one format on a `merge_pipe` expression writes every branch, one
+  struct field per alias; it wrote the first branch alone (sink that branch
+  instead). An unaliased branch is refused.
 
 ### Fixed
 

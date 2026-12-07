@@ -267,16 +267,17 @@ class TestDagShapes:
         assert graph["outputs"]["raw"]["node"] == graph["outputs"]["png"]["node"]
         _assert_same_outputs(df, expr, fmt)
 
-    def test_a_single_output_merged_with_its_twin(self, df: pl.DataFrame) -> None:
-        a = pl.col("image").cv.pipe(U8.invert())
-        b = pl.col("image").cv.pipe(U8.invert())
+    def test_an_output_merged_with_its_twin(self, df: pl.DataFrame) -> None:
+        a = pl.col("image").cv.pipe(U8.invert()).alias("a")
+        b = pl.col("image").cv.pipe(U8.invert()).alias("b")
         expr = a.merge_pipe(b)
         assert len(_physical(expr, "tensor")["nodes"]) == 1
-        on = df.select(o=expr.sink("tensor")).to_series().to_list()
-        off = df.select(o=expr.sink("tensor", opt_flags=False)).to_series().to_list()
-        assert [numpy_from_struct(x).tobytes() for x in on] == [
-            numpy_from_struct(x).tobytes() for x in off
-        ]
+        on = df.select(o=expr.sink("tensor")).unnest("o")
+        off = df.select(o=expr.sink("tensor", opt_flags=False)).unnest("o")
+        for alias in ("a", "b"):
+            assert [numpy_from_struct(x).tobytes() for x in on[alias]] == [
+                numpy_from_struct(x).tobytes() for x in off[alias]
+            ]
 
     def test_a_contour_branch_and_a_buffer_branch(self, df: pl.DataFrame) -> None:
         img = pl.col("image").cv
