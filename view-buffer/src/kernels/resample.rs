@@ -10,11 +10,12 @@
 //!   in integers ([`nearest_indices`]), where fir's accumulate floating-point
 //!   steps and break an exact pixel-centre tie either way;
 //! - the **convolution** filters ([`convolve`]) use fir's filter functions
-//!   and `precompute_coefficients` (adaptive kernel width, normalized
-//!   weights, zero weights trimmed from each bound), horizontal pass first as
-//!   fir does for non-u8 pixels, with alpha premultiplied for 2- and
-//!   4-channel images as fir does. The result is stored in the input dtype
-//!   by the crate's conversion rule (round, saturate).
+//!   and `precompute_coefficients` (adaptive kernel width, but for
+//!   `linear`; normalized weights, zero weights trimmed from each bound),
+//!   horizontal pass first as fir does for non-u8 pixels, with alpha
+//!   premultiplied for 2- and 4-channel images as fir does. The result is
+//!   stored in the input dtype by the crate's conversion rule (round,
+//!   saturate).
 //!
 //! `nearest_takes_the_pixel_under_each_centre_exactly` holds nearest to the
 //! pixel-centre rule on every path, and `convolution_matches_fast_image_resize`
@@ -35,11 +36,12 @@ pub(crate) fn resample(
 ) -> ViewBuffer {
     match filter {
         FilterType::Nearest => nearest(buf, target_w, target_h),
-        FilterType::Triangle => convolve(buf, target_w, target_h, bilinear, 1.0),
-        FilterType::CatmullRom => convolve(buf, target_w, target_h, catmull_rom, 2.0),
-        FilterType::Gaussian => convolve(buf, target_w, target_h, gaussian, 3.0),
-        FilterType::Lanczos3 => convolve(buf, target_w, target_h, lanczos3, 3.0),
+        FilterType::Triangle => convolve(buf, target_w, target_h, bilinear, 1.0, true),
+        FilterType::CatmullRom => convolve(buf, target_w, target_h, catmull_rom, 2.0, true),
+        FilterType::Gaussian => convolve(buf, target_w, target_h, gaussian, 3.0, true),
+        FilterType::Lanczos3 => convolve(buf, target_w, target_h, lanczos3, 3.0, true),
         FilterType::Area => resample_with(buf, target_w, target_h, area_coefficients),
+        FilterType::Linear => convolve(buf, target_w, target_h, bilinear, 1.0, false),
     }
 }
 
@@ -173,17 +175,19 @@ struct Taps {
     weights: Vec<f64>,
 }
 
-/// fir's `precompute_coefficients` with `adaptive_kernel_size` (its
-/// convolution mode): the filter widens by the downscale factor, weights are
-/// normalized to sum to 1, and zero weights at either end are dropped.
+/// fir's `precompute_coefficients`: with `adaptive` (its convolution mode)
+/// the filter widens by the downscale factor, without it (its interpolation
+/// mode) the filter keeps its own support; weights are normalized to sum to
+/// 1, and zero weights at either end are dropped.
 fn coefficients(
     in_size: usize,
     out_size: usize,
     filter: fn(f64) -> f64,
     support: f64,
+    adaptive: bool,
 ) -> Vec<Taps> {
     let scale = in_size as f64 / out_size as f64;
-    let filter_scale = scale.max(1.0);
+    let filter_scale = if adaptive { scale.max(1.0) } else { 1.0 };
     let radius = support * filter_scale;
     let recip = 1.0 / filter_scale;
     (0..out_size)
@@ -255,7 +259,7 @@ fn pass(
 /// bilinear taps (as OpenCV).
 fn area_coefficients(in_size: usize, out_size: usize) -> Vec<Taps> {
     if out_size >= in_size {
-        return coefficients(in_size, out_size, bilinear, 1.0);
+        return coefficients(in_size, out_size, bilinear, 1.0, true);
     }
     let scale = in_size as f64 / out_size as f64;
     (0..out_size)
@@ -283,9 +287,10 @@ fn convolve(
     target_h: usize,
     filter: fn(f64) -> f64,
     support: f64,
+    adaptive: bool,
 ) -> ViewBuffer {
     resample_with(buf, target_w, target_h, |in_size, out_size| {
-        coefficients(in_size, out_size, filter, support)
+        coefficients(in_size, out_size, filter, support, adaptive)
     })
 }
 
@@ -460,6 +465,7 @@ mod tests {
             FilterType::CatmullRom,
             FilterType::Gaussian,
             FilterType::Lanczos3,
+            FilterType::Linear,
         ] {
             for (h, w) in SIZES {
                 for c in 1..=4 {

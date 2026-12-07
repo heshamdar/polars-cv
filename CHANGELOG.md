@@ -44,6 +44,9 @@ is in the git history of this file.
 - `decode_from_plan="approximate"` on image sources skips decode work the first
   steps discard: a JPEG decodes scaled before a `resize` or as luma before a
   `grayscale`, a PNG only down to a leading `crop`'s last row. Off by default.
+- `filter="linear"` on every resize: bilinear without antialiasing, as
+  OpenCV's `INTER_LINEAR`. Cheaper than `"bilinear"` when shrinking, but it
+  aliases fine detail.
 - A `"sample_std"` reduction (`ddof=1`), wherever a reduction is named.
 - Arithmetic on reductions: value-by-value ops (`add_constant`, `scale`,
   `cast`, ...) take a scalar, and `add`/`divide`/... combine two, so

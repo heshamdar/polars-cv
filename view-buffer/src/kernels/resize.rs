@@ -21,6 +21,8 @@ fn to_fir_algorithm(filter: &FilterType) -> fir::ResizeAlg {
         FilterType::Gaussian => fir::ResizeAlg::Convolution(fir::FilterType::Gaussian),
         FilterType::Lanczos3 => fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3),
         FilterType::Area => unreachable!("area resamples in f64 (`kernels::resample`)"),
+        // The kernel keeps its own support when shrinking: no antialiasing.
+        FilterType::Linear => fir::ResizeAlg::Interpolation(fir::FilterType::Bilinear),
     }
 }
 
