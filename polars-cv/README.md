@@ -195,7 +195,7 @@ crop = (
 )
 ```
 
-On COCO this is 2.3× torchvision and 1.26× OpenCV's thread pool
+On COCO this is 2.4× torchvision and 1.3× OpenCV's thread pool
 ([benchmarks](#benchmarks)).
 
 ## Curating a dataset
@@ -297,14 +297,14 @@ they would otherwise use. Each library is written the way its own documentation
 writes it, uses every core, and has to match PIL's output in the parity tests
 before anything is timed.
 
-![Throughput of four workflow runs at 14 threads. polars-cv leads crops and preprocessing from Parquet, is close behind torchvision on preprocessing from files, and trails OpenCV's process pool on curation.](https://raw.githubusercontent.com/heshamdar/polars-cv/main/benchmarks/results/workflows.svg)
+![Throughput of four workflow runs at 14 threads. polars-cv leads crops and preprocessing from Parquet, is level with torchvision on preprocessing from files, and trails OpenCV's process pool on curation.](https://raw.githubusercontent.com/heshamdar/polars-cv/main/benchmarks/results/workflows.svg)
 
 | Job (14 threads, Apple M4 Max) | polars-cv | torchvision | OpenCV, threads | OpenCV, processes | PIL, processes | Daft | HF `datasets` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **prep** from JPEG files, images/s | 3,404 | **3,548** | 2,654 | 1,846 | 2,000 | 531 | memory cap |
-| **prep** from a Parquet file, images/s | **4,638** | 3,150 | 2,890 | 1,387 | 1,657 | 492 | memory cap |
-| **curate**, images/s | 4,421 | n/a | 4,152 | **4,815** | 2,679 | 1,711 | 3,013 |
-| **crops**, objects/s | **22,455** | 9,593 | 17,863 | 14,040 | 14,092 | 3,190 | memory cap |
+| **prep** from JPEG files, images/s | 3,432 | **3,469** | 3,000 | 1,851 | 1,915 | 961 | 2,544 |
+| **prep** from a Parquet file, images/s | **4,602** | 3,353 | 3,095 | 1,773 | 1,757 | 848 | 2,428 |
+| **curate**, images/s | 4,465 | n/a | 4,166 | **5,495** | 3,121 | 1,847 | 3,084 |
+| **crops**, objects/s | **23,278** | 9,524 | 17,853 | 12,927 | 13,683 | 3,078 | 9,291 |
 
 - **prep:** torchvision's ImageNet recipe (shorter side to 256, centre crop
   224, normalise) into one float32 array, for 5,000 images.
@@ -312,11 +312,15 @@ before anything is timed.
   de-duplication and a filter, for 5,250 images.
 - **crops:** all 21,221 annotated objects, each with 10% context, at 128×128.
 
-polars-cv leads where the query does the work: crops (one decode per image)
-and prep from Parquet (no worker processes to feed). torchvision's
-`DataLoader` is 4% ahead on prep from files, and OpenCV's process pool 9%
-ahead on curate, with a cheaper pHash that finds fewer of the duplicates.
-The numbers are from one machine and a development build after 0.42.0;
+polars-cv leads where the query does the work: crops (1.3× OpenCV's thread
+pool, 2.4× torchvision; one decode per image) and prep from Parquet (1.37×
+torchvision; no worker processes to feed). torchvision's `DataLoader` is
+level on prep from files (1% ahead), and OpenCV's process pool is 23% ahead
+on curate, with a cheaper pHash that finds fewer of the duplicates (69%
+against 73%). HF `datasets` runs `map` over memory-mapped cache files, and
+Daft splits each frame into partitions, as their documentation recommends.
+polars-cv is the faster of its in-memory and streaming engines; the numbers
+are from one machine, on AC power, and a development build after 0.42.0;
 [`benchmarks/`](https://github.com/heshamdar/polars-cv/tree/main/benchmarks)
 has the method, every table and the commands to reproduce them.
 
