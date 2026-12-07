@@ -177,8 +177,8 @@ def main() -> None:
     mask_metrics = df.with_columns(
         inside=inside_stats.sink(),
         outside=outside_stats.sink(),
-        mask_iou=mask_iou(pred_mask_expr, gt_mask_expr),
-        mask_dice=mask_dice(pred_mask_expr, gt_mask_expr),
+        mask_iou=mask_iou(pred_mask_expr, gt_mask_expr).sink(),
+        mask_dice=mask_dice(pred_mask_expr, gt_mask_expr).sink(),
     )
     print("\nMasked features and mask similarity:")
     print(mask_metrics.select("inside", "outside", "mask_iou", "mask_dice"))

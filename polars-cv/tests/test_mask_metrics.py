@@ -351,7 +351,7 @@ class TestMaskIoU:
         pred = pl.col("pred").cv.pipe(pipe).alias("pred")
         target = pl.col("target").cv.pipe(pipe).alias("target")
 
-        result = df.select(iou=mask_iou(pred, target))
+        result = df.select(iou=mask_iou(pred, target).sink())
 
         iou_value = result.row(0)[0]
         assert abs(iou_value - 1.0) < 0.001, f"Expected IoU ~1.0, got {iou_value}"
@@ -376,7 +376,7 @@ class TestMaskIoU:
         pred = pl.col("pred").cv.pipe(pipe).alias("pred")
         target = pl.col("target").cv.pipe(pipe).alias("target")
 
-        result = df.select(iou=mask_iou(pred, target))
+        result = df.select(iou=mask_iou(pred, target).sink())
 
         iou_value = result.row(0)[0]
         assert iou_value < 0.001, f"Expected IoU ~0, got {iou_value}"
@@ -406,7 +406,7 @@ class TestMaskIoU:
         pred = pl.col("pred").cv.pipe(pipe).alias("pred")
         target = pl.col("target").cv.pipe(pipe).alias("target")
 
-        result = df.select(iou=mask_iou(pred, target))
+        result = df.select(iou=mask_iou(pred, target).sink())
 
         iou_value = result.row(0)[0]
         expected = 25 / 75
@@ -435,7 +435,7 @@ class TestMaskDice:
         pred = pl.col("pred").cv.pipe(pipe).alias("pred")
         target = pl.col("target").cv.pipe(pipe).alias("target")
 
-        result = df.select(dice=mask_dice(pred, target))
+        result = df.select(dice=mask_dice(pred, target).sink())
 
         dice_value = result.row(0)[0]
         assert abs(dice_value - 1.0) < 0.001, f"Expected Dice ~1.0, got {dice_value}"
@@ -460,7 +460,7 @@ class TestMaskDice:
         pred = pl.col("pred").cv.pipe(pipe).alias("pred")
         target = pl.col("target").cv.pipe(pipe).alias("target")
 
-        result = df.select(dice=mask_dice(pred, target))
+        result = df.select(dice=mask_dice(pred, target).sink())
 
         dice_value = result.row(0)[0]
         assert dice_value < 0.001, f"Expected Dice ~0, got {dice_value}"
@@ -490,7 +490,7 @@ class TestMaskDice:
         pred = pl.col("pred").cv.pipe(pipe).alias("pred")
         target = pl.col("target").cv.pipe(pipe).alias("target")
 
-        result = df.select(dice=mask_dice(pred, target))
+        result = df.select(dice=mask_dice(pred, target).sink())
 
         dice_value = result.row(0)[0]
         expected = 2 * 25 / 100
@@ -533,7 +533,7 @@ class TestMaskMetricsBatch:
         pred = pl.col("pred").cv.pipe(pipe).alias("pred")
         target = pl.col("target").cv.pipe(pipe).alias("target")
 
-        result = df.select(iou=mask_iou(pred, target))
+        result = df.select(iou=mask_iou(pred, target).sink())
 
         iou_values = result["iou"].to_list()
 
@@ -576,8 +576,8 @@ class TestIoUDiceRelationship:
         target = pl.col("target").cv.pipe(pipe).alias("target")
 
         # Compute both metrics
-        result_iou = df.select(iou=mask_iou(pred, target))
-        result_dice = df.select(dice=mask_dice(pred, target))
+        result_iou = df.select(iou=mask_iou(pred, target).sink())
+        result_dice = df.select(dice=mask_dice(pred, target).sink())
 
         iou_value = result_iou.row(0)[0]
         dice_value = result_dice.row(0)[0]

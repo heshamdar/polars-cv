@@ -19,35 +19,25 @@ def mask_iou(
     target: LazyPipelineExpr,
     *,
     epsilon: float = 1e-7,
-) -> pl.Expr:
+) -> LazyPipelineExpr:
     """
-    Compute Intersection over Union (IoU) between two binary masks.
+    Intersection over Union (IoU) of two binary masks, one value per row.
+
+    ``sum(pred & target) / (sum(pred | target) + epsilon)``, computed in the
+    pipeline: sink it (``.sink()``, a Float64 column) or merge it with other
+    outputs.
 
     Args:
         pred: Mask expression (binary 0/255).
         target: Target mask expression.
+        epsilon: Added to the union, so two empty masks score 0.
+
+    Returns:
+        A scalar ``LazyPipelineExpr``.
     """
-    # Compute intersection and union, then reduce to scalars
-    intersection = (
-        pred.bitwise_and(target)
-        .pipe(Pipeline().reduce("sum"))
-        .alias("_iou_intersection")
-    )
-    union = pred.bitwise_or(target).pipe(Pipeline().reduce("sum")).alias("_iou_union")
-
-    # Sink both as native scalars (Float64)
-    result = intersection.merge_pipe(union).sink(
-        {
-            "_iou_intersection": None,
-            "_iou_union": None,
-        }
-    )
-
-    # Compute IoU using Polars scalar operations
-    intersection_sum = result.struct.field("_iou_intersection")
-    union_sum = result.struct.field("_iou_union")
-
-    return intersection_sum / (union_sum + epsilon)
+    intersection = pred.bitwise_and(target).reduce("sum")
+    union = pred.bitwise_or(target).reduce("sum")
+    return intersection.divide(union.add_constant(epsilon))
 
 
 def mask_dice(
@@ -55,37 +45,25 @@ def mask_dice(
     target: LazyPipelineExpr,
     *,
     epsilon: float = 1e-7,
-) -> pl.Expr:
+) -> LazyPipelineExpr:
     """
-    Compute Dice coefficient between two binary masks.
+    Dice coefficient of two binary masks, one value per row.
+
+    ``2 * sum(pred & target) / (sum(pred) + sum(target) + epsilon)``,
+    computed in the pipeline: sink it (``.sink()``, a Float64 column) or merge
+    it with other outputs.
 
     Args:
         pred: Mask expression (binary 0/255).
         target: Target mask expression.
+        epsilon: Added to the total, so two empty masks score 0.
+
+    Returns:
+        A scalar ``LazyPipelineExpr``.
     """
-    # Compute intersection, pred sum, and target sum as scalars
-    intersection = (
-        pred.bitwise_and(target)
-        .pipe(Pipeline().reduce("sum"))
-        .alias("_dice_intersection")
-    )
-    pred_sum = pred.pipe(Pipeline().reduce("sum")).alias("_dice_pred")
-    target_sum = target.pipe(Pipeline().reduce("sum")).alias("_dice_target")
-
-    # Sink all three as native scalars (Float64)
-    result = intersection.merge_pipe(pred_sum, target_sum).sink(
-        {
-            "_dice_intersection": None,
-            "_dice_pred": None,
-            "_dice_target": None,
-        }
-    )
-
-    # Compute Dice using Polars scalar operations
-    inter = result.struct.field("_dice_intersection")
-    total = result.struct.field("_dice_pred") + result.struct.field("_dice_target")
-
-    return (2.0 * inter) / (total + epsilon)
+    intersection = pred.bitwise_and(target).reduce("sum")
+    total = pred.reduce("sum").add(target.reduce("sum"))
+    return intersection.scale(2.0).divide(total.add_constant(epsilon))
 
 
 def region_stats(

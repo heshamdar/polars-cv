@@ -76,7 +76,7 @@ result = df.with_columns(
     iou=mask_iou(
         pl.col("prediction").cv.pipe(pred_pipe),
         pl.col("ground_truth").cv.pipe(gt_pipe),
-    )
+    ).sink()
 )
 ```
 
@@ -91,7 +91,7 @@ result = df.with_columns(
     dice=mask_dice(
         pl.col("prediction").cv.pipe(pred_pipe),
         pl.col("ground_truth").cv.pipe(gt_pipe),
-    )
+    ).sink()
 )
 ```
 
@@ -113,7 +113,7 @@ result = df.with_columns(
     distance=hamming_distance(
         pl.col("image_a").cv.pipe(hash_pipe),
         pl.col("image_b").cv.pipe(hash_pipe),
-    )
+    ).sink()
 )
 ```
 
@@ -130,7 +130,7 @@ result = df.with_columns(
     similarity=hash_similarity(
         pl.col("image_a").cv.pipe(hash_pipe),
         pl.col("image_b").cv.pipe(hash_pipe),
-    )
+    ).sink()
 )
 ```
 

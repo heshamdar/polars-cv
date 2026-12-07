@@ -507,6 +507,22 @@ pub(crate) fn step(
         GraphStep::Graph(graph) => graph.binary().map(|(binary, _)| binary),
         _ => None,
     };
+    // A scalar meets only a scalar: its one value has no shape to hold a
+    // buffer or vector to, even one whose rank the plan does not know.
+    if binary.is_some() {
+        if let Some(other) = operands
+            .iter()
+            .find(|o| (o.domain == Domain::Scalar) != (state.domain == Domain::Scalar))
+        {
+            return Err(format!(
+                "{}() combines a {} with a {}: a scalar combines only with a \
+                 scalar (reduce the other side first)",
+                op.name(),
+                state.domain.name(),
+                other.domain.name()
+            ));
+        }
+    }
     let dtype = match (binary, operands.first()) {
         (Some(binary), Some(other)) => binary_dtype(binary, state.dtype, other.dtype),
         _ => single_input_dtype(step, state.dtype),
@@ -672,7 +688,8 @@ pub(crate) fn source_state(source: &crate::formats::source::Source) -> State {
 /// domain (`rasterize`), which consumes no buffer at all.
 pub(crate) fn input_dims(step: &crate::catalog::TypedOp, state: &State) -> Option<Vec<Dim>> {
     match state.shape.symbolic() {
-        Some(dims) if !dims.is_empty() => Some(dims),
+        // A scalar's rank is 0, known: a binary op holds its operand to it.
+        Some(dims) if !dims.is_empty() || state.domain == Domain::Scalar => Some(dims),
         _ if !step.input_domains().contains(&Domain::Buffer)
             && step.output_domain(state.domain) == Domain::Buffer =>
         {

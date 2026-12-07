@@ -27,6 +27,8 @@ is in the git history of this file.
 - `reduce_masked(mask, reduction=r)` is `reduce(r, mask=mask)`.
 - `statistics()` and `region_stats()` return a pipeline expression: add
   `.sink()`. `statistics_lazy()` is `statistics(prefix="stat_")`.
+- `mask_iou`, `mask_dice`, `hamming_distance` and `hash_similarity` return a
+  pipeline expression: add `.sink()`.
 
 ### Added
 
@@ -42,6 +44,9 @@ is in the git history of this file.
   steps discard: a JPEG decodes scaled before a `resize` or as luma before a
   `grayscale`, a PNG only down to a leading `crop`'s last row. Off by default.
 - A `"sample_std"` reduction (`ddof=1`), wherever a reduction is named.
+- Arithmetic on reductions: value-by-value ops (`add_constant`, `scale`,
+  `cast`, ...) take a scalar, and `add`/`divide`/... combine two, so
+  `inter.divide(union)` stays a pipeline. A cast scalar sinks as that dtype.
 
 ### Changed
 

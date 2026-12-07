@@ -92,12 +92,13 @@ def _binary_op_names_from_source() -> set[str]:
 
     ``_node_op`` builds every ``lazy_only`` op, so the contour set ops
     (``union``, ``intersection``, …), the mask ops and ``channel_merge``
-    go through it too; the element-wise ones are those that read any numeric container, a
-    ``buffer`` and a ``vector`` alike, as their catalogued domains say.
+    go through it too; the element-wise ones are those that read any numeric
+    container, a ``buffer``, a ``vector`` and a ``scalar`` alike, as their
+    catalogued domains say.
     """
     from polars_cv._ops_generated import OP_DOMAINS
 
-    numeric = {"buffer", "vector"}
+    numeric = {"buffer", "vector", "scalar"}
     return {
         n
         for n in _node_op_calls_from_source()

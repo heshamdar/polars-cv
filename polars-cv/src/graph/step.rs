@@ -43,6 +43,15 @@ pub enum GraphStep<M: Mode = Exec> {
     Graph(GraphOp<M>),
 }
 
+/// Whether a single-buffer engine op reads a scalar: one whose every output
+/// value depends on the input value at the same place alone, in a buffer of
+/// the same shape. Such an op maps a scalar as it maps each pixel, so its
+/// contract, not a list, decides: an op that reads neighbours, a statistic or
+/// a shape change does not take one.
+pub(crate) fn reads_a_scalar(op: &dyn Op) -> bool {
+    op.spatial_dependency() == SpatialDependency::Pointwise && op.shape() == OpShape::Preserve
+}
+
 impl<M: Mode> GraphStep<M> {
     /// Whose contract this step's rules are: the engine op's, or the graph
     /// op's own.
@@ -81,6 +90,10 @@ impl<M: Mode> GraphStep<M> {
             // reduce_popcount` is the library's own hamming distance.
             GraphStep::Reduction(_) => vec![Domain::Buffer, Domain::Vector],
             GraphStep::Graph(op) => op.input_domains(),
+            // A value-by-value op maps a scalar as it maps each pixel.
+            GraphStep::Buffer(dto) if reads_a_scalar(dto.as_op()) => {
+                vec![Domain::Buffer, Domain::Scalar]
+            }
             GraphStep::Buffer(_)
             | GraphStep::Histogram(_)
             | GraphStep::Lut(_)
@@ -92,7 +105,9 @@ impl<M: Mode> GraphStep<M> {
     /// The domain this step produces from an `input` in its accepted domains.
     pub fn output_domain(&self, input: Domain) -> Domain {
         match self {
-            // A single-buffer op maps a buffer to a buffer.
+            // A single-buffer op maps a buffer to a buffer, and a scalar
+            // (when it reads one) to a scalar.
+            GraphStep::Buffer(_) if input == Domain::Scalar => Domain::Scalar,
             GraphStep::Buffer(_) => Domain::Buffer,
             GraphStep::Geometry(op) => op.output_domain(),
             GraphStep::Reduction(op) => op.output_domain(),

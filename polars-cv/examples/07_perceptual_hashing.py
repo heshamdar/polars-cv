@@ -69,8 +69,8 @@ def algorithm_demo(df: pl.DataFrame) -> None:
             Pipeline().source("image_bytes").perceptual_hash(algorithm=algo)
         )
         out = df.select(
-            distance=hamming_distance(left, right),
-            similarity=hash_similarity(left, right),
+            distance=hamming_distance(left, right).sink(),
+            similarity=hash_similarity(left, right).sink(),
             popcount=left.pipe(Pipeline().reduce_popcount()).sink(),
         )
         print(
@@ -100,8 +100,8 @@ def near_duplicate_table(df: pl.DataFrame) -> None:
         )
         score_df = df.select(
             pair=pl.lit(f"{left_col} vs {right_col}"),
-            hamming=hamming_distance(left, right),
-            similarity=hash_similarity(left, right),
+            hamming=hamming_distance(left, right).sink(),
+            similarity=hash_similarity(left, right).sink(),
         )
         rows.append(score_df.to_dicts()[0])
 

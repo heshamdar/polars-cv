@@ -203,8 +203,18 @@ pub(crate) fn run_step(
         }
         GraphStep::Graph(graph) => match graph.role() {
             Role::Binary(op, _) => {
+                // Two scalars meet as one-value buffers (`read_buffer`); the
+                // planner holds them to one shape, so both are scalars.
+                let scalar = input.domain() == Domain::Scalar;
                 let [a, b] = exactly(name, buffers()?)?;
-                Ok(NodeOutput::from_buffer(op.execute(&a, &b)))
+                let out = op.execute(&a, &b);
+                if scalar {
+                    out.scalar_f64()
+                        .map(NodeOutput::Scalar)
+                        .ok_or_else(|| named(format!("two scalars gave shape {:?}", out.shape())))
+                } else {
+                    Ok(NodeOutput::from_buffer(out))
+                }
             }
             Role::ApplyMask { invert, .. } => {
                 let [image, mask] = exactly(name, buffers()?)?;
@@ -476,6 +486,11 @@ fn read_buffer(
 ) -> Result<Arc<ViewBuffer>, String> {
     match output {
         NodeOutput::Buffer(buf) => Ok(Arc::clone(buf)),
+        // A scalar, where the step declares it reads one, is a one-value
+        // buffer; the step gives a scalar back.
+        NodeOutput::Scalar(value) if accepted.contains(&Domain::Scalar) => {
+            Ok(Arc::new(ViewBuffer::from_scalar(*value)))
+        }
         NodeOutput::Vector(vals) if vector_reads_as_buffer(step) => {
             Ok(Arc::new(ViewBuffer::from_vec(vals.as_ref().clone())))
         }

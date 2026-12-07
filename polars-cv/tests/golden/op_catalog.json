@@ -9,6 +9,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -34,6 +38,10 @@
       {
         "input": "vector",
         "output": "vector"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -58,6 +66,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -106,6 +118,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -261,6 +277,10 @@
       {
         "input": "vector",
         "output": "vector"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -286,6 +306,10 @@
       {
         "input": "vector",
         "output": "vector"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -311,6 +335,10 @@
       {
         "input": "vector",
         "output": "vector"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -336,6 +364,10 @@
       {
         "input": "vector",
         "output": "vector"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -491,6 +523,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -504,6 +540,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -590,6 +630,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -624,6 +668,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -648,6 +696,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -672,6 +724,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -1569,6 +1625,10 @@
       {
         "input": "vector",
         "output": "vector"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -1792,6 +1852,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -1947,6 +2011,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -2115,6 +2183,10 @@
       {
         "input": "vector",
         "output": "vector"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -2140,6 +2212,10 @@
       {
         "input": "vector",
         "output": "vector"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -2205,6 +2281,10 @@
       {
         "input": "vector",
         "output": "vector"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -2218,6 +2298,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -2462,6 +2546,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -2521,6 +2609,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -2853,6 +2945,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -3066,6 +3162,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -3548,6 +3648,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -3572,6 +3676,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -3585,6 +3693,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -3598,6 +3710,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -3611,6 +3727,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -3660,6 +3780,10 @@
       {
         "input": "vector",
         "output": "vector"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -3684,6 +3808,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -3729,6 +3857,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },
@@ -3769,6 +3901,10 @@
       {
         "input": "buffer",
         "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
       }
     ]
   },

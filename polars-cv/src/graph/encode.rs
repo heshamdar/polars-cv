@@ -82,6 +82,18 @@ pub(crate) fn check_output_before_column(
     output_schema(spec, facts).map(|_| ())
 }
 
+/// A scalar output's column dtype: its planned dtype (a count cast to `u32`
+/// is a `UInt32` column), or Float64 when the plan does not know it. Every
+/// scalar travels as an f64 per row, which holds the value it was cast to.
+fn scalar_dtype(spec: &OutputSpec) -> DataType {
+    match spec.expected_dtype {
+        view_buffer::PlannedDType::Known(dtype) => crate::graph::decode::polars_dtype_for(dtype),
+        view_buffer::PlannedDType::SomeFloat | view_buffer::PlannedDType::Unknown => {
+            DataType::Float64
+        }
+    }
+}
+
 /// The one sink-schema decision, for [`dtype_for_output`] and
 /// [`check_output_before_column`].
 fn output_schema(spec: &OutputSpec, facts: ColumnFacts) -> PolarsResult<DataType> {
@@ -190,7 +202,7 @@ fn output_schema(spec: &OutputSpec, facts: ColumnFacts) -> PolarsResult<DataType
             }
             Ok(super::encode::long_dtype(&layout, inner("long")?))
         }
-        SinkKind::Scalar => Ok(DataType::Float64),
+        SinkKind::Scalar => Ok(scalar_dtype(spec)),
         SinkKind::VectorList => {
             // Reject an unresolved "auto" element dtype the same way the
             // buffer/list and array arms do, instead of silently mapping it to
@@ -395,7 +407,9 @@ pub(crate) fn build_series_from_spec(
                 RowResult::Scalar(s) => Ok(s),
                 other => Err(other.variant_name()),
             })?;
-            Ok(Float64Chunked::from_iter_options(name, rows.into_iter()).into_series())
+            Float64Chunked::from_iter_options(name, rows.into_iter())
+                .into_series()
+                .cast(&scalar_dtype(spec))
         }
         SinkKind::VectorList => {
             let rows: Vec<TypedListRow> = convert_rows(kind, data, |r| match r {

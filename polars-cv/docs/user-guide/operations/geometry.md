@@ -619,7 +619,7 @@ Pixel-based metrics for binary masks:
 from polars_cv import mask_iou, mask_dice
 
 result = df.with_columns(
-    iou=mask_iou(pred_expr, gt_expr),
-    dice=mask_dice(pred_expr, gt_expr),
+    iou=mask_iou(pred_expr, gt_expr).sink(),
+    dice=mask_dice(pred_expr, gt_expr).sink(),
 )
 ```
