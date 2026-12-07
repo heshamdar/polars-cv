@@ -42,7 +42,7 @@ here that does not raise:
 rows = gray.reduce("max", axis=1).cast("u8")
 ```
 
-**The dedicated reductions, `reduce_masked` and `statistics_lazy` are gone.**
+**The dedicated reductions, the `_masked` methods and `statistics_lazy` are gone.**
 `"sample_std"` is the sample standard deviation (`ddof=1`), and a sum and a
 percentile now also take `axis`:
 
@@ -55,6 +55,7 @@ percentile now also take `axis`:
 | `reduce_percentile(q=95)` | `reduce("p95")` |
 | `reduce_percentile(pl.col("q"))` | `reduce(pl.format("p{}", pl.col("q")))` |
 | `reduce_masked(mask, reduction="median", axis=1)` | `reduce("median", axis=1, mask=mask)` |
+| `normalize_percentile_masked(mask, low=1.0, high=99.0)` | `normalize_percentile(low=1.0, high=99.0, mask=mask)` |
 | `statistics_lazy()` | `statistics(prefix="stat_")` |
 
 **`statistics()`, `region_stats()`, `mask_iou()`, `mask_dice()`,

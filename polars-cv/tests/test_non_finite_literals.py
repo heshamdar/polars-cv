@@ -151,8 +151,10 @@ def _sweep_lazy_only(op: str, field: str, path: tuple[int, ...], value: float) -
     for f in CATALOGUE[op]["fields"]:
         if f["type"]["kind"] == "node":
             kwargs[f["name"]] = pl.col("img").cv.pipe(decoded.grayscale())
+    # A masked form is its base op's lazy method with `mask=`.
+    method = CATALOGUE[op].get("mask_of", op)
     try:
-        expr = getattr(image, op)(**kwargs)
+        expr = getattr(image, method)(**kwargs)
     except ValueError as e:
         assert "expected value" not in str(e), e
         assert op in str(e) or field in str(e), f"refused without naming it: {e}"

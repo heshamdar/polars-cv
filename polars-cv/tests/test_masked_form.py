@@ -41,9 +41,9 @@ def _catalog() -> list[dict[str, Any]]:
 
 
 def _masked() -> dict[str, Any]:
-    (masked,) = [op for op in _catalog() if op.get("mask_of")]
-    assert masked["name"] == "reduce_masked"
-    return masked
+    masked = {op["name"]: op for op in _catalog() if op.get("mask_of")}
+    assert set(masked) == {"reduce_masked", "normalize_percentile_masked"}
+    return masked["reduce_masked"]
 
 
 def _field(op: dict[str, Any], name: str) -> dict[str, Any]:

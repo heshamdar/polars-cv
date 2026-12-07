@@ -621,19 +621,6 @@ class _LazyForwardersMixin:
             self._continuation().normalize(method=method, out_dtype=out_dtype)
         )
 
-    def normalize_percentile(
-        self, *, low: FloatOrExpr, high: FloatOrExpr, out_dtype: str | None = None
-    ) -> LazyPipelineExpr:
-        """Map the window between the image's own ``low``-th and ``high``-th
-
-        Lazy form of :meth:`Pipeline.normalize_percentile` on this expression's output.
-        """
-        return self.pipe(
-            self._continuation().normalize_percentile(
-                low=low, high=high, out_dtype=out_dtype
-            )
-        )
-
     def normalize_preset(
         self,
         *,

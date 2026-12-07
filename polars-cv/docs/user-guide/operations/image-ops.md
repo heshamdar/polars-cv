@@ -296,13 +296,15 @@ Pipeline().source("array").normalize_range(low=-1000.0, high=400.0)
 
 Every one computes in f32 and takes `out_dtype=` (default `"f32"`). A window
 with no spread (a constant image) gives zeros, as `minmax` does.
-`normalize_percentile_masked` takes its window from the pixels a mask
-selects, a lesion's 1st-99th say, and applies it to the whole image:
+`normalize_percentile(mask=)` takes its window from the pixels a mask
+selects, a lesion's 1st-99th say, and applies it to the whole image. A mask
+is another expression, so `mask=` exists on the expression, not on a
+`Pipeline`:
 
 ```python
 ct = pl.col("ct").cv.pipe(Pipeline().source("array"))
 lesion = pl.col("lesion").cv.pipe(Pipeline().source("array"))
-ct.normalize_percentile_masked(lesion, low=1.0, high=99.0).sink("tensor")
+ct.normalize_percentile(low=1.0, high=99.0, mask=lesion).sink("tensor")
 ```
 
 ## Intensity Adjustments
