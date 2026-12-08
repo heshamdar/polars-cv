@@ -149,7 +149,7 @@ polars-cv makes the pixel work part of the query.
 
 | If you use | It is built for | What polars-cv changes |
 |---|---|---|
-| PIL or OpenCV in a loop or a pool | Any operation on one image; OpenCV's thread pool is the fastest per operation | The pool and the bookkeeping between arrays and rows go: the pipeline is an expression over a column. A single operation stays faster in OpenCV; a job over a table is faster here ([benchmarks](#benchmarks)). |
+| PIL or OpenCV in a loop or a pool | Any operation on one image; OpenCV's thread pool is the fastest per operation | The pool and the bookkeeping between arrays and rows go: the pipeline is an expression over a column. A JPEG encode or a pHash stays faster in OpenCV; a resize done OpenCV's way, and a job over a table, are faster here ([benchmarks](#benchmarks)). |
 | torchvision `Dataset` + `DataLoader` | Feeding a training loop, sample by sample | Dataset-level jobs (curation, feature tables, crops from annotations, precomputed tensors) are one query, not a loop over a `Dataset`. |
 | Daft or Ray Data | Multimodal data across a cluster | Beyond a few native image functions, a step there is a Python function in a worker; every polars-cv op is native and takes per-row parameters, on one machine. |
 | Hugging Face `datasets` | Publishing and loading datasets | `map` runs Python per image in worker processes; polars-cv reads the same Parquet and does the pixel work in Rust. |
@@ -195,7 +195,7 @@ crop = (
 )
 ```
 
-On COCO this is 2.4× torchvision and 1.3× OpenCV's thread pool
+On COCO this is 2.5× torchvision and 1.4× OpenCV's thread pool
 ([benchmarks](#benchmarks)).
 
 ## Curating a dataset
@@ -299,14 +299,14 @@ and has to match PIL's output in the parity tests before anything is timed.
 
 **Dataset jobs.** polars-cv leads where the query does the work.
 
-![Throughput of four workflow runs at 14 threads. polars-cv leads crops and preprocessing from Parquet, is level with torchvision on preprocessing from files, and trails OpenCV's process pool on curation.](https://raw.githubusercontent.com/heshamdar/polars-cv/main/benchmarks/results/workflows.svg)
+![Throughput of four workflow runs at 14 threads. polars-cv leads crops and preprocessing from files and from Parquet, and trails OpenCV's process pool on curation.](https://raw.githubusercontent.com/heshamdar/polars-cv/main/benchmarks/results/workflows.svg)
 
 | Job (14 threads, Apple M4 Max) | polars-cv | torchvision | OpenCV, threads | OpenCV, processes | PIL, processes | Daft | HF `datasets` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **prep** from JPEG files, images/s | 3,432 | **3,469** | 3,000 | 1,851 | 1,915 | 961 | 2,544 |
-| **prep** from a Parquet file, images/s | **4,602** | 3,353 | 3,095 | 1,773 | 1,757 | 848 | 2,428 |
-| **curate**, images/s | 4,465 | n/a | 4,166 | **5,495** | 3,121 | 1,847 | 3,084 |
-| **crops**, objects/s | **23,278** | 9,524 | 17,853 | 12,927 | 13,683 | 3,078 | 9,291 |
+| **prep** from JPEG files, images/s | **4,410** | 3,790 | 2,972 | 1,858 | 2,011 | 1,111 | 2,563 |
+| **prep** from a Parquet file, images/s | **5,075** | 3,552 | 3,102 | 1,858 | 1,940 | 1,102 | 2,514 |
+| **curate**, images/s | 4,861 | n/a | 4,151 | **5,634** | 3,292 | 1,888 | 3,163 |
+| **crops**, objects/s | **25,768** | 10,148 | 18,329 | 15,486 | 15,839 | 3,453 | 9,741 |
 
 - **prep:** torchvision's ImageNet recipe (shorter side to 256, centre crop
   224, normalise) into one float32 array, for 5,000 images.
@@ -314,30 +314,34 @@ and has to match PIL's output in the parity tests before anything is timed.
   de-duplication and a filter, for 5,250 images.
 - **crops:** all 21,221 annotated objects, each with 10% context, at 128×128.
 
-Crops are 1.3× OpenCV's thread pool and 2.4× torchvision, because one
-decode serves every object in the image; prep from Parquet is 1.37×
-torchvision, with no worker processes to feed. torchvision's `DataLoader` is
-level on prep from files (1% ahead), and OpenCV's process pool is 23% ahead
-on curate, with a cheaper pHash that finds fewer of the duplicates (69%
-against 73%).
+Crops are 1.4× OpenCV's thread pool and 2.5× torchvision, because one
+decode serves every object in the image; prep is 1.43× torchvision from
+Parquet and 1.16× from JPEG files, with no worker processes to feed. OpenCV's
+process pool is 16% ahead on curate, with a cheaper pHash that finds fewer of
+the duplicates (69% against 73%).
 
-**Single operations.** Here OpenCV is faster: on 14 cores it leads all four,
-in a thread pool or a process pool (from file paths, images/s):
+**Single operations.** OpenCV leads the thumbnail and pHash jobs. On the two
+resizes polars-cv leads when it resizes as OpenCV does (from file paths,
+images/s):
 
-| Workload (5,000 images) | polars-cv | torchvision | OpenCV, threads | OpenCV, processes | PIL, processes | Daft | HF `datasets` |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| decode → 224² → gray | 5,778 | 5,504 | **6,642** | 6,532 | 4,820 | 2,567 | 4,148 |
-| thumbnail → JPEG | 3,695 | 5,582 | 6,352 | **6,566** | 4,605 | n/a | 4,221 |
-| size + pHash → duplicate groups | 4,563 | n/a | 6,823 | **7,171** | 4,211 | 3,097 | 4,176 |
-| per-row crop + resize | 6,098 | 4,539 | **6,700** | 6,342 | 5,150 | n/a | 4,725 |
+| Workload (5,000 images) | polars-cv | polars-cv, linear resize | torchvision | OpenCV, threads | OpenCV, processes | PIL, processes | Daft | HF `datasets` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| decode → 224² → gray | 6,262 | **7,189** | 5,551 | 6,674 | 6,573 | 4,807 | 2,532 | 4,044 |
+| thumbnail → JPEG | 4,395 | 4,806 | 5,621 | 6,371 | **6,550** | 4,626 | n/a | 4,359 |
+| size + pHash → duplicate groups | 5,958 | | n/a | 6,806 | **7,107** | 4,203 | 3,133 | 4,172 |
+| per-row crop + resize | 6,653 | **7,358** | 4,560 | 6,730 | 6,344 | 5,178 | n/a | 4,668 |
 
-OpenCV's resize does less work (`INTER_LINEAR` does not antialias when it
-shrinks), its pHash is a cheaper algorithm than the imagehash one polars-cv
-matches, and polars-cv's pure-Rust JPEG encoder is the slowest step of the
-thumbnail job. polars-cv's memory stays close to OpenCV's thread pool, below
-every process pool.
+polars-cv's default resize antialiases when it shrinks, as PIL does, and is
+6% behind OpenCV's thread pool on the 224² job and 1% on crop + resize.
+OpenCV has no antialiased bilinear; `filter="linear"` resizes as its
+`INTER_LINEAR` does, without antialiasing, and is 8–9% ahead. OpenCV's pHash
+is a cheaper algorithm than the imagehash one polars-cv matches, and
+polars-cv's pure-Rust JPEG encoder is the slowest step of the thumbnail job.
+polars-cv's memory stays close to OpenCV's thread pool, below every process
+pool.
 
-polars-cv is the faster of its in-memory and streaming engines. The numbers
+The polars-cv column is the faster of its in-memory and streaming engines;
+the linear resize runs on streaming. The numbers
 are from one machine (Apple M4 Max, on AC power) and a development build
 after 0.42.0; [`benchmarks/`](https://github.com/heshamdar/polars-cv/tree/main/benchmarks)
 has the method, every table and the commands to reproduce them.
@@ -376,15 +380,16 @@ End to end, the [benchmark](https://github.com/heshamdar/polars-cv/tree/main/ben
 holds every library to PIL's output before timing it. Mean / worst difference
 from PIL (0–255 levels, or hash bits):
 
-| Workload (40 COCO images) | Unit | polars-cv | OpenCV | torchvision | Daft |
-|---|---|---:|---:|---:|---:|
-| decode → bilinear 224² → gray | levels | 0.15 / 2 | 4.19 / 126 | 0.66 / 2 | 1.19 / 23 |
-| thumbnail → JPEG, re-decoded | levels | 2.00 / 4.32 | 5.71 / 12.27 | 0.03 / 0.44 | n/a |
-| 64-bit pHash | bits | 0.15 / 2 | 33.62 / 44 | n/a | 0.50 / 2 |
-| per-row crop + bilinear resize | levels | 0.15 / 2 | 4.79 / 136 | 0.02 / 1 | n/a |
+| Workload (40 COCO images) | Unit | polars-cv | polars-cv, linear resize | OpenCV | torchvision | Daft |
+|---|---|---:|---:|---:|---:|---:|
+| decode → bilinear 224² → gray | levels | 0.15 / 2 | 4.17 / 127 | 4.19 / 126 | 0.66 / 2 | 1.19 / 23 |
+| thumbnail → JPEG, re-decoded | levels | 2.00 / 4.32 | 6.11 / 12.17 | 5.71 / 12.27 | 0.03 / 0.44 | n/a |
+| 64-bit pHash | bits | 0.15 / 2 |  | 33.62 / 44 | n/a | 0.50 / 2 |
+| per-row crop + bilinear resize | levels | 0.15 / 2 | 4.78 / 136 | 4.79 / 136 | 0.02 / 1 | n/a |
 
 OpenCV's larger gap is its `INTER_LINEAR` resize, which doesn't antialias when
-downscaling, not a bug. polars-cv and Daft decode JPEGs with pure-Rust
+downscaling, not a bug; polars-cv's linear resize does the same, on purpose,
+and lands as far from PIL. polars-cv and Daft decode JPEGs with pure-Rust
 decoders, so they differ from libjpeg-turbo by a level or two at chroma edges.
 <!-- parity:end -->
 

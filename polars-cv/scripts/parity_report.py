@@ -69,10 +69,13 @@ WORKLOADS = (
     ("w3", "64-bit pHash", ("hash_mean_bits", "hash_max_bits"), "bits"),
     ("w4", "per-row crop + bilinear resize", ("mean_abs", "max_abs"), "levels"),
 )
+#: The benchmark's polars-cv run that resizes with ``filter="linear"``
+#: (OpenCV's interpolation), shown only on the workloads that resize.
+LINEAR_RESIZE_RUN = "polars-cv-streaming-linear-resize"
 #: Benchmark library ids, as the report names them. ``pil`` is the reference.
 LIBRARIES = (
     ("polars-cv-eager", "polars-cv"),
-    ("polars-cv-streaming-linear", "polars-cv, `linear`"),
+    (LINEAR_RESIZE_RUN, "polars-cv, linear resize"),
     ("opencv", "OpenCV"),
     ("torchvision", "torchvision"),
     ("daft", "Daft"),
@@ -184,7 +187,11 @@ def end_to_end_table(bench: dict) -> str:
         cells = []
         for lib, _ in LIBRARIES:
             d = bench.get(f"{lib}/{w}/path")
-            cells.append("n/a" if d is None else f"{_fmt(d[mean])} / {_fmt(d[worst])}")
+            if d is None:
+                # The linear-resize run only exists where there is a resize.
+                cells.append("" if lib == LINEAR_RESIZE_RUN else "n/a")
+            else:
+                cells.append(f"{_fmt(d[mean])} / {_fmt(d[worst])}")
         lines.append(f"| {what} | {unit} | " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
@@ -206,7 +213,8 @@ from PIL (0–255 levels, or hash bits):
 {end_to_end_table(bench)}
 
 OpenCV's larger gap is its `INTER_LINEAR` resize, which doesn't antialias when
-downscaling, not a bug. polars-cv and Daft decode JPEGs with pure-Rust
+downscaling, not a bug; polars-cv's linear resize does the same, on purpose,
+and lands as far from PIL. polars-cv and Daft decode JPEGs with pure-Rust
 decoders, so they differ from libjpeg-turbo by a level or two at chroma edges.
 {END}"""
 

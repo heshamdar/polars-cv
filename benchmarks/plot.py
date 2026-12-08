@@ -21,7 +21,7 @@ import matplotlib.figure
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from bench.workloads import LIBRARIES, WORKLOADS
+from bench.workloads import LIBRARIES, LINEAR_RESIZE, WORKLOADS
 
 TITLES = {
     "w1": "w1: decode → resize 224² → gray → numpy",
@@ -83,8 +83,17 @@ def load(paths: list[Path]) -> tuple[list[dict], dict]:
 
 
 def pick(cells, **kw) -> dict[str, dict]:
-    """Library -> cell for the cells matching every keyword."""
-    return {c["library"]: c for c in cells if all(c.get(k) == v for k, v in kw.items())}
+    """Library -> cell for the cells matching every keyword.
+
+    The linear-resize run is a variant of a resize, not a library: where a
+    workload has no resize it is left out rather than shown as n/a.
+    """
+    return {
+        c["library"]: c
+        for c in cells
+        if all(c.get(k) == v for k, v in kw.items())
+        and not (c["library"] in LINEAR_RESIZE and c["status"] == "n/a")
+    }
 
 
 def _bars(ax, rows: dict[str, dict], value, label, order=LIBRARIES) -> None:
