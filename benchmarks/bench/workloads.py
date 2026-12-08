@@ -65,6 +65,7 @@ LIBRARIES = (
     "polars-cv-eager",
     "polars-cv-streaming",
     "polars-cv-streaming-nopool",
+    "polars-cv-streaming-linear",
     "pil",
     "pil-mp",
     "opencv",
@@ -87,7 +88,15 @@ POLARS_CV_MODES: dict[str, tuple[str, bool]] = {
     "polars-cv-eager": ("in-memory", True),
     "polars-cv-streaming": ("streaming", True),
     "polars-cv-streaming-nopool": ("streaming", False),
+    "polars-cv-streaming-linear": ("streaming", True),
 }
+#: polars-cv libraries that resize with ``filter="linear"``: bilinear without
+#: antialiasing, the interpolation OpenCV's ``INTER_LINEAR`` does. The others
+#: resize with ``"bilinear"``, antialiased as PIL does, which is what the
+#: parity tests hold them to. OpenCV has no antialiased bilinear (its
+#: ``INTER_AREA`` is a box average), so this is the like-for-like run against
+#: OpenCV, and the default one the like-for-like run against PIL.
+LINEAR_RESIZE = frozenset({"polars-cv-streaming-linear"})
 
 
 #: The installed polars-cv's (major, minor): what it can do decides which
@@ -118,6 +127,31 @@ NOT_APPLICABLE: dict[tuple[str, str], str] = {
         "imagehash on PIL images, which is the PIL benchmark"
     ),
 }
+
+
+def _pcv_has_linear_resize() -> bool:
+    """Whether the installed polars-cv takes ``filter="linear"`` (after
+    0.42.0, which refuses it when the pipeline is built)."""
+    from polars_cv import Pipeline
+
+    try:
+        Pipeline().source("image_bytes").resize(height=1, width=1, filter="linear")
+    except ValueError:
+        return False
+    return True
+
+
+PCV_HAS_LINEAR_RESIZE = _pcv_has_linear_resize()
+for _w in WORKLOADS:
+    if not PCV_HAS_LINEAR_RESIZE:
+        NOT_APPLICABLE[("polars-cv-streaming-linear", _w)] = (
+            "polars-cv 0.42.0 and earlier have no filter='linear'"
+        )
+    elif _w not in ("w1", "w2", "w4"):
+        NOT_APPLICABLE[("polars-cv-streaming-linear", _w)] = (
+            "the linear-resize run covers the single operations that resize (w1, "
+            "w2, w4); this job is polars-cv-streaming's"
+        )
 
 
 if not PCV_HAS_ROW_PARALLELISM_SWITCH:
@@ -173,6 +207,7 @@ def _polars_cv(workload: str, source: str, m: pl.DataFrame, library: str) -> Job
     from polars_cv import Pipeline, numpy_from_column
 
     engine, row_parallelism = POLARS_CV_MODES[library]
+    resize_filter = "linear" if library in LINEAR_RESIZE else "bilinear"
     if not row_parallelism:
         # Process-wide, and each cell is its own process.
         import polars_cv
@@ -194,21 +229,25 @@ def _polars_cv(workload: str, source: str, m: pl.DataFrame, library: str) -> Job
         pipe = (
             Pipeline()
             .source(fmt, dtype="u8", **paths)
-            .resize(height=SIZE, width=SIZE, filter="bilinear")
+            .resize(height=SIZE, width=SIZE, filter=resize_filter)
             .grayscale()
         )
         expr = src.cv.pipe(pipe).sink("array", shape=[SIZE, SIZE, 1])
         return lambda: run(lambda lf: lf.select(x=expr))["x"].to_numpy()
 
     if workload == "w2":
-        long_side = pl.max_horizontal(src.cv.width(**paths), src.cv.height(**paths))
+        # One header read for both sides.
+        info = src.cv.image_info(**paths)
+        long_side = pl.max_horizontal(
+            info.struct.field("width"), info.struct.field("height")
+        )
         pipe = (
             Pipeline()
             # No .thumbnail(): PIL's thumbnail() calls draft() with
             # reducing_gap=2, which at COCO's sizes (<= 640 px) keeps the full
             # decode, so a scaled decode here would do less work than PIL.
             .source(fmt, **paths)
-            .resize_max(pl.min_horizontal(THUMB, long_side), filter="bilinear")
+            .resize_max(pl.min_horizontal(THUMB, long_side), filter=resize_filter)
         )
         expr = src.cv.pipe(pipe).sink("jpeg", quality=QUALITY)
         return lambda: run(lambda lf: lf.select(thumb=expr))["thumb"]
@@ -217,12 +256,12 @@ def _polars_cv(workload: str, source: str, m: pl.DataFrame, library: str) -> Job
         phash = src.cv.pipe(Pipeline().source(fmt, **paths).perceptual_hash()).sink()
 
         def job() -> tuple[pl.DataFrame, pl.DataFrame]:
-            meta = df.lazy().select(
-                "id",
-                width=src.cv.width(**paths),
-                height=src.cv.height(**paths),
-                channels=src.cv.channels(**paths),
-                hash=phash,
+            # One header read for the three sizes.
+            meta = (
+                df.lazy()
+                .select("id", info=src.cv.image_info(**paths), hash=phash)
+                .unnest("info")
+                .select("id", "width", "height", "channels", "hash")
             )
             dupes = (
                 meta.group_by("hash")
@@ -244,7 +283,9 @@ def _polars_cv(workload: str, source: str, m: pl.DataFrame, library: str) -> Job
                 width=pl.col("crop_w"),
             )
             .resize(
-                height=pl.col("target_h"), width=pl.col("target_w"), filter="bilinear"
+                height=pl.col("target_h"),
+                width=pl.col("target_w"),
+                filter=resize_filter,
             )
         )
         expr = src.cv.pipe(pipe).sink("tensor")
