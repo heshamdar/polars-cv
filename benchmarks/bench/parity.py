@@ -258,6 +258,7 @@ _PCV = tuple(
     lib
     for lib in workloads.POLARS_CV_MODES
     if (lib, "w1") not in workloads.NOT_APPLICABLE
+    and lib not in workloads.LINEAR_RESIZE
 )
 _CV = ("opencv", "opencv-mp", "opencv-threads")
 _REF = ("pil", "pil-mp", "hf-datasets")
@@ -312,6 +313,35 @@ _tol(
 _tol(_CV, "w3", _PHASH, meta_mismatch=0, groups_equal=1)
 _tol(
     _CV, "w4", _INTER_LINEAR, shape_mismatch=0, mean_abs=6.0, worst_image_mean_abs=15.0
+)
+
+#: polars-cv resizing with ``filter="linear"``: OpenCV's interpolation, so
+#: PIL's antialiased output is as far off as it is for OpenCV.
+_LINEAR = (
+    tuple(sorted(workloads.LINEAR_RESIZE)) if workloads.PCV_HAS_LINEAR_RESIZE else ()
+)
+_PCV_LINEAR = (
+    "filter='linear' does not antialias when downscaling, as OpenCV's "
+    "INTER_LINEAR; " + _SAME_DECODER.split(";")[0]
+)
+_tol(_LINEAR, "w1", _PCV_LINEAR, shape_mismatch=0, mean_abs=4.5, p99_abs=36)
+_tol(
+    _LINEAR,
+    "w2",
+    _PCV_LINEAR + "; a different JPEG encoder",
+    count_mismatch=0,
+    channel_mismatch=0,
+    dims_max=0,
+    mean_abs=6.5,
+    worst_image_mean_abs=13.0,
+)
+_tol(
+    _LINEAR,
+    "w4",
+    _PCV_LINEAR,
+    shape_mismatch=0,
+    mean_abs=5.0,
+    worst_image_mean_abs=12.5,
 )
 
 _tol(

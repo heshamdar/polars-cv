@@ -72,6 +72,7 @@ WORKLOADS = (
 #: Benchmark library ids, as the report names them. ``pil`` is the reference.
 LIBRARIES = (
     ("polars-cv-eager", "polars-cv"),
+    ("polars-cv-streaming-linear", "polars-cv, `linear`"),
     ("opencv", "OpenCV"),
     ("torchvision", "torchvision"),
     ("daft", "Daft"),
