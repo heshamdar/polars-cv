@@ -65,7 +65,7 @@ LIBRARIES = (
     "polars-cv-eager",
     "polars-cv-streaming",
     "polars-cv-streaming-nopool",
-    "polars-cv-streaming-linear",
+    "polars-cv-streaming-linear-resize",
     "pil",
     "pil-mp",
     "opencv",
@@ -88,7 +88,7 @@ POLARS_CV_MODES: dict[str, tuple[str, bool]] = {
     "polars-cv-eager": ("in-memory", True),
     "polars-cv-streaming": ("streaming", True),
     "polars-cv-streaming-nopool": ("streaming", False),
-    "polars-cv-streaming-linear": ("streaming", True),
+    "polars-cv-streaming-linear-resize": ("streaming", True),
 }
 #: polars-cv libraries that resize with ``filter="linear"``: bilinear without
 #: antialiasing, the interpolation OpenCV's ``INTER_LINEAR`` does. The others
@@ -96,7 +96,7 @@ POLARS_CV_MODES: dict[str, tuple[str, bool]] = {
 #: parity tests hold them to. OpenCV has no antialiased bilinear (its
 #: ``INTER_AREA`` is a box average), so this is the like-for-like run against
 #: OpenCV, and the default one the like-for-like run against PIL.
-LINEAR_RESIZE = frozenset({"polars-cv-streaming-linear"})
+LINEAR_RESIZE = frozenset({"polars-cv-streaming-linear-resize"})
 
 
 #: The installed polars-cv's (major, minor): what it can do decides which
@@ -144,11 +144,11 @@ def _pcv_has_linear_resize() -> bool:
 PCV_HAS_LINEAR_RESIZE = _pcv_has_linear_resize()
 for _w in WORKLOADS:
     if not PCV_HAS_LINEAR_RESIZE:
-        NOT_APPLICABLE[("polars-cv-streaming-linear", _w)] = (
+        NOT_APPLICABLE[("polars-cv-streaming-linear-resize", _w)] = (
             "polars-cv 0.42.0 and earlier have no filter='linear'"
         )
     elif _w not in ("w1", "w2", "w4"):
-        NOT_APPLICABLE[("polars-cv-streaming-linear", _w)] = (
+        NOT_APPLICABLE[("polars-cv-streaming-linear-resize", _w)] = (
             "the linear-resize run covers the single operations that resize (w1, "
             "w2, w4); this job is polars-cv-streaming's"
         )
