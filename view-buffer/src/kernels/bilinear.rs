@@ -143,7 +143,7 @@ fn down_first<const C: usize>(rows: &[&[u8]], w: usize, h: usize, tw: usize, th:
         for ((b, &p0), &p1) in blend.iter_mut().zip(r0).zip(r1) {
             *b = y.w0 * i32::from(p0) + y.w1 * i32::from(p1);
         }
-        for (t, d) in xs.iter().zip(dst.chunks_exact_mut(C)) {
+        for (t, d) in xs.iter().zip(dst.as_chunks_mut::<C>().0) {
             for (ch, d) in d.iter_mut().enumerate() {
                 // SAFETY: `t.i0, t.i1 <= (w - 1) * C` (`taps` clamps to the
                 // last pixel), so `t.i? + ch < w * C == blend.len()`.
@@ -213,7 +213,7 @@ fn fetch<const C: usize>(
 #[inline]
 fn horizontal<const C: usize>(row: &[u8], xs: &[Tap], out: &mut [i32]) {
     assert!(xs.iter().all(|t| t.i0.max(t.i1) + C <= row.len()));
-    for (t, o) in xs.iter().zip(out.chunks_exact_mut(C)) {
+    for (t, o) in xs.iter().zip(out.as_chunks_mut::<C>().0) {
         for (ch, o) in o.iter_mut().enumerate() {
             // SAFETY: every tap's pixel lies in `row` (asserted above).
             let (p0, p1) =
