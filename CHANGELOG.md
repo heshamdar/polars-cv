@@ -12,6 +12,13 @@ is in the git history of this file.
 
 ## [Unreleased]
 
+## [0.43.0] — 2026-12-08
+
+Every reduction is one method, `reduce()`, and an output's own type is
+`sink()`. New are Windows wheels, `crops()`, `source(channels="rgb")` and a
+`filter="linear"` resize, and several kernels and header reads are faster.
+Upgrading from 0.42: see the [migration guide](https://heshamdar.github.io/polars-cv/user-guide/migration-0.43/).
+
 ### Breaking changes
 
 - `perceptual_hash(hash_size=)` must be the square of a power of two from 16
@@ -1766,7 +1773,8 @@ image ops.
 _Releases earlier than 0.10.0 predate this changelog; see the git history for
 details._
 
-[Unreleased]: https://github.com/heshamdar/polars-cv/compare/v0.42.0...HEAD
+[Unreleased]: https://github.com/heshamdar/polars-cv/compare/v0.43.0...HEAD
+[0.43.0]: https://github.com/heshamdar/polars-cv/releases/tag/v0.43.0
 [0.42.0]: https://github.com/heshamdar/polars-cv/releases/tag/v0.42.0
 [0.41.0]: https://github.com/heshamdar/polars-cv/releases/tag/v0.41.0
 [0.40.0]: https://github.com/heshamdar/polars-cv/releases/tag/v0.40.0

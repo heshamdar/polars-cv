@@ -98,6 +98,16 @@ first = hash_.sink()  # was hash_.merge_pipe(brightness).sink()
 both = hash_.merge_pipe(brightness).sink()  # {brightness, hash}
 ```
 
+**A `"bilinear"` resize that shrinks neither side** of a u8 grayscale or
+RGB image runs a faster kernel, and a pixel may differ from 0.42 by 1 level.
+
+**Contour `offset()`, `stroke()` and the set operations** (`union()`,
+`intersection()`, `difference()`, `symmetric_difference()`), in pipelines
+and on `.contour`, may place vertices slightly differently.
+
+**A TIFF with an unspecified extra sample** (RGB plus an unlabelled band, say)
+decodes to its colour channels alone: 3 channels where 0.42 read 4.
+
 **An unknown output is refused where `.sink()` is written** when no input
 column can supply it (a PNG's dtype read with a list column, for instance);
 it used to pass there and fail when the query was planned.
