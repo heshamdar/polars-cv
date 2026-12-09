@@ -1,0 +1,35 @@
+name: Wheels (pull request)
+
+# A pull request that changes how the wheel is built or tested builds the
+# Linux x86_64 release wheel and runs the suite against it, through the
+# workflow a release uses. One target, and only for these paths: a release
+# (fat LTO) build is too slow to put on every pull request. Every target runs
+# on main, weekly and on a manual run (the `wheels` job of ci.yml).
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/wheels.yml"
+      - ".github/workflows/wheels-pr.yml"
+      - ".github/workflows/publish.yml"
+      - "polars-cv/pyproject.toml"
+      - "polars-cv/uv.lock"
+      - "polars-cv/build.rs"
+      - "polars-cv/scripts/wheel_smoke.py"
+      - "polars-cv/tests/conftest.py"
+      - "**/Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+
+concurrency:
+  group: wheels-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wheels:
+    name: Wheels
+    uses: ./.github/workflows/wheels.yml
+    with:
+      retention-days: 3
+      only-target: x86_64-unknown-linux-gnu

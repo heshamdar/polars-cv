@@ -183,11 +183,13 @@ jobs:
           pytest tests/ -x -v --tb=short -n auto -m "not network and not slow"
 
   wheels:
-    # The release wheels, built exactly as publish.yml builds them (the same
-    # called workflow), so a target that stopped building is found here
-    # rather than part-way through a release. Kept for a few days, published
-    # nowhere. On main, on a manual run and weekly, like the full OS matrix.
-    name: Build wheels
+    # The release wheels, built and tested exactly as publish.yml builds and
+    # tests them (the same called workflow), so a target that stopped building,
+    # or whose wheel stopped passing the suite, is found here rather than
+    # part-way through a release. Kept for a few days, published nowhere. On
+    # main, on a manual run and weekly, like the full OS matrix; a pull request
+    # that touches packaging gets one target from wheels-pr.yml.
+    name: Wheels
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main')
       || github.event_name == 'workflow_dispatch'

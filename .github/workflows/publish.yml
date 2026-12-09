@@ -3,7 +3,17 @@ name: Build and Publish to PyPI
 on:
   release:
     types: [created]
+  # A manual run is a dry run unless `publish` is ticked: everything is built
+  # and tested, nothing is uploaded. Ticked, it is held to what a release is:
+  # the run's ref must be the tag of the declared version (`check-version`).
   workflow_dispatch:
+    inputs:
+      publish:
+        description: >-
+          Upload to PyPI. Off: build and test only. On: the run must be started
+          from the tag of the declared version (v<version>).
+        type: boolean
+        default: false
 
 jobs:
   # What gets published is decided by the manifests, not by the tag — maturin
@@ -11,7 +21,9 @@ jobs:
   # So a release tagged `v0.20.0` cut before the version bump landed would build
   # and upload `polars_cv-0.19.0` under a 0.20.0 release, or fail at the very
   # end with PyPI's "file already exists". Nothing checked the two against each
-  # other. This does, before any wheel is built.
+  # other. This does, before any wheel is built, for every run that uploads:
+  # a release, and a manual run asked to publish, whose tag is the ref it was
+  # started from. A manual run from a branch can therefore never upload.
   #
   # `polars-cv/pyproject.toml` is read as the one version source. The others
   # (every workspace crate's Cargo.toml and `polars_cv.__version__`) are pinned
@@ -23,6 +35,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.declared.outputs.version }}
+      # "true" only when the tag was checked and matched; the one fact
+      # `publish-pypi` runs on.
+      publish: ${{ steps.tag.outputs.publish }}
     steps:
       - uses: actions/checkout@v7
 
@@ -46,32 +61,43 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "polars-cv/pyproject.toml declares $version"
 
-      - name: Compare against the release tag
-        # Only a `release` event carries a tag. A manual `workflow_dispatch`
-        # publishes whatever the checked-out ref declares, which is the point of
-        # having the escape hatch — it is reported rather than silently skipped.
-        if: github.event_name == 'release'
+      - name: Decide whether this run publishes, and check its tag
+        id: tag
         shell: bash
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          EVENT: ${{ github.event_name }}
+          PUBLISH_INPUT: ${{ inputs.publish }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
           VERSION: ${{ steps.declared.outputs.version }}
         run: |
+          if [[ "$EVENT" == "release" ]]; then
+            TAG="$RELEASE_TAG"
+          elif [[ "$PUBLISH_INPUT" != "true" ]]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::dry run of $VERSION from $REF_NAME: built and tested, not uploaded."
+            exit 0
+          elif [[ "$REF_TYPE" != "tag" ]]; then
+            echo "::error::a manual run publishes only from a tag; this one was started from the $REF_TYPE '$REF_NAME'."
+            echo "Start it from the tag 'v$VERSION', or leave 'publish' off for a dry run."
+            exit 1
+          else
+            TAG="$REF_NAME"
+          fi
           if [[ "$TAG" != "v$VERSION" && "$TAG" != "$VERSION" ]]; then
-            echo "::error::release tag '$TAG' does not match the declared version '$VERSION'."
+            echo "::error::tag '$TAG' does not match the declared version '$VERSION'."
             echo "Bump the version in every place it is recorded (see CONTRIBUTING.md) and re-tag,"
             echo "or delete and recreate the release with tag 'v$VERSION'."
             exit 1
           fi
           echo "tag '$TAG' matches declared version '$VERSION'."
+          echo "publish=true" >> "$GITHUB_OUTPUT"
 
-      - name: Report an unverified manual run
-        if: github.event_name != 'release'
-        run: |
-          echo "::warning::workflow_dispatch run — publishing version \
-          ${{ steps.declared.outputs.version }} from ${{ github.ref }} with no tag to check it against."
-
-  build-wheels:
-    name: Build wheels
+  # Built, then each installed and tested on its own platform, by the one
+  # called workflow: this job succeeds only if every wheel passed its tests.
+  wheels:
+    name: Wheels
     needs: [check-version]
     uses: ./.github/workflows/wheels.yml
 
@@ -107,11 +133,57 @@ jobs:
           name: sdist
           path: dist/*.tar.gz
 
+  # What `pip install` does where no wheel fits: build the sdist with its own
+  # declared build requirements, in an environment that has never seen the
+  # checkout, and run the installed result. A release (fat LTO) build, as a
+  # user's would be; it runs beside the wheel builds, so it adds no wall time.
+  test-sdist:
+    name: Build and test the source distribution
+    needs: [build-sdist]
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Python
+        id: python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+          version-file: .tool-versions
+
+      - name: Download the sdist
+        uses: actions/download-artifact@v8
+        with:
+          name: sdist
+          path: dist
+
+      - name: Install from the sdist and smoke-test it
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv venv --python "$PYTHON" "$RUNNER_TEMP/clean"
+          VIRTUAL_ENV="$RUNNER_TEMP/clean" uv pip install dist/*.tar.gz
+          cd "$RUNNER_TEMP"
+          clean/bin/python "$GITHUB_WORKSPACE/polars-cv/scripts/wheel_smoke.py" --python 3.12
+
+  # Uploads only what was tested: `wheels` fails unless every wheel passed on
+  # its platform, `test-sdist` unless the sdist built and ran, and a failed or
+  # skipped need skips this job (tests/test_wheel_gate.py holds that shape).
   publish-pypi:
     name: Publish to PyPI
-    needs: [build-wheels, build-sdist]
+    needs: [check-version, wheels, build-sdist, test-sdist]
     runs-on: ubuntu-latest
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    if: needs.check-version.outputs.publish == 'true'
     environment:
       name: pypi
       url: https://pypi.org/project/polars-cv/
