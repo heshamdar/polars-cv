@@ -669,6 +669,15 @@ def _brightness_params(draw: st.DrawFn, x: np.ndarray) -> Params:
 
 
 @quiet
+def _brightness_ref(x: np.ndarray, p: Params) -> np.ndarray:
+    """``clip(x * factor, 0, MAX)`` in the output float type, ``MAX`` the
+    input dtype's own range (:func:`dtype_max`), as gamma reads it."""
+    f = float_out(x)
+    scaled = x.astype(f) * f.type(p["factor"])
+    return np.clip(scaled, f.type(0), f.type(dtype_max(x))).astype(f)
+
+
+@quiet
 def _contrast_ref(x: np.ndarray, p: Params) -> np.ndarray:
     f = float_out(x)
     xf = x.astype(np.float64)
@@ -2042,9 +2051,10 @@ OPS: dict[str, OpSpec] = {
         _spec(
             "adjust_brightness",
             _brightness_params,
-            ref=_scalar(lambda x, p: np.clip(x * x.dtype.type(p["factor"]), 0, 255)),
+            ref=_brightness_ref,
             gain=lambda _x, p: abs(p["factor"]),
-            note="scale then clamp to [0, 255] whatever the dtype",
+            note="scale, then clamp to [0, the dtype's maximum] for integers, "
+            "[0, 1] for floats",
             **_float_scalar,
         ),
         _spec(

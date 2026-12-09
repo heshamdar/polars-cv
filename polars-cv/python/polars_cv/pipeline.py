@@ -733,19 +733,26 @@ class Pipeline(_OpsMixin):
 
     # --- Intensity Adjustments ---
 
-    @_sugar("scale", "clamp", optional=("cast",))
+    @_sugar("adjust_brightness", optional=("cast",))
     def adjust_brightness(
         self, *, factor: FloatOrThisOrExpr, preserve_dtype: bool = False
     ) -> "Pipeline":
         """
-        Adjust image brightness by scaling pixel values.
+        Adjust image brightness: scale pixel values, saturating at the pixel
+        dtype's own range.
 
-        Convenience method equivalent to ``.scale(factor).clamp(min_val=0, max_val=255)``.
+        Computes ``clamp(pixel * factor, 0, MAX)``, where ``MAX`` is the largest
+        value of an integer dtype (255 for u8, 65535 for u16, 32767 for i16)
+        and 1.0 for a float image, whose values are in [0, 1]. The range is
+        read from the pixels' dtype when the row runs, so it is right for an
+        image source whose dtype is not declared.
 
-        The clamp is to [0, 255] whatever the pixel dtype, so this is for 8-bit
-        images: a 16-bit image is cut off at 255 and a float image in [0, 1] is
-        left unclamped. For those, write the pair with the range you mean, e.g.
-        ``.scale(factor).clamp(min_val=0, max_val=65535)``.
+        A float is always read as [0, 1], as ``adjust_gamma`` and ``invert``
+        read one. That includes the f32 an earlier float-promoting op left
+        from an integer image (``adjust_contrast``, ``scale``, this op itself
+        without ``preserve_dtype``), which still holds 0..255 values and so
+        saturates at 1.0: brighten first, or keep the integer dtype with
+        ``preserve_dtype=True``.
 
         Args:
             factor: Brightness factor. 1.0 = no change, >1 = brighter, <1 = darker.
@@ -763,7 +770,7 @@ class Pipeline(_OpsMixin):
             ```
         """
         target = self._out_dtype_target("adjust_brightness", None, preserve_dtype)
-        new = self.scale(factor=factor).clamp(min_val=0.0, max_val=255.0)
+        new = self._adjust_brightness(factor)
         return self._apply_out_dtype(new, target)
 
     # --- Color Space Conversion ---

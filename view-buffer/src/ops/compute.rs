@@ -153,6 +153,17 @@ pub enum ComputeOp<M: Mode = Exec> {
         /// Gamma value. <1 = brighter, >1 = darker, 1.0 = no change.
         gamma: M::V<f64>,
     },
+    /// Scale values by `factor`, saturating at the dtype's own range:
+    /// `clamp(x * factor, 0, MAX)`, where `MAX` is an integer dtype's largest
+    /// value (255 for u8, 65535 for u16) and 1 for a float.
+    ///
+    /// The public `Pipeline.adjust_brightness` is sugar over this op that
+    /// adds `preserve_dtype` (a trailing cast).
+    #[op(name = "adjust_brightness", visibility = Internal, sample = {"factor": 1.2})]
+    AdjustBrightness {
+        /// Brightness factor. 1.0 = no change, >1 = brighter, <1 = darker.
+        factor: M::V<f64>,
+    },
     /// Invert values, keeping the dtype: `MAX + MIN - x` for an integer
     /// (`255 - x` for u8, `-1 - x` for a signed dtype), `1 - x` for a float.
     #[op(name = "invert", sample = {})]
@@ -400,6 +411,7 @@ impl<M: Mode> ComputeOp<M> {
             | ComputeOp::Clamp { .. }
             | ComputeOp::AdjustContrast { .. }
             | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
             | ComputeOp::Invert
             | ComputeOp::Neg
             | ComputeOp::Abs
@@ -540,6 +552,7 @@ impl<M: Mode> ComputeOp<M> {
             | ComputeOp::Clamp { .. }
             | ComputeOp::AdjustContrast { .. }
             | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
             | ComputeOp::Invert
             | ComputeOp::Neg
             | ComputeOp::Abs
@@ -678,6 +691,7 @@ impl ComputeOp {
             | ComputeOp::Clamp { .. }
             | ComputeOp::AdjustContrast { .. }
             | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
             | ComputeOp::Invert
             | ComputeOp::Neg
             | ComputeOp::Abs
@@ -729,6 +743,7 @@ impl ComputeOp {
             | ComputeOp::Clamp { .. }
             | ComputeOp::AdjustContrast { .. }
             | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
             | ComputeOp::Invert
             | ComputeOp::WarpAffine { .. }
             | ComputeOp::RotateAndScale { .. }
@@ -771,6 +786,7 @@ impl<M: Mode> Op for ComputeOp<M> {
             ComputeOp::Clamp { .. } => "Clamp",
             ComputeOp::AdjustContrast { .. } => "AdjustContrast",
             ComputeOp::AdjustGamma { .. } => "AdjustGamma",
+            ComputeOp::AdjustBrightness { .. } => "AdjustBrightness",
             ComputeOp::Invert => "Invert",
             ComputeOp::RotateAffine { .. } => "RotateAffine",
             ComputeOp::WarpAffine { .. } => "WarpAffine",
@@ -805,6 +821,7 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::Clamp { .. }
             | ComputeOp::AdjustContrast { .. }
             | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
             | ComputeOp::Invert
             | ComputeOp::Neg
             | ComputeOp::Abs
@@ -840,6 +857,7 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::Clamp { .. }
             | ComputeOp::AdjustContrast { .. }
             | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
             | ComputeOp::Invert
             | ComputeOp::Neg
             | ComputeOp::Abs
@@ -892,6 +910,7 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::NormalizeRange { .. }
             | ComputeOp::Clamp { .. }
             | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
             | ComputeOp::Invert
             | ComputeOp::Neg
             | ComputeOp::Abs
@@ -995,6 +1014,7 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::Clamp { .. }
             | ComputeOp::AdjustContrast { .. }
             | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
             | ComputeOp::Invert
             | ComputeOp::Neg
             | ComputeOp::Abs
@@ -1033,6 +1053,7 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::Clamp { .. }
             | ComputeOp::AdjustContrast { .. }
             | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
             | ComputeOp::Invert
             | ComputeOp::Neg
             | ComputeOp::Abs
@@ -1062,7 +1083,8 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::Clamp { .. }
             | ComputeOp::Relu
             | ComputeOp::AdjustContrast { .. }
-            | ComputeOp::AdjustGamma { .. } => Some(DType::F32),
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. } => Some(DType::F32),
             // No fixed f32 working dtype: these compute in the input dtype
             // (or defer to a nested kernel, or — the scalar ops — read any
             // dtype and convert internally, like Fused).
@@ -1114,6 +1136,7 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::Clamp { .. }
             | ComputeOp::AdjustContrast { .. }
             | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
             | ComputeOp::Neg
             | ComputeOp::Abs
             | ComputeOp::Sqrt
@@ -1156,6 +1179,7 @@ pub(crate) fn apply_compute_inner(buf: ViewBuffer, op: ComputeOp) -> ViewBuffer 
         | ComputeOp::Clamp { .. }
         | ComputeOp::AdjustContrast { .. }
         | ComputeOp::AdjustGamma { .. }
+        | ComputeOp::AdjustBrightness { .. }
         | ComputeOp::Invert
         | ComputeOp::Neg
         | ComputeOp::Abs

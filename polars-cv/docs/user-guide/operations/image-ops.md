@@ -328,20 +328,22 @@ Pipeline().source("image_bytes").adjust_gamma(gamma=2.0)   # darker
 
 ### Brightness
 
-Scale pixel values, clamped to `[0, 255]`.
+Scale pixel values, saturating at the pixel dtype's own range.
 
 ```python
 Pipeline().source("image_bytes").adjust_brightness(factor=1.3)
 ```
 
-The clamp is to `[0, 255]` whatever the pixel dtype, so `adjust_brightness` is
-for 8-bit images: a 16-bit image is cut off at 255 and a float image in
-`[0, 1]` is left unclamped. For those, write the pair it stands for with the
-range you mean:
+The result is `clamp(pixel * factor, 0, MAX)`, where `MAX` is the largest value
+of an integer dtype (255 for `u8`, 65535 for `u16`) and 1.0 for a float image,
+whose values are in `[0, 1]`. The range is read from the pixels when the row
+runs, so a 16-bit image is handled without declaring its dtype.
 
-```python
-Pipeline().source("image_bytes", dtype="u16").scale(1.3).clamp(0, 65535)
-```
+A float is always read as `[0, 1]`, as `adjust_gamma` and `invert` read one.
+That includes the `f32` an earlier float-promoting op (`adjust_contrast`,
+`scale`, `adjust_brightness` itself) leaves from an integer image, which still
+holds 0..255 values and saturates at 1.0. Brighten first, or keep the integer
+dtype with `preserve_dtype=True`.
 
 ### Invert
 

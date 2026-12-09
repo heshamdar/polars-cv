@@ -186,10 +186,19 @@ fn lower(op: &ComputeOp, buf: &ViewBuffer) -> Lowered {
                         ScalarOp::Mul(max),
                     ]);
                 }
+                // Brightness saturates at the input's own range, exact here.
+                (ComputeOp::AdjustBrightness { factor }, _)
+                    if dtype.accumulator() == DType::F64 =>
+                {
+                    return Lowered::F64(vec![
+                        ScalarOp::Mul(*factor),
+                        ScalarOp::Clamp(0.0, dtype.value_range_max()),
+                    ]);
+                }
                 _ if dtype.accumulator() == DType::F64 => {
                     debug_assert_eq!(out_dtype, DType::F64, "`{}` stores f64", op.name());
-                    // Lowered as for any float: invert's maximum is 1 and
-                    // gamma is handled above.
+                    // Lowered as for any float: invert's maximum is 1, and
+                    // gamma and brightness are handled above.
                     assert!(
                         lower_to_scalars(op, DType::F32, true, &mut ops),
                         "internal: `{}` has no scalar lowering",
@@ -1295,6 +1304,18 @@ pub(crate) fn lower_to_scalars(
             if max_val != 1.0 {
                 list.push(ScalarOp::Mul(max_val.into()));
             }
+            true
+        }
+        // Brightness is `scale` then a `clamp` to the input dtype's value
+        // range (`DType::value_range_max`: exact in f32 for the dtypes this
+        // gate admits): for u8, the `[Mul(factor), Clamp(0, 255)]` the two
+        // ops lowered to when Python wrote the pair.
+        ComputeOp::AdjustBrightness { factor } if promote_family_fusable => {
+            list.push(ScalarOp::Mul(*factor));
+            list.push(ScalarOp::Clamp(
+                0.0,
+                input_dtype.norm_range_max_f32().into(),
+            ));
             true
         }
         // Invert maps the value range onto itself: `MAX + MIN - x` for an

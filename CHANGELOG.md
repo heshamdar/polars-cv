@@ -50,6 +50,9 @@ is in the git history of this file.
   or refused with the limit's error.
 - A panic while a pipeline's output column is built is reported as a
   `ComputeError` naming the pipeline, not a bare `PanicException`.
+- `adjust_brightness` saturates at the pixel dtype's own range instead of 255:
+  a `u16` image at 65535, `i16` at 32767, a float image at 1.0 (floats were
+  not clamped). `u8` results are unchanged.
 - A row that panics while its ops are planned no longer fails the later rows
   of the same call.
 - `cloud_options={"anonymous": ...}` given as text other than `"true"` or

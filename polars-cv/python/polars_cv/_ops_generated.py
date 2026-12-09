@@ -542,6 +542,7 @@ TYPED_OPS: frozenset[str] = frozenset(
         "abs",
         "add",
         "add_constant",
+        "adjust_brightness",
         "adjust_contrast",
         "adjust_gamma",
         "apply_lut",
@@ -717,6 +718,9 @@ OP_FIELDS: dict[str, dict[str, Any]] = {
     "add": {"other": {"kind": "node"}},
     "add_constant": {
         "value": {"kind": "scalar", "per_row": True, "py": "float", "this": True}
+    },
+    "adjust_brightness": {
+        "factor": {"kind": "scalar", "per_row": True, "py": "float", "this": True}
     },
     "adjust_contrast": {
         "factor": {"kind": "scalar", "per_row": True, "py": "float", "this": True}
@@ -1727,6 +1731,10 @@ OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
         {"input": "buffer", "output": "buffer"},
         {"input": "scalar", "output": "scalar"},
     ],
+    "adjust_brightness": [
+        {"input": "buffer", "output": "buffer"},
+        {"input": "scalar", "output": "scalar"},
+    ],
     "adjust_contrast": [{"input": "buffer", "output": "buffer"}],
     "adjust_gamma": [
         {"input": "buffer", "output": "buffer"},
@@ -2285,6 +2293,21 @@ class _OpsMixin:
             value: Constant addend (literal or per-row expression).
         """
         return self._append_typed("add_constant", {"value": value})
+
+    def _adjust_brightness(self, factor: FloatOrThisOrExpr) -> Pipeline:
+        """Scale values by `factor`, saturating at the dtype's own range:
+        `clamp(x * factor, 0, MAX)`, where `MAX` is an integer dtype's largest
+        value (255 for u8, 65535 for u16) and 1 for a float.
+
+        The public `Pipeline.adjust_brightness` is sugar over this op that
+        adds `preserve_dtype` (a trailing cast).
+
+        Domain: buffer → buffer, scalar → scalar
+
+        Args:
+            factor: Brightness factor. 1.0 = no change, >1 = brighter, <1 = darker.
+        """
+        return self._append_typed("adjust_brightness", {"factor": factor})
 
     def adjust_contrast(self, factor: FloatOrThisOrExpr) -> Pipeline:
         """Adjust image contrast: `(pixel - mean) * factor + mean`.
