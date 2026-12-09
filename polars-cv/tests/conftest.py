@@ -14,9 +14,17 @@ import numpy as np
 import polars as pl
 import pytest
 
+#: Set to ``1`` by a lane that tests an *installed wheel* (the ``test-wheels``
+#: job of ``.github/workflows/wheels.yml``). The package under test is then the
+#: one in site-packages: the checkout's ``python/`` stays off ``sys.path``,
+#: ``plugin_required`` asks the installed package for its extension, and a
+#: ``polars_cv`` that still resolves to the checkout refuses the run.
+_TEST_INSTALLED = os.environ.get("POLARS_CV_TEST_INSTALLED") == "1"
+
 # Add the python source to the path for testing without installation
 python_src = Path(__file__).parent.parent / "python"
-sys.path.insert(0, str(python_src))
+if not _TEST_INSTALLED:
+    sys.path.insert(0, str(python_src))
 
 # Every test sees the `.cv`/`.contour`/`.point`/`.bbox` namespaces, which
 # importing the package registers: no test file may depend on another having
@@ -101,6 +109,15 @@ def pytest_configure(config: pytest.Config) -> None:
             "UTF-8 mode (set PYTHONUTF8=1, or python -X utf8 -m pytest)"
         )
 
+    if (
+        _TEST_INSTALLED
+        and python_src.resolve() in Path(polars_cv.__file__).resolve().parents
+    ):
+        raise pytest.UsageError(
+            "POLARS_CV_TEST_INSTALLED=1, but polars_cv is imported from the "
+            f"checkout ({polars_cv.__file__}), not from an installed wheel"
+        )
+
     path = config.getoption("--parity-report")
     if path and not hasattr(config, "workerinput"):
         _parity_recorder = _parity.Recorder(Path(path).resolve())
@@ -152,6 +169,10 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
 
 def _plugin_available() -> bool:
     """Check if the compiled plugin is available."""
+    if _TEST_INSTALLED:
+        from importlib.util import find_spec
+
+        return find_spec("polars_cv._lib") is not None
     lib_path = Path(__file__).parent.parent / "python" / "polars_cv"
     so_files = list(lib_path.glob("*.so")) + list(lib_path.glob("*.pyd"))
     return len(so_files) > 0

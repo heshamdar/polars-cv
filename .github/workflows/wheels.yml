@@ -1,9 +1,11 @@
-name: Build wheels
+name: Build and test wheels
 
-# The release wheels, one per target, as `publish.yml` uploads them to PyPI
-# and as `ci.yml` builds them to check that they still build. Called, never
-# triggered: the matrix is written once, so the check builds exactly what a
-# release would.
+# The release wheels, one per target, built and then tested as installed
+# artifacts: as `publish.yml` uploads them to PyPI, as `ci.yml` checks them on
+# main, and (one target) as `wheels-pr.yml` checks a packaging change. Called,
+# never triggered: the targets are written once, in WHEEL_TARGETS below, and
+# both jobs' matrices are that one list, so a wheel cannot be built without
+# being tested (tests/test_wheel_gate.py).
 on:
   workflow_call:
     inputs:
@@ -11,6 +13,10 @@ on:
         description: How long the wheel artifacts are kept (days).
         type: number
         default: 90
+      only-target:
+        description: Build and test this one Rust target triple instead of all of them.
+        type: string
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,43 +27,69 @@ env:
   # Set here, not only in the callers: a called workflow does not inherit
   # its caller's `env`.
   RUSTFLAGS: ""
+  # Python's UTF-8 mode, which tests/conftest.py requires (see ci.yml).
+  PYTHONUTF8: "1"
+  # Every wheel a release ships. `os` is the runner that builds the wheel and,
+  # being native for its target, the one that tests it. `machine` is the CPU
+  # the tests must find themselves on. `lowest-python` is the oldest CPython
+  # the wheel is tested on (the newest is HIGHEST_PYTHON in `test-wheels`).
+  #
+  # - Linux (manylinux2014, glibc 2.17). The `interpreter` pin is required: the
+  #   manylinux build container defaults to Python 3.8, which is below the
+  #   crate's abi3-py311 floor, so maturin silently falls back to a
+  #   version-locked cp38 wheel. Pinning a >=3.11 interpreter makes maturin
+  #   emit a portable cp311-abi3 wheel, matching the macOS build.
+  # - macOS arm64. The host Python (3.12) is already >= the abi3-py311 floor,
+  #   so maturin produces a cp311-abi3 wheel without an explicit interpreter.
+  # - Windows x64 and arm64, the same way: the host Python (3.12) is above the
+  #   abi3 floor. On arm64 `ring` builds with the image's LLVM clang. x64
+  #   builds for the SSE2 baseline: RUSTFLAGS="" clears .cargo/config.toml's
+  #   x86-64-v3 for this triple too. numpy publishes no win_arm64 wheel for
+  #   3.11, so the package cannot be installed there below 3.12.
+  WHEEL_TARGETS: |
+    [
+      {"target": "x86_64-unknown-linux-gnu", "os": "ubuntu-latest", "machine": "x86_64",
+       "manylinux": "manylinux2014", "interpreter": "-i python3.12", "lowest-python": "3.11"},
+      {"target": "aarch64-unknown-linux-gnu", "os": "ubuntu-24.04-arm", "machine": "aarch64",
+       "manylinux": "manylinux2014", "interpreter": "-i python3.12", "lowest-python": "3.11"},
+      {"target": "aarch64-apple-darwin", "os": "macos-latest", "machine": "aarch64",
+       "manylinux": "", "interpreter": "", "lowest-python": "3.11"},
+      {"target": "x86_64-pc-windows-msvc", "os": "windows-latest", "machine": "x86_64",
+       "manylinux": "", "interpreter": "", "lowest-python": "3.11"},
+      {"target": "aarch64-pc-windows-msvc", "os": "windows-11-arm", "machine": "aarch64",
+       "manylinux": "", "interpreter": "", "lowest-python": "3.12"}
+    ]
 
 jobs:
+  plan:
+    name: Select the targets
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.select.outputs.targets }}
+    steps:
+      - name: Select the targets
+        id: select
+        env:
+          ONLY: ${{ inputs.only-target }}
+        run: |
+          targets="$(jq -c --arg only "$ONLY" \
+            'map(select($only == "" or .target == $only))' <<< "$WHEEL_TARGETS")"
+          if [[ "$(jq length <<< "$targets")" -eq 0 ]]; then
+            echo "::error::no wheel target is named '$ONLY'."
+            exit 1
+          fi
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          jq -r '.[] | "\(.target) on \(.os)"' <<< "$targets"
+
   build-wheels:
-    name: Build wheels (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
+    name: Build wheel (${{ matrix.wheel.target }})
+    needs: [plan]
+    runs-on: ${{ matrix.wheel.os }}
     strategy:
       # Every target reported, not the first to fail: a check wants them all.
       fail-fast: false
       matrix:
-        include:
-          # Linux x86_64 (manylinux2014). The `interpreter` pin is required: the
-          # manylinux build container defaults to Python 3.8, which is below the
-          # crate's abi3-py311 floor, so maturin silently falls back to a
-          # version-locked cp38 wheel. Pinning a >=3.11 interpreter makes maturin
-          # emit a portable cp311-abi3 wheel, matching the macOS build.
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            manylinux: manylinux2014
-            interpreter: "-i python3.12"
-          # Linux aarch64 (manylinux2014) — same abi3 interpreter pin as above.
-          - os: ubuntu-24.04-arm
-            architecture: aarch64
-            target: aarch64-unknown-linux-gnu
-            manylinux: manylinux2014
-            interpreter: "-i python3.12"
-          # macOS arm64. The host Python (3.12) is already >= the abi3-py311 floor,
-          # so maturin produces a cp311-abi3 wheel without an explicit interpreter.
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          # Windows x64 and arm64, the same way: the host Python (3.12) is
-          # above the abi3 floor. On arm64 `ring` builds with the image's LLVM
-          # clang. x64 builds for the SSE2 baseline: RUSTFLAGS="" clears
-          # .cargo/config.toml's x86-64-v3 for this triple too.
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-          - os: windows-11-arm
-            target: aarch64-pc-windows-msvc
+        wheel: ${{ fromJSON(needs.plan.outputs.targets) }}
 
     steps:
       - uses: actions/checkout@v7
@@ -70,13 +102,13 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.wheel.target }}
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
-          key: ${{ matrix.target }}
+          key: ${{ matrix.wheel.target }}
 
       - name: Install maturin
         run: pip install maturin
@@ -84,9 +116,9 @@ jobs:
       - name: Build wheels
         uses: PyO3/maturin-action@v1
         with:
-          target: ${{ matrix.target }}
-          args: --release --out dist ${{ matrix.interpreter }} --manifest-path polars-cv/Cargo.toml
-          manylinux: ${{ matrix.manylinux }}
+          target: ${{ matrix.wheel.target }}
+          args: --release --out dist ${{ matrix.wheel.interpreter }} --manifest-path polars-cv/Cargo.toml
+          manylinux: ${{ matrix.wheel.manylinux }}
 
       # Guard against regressing to version-locked (cpXX-cpXX) wheels. Every
       # wheel we ship must be a portable abi3 wheel so a single artifact covers
@@ -117,6 +149,131 @@ jobs:
       - name: Upload wheels
         uses: actions/upload-artifact@v7
         with:
-          name: wheels-${{ matrix.target }}
+          name: wheels-${{ matrix.wheel.target }}
           path: dist/*.whl
+          if-no-files-found: error
           retention-days: ${{ inputs.retention-days }}
+
+  # The wheel a user gets is the release (fat LTO) build for their platform,
+  # and no other job runs it: every test lane elsewhere builds debug with
+  # `maturin develop`. Each wheel built above is installed here, on a native
+  # runner of its own OS and CPU, on the oldest and the newest supported
+  # CPython (one abi3 wheel serves both), and the suite is run against the
+  # installed copy. Nothing here compiles: the artifact is the only source of
+  # the extension, which POLARS_CV_REQUIRE_PLUGIN turns from a skip into a
+  # failure when it is missing.
+  test-wheels:
+    name: Test wheel (${{ matrix.wheel.target }}, ${{ matrix.python }} Python)
+    needs: [plan, build-wheels]
+    runs-on: ${{ matrix.wheel.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        wheel: ${{ fromJSON(needs.plan.outputs.targets) }}
+        python: [lowest, highest]
+    env:
+      # The newest CPython pyproject.toml's classifiers name.
+      PYTHON_VERSION: ${{ matrix.python == 'lowest' && matrix.wheel.lowest-python || '3.13' }}
+      # A Windows venv keeps its scripts in Scripts/, not bin/.
+      VENV_BIN: ${{ startsWith(matrix.wheel.os, 'windows') && 'Scripts' || 'bin' }}
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Python
+        id: python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+          version-file: .tool-versions
+
+      - name: Download the wheel
+        uses: actions/download-artifact@v8
+        with:
+          name: wheels-${{ matrix.wheel.target }}
+          path: dist
+
+      # The wheel and what its own metadata requires, nothing else, run from
+      # outside the checkout: a dependency the metadata forgot, a file the
+      # wheel does not carry or an extension built from another commit fails
+      # here (polars-cv/scripts/wheel_smoke.py).
+      - name: Smoke-test the wheel in a clean environment
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+          MACHINE: ${{ matrix.wheel.machine }}
+        run: |
+          uv venv --python "$PYTHON" "$RUNNER_TEMP/clean"
+          VIRTUAL_ENV="$RUNNER_TEMP/clean" uv pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          "clean/$VENV_BIN/python" "$GITHUB_WORKSPACE/polars-cv/scripts/wheel_smoke.py" \
+            --source-root "$GITHUB_WORKSPACE" --python "$PYTHON_VERSION" --machine "$MACHINE"
+
+      # The runner's glibc is years newer than the floor the wheel's tag
+      # claims, so a symbol the floor lacks loads fine above. The same smoke
+      # test, in the image that defines the tag (manylinux2014: CentOS 7,
+      # glibc 2.17). `--only-binary` keeps pip from compiling a dependency
+      # whose newest release has dropped that floor (numpy has).
+      - name: Smoke-test the wheel at its manylinux floor
+        if: matrix.wheel.manylinux != ''
+        env:
+          MANYLINUX: ${{ matrix.wheel.manylinux }}
+          MACHINE: ${{ matrix.wheel.machine }}
+        run: |
+          for whl in dist/*.whl; do
+            if [[ "$(basename "$whl")" != *"$MANYLINUX"* ]]; then
+              echo "::error::$(basename "$whl") does not carry the $MANYLINUX tag."
+              exit 1
+            fi
+          done
+          docker run --rm \
+            -v "$PWD/dist:/dist:ro" \
+            -v "$PWD/polars-cv/scripts:/scripts:ro" \
+            -e PYTHON_VERSION \
+            "quay.io/pypa/${MANYLINUX}_${MACHINE}" \
+            bash -euxc '
+              tag="cp${PYTHON_VERSION/./}"
+              "/opt/python/$tag-$tag/bin/python" -m venv /tmp/venv
+              /tmp/venv/bin/pip install --only-binary :all: /dist/*.whl
+              cd /tmp
+              /tmp/venv/bin/python /scripts/wheel_smoke.py --python "$PYTHON_VERSION"
+            '
+
+      - name: Install the test dependencies and the wheel
+        working-directory: polars-cv
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          # The locked dev environment CI tests with, minus the project
+          # (`--no-install-project`), plus the wheel under test.
+          uv sync --group dev --no-install-project --python "$PYTHON"
+          uv pip install ../dist/*.whl
+
+      - name: Run the suite against the installed wheel
+        working-directory: polars-cv
+        env:
+          POLARS_CV_REQUIRE_PLUGIN: "1"
+          # tests/conftest.py: import polars_cv from site-packages, never from
+          # the checkout's python/, and refuse the run if it resolves there.
+          POLARS_CV_TEST_INSTALLED: "1"
+        # The lane every push runs, whole, structural guards included (they
+        # read the extension's catalogues, and the source-hash check passes
+        # because wheel and checkout are one commit). Two tests are left out:
+        # - test_imported_package_is_the_source_tree asserts the opposite of
+        #   this lane: that polars_cv is the checkout's editable copy.
+        # - test_disabled_runs_each_call_on_its_own_thread first asserts that
+        #   64 tiny rows were split over more than one thread. A release build
+        #   often finishes them on the calling thread before a helper joins
+        #   (2 failures in 6 local runs of this lane; none on a debug build).
+        run: |
+          ".venv/$VENV_BIN/python" -m pytest tests/ -q --tb=short -n auto \
+            -m "not network and not slow" \
+            --deselect tests/test_version_consistency.py::test_imported_package_is_the_source_tree \
+            --deselect tests/test_parallel_rows.py::TestRowParallelismSwitch::test_disabled_runs_each_call_on_its_own_thread

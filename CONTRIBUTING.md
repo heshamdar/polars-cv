@@ -125,10 +125,23 @@ summary.
   gains a check that the script does not run.
 - **Publish** (`.github/workflows/publish.yml`) runs when a GitHub release is
   created. It checks the tag against the declared version, builds `abi3` wheels
-  (Linux x86_64 and aarch64, macOS arm64) and an sdist, and publishes to PyPI
-  through [trusted publishing](https://docs.pypi.org/trusted-publishers/). No
+  (Linux x86_64 and aarch64, Windows x86_64 and arm64, macOS arm64) and an
+  sdist, tests every one of them as an installed artifact, and only then
+  publishes to PyPI through
+  [trusted publishing](https://docs.pypi.org/trusted-publishers/). No
   API token is stored. The PyPI publisher is configured for this repository,
   the workflow `publish.yml` and the GitHub environment `pypi`.
+- **Wheels** (`.github/workflows/wheels.yml`, called by the others) builds
+  each release wheel and tests it: on a native runner of its OS and CPU, on
+  the oldest and newest supported CPython (3.12 is the oldest on Windows
+  arm64, where numpy has no 3.11 wheel), the wheel is installed into a clean
+  environment and the fast lane (`-m "not network and not slow"`) is run
+  against the installed copy, with `POLARS_CV_TEST_INSTALLED=1` keeping the
+  checkout's `python/` off the path. The Linux wheels are also imported and
+  run in the `manylinux2014` image (glibc 2.17), the floor their tag claims.
+  `publish.yml` runs it for every target, as does `ci.yml` on pushes to `main`,
+  weekly and on a manual run; a pull request that touches packaging runs the
+  Linux x86_64 target (`wheels-pr.yml`).
 - **Docs** (`.github/workflows/docs.yml`, run by hand) deploys the MkDocs site
   to GitHub Pages.
 
@@ -176,6 +189,17 @@ summary.
    of publishing the wrong version.
 6. GitHub Actions automatically:
    - Verifies the tag matches the declared version
-   - Builds `abi3` wheels for linux-x86_64, linux-aarch64 and macOS-arm64, plus
-     an sdist, and rejects any wheel that is not `abi3`
+   - Builds `abi3` wheels for linux-x86_64, linux-aarch64, windows-x86_64,
+     windows-arm64 and macOS-arm64, plus an sdist, and rejects any wheel that
+     is not `abi3`
+   - Installs each wheel on its own platform and runs the test suite against
+     it, and builds and runs the sdist; a failure on any platform stops the
+     release before anything is uploaded
    - Publishes to PyPI via trusted publishing
+
+To rehearse a release, or to check a branch's wheels on every platform, run
+the publish workflow by hand (Actions → "Build and Publish to PyPI" → Run
+workflow) and leave **publish** unticked: it builds and tests everything and
+uploads nothing. A manual run uploads only with **publish** ticked *and* when
+started from the tag of the declared version (`v<version>`), the same check a
+release gets; started from a branch, it fails before building.
