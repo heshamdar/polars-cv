@@ -657,3 +657,349 @@ pub fn derive_ops(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    //! The derives over token streams: what a representative family expands
+    //! to, and the message of every refusal.
+
+    use super::{derive_ops, derive_resolve};
+    use syn::{parse_quote, DeriveInput};
+
+    /// The expansion as text with all whitespace removed (inside string
+    /// literals too), so an assertion reads as the code it expects whatever
+    /// the token spacing.
+    fn dense(tokens: proc_macro2::TokenStream) -> String {
+        // It parses as items: an expansion that is not Rust fails here.
+        let file: syn::File = syn::parse2(tokens).expect("the expansion is a list of items");
+        quote::quote!(#file)
+            .to_string()
+            .split_whitespace()
+            .collect()
+    }
+
+    fn family() -> DeriveInput {
+        parse_quote! {
+            /// The test family.
+            enum Demo<M: Mode = Exec> {
+                /// Resize the image.
+                #[op(name = "resize", python = "resize_to", sample = {"height": 4})]
+                Resize {
+                    /// Target height.
+                    height: M::V<u32>,
+                    /// The filter.
+                    #[param(default = "lanczos3")]
+                    filter: M::V<FilterType>,
+                    /// An optional border.
+                    border: Option<M::L<u32>>,
+                    /// A setting the mode does not change.
+                    exact: bool,
+                },
+                /// Flip it.
+                #[op(name = "flip", visibility = LazyOnly, mask_of = "resize", sample = {})]
+                Flip,
+                Fused(u8),
+            }
+        }
+    }
+
+    #[test]
+    fn ops_expands_a_family() {
+        let out = dense(derive_ops(&family()).unwrap());
+        // The impls are on the wire form.
+        assert!(
+            out.contains("implDemo<::view_buffer::mode::Wire>{"),
+            "{out}"
+        );
+        assert!(out.contains("impl::view_buffer::mode::WireOpsforDemo<::view_buffer::mode::Wire>"));
+        assert!(
+            out.contains(r#"FAMILY_DOC:&'staticstr="Thetestfamily.""#),
+            "{out}"
+        );
+        // Only the variants with a wire name are wire ops, in order.
+        assert!(
+            out.contains(r#"WIRE_NAMES:&'static[&'staticstr]=&["resize","flip"]"#),
+            "{out}"
+        );
+        // A mode-dependent field is read as its wire type.
+        assert!(out.contains(
+            r#"letheight:<::view_buffer::mode::Wireas::view_buffer::mode::Mode>::V<u32>=match::view_buffer::mode::take_field(&mutfields,"height")?"#
+        ), "{out}");
+        // A required field absent is an error; a defaulted one its default.
+        assert!(out.contains(r#"::view_buffer::mode::missing_field("height")"#));
+        assert!(out.contains(
+            r#"::view_buffer::mode::default_field("filter",::serde_json::Value::from("lanczos3"))"#
+        ));
+        // An optional field is absent as `None`, and left out when written.
+        assert!(out.contains(r#"=::view_buffer::mode::take_field(&mutfields,"border")?;"#));
+        assert!(out.contains("iflet::core::option::Option::Some(value)=border"));
+        // Unknown fields are refused against the full field list.
+        assert!(out
+            .contains(r#"refuse_unknown_fields(&fields,&["height","filter","border","exact"])?"#));
+        // The catalogue entry: names, visibility, the masked form's base.
+        assert!(out.contains(r#"name:"resize",python:"resize_to",visibility:::view_buffer::mode::Visibility::Public,mask_of:::core::option::Option::None"#), "{out}");
+        assert!(out.contains(r#"name:"flip",python:"flip",visibility:::view_buffer::mode::Visibility::LazyOnly,mask_of:::core::option::Option::Some("resize")"#));
+        // The engine-internal variant has no wire form.
+        assert!(out.contains("Demo::Fused(..)=>::core::option::Option::None,"));
+        // The sample is built through the wire.
+        assert!(out.contains(r#"Self::from_wire("resize",::serde_json::json!({"height":4}))"#));
+    }
+
+    #[test]
+    fn ops_expands_a_family_with_no_mode_as_its_own_wire_form() {
+        let input: DeriveInput = parse_quote! {
+            /// Sinks.
+            enum Sink {
+                /// PNG bytes.
+                #[op(name = "png", sample = {})]
+                Png,
+            }
+        };
+        let out = dense(derive_ops(&input).unwrap());
+        assert!(
+            out.contains("implSink{") && out.contains("WireOpsforSink{"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn resolve_expands_field_by_field() {
+        let out = dense(derive_resolve(&family()).unwrap());
+        assert!(out.contains(
+            "impl::view_buffer::mode::ResolveforDemo<::view_buffer::mode::Wire>{typeExec=Demo<::view_buffer::mode::Exec>;"
+        ), "{out}");
+        // A mode-dependent field resolves, naming itself in an error; any
+        // other field is cloned.
+        assert!(out.contains("height:::view_buffer::mode::Resolve::resolve(height,values)"));
+        assert!(out.contains("::core::stringify!(height)"));
+        assert!(
+            out.contains("exact:::core::clone::Clone::clone(exact)"),
+            "{out}"
+        );
+    }
+
+    /// The message `derive` refuses `input` with.
+    fn refusal(
+        derive: fn(&DeriveInput) -> syn::Result<proc_macro2::TokenStream>,
+        input: DeriveInput,
+    ) -> String {
+        derive(&input)
+            .expect_err("the derive accepted it")
+            .to_string()
+    }
+
+    #[test]
+    fn ops_refuses_an_unknown_param_key() {
+        // `positional` was a key once: which parameters are positional is
+        // derived from which are required, and declaring it is refused.
+        for key in [quote::quote!(positional), quote::quote!(defualt = 1)] {
+            let message = refusal(
+                derive_ops,
+                parse_quote! {
+                    enum Demo<M: Mode = Exec> {
+                        /// An op.
+                        #[op(name = "op", sample = {})]
+                        Op {
+                            /// A field.
+                            #[param(#key)]
+                            a: M::V<u32>,
+                        },
+                    }
+                },
+            );
+            assert_eq!(message, "unknown #[param] key (default)");
+        }
+    }
+
+    #[test]
+    fn ops_refuses_an_optional_field_with_a_default() {
+        let message = refusal(
+            derive_ops,
+            parse_quote! {
+                enum Demo<M: Mode = Exec> {
+                    /// An op.
+                    #[op(name = "op", sample = {})]
+                    Op {
+                        /// A field.
+                        #[param(default = 3)]
+                        r#where: Option<M::V<u32>>,
+                    },
+                }
+            },
+        );
+        assert_eq!(
+            message,
+            "field `where` is optional and declares a default: absent would mean both \
+             `None` and the default"
+        );
+    }
+
+    #[test]
+    fn ops_refuses_an_unknown_op_key() {
+        let message = refusal(
+            derive_ops,
+            parse_quote! {
+                enum Demo {
+                    /// An op.
+                    #[op(name = "op", alias = "other", sample = {})]
+                    Op,
+                }
+            },
+        );
+        assert_eq!(
+            message,
+            "unknown #[op] key (name, python, visibility, mask_of, sample)"
+        );
+    }
+
+    #[test]
+    fn ops_refuses_op_keys_without_a_name() {
+        const MESSAGE: &str =
+            "#[op(...)] keys need a `name`: a variant without one is engine-internal";
+        let sample: DeriveInput = parse_quote! {
+            enum Demo {
+                /// An op.
+                #[op(sample = {})]
+                Op,
+            }
+        };
+        let python: DeriveInput = parse_quote! {
+            enum Demo {
+                /// An op.
+                #[op(python = "op")]
+                Op,
+            }
+        };
+        // A struct is one op, so it always needs its name.
+        let a_struct: DeriveInput = parse_quote! {
+            /// An op.
+            struct Demo {
+                /// A field.
+                a: u32,
+            }
+        };
+        for input in [sample, python, a_struct] {
+            assert_eq!(refusal(derive_ops, input), MESSAGE);
+        }
+    }
+
+    #[test]
+    fn ops_refuses_a_wire_op_without_a_doc_comment() {
+        let message = refusal(
+            derive_ops,
+            parse_quote! {
+                enum Demo {
+                    #[op(name = "op", sample = {})]
+                    Op,
+                }
+            },
+        );
+        assert_eq!(
+            message,
+            "a wire op needs a doc comment: it is the generated Python docstring"
+        );
+    }
+
+    #[test]
+    fn ops_refuses_a_wire_op_without_a_sample() {
+        let message = refusal(
+            derive_ops,
+            parse_quote! {
+                enum Demo {
+                    /// An op.
+                    #[op(name = "op")]
+                    Op,
+                }
+            },
+        );
+        assert_eq!(
+            message,
+            "a wire op needs `#[op(sample = {...})]`: one valid instance, which the \
+             registry-driven tests cover it with"
+        );
+    }
+
+    #[test]
+    fn ops_refuses_a_wire_op_with_unnamed_fields() {
+        let message = refusal(
+            derive_ops,
+            parse_quote! {
+                enum Demo {
+                    /// An op.
+                    #[op(name = "op", sample = {})]
+                    Op(u32),
+                }
+            },
+        );
+        assert_eq!(
+            message,
+            "a wire op has named fields: the wire names each parameter"
+        );
+    }
+
+    #[test]
+    fn ops_refuses_a_masked_form_that_is_not_lazy_only() {
+        for visibility in [quote::quote!(), quote::quote!(visibility = Internal,)] {
+            let message = refusal(
+                derive_ops,
+                parse_quote! {
+                    enum Demo {
+                        /// An op.
+                        #[op(name = "op", #visibility mask_of = "base", sample = {})]
+                        Op,
+                    }
+                },
+            );
+            assert_eq!(
+                message,
+                "#[op(mask_of = ...)] is a masked form: it is `visibility = LazyOnly`"
+            );
+        }
+    }
+
+    #[test]
+    fn ops_refuses_a_field_without_a_doc_comment() {
+        let message = refusal(
+            derive_ops,
+            parse_quote! {
+                enum Demo {
+                    /// An op.
+                    #[op(name = "op", sample = {})]
+                    Op { height: u32 },
+                }
+            },
+        );
+        assert_eq!(
+            message,
+            "field `height` needs a doc comment: it is the generated Args: entry"
+        );
+    }
+
+    #[test]
+    fn ops_refuses_a_union() {
+        let message = refusal(derive_ops, parse_quote!(union Demo { a: u32 }));
+        assert_eq!(message, "#[derive(Ops)] needs an enum or struct");
+    }
+
+    #[test]
+    fn resolve_refuses_a_type_with_no_mode_parameter() {
+        let message = refusal(
+            derive_resolve,
+            parse_quote!(
+                enum Demo {
+                    A,
+                }
+            ),
+        );
+        assert_eq!(
+            message,
+            "a moded op type is generic over its mode: `enum X<M: Mode = Exec>`"
+        );
+    }
+
+    #[test]
+    fn resolve_refuses_a_union() {
+        let message = refusal(derive_resolve, parse_quote!(union Demo<M> { a: u32 }));
+        assert_eq!(message, "no unions");
+    }
+}
