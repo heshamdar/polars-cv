@@ -1,7 +1,9 @@
-//! Pipeline execution engine.
+//! Image decode and byte-sink encode helpers shared by graph execution.
 //!
-//! This module handles the execution of vision pipelines on Polars Series,
-//! including parameter resolution and view-buffer integration.
+//! [`decode_image_bytes`] turns encoded image bytes into a `ViewBuffer`
+//! (with the reduced JPEG/PNG decodes a node's [`DecodeHint`] and the
+//! source's `decode_max_size` allow), and [`encode_sink`] encodes a buffer
+//! for the byte sinks (`png`/`jpeg`/`webp`/`tiff`/`blob`).
 
 use polars::prelude::*;
 
@@ -65,8 +67,10 @@ fn is_jpeg(bytes: &[u8]) -> bool {
 /// `>= min(max_size, original)`.
 ///
 /// Returns `None` for pixel formats the scaled path does not cover (16-bit,
-/// CMYK), on any decode error, and when the factor is 1: the caller falls
-/// back to the full decoder. A factor of 1 has no work to skip, and this
+/// CMYK, lossless), on any decode error, when the factor is 1, and when the
+/// scaled decode would exceed the decode allocation budget
+/// ([`long_side_decode_bytes`]): the caller falls back to the full decoder.
+/// A factor of 1 has no work to skip, and this
 /// decoder is not the full one: it is slower at full size (about 30%) and
 /// its pixels differ. So a `max_size` the image already meets is the full
 /// decode, byte for byte.
@@ -78,6 +82,11 @@ fn decode_jpeg_long_side(bytes: &[u8], max_size: u32) -> Option<ViewBuffer> {
     let requested = max_size.min(u16::MAX as u32) as u16;
     let (width, height) = decoder.scale(requested, requested).ok()?;
     if (width, height) == (full.width, full.height) {
+        return None;
+    }
+    // Before `decode` allocates anything: jpeg-decoder checks its own size
+    // limit only after its planes are allocated and filled.
+    if !ImageAdapter::within_decode_budget(long_side_decode_bytes(&full, width, height)?) {
         return None;
     }
     let pixels = decoder.decode().ok()?;
@@ -93,6 +102,35 @@ fn decode_jpeg_long_side(bytes: &[u8], max_size: u32) -> Option<ViewBuffer> {
         }
         _ => None,
     }
+}
+
+/// An upper bound on the bytes jpeg-decoder holds to decode the image `full`
+/// describes at `width` x `height`, the size its `scale` chose; `None` for a
+/// coding process the scaled path does not cover (lossless, which has no
+/// IDCT to scale and decodes at full size).
+///
+/// What it allocates: one plane per component at the scaled size, the
+/// interleaved output when there is more than one component (a single
+/// component's plane is the output), and, for a progressive file, every
+/// component's coefficients at the *full* size (64 `i16`s per 8x8 block,
+/// i.e. two bytes per stored sample) whatever the scale.
+fn long_side_decode_bytes(full: &jpeg_decoder::ImageInfo, width: u16, height: u16) -> Option<u64> {
+    use jpeg_decoder::{CodingProcess, PixelFormat};
+    let components: u64 = match full.pixel_format {
+        PixelFormat::L8 | PixelFormat::L16 => 1,
+        PixelFormat::RGB24 => 3,
+        PixelFormat::CMYK32 => 4,
+    };
+    let scaled = u64::from(width) * u64::from(height) * components;
+    let held = if components == 1 { scaled } else { scaled * 2 };
+    let coefficients = match full.coding_process {
+        CodingProcess::DctSequential => 0,
+        CodingProcess::DctProgressive => {
+            u64::from(full.width) * u64::from(full.height) * components * 2
+        }
+        CodingProcess::Lossless => return None,
+    };
+    Some(held + coefficients)
 }
 
 /// `decode_from_plan`'s JPEG decode: zune-jpeg (the decoder `image` decodes
@@ -300,8 +338,58 @@ pub fn encode_sink(buffer: &ViewBuffer, sink: &Sink) -> PolarsResult<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::cover_scale;
+    use super::{cover_scale, decode_jpeg_long_side, long_side_decode_bytes};
+    use view_buffer::{ImageAdapter, ViewBuffer};
     use zune_jpeg::IdctScale;
+
+    /// A small baseline JPEG whose frame header claims `width` x `height`.
+    fn jpeg_claiming(width: u16, height: u16) -> Vec<u8> {
+        let image = ViewBuffer::from_vec_with_shape(vec![128u8; 16 * 16 * 3], vec![16, 16, 3]);
+        let mut bytes = ImageAdapter::encode_jpeg(&image, 90).unwrap();
+        let sof = bytes.windows(2).position(|m| m == [0xFF, 0xC0]).unwrap();
+        bytes[sof + 5..sof + 7].copy_from_slice(&height.to_be_bytes());
+        bytes[sof + 7..sof + 9].copy_from_slice(&width.to_be_bytes());
+        bytes
+    }
+
+    /// `decode_max_size` over a header claiming 30000 x 30000: the 1/2-scale
+    /// decode is 15000 x 15000 x 3 (675 MB, over the decode budget), so the
+    /// scaled path declines before jpeg-decoder allocates its planes and
+    /// output. It used to run the decode: jpeg-decoder checks its own size
+    /// limit only after allocating.
+    #[test]
+    fn a_scaled_jpeg_decode_over_the_budget_allocates_nothing() {
+        let bytes = jpeg_claiming(30000, 30000);
+        let (decoded, large) =
+            crate::test_alloc::large_allocations(64 << 20, || decode_jpeg_long_side(&bytes, 15000));
+        assert!(decoded.is_none(), "a decode over the budget was returned");
+        assert_eq!(large, 0, "{large} allocations of 64 MiB or more");
+    }
+
+    /// The same file at a scale within the budget is still the scaled
+    /// path's to decode (1/8: 3750 x 3750 x 3 is 42 MB, twice held).
+    #[test]
+    fn a_scaled_jpeg_decode_within_the_budget_is_not_declined() {
+        let info = |coding_process| jpeg_decoder::ImageInfo {
+            width: 30000,
+            height: 30000,
+            pixel_format: jpeg_decoder::PixelFormat::RGB24,
+            coding_process,
+        };
+        let sequential = info(jpeg_decoder::CodingProcess::DctSequential);
+        let bytes = long_side_decode_bytes(&sequential, 3750, 3750).unwrap();
+        assert_eq!(bytes, 3750 * 3750 * 3 * 2);
+        assert!(ImageAdapter::within_decode_budget(bytes));
+        // A progressive file's coefficients are held at the full size
+        // whatever the scale: 30000 x 30000 x 3 samples of two bytes.
+        let progressive = info(jpeg_decoder::CodingProcess::DctProgressive);
+        let bytes = long_side_decode_bytes(&progressive, 3750, 3750).unwrap();
+        assert_eq!(bytes, 3750 * 3750 * 3 * 2 + 30000 * 30000 * 3 * 2);
+        assert!(!ImageAdapter::within_decode_budget(bytes));
+        // Lossless has no IDCT to scale.
+        let lossless = info(jpeg_decoder::CodingProcess::Lossless);
+        assert_eq!(long_side_decode_bytes(&lossless, 3750, 3750), None);
+    }
 
     /// The decoded size `cover_scale` picks for a JPEG stored at `full`.
     fn cover_size(full: (usize, usize), width: u32, height: u32) -> Option<(usize, usize)> {

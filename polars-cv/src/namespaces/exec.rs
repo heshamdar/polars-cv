@@ -59,6 +59,12 @@ fn run_geometry_op(input: NodeOutput, op: &GeometryOp) -> Result<NodeOutput, Str
         input.as_buffer().map(|b| b.dtype()).into_iter().collect();
     view_buffer::ops::validation::validate_concrete(op, &shapes, &dtypes)
         .map_err(|e| e.to_string())?;
+    crate::graph::budget::check_op(
+        &op.shape(),
+        view_buffer::ops::Op::output_dtype_rule(op),
+        &shapes,
+        &dtypes,
+    )?;
     let expected_domain = op.input_domain();
     let actual_domain = input.domain();
     if expected_domain != actual_domain {

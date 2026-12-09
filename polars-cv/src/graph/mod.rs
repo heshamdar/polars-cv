@@ -10,6 +10,7 @@ pub(crate) mod node_output;
 #[path = "types.rs"]
 pub(crate) mod types;
 
+pub(crate) mod budget;
 pub(crate) mod compiled;
 pub(crate) mod row;
 pub(crate) mod step;

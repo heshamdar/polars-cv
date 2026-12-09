@@ -191,6 +191,9 @@ pub struct CompiledGraph {
     /// Rows waiting on `held` now (test instrumentation).
     #[cfg(test)]
     pub(super) held_rows: AtomicUsize,
+    /// Panic where the output Series are built (test instrumentation).
+    #[cfg(test)]
+    pub(super) build_panics: std::sync::atomic::AtomicBool,
     /// How many times a buffer-op segment was planned (test instrumentation).
     #[cfg(test)]
     pub(super) plan_builds: AtomicUsize,
@@ -294,6 +297,8 @@ impl CompiledGraph {
             released: std::sync::Condvar::new(),
             #[cfg(test)]
             held_rows: AtomicUsize::new(0),
+            #[cfg(test)]
+            build_panics: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             plan_builds: AtomicUsize::new(0),
         })

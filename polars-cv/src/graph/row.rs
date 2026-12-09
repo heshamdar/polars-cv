@@ -239,20 +239,14 @@ pub(crate) fn run_step(
                     &image, &mask,
                 )))
             }
-            Role::NormalizePercentileMasked {
-                low,
-                high,
-                out_dtype,
-                ..
-            } => {
+            Role::NormalizePercentileMasked { low, high, .. } => {
                 let [image, mask] = exactly(name, buffers()?)?;
+                // The dtype the planner planned: the op's own rule, which
+                // holds the default for an absent `out_dtype`.
+                let out_dtype = graph.output_dtype_rule().resolve(image.dtype());
                 Ok(NodeOutput::from_buffer(
                     view_buffer::ops::normalize_percentile_masked(
-                        &image,
-                        &mask,
-                        *low,
-                        *high,
-                        out_dtype.unwrap_or(view_buffer::DType::F32),
+                        &image, &mask, *low, *high, out_dtype,
                     ),
                 ))
             }
@@ -362,6 +356,19 @@ pub(crate) fn run_step(
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
+                // The stack's shape with its count, which only the row knows
+                // (`step_buffers` checked every step whose rule knows it all).
+                let known = view_buffer::ops::shape_rule::known_dims(image.shape());
+                let stack: Vec<usize> = graph
+                    .shape()
+                    .dims(&[&known])
+                    .ok_or_else(|| named("internal: a stack of crops has no shape".into()))?
+                    .into_iter()
+                    .map(|d| d.known().unwrap_or(windows.len()))
+                    .collect();
+                let elements = crate::graph::budget::elements(&[image.shape()]);
+                crate::graph::budget::check_output(&stack, image.dtype(), elements)
+                    .map_err(named)?;
                 view_buffer::ops::crop_resize_stack(&image, &windows, *height, *width, *filter)
                     .map(NodeOutput::from_buffer)
                     .map_err(named)
@@ -389,6 +396,8 @@ fn step_buffers(
         let shapes: SmallVec<[&[usize]; 4]> = buffers.iter().map(|b| b.shape()).collect();
         let dtypes: SmallVec<[view_buffer::DType; 4]> = buffers.iter().map(|b| b.dtype()).collect();
         step.validate_concrete(&shapes, &dtypes)
+            .map_err(|e| format!("{name}: {e}"))?;
+        crate::graph::budget::check_op(&step.shape(), step.output_dtype_rule(), &shapes, &dtypes)
             .map_err(|e| format!("{name}: {e}"))?;
     }
     Ok(buffers)

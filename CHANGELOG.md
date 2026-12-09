@@ -14,10 +14,20 @@ is in the git history of this file.
 
 ### Breaking changes
 
-- An op that enlarges its input past 512 MiB (`resize`, `pad`, `pad_to_size`,
-  `warp_affine`, ...) is now an error for that row; it used to allocate, and
-  could abort the process. An op that does not enlarge its input (a cast, a
-  crop) is unaffected.
+- An op whose output would be larger than its input and over 512 MiB (the
+  image decode limit) is now that row's error, following `on_error`: `resize`,
+  `pad`, `warp_affine`, `rasterize`, `crops` and the like. It used to allocate,
+  and could abort the process.
+
+### Fixed
+
+- `source(decode_max_size=)` no longer decodes a JPEG whose scaled decode
+  would exceed the image decode memory limit: such a file is decoded in full,
+  or refused with the limit's error.
+- A panic while a pipeline's output column is built is reported as a
+  `ComputeError` naming the pipeline, not a bare `PanicException`.
+- A row that panics while its ops are planned no longer fails the later rows
+  of the same call.
 
 ## [0.43.0] — 2026-12-08
 

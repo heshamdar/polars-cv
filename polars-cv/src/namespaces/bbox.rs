@@ -1,5 +1,7 @@
 //! The `.bbox` accessors that measure or transform each box (`BBoxFn`), and
-//! non-maximum suppression over a row's box set.
+//! non-maximum suppression over a row's box set, and the box-set matchers
+//! (`bbox_pairwise_iou`, `bbox_correspond`), which share the contour
+//! matchers' drivers (`contour::pairwise_rows` / `correspond_rows`).
 //!
 //! A box column holds one box per row or a set ([`Arity::of_bboxes`]), read
 //! through [`BBoxColumn`], which refuses a null, non-finite or negative-size
@@ -16,6 +18,9 @@ use view_buffer::mode::Wire;
 
 use crate::namespaces::arity::{Arity, ContourOutput};
 use crate::namespaces::columns::BBoxColumn;
+use crate::namespaces::contour::{
+    correspond_rows, correspondence_output_type, pairwise_iou_output_type, pairwise_rows,
+};
 use crate::namespaces::fns::BBoxFn;
 use crate::namespaces::params::{parsed_as_another, GeomKwargs, GeomParams};
 use crate::namespaces::schema::{bbox_anyvalue, bbox_struct_dtype, contour_struct_dtype};
@@ -293,5 +298,54 @@ fn bbox_nms(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
         rows,
         Arity::Single,
         &DataType::List(Box::new(DataType::UInt32)),
+    )
+}
+
+/// Pairwise IoU matrix between two sets of bounding boxes.
+#[polars_expr(output_type_func=pairwise_iou_output_type)]
+fn bbox_pairwise_iou(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
+    const NAME: &str = "bbox_pairwise_iou";
+    let (op, params) = GeomParams::parse::<BBoxFn<Wire>>(inputs, kwargs, NAME)?;
+    let BBoxFn::PairwiseIou { other } = &op else {
+        return Err(parsed_as_another(NAME));
+    };
+    let (preds, gts) = (
+        BBoxColumn::new(&inputs[0]),
+        BBoxColumn::new(params.column(other)),
+    );
+    pairwise_rows(
+        inputs,
+        &params,
+        |i| Ok((preds.row(i)?, gts.row(i)?)),
+        pairwise::bbox_iou_matrix,
+    )
+}
+
+/// One-to-one correspondence between two bbox sets by overlap.
+///
+/// The bbox half of `contour_correspond`, sharing its driver so the two
+/// cannot disagree about the rule, the threshold, the order or the output.
+#[polars_expr(output_type_func=correspondence_output_type)]
+fn bbox_correspond(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
+    const NAME: &str = "bbox_correspond";
+    let (op, params) = GeomParams::parse::<BBoxFn<Wire>>(inputs, kwargs, NAME)?;
+    let BBoxFn::Correspond {
+        other,
+        threshold,
+        order,
+    } = &op
+    else {
+        return Err(parsed_as_another(NAME));
+    };
+    let (left, right) = (
+        BBoxColumn::new(&inputs[0]),
+        BBoxColumn::new(params.column(other)),
+    );
+    correspond_rows(
+        inputs,
+        &params,
+        (threshold, order),
+        |i| Ok((left.row(i)?, right.row(i)?)),
+        |_, _, l, r| Ok(pairwise::bbox_iou_matrix(l, r)),
     )
 }
