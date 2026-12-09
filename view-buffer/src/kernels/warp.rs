@@ -13,7 +13,7 @@
 use crate::core::buffer::ViewBuffer;
 use crate::core::convert::CastFrom;
 use crate::core::dispatch::{dispatch, SimdKernel};
-use crate::core::dtype::{DType, ViewType};
+use crate::core::dtype::{with_dtype, ViewType};
 use crate::ops::affine::{AffineParams, InterpolationType};
 
 /// Rotate `buf` about its centre, as `ComputeOp::RotateAffine` lowers it.
@@ -45,18 +45,7 @@ pub(crate) fn apply_affine_warp(buf: ViewBuffer, params: AffineParams) -> ViewBu
     if buf.shape().len() < 2 {
         return buf;
     }
-    match buf.dtype() {
-        DType::U8 => warp_typed::<u8>(buf, &params),
-        DType::I8 => warp_typed::<i8>(buf, &params),
-        DType::U16 => warp_typed::<u16>(buf, &params),
-        DType::I16 => warp_typed::<i16>(buf, &params),
-        DType::U32 => warp_typed::<u32>(buf, &params),
-        DType::I32 => warp_typed::<i32>(buf, &params),
-        DType::F32 => warp_typed::<f32>(buf, &params),
-        DType::F64 => warp_typed::<f64>(buf, &params),
-        DType::U64 => warp_typed::<u64>(buf, &params),
-        DType::I64 => warp_typed::<i64>(buf, &params),
-    }
+    with_dtype!(buf.dtype(), T => warp_typed::<T>(buf, &params))
 }
 
 fn warp_typed<T: WarpElem>(buf: ViewBuffer, params: &AffineParams) -> ViewBuffer
@@ -350,6 +339,7 @@ where
 mod tests {
     use super::*;
     use crate::core::dispatch::KernelOutput;
+    use crate::core::dtype::DType;
 
     /// The warp as it was before Phase 7, kept verbatim as the parity oracle.
     pub(super) fn reference_warp<T>(

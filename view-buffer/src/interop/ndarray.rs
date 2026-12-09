@@ -96,8 +96,7 @@ impl<'a, T: ViewType> ExternalView<'a> for NdArrayViewAdapter<T> {
         // The dtype is `T` (checked above). Every element is read through
         // `buf`, which `'a` borrows, so nothing writes it. The pointer's alignment
         // for `T` is asserted just below (as `ViewBuffer::as_ptr` does for every
-        // other typed read), since storage handed over as bytes
-        // (`from_raw_bytes`) can be less aligned than its dtype.
+        // other typed read).
         let mut view = unsafe {
             let base_ptr = buf.as_ptr::<u8>();
             assert!(

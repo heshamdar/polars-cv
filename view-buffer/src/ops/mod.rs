@@ -17,7 +17,8 @@
 //! their parameters (histogram, reduction, …) report it. The per-node value
 //! that carries one of them belongs to the plugin's graph.
 
-#[cfg(feature = "serde")]
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use serde::{Deserialize, Serialize};
 
 pub mod affine;
@@ -76,8 +77,7 @@ pub use crate::geometry::ops::GeometryOp;
 ///
 /// Operations declare their input and output domains, enabling
 /// compile-time validation of pipeline structure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Domain {
     /// Image or array data (ViewBuffer).
     Buffer,

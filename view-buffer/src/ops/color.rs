@@ -11,7 +11,7 @@ use crate::ops::shape_rule::OpShape;
 use crate::ops::spatial_rule::SpatialDependency;
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 
-use crate::kernels::color::{apply_color_convert_core, merge_alpha, split_alpha};
+use crate::kernels::color::{apply_color_convert_core, merge_alpha, rescale_alpha, split_alpha};
 use crate::mode::{Exec, Mode};
 use polars_cv_macros::{Ops, Resolve};
 
@@ -40,7 +40,7 @@ impl ColorSpace {
     pub fn channels(&self) -> usize {
         match self {
             Self::Gray => 1,
-            _ => 3,
+            Self::Rgb | Self::Bgr | Self::Hsv | Self::Lab | Self::YCbCr => 3,
         }
     }
 }
@@ -234,10 +234,7 @@ pub fn apply_color_convert(buf: &ViewBuffer, op: &ColorConvertOp) -> ViewBuffer 
         // (u8 255 is f32 1.0).
         let (from, to) = (buf.dtype(), converted.dtype());
         let alpha_buf = if from != to {
-            let k = to.value_range_max() / from.value_range_max();
-            let alpha = alpha_buf.cast(DType::F64).to_contiguous();
-            let scaled: Vec<f64> = alpha.as_slice::<f64>().iter().map(|a| a * k).collect();
-            ViewBuffer::from_vec_with_shape(scaled, alpha_buf.shape().to_vec()).cast(to)
+            rescale_alpha(&alpha_buf, from, to)
         } else {
             alpha_buf
         };

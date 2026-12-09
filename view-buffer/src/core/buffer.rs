@@ -28,7 +28,6 @@
 //!
 //! - **Rust storage** (`Arc<AlignedBytes>`): Zero-copy requires sole ownership (refcount == 1)
 //! - **PolarsArrow storage**: Always zero-copy via `Buffer::sliced()`
-//! - **Arrow storage**: Not currently supported for zero-copy transfer
 
 use std::sync::Arc;
 
@@ -115,9 +114,6 @@ pub enum BufferStorage {
     /// the alignment of the original (typically typed-Vec) allocation so
     /// dropping deallocates with the layout it was allocated with.
     Rust(Arc<AlignedBytes>),
-    /// Arrow buffer for zero-copy interop.
-    #[cfg(feature = "arrow_interop")]
-    Arrow(arrow::buffer::Buffer),
     /// Polars-arrow buffer for zero-copy Polars integration.
     /// The offset field allows referencing a slice within the buffer.
     #[cfg(feature = "polars_interop")]
@@ -139,8 +135,6 @@ impl BufferStorage {
     pub fn as_ptr(&self) -> *const u8 {
         match self {
             BufferStorage::Rust(v) => v.as_ptr(),
-            #[cfg(feature = "arrow_interop")]
-            BufferStorage::Arrow(b) => b.as_ptr(),
             #[cfg(feature = "polars_interop")]
             BufferStorage::PolarsArrow { buffer, offset, .. } => {
                 // Safety: offset is validated at construction time to be within bounds
@@ -155,8 +149,6 @@ impl BufferStorage {
     pub fn len(&self) -> usize {
         match self {
             BufferStorage::Rust(v) => v.len(),
-            #[cfg(feature = "arrow_interop")]
-            BufferStorage::Arrow(b) => b.len(),
             #[cfg(feature = "polars_interop")]
             BufferStorage::PolarsArrow { len, .. } => *len,
         }
@@ -166,6 +158,98 @@ impl BufferStorage {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// The byte size of `shape` packed as `dtype`.
+///
+/// # Panics
+/// Panics if it overflows `usize`: no buffer holds such a view.
+#[cfg(feature = "polars_interop")]
+fn packed_bytes(shape: &[usize], dtype: DType) -> usize {
+    shape
+        .iter()
+        .try_fold(dtype.size_of(), |acc, &dim| acc.checked_mul(dim))
+        .unwrap_or_else(|| panic!("shape {shape:?} of {dtype:?} is too large to address"))
+}
+
+/// Panic unless the `len` bytes at `offset` in `buffer` are aligned for
+/// `dtype`: a typed read of them is a `&[T]`. A view of no bytes reads
+/// nothing, wherever it points.
+#[cfg(feature = "polars_interop")]
+fn assert_aligned(buffer: &polars_buffer::Buffer<u8>, offset: usize, len: usize, dtype: DType) {
+    let elem = dtype.size_of();
+    assert!(
+        len == 0 || (buffer.as_slice().as_ptr() as usize + offset).is_multiple_of(elem),
+        "Polars buffer is not aligned to its {} element size ({elem} bytes) at offset {offset}",
+        dtype.short_name()
+    );
+}
+
+/// Whether a `(shape, strides, offset)` view of `dtype` elements lies inside
+/// `data`: every element it can address in bounds, each stride a whole
+/// number of elements, the elements aligned where they lie. **The one check
+/// behind every strided view of external memory.** A view with no elements
+/// reads nothing and passes once its offset is in bounds.
+#[cfg(feature = "polars_interop")]
+fn check_strided(
+    data: std::ops::Range<*const u8>,
+    shape: &[usize],
+    strides: &[isize],
+    offset: usize,
+    dtype: DType,
+) -> Result<(), String> {
+    let elem = dtype.size_of();
+    let len = data.end as usize - data.start as usize;
+    if shape.len() != strides.len() {
+        return Err(format!(
+            "shape {shape:?} has {} dimensions and strides {strides:?} have {}",
+            shape.len(),
+            strides.len()
+        ));
+    }
+    // The largest size any prefix of the dimensions spans, zero-length
+    // ones aside: bounded, so the packed strides below cannot overflow.
+    shape
+        .iter()
+        .filter(|&&dim| dim != 0)
+        .try_fold(elem, |acc, &dim| acc.checked_mul(dim))
+        .filter(|&bytes| bytes <= isize::MAX as usize)
+        .ok_or_else(|| format!("shape {shape:?} is too large to address"))?;
+    if offset > len {
+        return Err(format!("offset {offset} is past the {len} data bytes"));
+    }
+    if shape.contains(&0) {
+        return Ok(());
+    }
+    if let Some(bad) = strides.iter().find(|&&s| s % elem as isize != 0) {
+        return Err(format!(
+            "stride {bad} is not a whole number of {} elements ({elem} bytes): \
+             strides={strides:?}",
+            dtype.short_name()
+        ));
+    }
+    let (lowest, highest) = crate::core::layout::strided_reach(shape, strides);
+    if offset as i128 + lowest < 0 {
+        return Err(format!(
+            "the view reaches below the start of its data: shape={shape:?}, \
+             strides={strides:?}, offset={offset}"
+        ));
+    }
+    let end = offset as i128 + highest + elem as i128;
+    if end > len as i128 {
+        return Err(format!(
+            "the view reaches past the end of its data: shape={shape:?}, \
+             strides={strides:?}, offset={offset} needs {end} bytes of {len}"
+        ));
+    }
+    if !(data.start as usize + offset).is_multiple_of(elem) {
+        return Err(format!(
+            "the data is not aligned to its {} element size ({elem} bytes) at offset \
+             {offset}",
+            dtype.short_name()
+        ));
+    }
+    Ok(())
 }
 
 /// A view over a contiguous or strided buffer of typed elements.
@@ -327,20 +411,6 @@ impl ViewBuffer {
         (ptr as usize).is_multiple_of(alignment)
     }
 
-    /// Creates a ViewBuffer from an Arrow buffer (zero-copy).
-    #[cfg(feature = "arrow_interop")]
-    pub fn from_arrow_buffer(
-        buffer: arrow::buffer::Buffer,
-        shape: Vec<usize>,
-        dtype: DType,
-    ) -> Self {
-        let layout = Layout::new_contiguous(shape, dtype);
-        Self {
-            data: BufferStorage::Arrow(buffer),
-            layout,
-        }
-    }
-
     /// Creates a ViewBuffer from a Polars-arrow buffer (zero-copy).
     ///
     /// This enables zero-copy data ingestion from Polars columns.
@@ -352,7 +422,9 @@ impl ViewBuffer {
     /// * `dtype` - Data type of the elements.
     ///
     /// # Panics
-    /// Panics if `offset + required_bytes > buffer.len()`.
+    /// Panics if the shape's byte size overflows, if
+    /// `offset + required_bytes > buffer.len()`, or if the elements are not
+    /// aligned for `dtype` where they lie.
     #[cfg(feature = "polars_interop")]
     pub fn from_polars_buffer(
         buffer: polars_buffer::Buffer<u8>,
@@ -361,16 +433,18 @@ impl ViewBuffer {
         dtype: DType,
     ) -> Self {
         let shape: Dims = shape.into();
-        let num_elements: usize = shape.iter().product();
-        let required_bytes = num_elements * dtype.size_of();
+        let required_bytes = packed_bytes(&shape, dtype);
 
         assert!(
-            offset + required_bytes <= buffer.len(),
+            offset
+                .checked_add(required_bytes)
+                .is_some_and(|end| end <= buffer.len()),
             "Polars buffer too small: offset={}, required={}, buffer_len={}",
             offset,
             required_bytes,
             buffer.len()
         );
+        assert_aligned(&buffer, offset, required_bytes, dtype);
 
         let layout = Layout::new_contiguous(shape, dtype);
         Self {
@@ -395,8 +469,9 @@ impl ViewBuffer {
     /// * `dtype` - Data type of the elements.
     ///
     /// # Panics
-    /// Panics if `offset + len > buffer.len()` or if `len` doesn't match
-    /// `shape.product() * dtype.size_of()`.
+    /// Panics if `offset + len > buffer.len()`, if `len` doesn't match
+    /// `shape.product() * dtype.size_of()`, or if the elements are not
+    /// aligned for `dtype` where they lie.
     #[cfg(feature = "polars_interop")]
     pub fn from_polars_buffer_slice(
         buffer: polars_buffer::Buffer<u8>,
@@ -406,11 +481,12 @@ impl ViewBuffer {
         dtype: DType,
     ) -> Self {
         let shape: Dims = shape.into();
-        let num_elements: usize = shape.iter().product();
-        let expected_bytes = num_elements * dtype.size_of();
+        let expected_bytes = packed_bytes(&shape, dtype);
 
         assert!(
-            offset + len <= buffer.len(),
+            offset
+                .checked_add(len)
+                .is_some_and(|end| end <= buffer.len()),
             "Polars buffer slice out of bounds: offset={offset}, len={len}, buffer_len={}",
             buffer.len()
         );
@@ -418,6 +494,7 @@ impl ViewBuffer {
             len == expected_bytes,
             "Byte length mismatch: provided={len}, expected={expected_bytes} (shape={shape:?}, dtype={dtype:?})"
         );
+        assert_aligned(&buffer, offset, len, dtype);
 
         let layout = Layout::new_contiguous(shape, dtype);
         Self {
@@ -442,6 +519,12 @@ impl ViewBuffer {
     /// * `shape` - Shape of the buffer.
     /// * `strides` - Byte strides for each dimension.
     /// * `dtype` - Element data type.
+    ///
+    /// # Panics
+    /// Panics if `offset + len > buffer.len()`, or if the view is not one
+    /// [`from_polars_buffer_strided`](Self::from_polars_buffer_strided)
+    /// would build over those `len` bytes: every element inside them, whole
+    /// element strides, aligned elements.
     #[cfg(feature = "polars_interop")]
     pub fn from_polars_buffer_slice_with_strides(
         buffer: polars_buffer::Buffer<u8>,
@@ -454,15 +537,18 @@ impl ViewBuffer {
         let shape: Dims = shape.into();
         let strides: Strides = strides.into();
         assert!(
-            offset + len <= buffer.len(),
+            offset
+                .checked_add(len)
+                .is_some_and(|end| end <= buffer.len()),
             "Polars buffer slice out of bounds: offset={offset}, len={len}, buffer_len={}",
             buffer.len()
         );
-        assert_eq!(
-            shape.len(),
-            strides.len(),
-            "Shape and strides must have same rank"
-        );
+        // The view's first element is the region's first byte: the same
+        // check `from_polars_buffer_strided` is, over the region.
+        let region = buffer.as_slice()[offset..offset + len].as_ptr_range();
+        if let Err(reason) = check_strided(region, &shape, &strides, 0, dtype) {
+            panic!("Polars buffer slice does not hold the view: {reason}");
+        }
 
         let layout = Layout {
             shape,
@@ -502,56 +588,16 @@ impl ViewBuffer {
         offset: usize,
         dtype: DType,
     ) -> Result<Self, String> {
-        let elem = dtype.size_of();
         let len = buffer.len();
-        if shape.len() != strides.len() {
-            return Err(format!(
-                "shape {shape:?} has {} dimensions and strides {strides:?} have {}",
-                shape.len(),
-                strides.len()
-            ));
-        }
-        // The largest size any prefix of the dimensions spans, zero-length
-        // ones aside: bounded, so the packed strides below cannot overflow.
-        shape
-            .iter()
-            .filter(|&&dim| dim != 0)
-            .try_fold(elem, |acc, &dim| acc.checked_mul(dim))
-            .filter(|&bytes| bytes <= isize::MAX as usize)
-            .ok_or_else(|| format!("shape {shape:?} is too large to address"))?;
-        if offset > len {
-            return Err(format!("offset {offset} is past the {len} data bytes"));
-        }
+        check_strided(
+            buffer.as_slice().as_ptr_range(),
+            shape,
+            strides,
+            offset,
+            dtype,
+        )?;
         if shape.contains(&0) {
             return Ok(Self::from_polars_buffer_slice(buffer, 0, 0, shape, dtype));
-        }
-        if let Some(bad) = strides.iter().find(|&&s| s % elem as isize != 0) {
-            return Err(format!(
-                "stride {bad} is not a whole number of {} elements ({elem} bytes): \
-                 strides={strides:?}",
-                dtype.short_name()
-            ));
-        }
-        let (lowest, highest) = crate::core::layout::strided_reach(shape, strides);
-        if offset as i128 + lowest < 0 {
-            return Err(format!(
-                "the view reaches below the start of its data: shape={shape:?}, \
-                 strides={strides:?}, offset={offset}"
-            ));
-        }
-        let end = offset as i128 + highest + elem as i128;
-        if end > len as i128 {
-            return Err(format!(
-                "the view reaches past the end of its data: shape={shape:?}, \
-                 strides={strides:?}, offset={offset} needs {end} bytes of {len}"
-            ));
-        }
-        if !(buffer.as_slice().as_ptr() as usize + offset).is_multiple_of(elem) {
-            return Err(format!(
-                "the data is not aligned to its {} element size ({elem} bytes) at offset \
-                 {offset}",
-                dtype.short_name()
-            ));
         }
         Ok(Self {
             data: BufferStorage::PolarsArrow {
@@ -667,18 +713,9 @@ impl ViewBuffer {
             return None;
         }
         let contig = self.to_contiguous();
-        Some(match contig.dtype() {
-            DType::U8 => contig.as_slice::<u8>()[0] as f64,
-            DType::I8 => contig.as_slice::<i8>()[0] as f64,
-            DType::U16 => contig.as_slice::<u16>()[0] as f64,
-            DType::I16 => contig.as_slice::<i16>()[0] as f64,
-            DType::U32 => contig.as_slice::<u32>()[0] as f64,
-            DType::I32 => contig.as_slice::<i32>()[0] as f64,
-            DType::U64 => contig.as_slice::<u64>()[0] as f64,
-            DType::I64 => contig.as_slice::<i64>()[0] as f64,
-            DType::F32 => contig.as_slice::<f32>()[0] as f64,
-            DType::F64 => contig.as_slice::<f64>()[0],
-        })
+        Some(with_dtype!(contig.dtype(), T => {
+            <f64 as crate::core::convert::CastFrom<T>>::cast_from(contig.as_slice::<T>()[0])
+        }))
     }
 
     /// Returns a unique identifier for the underlying storage.
@@ -686,8 +723,6 @@ impl ViewBuffer {
     pub fn storage_id(&self) -> usize {
         match &self.data {
             BufferStorage::Rust(arc) => Arc::as_ptr(arc) as usize,
-            #[cfg(feature = "arrow_interop")]
-            BufferStorage::Arrow(buf) => buf.as_ptr() as usize,
             #[cfg(feature = "polars_interop")]
             BufferStorage::PolarsArrow { buffer, offset, .. } => {
                 // Include offset in the ID to distinguish different views into the same buffer
@@ -740,8 +775,6 @@ impl ViewBuffer {
                 // with a different alignment).
                 Arc::try_unwrap(arc).ok().map(AlignedBytes::into_vec)
             }
-            #[cfg(feature = "arrow_interop")]
-            BufferStorage::Arrow(_) => None,
             #[cfg(feature = "polars_interop")]
             BufferStorage::PolarsArrow { .. } => None,
         }
@@ -1013,14 +1046,6 @@ impl ViewBuffer {
                     .packed_polars_buffer()
                 }
             }
-
-            // Arrow storage - not supported for zero-copy, materialize to contiguous
-            #[cfg(feature = "arrow_interop")]
-            data @ BufferStorage::Arrow(_) => ViewBuffer {
-                data,
-                layout: self.layout,
-            }
-            .packed_polars_buffer(),
         }
     }
 
@@ -1100,9 +1125,6 @@ impl ViewBuffer {
                     ratio >= threshold
                 }
             },
-
-            #[cfg(feature = "arrow_interop")]
-            BufferStorage::Arrow(_) => false,
         }
     }
 
@@ -1125,7 +1147,6 @@ impl ViewBuffer {
     ///
     /// - For `Rust` storage: sole owner, contiguous, and policy allows the slice ratio
     /// - For `PolarsArrow` storage: contiguous (always zero-copy via slicing)
-    /// - For `Arrow` storage: always false (not supported)
     ///
     /// # Arguments
     /// * `policy` - The slice policy to evaluate against
@@ -1156,8 +1177,6 @@ impl ViewBuffer {
                     }
                 }
             }
-            #[cfg(feature = "arrow_interop")]
-            BufferStorage::Arrow(_) => false,
             BufferStorage::PolarsArrow { .. } => {
                 // PolarsArrow is always zero-copy if contiguous (via Buffer::sliced)
                 self.layout.is_contiguous()
@@ -1177,8 +1196,6 @@ impl ViewBuffer {
                     && self.layout.is_contiguous()
                     && self.layout.offset == 0
             }
-            #[cfg(feature = "arrow_interop")]
-            BufferStorage::Arrow(_) => false,
         }
     }
 
@@ -1212,13 +1229,23 @@ impl ViewBuffer {
         }
         let shape = &self.layout.shape;
         let row_len = shape[1] * shape.get(2).copied().unwrap_or(1);
+        if row_len == 0 {
+            // Rows of nothing: the storage may be a dangling pointer aligned
+            // for bytes only, which no `&[T]` may point at.
+            return Some(vec![&[][..]; shape[0]]);
+        }
         let row_stride = self.layout.strides[0];
         // SAFETY: the offset is inside the data (layouts are validated when
         // built), and every row `y < H` starts `y * row_stride` bytes from it
         // and spans `row_len` packed elements, which the layout keeps inside
-        // the data. Offsets and strides are whole elements, so each row is
-        // aligned for `T`.
+        // the data. The first row's alignment for `T` is asserted just below,
+        // and strides are whole elements, so each row is aligned for `T`.
         let base = unsafe { self.data.as_ptr().add(self.layout.offset) };
+        assert!(
+            (base as usize).is_multiple_of(std::mem::align_of::<T>()),
+            "dense_rows: the buffer is not aligned for {:?}",
+            T::DTYPE
+        );
         Some(
             (0..shape[0])
                 // SAFETY: row `y < H`, as argued for `base` above.
@@ -1597,16 +1624,24 @@ impl ViewBuffer {
     /// Panics if the total allocation size would overflow `usize`.
     fn packed(&self) -> Self {
         let total_bytes = self.logical_len_bytes();
-        let mut new_data: Vec<u8> = Vec::with_capacity(total_bytes);
-        // SAFETY: `new_data` has room for `total_bytes`, which
-        // `copy_elements_into` writes in full before the length is set.
-        unsafe {
-            self.copy_elements_into(new_data.as_mut_ptr());
-            new_data.set_len(total_bytes);
-        }
+        // Allocated as the dtype's own element type, so the storage is
+        // aligned for the typed reads made of it (a `Vec<u8>` promises
+        // alignment 1).
+        let bytes = with_dtype!(self.dtype(), T => {
+            let count = total_bytes / std::mem::size_of::<T>();
+            let mut new_data: Vec<T> = Vec::with_capacity(count);
+            // SAFETY: `new_data` has room for `count` elements, `total_bytes`
+            // bytes, which `copy_elements_into` writes in full (whole
+            // elements of `T`, the view's dtype) before the length is set.
+            unsafe {
+                self.copy_elements_into(new_data.as_mut_ptr().cast::<u8>());
+                new_data.set_len(count);
+            }
+            AlignedBytes::from_typed_vec(new_data)
+        });
         let new_layout = Layout::new_contiguous(self.layout.shape.clone(), self.dtype());
         Self {
-            data: BufferStorage::Rust(Arc::new(AlignedBytes::from(new_data))),
+            data: BufferStorage::Rust(Arc::new(bytes)),
             layout: new_layout,
         }
     }
@@ -1687,7 +1722,7 @@ impl ViewBuffer {
 
     /// The elements as a mutable slice, when this buffer may be written in
     /// place: contiguous, of dtype `T`, in its own Rust allocation, and the
-    /// allocation's sole owner (no other `ViewBuffer`, and no Arrow or Polars
+    /// allocation's sole owner (no other `ViewBuffer`, and no Polars
     /// column, can see the write).
     ///
     /// **The one sole-owner check**: every kernel that writes its input in
@@ -1706,25 +1741,30 @@ impl ViewBuffer {
         if !self.layout.is_contiguous() {
             return None;
         }
-        // Only a Rust allocation can be written; Arrow and polars memory
-        // is shared.
+        // Only a Rust allocation can be written; polars memory is shared.
         let bytes = match self.data {
             BufferStorage::Rust(ref mut arc) => Arc::get_mut(arc)?,
-            #[cfg(feature = "arrow_interop")]
-            BufferStorage::Arrow(_) => return None,
             #[cfg(feature = "polars_interop")]
             BufferStorage::PolarsArrow { .. } => return None,
         };
         let count: usize = self.layout.shape.iter().product();
+        if count == 0 {
+            // No element: the storage may be a dangling pointer aligned for
+            // bytes only, which no `&mut [T]` may point at.
+            return Some(&mut []);
+        }
         // SAFETY: the view is contiguous, so its `count` elements are packed
-        // from `offset` inside the allocation this buffer solely owns;
-        // offsets are whole, aligned elements.
-        Some(unsafe {
-            std::slice::from_raw_parts_mut(
-                bytes.as_mut_ptr().add(self.layout.offset).cast::<T>(),
-                count,
-            )
-        })
+        // from `offset`, which lies inside the allocation this buffer solely
+        // owns.
+        let first = unsafe { bytes.as_mut_ptr().add(self.layout.offset) };
+        assert!(
+            (first as usize).is_multiple_of(std::mem::align_of::<T>()),
+            "unique_contiguous_mut: the buffer is not aligned for {:?}",
+            T::DTYPE
+        );
+        // SAFETY: `first` starts `count` packed elements of `T` inside the
+        // solely owned allocation (above), and is aligned for `T` (asserted).
+        Some(unsafe { std::slice::from_raw_parts_mut(first.cast::<T>(), count) })
     }
 
     /// Applies a fused kernel of scalar operations element-wise.

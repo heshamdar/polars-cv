@@ -20,7 +20,7 @@ While originally designed as an independent crate, it is currently **tightly cou
 - Geometry operations (contour extraction, rasterization, measures, pairwise matching)
 - `ViewExpr` — lazy expression graph builder
 - `ExecutionPlan` — optimized execution with kernel fusion
-- Interop with Arrow, ndarray, image, and Polars-arrow
+- Interop with ndarray, image, and Polars-arrow
 
 ### What This Crate Does NOT Do
 
@@ -64,7 +64,7 @@ src/
 │   ├── shape_rule.rs   # OpShape — shape arithmetic, rank (its length) and channels (axis 2): the authority
 │   ├── spatial_rule.rs # SpatialDependency — what an output pixel reads (Pointwise/Neighborhood/Global/Geometric)
 │   ├── validation.rs   # Plan-time shape/dtype constraint checks
-│   └── util.rs         # Shared index/coordinate helpers
+│   └── util.rs         # displaces/maximum/minimum — the one NaN ordering rule
 ├── expr.rs             # ViewExpr — lazy expression graph builder
 ├── kernels/            # Kernel bodies, one module per kind of computation (see "Where code goes")
 │   ├── elementwise/    # The engine every per-value compute op runs through: lowering,
@@ -82,7 +82,7 @@ src/
 │                       # contour-column ops live in the plugin's `.contour` namespace
 │                       # and call measures/predicates/pairwise/transforms directly.
 ├── protocol.rs         # VIEW binary protocol (header + data serialization)
-└── interop/            # Arrow, ndarray, image crate, fast_image_resize, Polars-arrow integration
+└── interop/            # ndarray, image crate, fast_image_resize, Polars-arrow integration
 ```
 
 ### Where code goes
@@ -112,7 +112,7 @@ not a function in an `ops/` file or in the runner.
 
 ### ViewBuffer
 
-Strided multi-dimensional array backed by a Rust `Vec` or Arrow buffer.
+Strided multi-dimensional array backed by a Rust `Vec` or a polars-arrow buffer.
 
 - **Shape:** `[height, width, channels]` for images, arbitrary for other data
 - **Strides:** Byte strides per dimension — enables zero-copy transpose, flip, crop
@@ -275,10 +275,16 @@ pub trait Op {
 ```
 
 A required method is only as good as the `match` behind it: a `_ =>` arm in
-an impl's rule is a default for every variant added after it. So every
-`impl Op` block carries `#[deny(clippy::wildcard_enum_match_arm)]`: each rule
+an impl's rule is a default for every variant added after it, and so is one
+in the inherent method the impl delegates to (`ComputeOp::shape`,
+`HistogramOp::output_domain`, `lowered`, …). So `ops/mod.rs` and
+`geometry/ops.rs` carry `#![deny(clippy::wildcard_enum_match_arm)]` for the
+whole module tree (every `impl Op` block repeats it): each match over an enum
 lists its variants, and a new variant does not pass clippy until every rule
-says what it is. A rule's value is held to what runs where a test can see it:
+says what it is. A new method is covered without remembering an attribute.
+A match over an enum that is no op family opts out where it stands, with a
+`reason` (`masked_select`'s mask dtype). The lint does not see `matches!`,
+`if let`/`let … else`, a guard arm or a tuple pattern: review those by hand. A rule's value is held to what runs where a test can see it:
 `every_op_declared_a_view_shares_its_inputs_storage`
 (`tests/it/memory_effect_verification.rs`) runs every view op that declares
 `MemoryEffect::View` (the catalogue's samples, and the engine-internal views)
@@ -306,6 +312,19 @@ its passes read, and **adding a default to any of them is a regression** — an 
 declare its dtype rule would silently inherit `PreserveInput` and publish a
 schema execution cannot produce. The root `CLAUDE.md` names the five the
 planner's schema fold reads; the rule covers every required method.
+
+### Output-size budget
+
+`validation::validate_concrete` — the executor's call before an op runs on a
+row, behind `ViewExpr::try_apply_op` — runs `Op::validate` and then
+`validation::check_output_size`: the op's `OpShape` evaluated on the row's
+sizes, in checked arithmetic. An output with more elements than every input
+and more bytes than `ImageAdapter::decode_budget()` (`image`'s default
+`Limits`, the budget a decode is held to) is a `ValidationError`, because a
+failed allocation aborts the process and no row policy sees it. An output no
+larger than an input is never refused. A step the plugin runs outside
+`try_apply_op` (a graph op) is covered only if its own `validate_concrete`
+calls `check_output_size`. Guard: `tests/it/validation.rs::output_size_budget`.
 
 ## Alpha Channel Support
 
@@ -367,20 +386,21 @@ Key implementation points:
 Image codecs (`image`, `tiff`), resize (`fast_image_resize`) and perceptual
 hashing (`image_hasher`) are unconditional dependencies, not features:
 view-buffer is unpublished and nothing builds without them, so no op is
-`cfg`-gated and there is no feature-off stub. The remaining features gate
-interop modules only.
+`cfg`-gated and there is no feature-off stub. `serde` and `serde_json` are
+unconditional too (the typed op wire, `mode`), and so is every
+`Serialize`/`Deserialize` derive. The remaining features gate interop
+modules only; `serde` is an empty feature kept until `polars-cv/Cargo.toml`
+stops naming it.
 
 | Feature | Dependencies | Purpose |
 |---------|-------------|---------|
 | `ndarray_interop` (default) | ndarray | Zero-copy ndarray views |
-| `arrow_interop` | arrow | Arrow buffer interop |
 | `polars_interop` | polars-arrow | Polars-specific Arrow interop |
-| `serde` | serde, serde_json, bytemuck | Serialization support |
 
 ## Removed Subsystems
 
-Two layers from view-buffer's original life as a standalone crate were deleted
-once nothing reached them. Both are listed here so the next author does not
+Three layers from view-buffer's original life as a standalone crate were deleted
+once nothing reached them. They are listed here so the next author does not
 reinvent them without a consumer:
 
 - **Pipeline composition (`ops/io.rs`).** `SourceFormat`, `SinkFormat` and
@@ -402,6 +422,13 @@ reinvent them without a consumer:
 
   If a cost/allocation explain surface is wanted later, build it against
   `MemoryEffect` and wire it to a user-facing API in the same change.
+- **Apache Arrow interop (the `arrow_interop` feature).** `interop/arrow.rs`
+  (`FromArrow`/`ToArrow`), `interop/arrow_ffi.rs` (the C Data Interface),
+  `ViewBuffer::from_arrow_buffer` and `BufferStorage::Arrow`. The plugin
+  reads columns through polars-arrow (`polars_interop`) and never enabled
+  it; only `--all-features` builds compiled it. Its safe constructors
+  checked neither length nor alignment, and every `match` over
+  `BufferStorage` carried an arm for it.
 
 ## Tiling (Removed)
 
@@ -423,5 +450,5 @@ A tiled execution strategy was implemented, benchmarked, and removed — it did 
   lowering: they compute and store in f64 unfused, and the f32 kernel would
   round them. Equivalence is guarded by `tests/it/fused_ops.rs`, which
   compares every fused chain bit-for-bit against per-op execution.
-- Zero-copy interop avoids unnecessary allocations between Arrow, ndarray, and image
+- Zero-copy interop avoids unnecessary allocations between polars-arrow, ndarray, and image
 - Contiguous buffers enable SIMD-friendly iteration patterns

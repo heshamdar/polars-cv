@@ -54,7 +54,6 @@ image_hasher = { version = "3.0" }
 
 # Optional dependencies
 ndarray = { version = "0.17", optional = true }
-arrow = { version = "59.0", features = ["ffi"], optional = true }
 polars-arrow = { version = "0.55", optional = true }
 polars-buffer = { version = "0.55", optional = true }
 
@@ -68,12 +67,10 @@ serde_json = { version = "1.0", features = ["float_roundtrip"] }
 serde_path_to_error = "0.1"
 # `#[derive(Ops)]`/`#[derive(Resolve)]`: the engine enums are the catalogue.
 polars-cv-macros = { path = "../polars-cv-macros" }
-bytemuck = { version = "1.14", features = ["derive"], optional = true }
 
 [dev-dependencies]
 anyhow = "1.0"
 ndarray = "0.17"
-arrow = { version = "59.0", features = ["ffi"] }
 polars-arrow = "0.55"
 polars-buffer = "0.55"
 # Added for tests
@@ -102,15 +99,15 @@ default = ["ndarray_interop"]
 
 # External crate interops (require dependencies)
 ndarray_interop = ["dep:ndarray"]
-arrow_interop = ["dep:arrow"]
 polars_interop = ["dep:polars-arrow", "dep:polars-buffer"]
 
 # Convenience bundles
 all_interops = [
     "ndarray_interop",
-    "arrow_interop",
     "polars_interop",
 ]
 
-# Serialization support
-serde = ["dep:bytemuck"]
+# Enables nothing: serde is an unconditional dependency (the typed op wire)
+# and every derive is unconditional. Kept only because polars-cv/Cargo.toml
+# still names it; delete it together with that line.
+serde = []

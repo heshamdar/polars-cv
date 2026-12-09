@@ -1,9 +1,7 @@
-#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 /// Interpolation method for affine transforms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InterpolationType {
     Nearest,
     Bilinear,
@@ -25,8 +23,7 @@ crate::naming::named_variants!(InterpolationType: "Interpolation used when sampl
 /// ```
 ///
 /// The kernel inverts this matrix internally for interpolation.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AffineParams {
     /// 2x3 affine matrix: `[a, b, tx, c, d, ty]`.
     pub matrix: [f64; 6],

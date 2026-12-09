@@ -68,6 +68,3 @@ pub use interop::image::{AsImageView, ImageAdapter, ImageCodec, ImageView, Image
 
 #[cfg(feature = "ndarray_interop")]
 pub use interop::ndarray::{AsNdarray, FromNdarray, NdArrayViewAdapter};
-
-#[cfg(feature = "arrow_interop")]
-pub use interop::arrow::{FromArrow, ToArrow};

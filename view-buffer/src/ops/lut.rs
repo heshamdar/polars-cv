@@ -160,13 +160,16 @@ impl LutOp {
             let rows: Vec<D> = crate::core::convert::convert_slice(&flat);
             let mut out: Vec<D> = Vec::with_capacity(shape.iter().product());
             let mut read = |v: usize| out.extend_from_slice(&rows[v * k..(v + 1) * k]);
-            match buf.dtype() {
-                DType::U8 => crate::core::map::for_each_run::<u8>(buf, |run| {
+            // `validate` admits u8 and u16 input; a run of any other dtype
+            // panics in `for_each_run`.
+            if buf.dtype() == DType::U8 {
+                crate::core::map::for_each_run::<u8>(buf, |run| {
                     run.iter().for_each(|&v| read(usize::from(v)))
-                }),
-                _ => crate::core::map::for_each_run::<u16>(buf, |run| {
+                })
+            } else {
+                crate::core::map::for_each_run::<u16>(buf, |run| {
                     run.iter().for_each(|&v| read(usize::from(v)))
-                }),
+                })
             }
             ViewBuffer::from_vec_with_shape(out, shape)
         })

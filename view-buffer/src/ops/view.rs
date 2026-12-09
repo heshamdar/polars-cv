@@ -184,7 +184,17 @@ impl ViewOp {
                 width,
                 value,
             } => (*top, *left, Some(*height), Some(*width), Some(*value)),
-            _ => return None,
+            ViewOp::Crop { .. }
+            | ViewOp::Transpose { .. }
+            | ViewOp::Reshape { .. }
+            | ViewOp::Flip { .. }
+            | ViewOp::ChannelSelect { .. }
+            | ViewOp::Squeeze { .. }
+            | ViewOp::ExpandDims { .. }
+            | ViewOp::Slice { .. }
+            | ViewOp::Rotate90
+            | ViewOp::Rotate180
+            | ViewOp::Rotate270 => return None,
         };
         let (h, w) = (shape.first().copied()?, shape.get(1).copied()?);
         let at = |origin, extent: Option<u32>, dim| {
@@ -276,7 +286,17 @@ impl<M: Mode> ViewOp<M> {
         match self {
             ViewOp::Squeeze { axis } => resolve_axis(M::lit(axis) as isize, rank),
             ViewOp::ExpandDims { axis } => resolve_axis(M::lit(axis) as isize, rank + 1),
-            _ => None,
+            ViewOp::Crop { .. }
+            | ViewOp::CropClip { .. }
+            | ViewOp::CropPad { .. }
+            | ViewOp::Transpose { .. }
+            | ViewOp::Reshape { .. }
+            | ViewOp::Flip { .. }
+            | ViewOp::ChannelSelect { .. }
+            | ViewOp::Slice { .. }
+            | ViewOp::Rotate90
+            | ViewOp::Rotate180
+            | ViewOp::Rotate270 => None,
         }
     }
 }
@@ -317,7 +337,17 @@ impl<M: Mode> ViewOp<M> {
                 start.iter().map(|&s| Sym::Known(s)).collect(),
                 end.iter().map(|&e| Sym::Known(e)).collect(),
             )),
-            _ => None,
+            ViewOp::CropClip { .. }
+            | ViewOp::CropPad { .. }
+            | ViewOp::Transpose { .. }
+            | ViewOp::Reshape { .. }
+            | ViewOp::Flip { .. }
+            | ViewOp::ChannelSelect { .. }
+            | ViewOp::Squeeze { .. }
+            | ViewOp::ExpandDims { .. }
+            | ViewOp::Rotate90
+            | ViewOp::Rotate180
+            | ViewOp::Rotate270 => None,
         }
     }
 
@@ -325,7 +355,17 @@ impl<M: Mode> ViewOp<M> {
     pub fn axes(&self) -> Vec<usize> {
         match self {
             ViewOp::Transpose { axes } | ViewOp::Flip { axes, .. } => axes_of::<M>(axes),
-            _ => Vec::new(),
+            ViewOp::Crop { .. }
+            | ViewOp::CropClip { .. }
+            | ViewOp::CropPad { .. }
+            | ViewOp::Reshape { .. }
+            | ViewOp::ChannelSelect { .. }
+            | ViewOp::Squeeze { .. }
+            | ViewOp::ExpandDims { .. }
+            | ViewOp::Slice { .. }
+            | ViewOp::Rotate90
+            | ViewOp::Rotate180
+            | ViewOp::Rotate270 => Vec::new(),
         }
     }
 }

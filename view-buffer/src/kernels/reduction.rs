@@ -2,9 +2,10 @@
 //! behind `ReductionOp::execute`.
 
 use crate::core::buffer::ViewBuffer;
+use crate::core::convert::CastFrom;
 use crate::core::dtype::{DType, ViewType};
-use crate::ops::reduction::{percentile_of, Percent, Reduction, ReductionOp, Statistic};
-use crate::ops::util::{coords_to_linear, displaces, linear_to_coords, maximum, minimum};
+use crate::ops::reduction::{Percent, Reduction, ReductionOp, Statistic};
+use crate::ops::util::{displaces, maximum, minimum};
 use std::cmp::Ordering::{Greater, Less};
 
 impl ReductionOp {
@@ -83,60 +84,63 @@ impl ReductionOp {
 
     fn reduce_axis_argmax<T>(&self, buffer: &ViewBuffer, axis: usize, is_max: bool) -> ViewBuffer
     where
-        T: Copy + Default + PartialOrd + ViewType + 'static,
+        T: Copy + PartialOrd + ViewType,
     {
-        let shape = buffer.shape();
-        let data = buffer.as_slice::<T>();
-
-        let mut out_shape: Vec<usize> = shape.to_vec();
-        let axis_size = out_shape.remove(axis);
-
-        // Coordinate mapping must run over the REAL remaining dims (possibly
-        // none, for a 1-D input); the [1] clamp below only pads the returned
-        // buffer's shape.
-        let coord_shape = out_shape.clone();
-        if out_shape.is_empty() {
-            out_shape.push(1);
-        }
-
-        let out_size: usize = out_shape.iter().product();
-        let mut output = vec![0i64; out_size];
-
-        let strides = compute_strides(shape);
-
-        // Reusable coordinate buffer (avoids per-iteration clone + insert)
-        let mut in_coords = vec![0usize; shape.len()];
-
-        for (out_idx, out) in output.iter_mut().enumerate() {
-            let out_coords = linear_to_coords(out_idx, &coord_shape);
-
-            // Build full coordinates from output coords
-            for (i, &c) in out_coords.iter().enumerate() {
-                let target = if i < axis { i } else { i + 1 };
-                in_coords[target] = c;
-            }
-
-            in_coords[axis] = 0;
-            let first_in_idx = coords_to_linear(&in_coords, &strides);
-            let mut best_val = data[first_in_idx];
+        let want = if is_max { Greater } else { Less };
+        let mut output = Vec::with_capacity(line_count(buffer.shape(), axis));
+        for_each_line::<T>(buffer, axis, |line| {
+            let mut best_val = line[0];
             let mut best_idx = 0usize;
-
-            for a in 1..axis_size {
-                in_coords[axis] = a;
-                let in_idx = coords_to_linear(&in_coords, &strides);
-                let val = data[in_idx];
-
-                let want = if is_max { Greater } else { Less };
+            for (a, &val) in line.iter().enumerate().skip(1) {
                 if displaces(&best_val, &val, want) {
                     best_val = val;
                     best_idx = a;
                 }
             }
+            output.push(best_idx as i64);
+        });
+        ViewBuffer::from_vec_with_shape(output, reduced_shape(buffer.shape(), axis))
+    }
+}
 
-            *out = best_idx as i64;
-        }
+/// `shape` without `axis`: the remaining axes, or `[1]` for a 1-D input.
+fn reduced_shape(shape: &[usize], axis: usize) -> Vec<usize> {
+    let mut out = shape.to_vec();
+    out.remove(axis);
+    if out.is_empty() {
+        out.push(1);
+    }
+    out
+}
 
-        ViewBuffer::from_vec_with_shape(output, out_shape)
+/// How many lines along `axis` a buffer of `shape` holds: one per element of
+/// the remaining axes (one for a 1-D input).
+fn line_count(shape: &[usize], axis: usize) -> usize {
+    shape
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != axis)
+        .map(|(_, &n)| n)
+        .product()
+}
+
+/// `f` with each line of `buffer` along `axis`, in the row-major order of
+/// the remaining axes: the one walk (`core::strided`) over the buffer with
+/// `axis` moved last, a line read where it lies when it is packed (the last
+/// axis of a contiguous buffer), else packed into a scratch.
+fn for_each_line<T: ViewType>(buffer: &ViewBuffer, axis: usize, mut f: impl FnMut(&[T])) {
+    use crate::core::strided::Walk;
+    use std::mem::MaybeUninit;
+    let rank = buffer.shape().len();
+    let len = buffer.shape()[axis];
+    let mut order: Vec<usize> = (0..rank).filter(|&i| i != axis).collect();
+    order.push(axis);
+    let lines = buffer.permute(&order);
+    let walk = Walk::of(&lines);
+    let mut cursor = walk.cursor();
+    let mut scratch = vec![MaybeUninit::<u64>::uninit(); (len * size_of::<T>()).div_ceil(8)];
+    for _ in 0..line_count(buffer.shape(), axis) {
+        f(cursor.next::<T>(len, &mut scratch));
     }
 }
 
@@ -187,53 +191,14 @@ pub(crate) fn gather<T: ViewType, M: ViewType + PartialOrd + Default>(
 
 /// `f` over each line of `buffer` along `axis`, as an f64 buffer of the
 /// remaining axes (`[1]` for a 1-D input).
-#[allow(clippy::needless_range_loop)]
 fn reduce_axis_to_f64<T, F>(buffer: &ViewBuffer, axis: usize, f: F) -> ViewBuffer
 where
-    T: Copy + Default + num_traits::NumCast + ViewType + 'static,
+    T: ViewType,
     F: Fn(&[T]) -> f64,
 {
-    let shape = buffer.shape();
-    let data = buffer.as_slice::<T>();
-
-    let mut out_shape: Vec<usize> = shape.to_vec();
-    let axis_size = out_shape.remove(axis);
-
-    // Coordinate mapping must run over the REAL remaining dims (possibly
-    // none, for a 1-D input); the [1] clamp below only pads the returned
-    // buffer's shape.
-    let coord_shape = out_shape.clone();
-    if out_shape.is_empty() {
-        out_shape.push(1);
-    }
-
-    let out_size: usize = out_shape.iter().product();
-    let mut output = vec![0.0f64; out_size];
-
-    let strides = compute_strides(shape);
-
-    // Allocate gather buffer once and reuse
-    let mut gather_buf = vec![T::default(); axis_size];
-    let mut in_coords = vec![0usize; shape.len()];
-
-    for (out_idx, out) in output.iter_mut().enumerate() {
-        let out_coords = linear_to_coords(out_idx, &coord_shape);
-
-        for (i, &c) in out_coords.iter().enumerate() {
-            let target = if i < axis { i } else { i + 1 };
-            in_coords[target] = c;
-        }
-
-        for a in 0..axis_size {
-            in_coords[axis] = a;
-            let in_idx = coords_to_linear(&in_coords, &strides);
-            gather_buf[a] = data[in_idx];
-        }
-
-        *out = f(&gather_buf);
-    }
-
-    ViewBuffer::from_vec_with_shape(output, out_shape)
+    let mut output = Vec::with_capacity(line_count(buffer.shape(), axis));
+    for_each_line::<T>(buffer, axis, |line| output.push(f(line)));
+    ViewBuffer::from_vec_with_shape(output, reduced_shape(buffer.shape(), axis))
 }
 
 /// `reduce(reduction, axis)`: the one implementation of each statistic over
@@ -275,9 +240,10 @@ pub(crate) fn reduce_by(buf: &ViewBuffer, reduction: Reduction, axis: Option<u32
 /// taken in `T` (by [`maximum`]/[`minimum`]'s NaN rule), then widened.
 fn line_stat<T>(values: &[T], reduction: Reduction) -> f64
 where
-    T: Copy + PartialOrd + num_traits::NumCast,
+    T: Copy + PartialOrd,
+    f64: CastFrom<T>,
 {
-    let wide = |x: T| -> f64 { num_traits::NumCast::from(x).unwrap_or(f64::NAN) };
+    let wide = f64::cast_from;
     let stat = match reduction {
         Reduction::Percentile(q) => return percentile_line(values, q),
         Reduction::Named(stat) => stat,
@@ -295,26 +261,29 @@ where
 }
 
 /// The `q`-th percentile of `values`, widened to f64 ([`percentile_of`]).
-fn percentile_line<T: Copy + num_traits::NumCast>(values: &[T], q: Percent) -> f64 {
-    let mut wide: Vec<f64> = values
-        .iter()
-        .map(|&x| num_traits::NumCast::from(x).unwrap_or(f64::NAN))
-        .collect();
+fn percentile_line<T: Copy>(values: &[T], q: Percent) -> f64
+where
+    f64: CastFrom<T>,
+{
+    let mut wide: Vec<f64> = values.iter().map(|&x| f64::cast_from(x)).collect();
     percentile_of(&mut wide, q.q())
 }
 
 /// The f64 mean of `values`.
-fn mean_f64<T: Copy + num_traits::NumCast>(values: &[T]) -> f64 {
-    let sum: f64 = values
-        .iter()
-        .map(|&x| num_traits::NumCast::from(x).unwrap_or(0.0))
-        .sum();
+fn mean_f64<T: Copy>(values: &[T]) -> f64
+where
+    f64: CastFrom<T>,
+{
+    let sum: f64 = values.iter().map(|&x| f64::cast_from(x)).sum();
     sum / values.len() as f64
 }
 
 /// The standard deviation of `values` with `ddof` delta degrees of freedom:
 /// NaN when there are no more than `ddof` values.
-fn std_f64<T: Copy + num_traits::NumCast>(values: &[T], ddof: u8) -> f64 {
+fn std_f64<T: Copy>(values: &[T], ddof: u8) -> f64
+where
+    f64: CastFrom<T>,
+{
     let n = values.len() as f64;
     let denominator = n - ddof as f64;
     if denominator <= 0.0 {
@@ -324,7 +293,7 @@ fn std_f64<T: Copy + num_traits::NumCast>(values: &[T], ddof: u8) -> f64 {
     let variance: f64 = values
         .iter()
         .map(|&x| {
-            let xf: f64 = num_traits::NumCast::from(x).unwrap_or(0.0);
+            let xf = f64::cast_from(x);
             (xf - mean).powi(2)
         })
         .sum::<f64>()
@@ -334,11 +303,11 @@ fn std_f64<T: Copy + num_traits::NumCast>(values: &[T], ddof: u8) -> f64 {
 
 /// The f64 sum of `values`: the one sum `reduce("sum")` reads, whole or
 /// along an axis. A sum of nothing is +0, not `f64`'s `Sum` identity, -0.
-fn sum_f64<T: Copy + num_traits::NumCast>(values: &[T]) -> f64 {
-    0.0 + values
-        .iter()
-        .map(|&x| num_traits::NumCast::from(x).unwrap_or(0.0))
-        .sum::<f64>()
+fn sum_f64<T: Copy>(values: &[T]) -> f64
+where
+    f64: CastFrom<T>,
+{
+    0.0 + values.iter().map(|&x| f64::cast_from(x)).sum::<f64>()
 }
 
 /// `[H, W(, C)]` pooled in `bh` x `bw` blocks (partial at the far edges),
@@ -375,10 +344,283 @@ pub(crate) fn pool_blocks(
     ViewBuffer::from_vec_with_shape(out, out_shape)
 }
 
-fn compute_strides(shape: &[usize]) -> Vec<usize> {
-    let mut strides = vec![1usize; shape.len()];
-    for i in (0..shape.len().saturating_sub(1)).rev() {
-        strides[i] = strides[i + 1] * shape[i + 1];
+impl Reduction {
+    /// `values` reduced (reordered in place). Over no values: NaN, except a
+    /// sum and a count (0).
+    pub fn of(self, values: &mut [f64]) -> f64 {
+        let n = values.len();
+        let stat = match self {
+            Reduction::Percentile(p) => return percentile_of(values, p.q()),
+            Reduction::Named(stat) => stat,
+        };
+        match stat {
+            Statistic::Count => return n as f64,
+            // Not `sum()` of nothing, which is -0 (`f64`'s `Sum` identity).
+            Statistic::Sum if n == 0 => return 0.0,
+            Statistic::Sum => return values.iter().sum(),
+            _ if n == 0 => return f64::NAN,
+            Statistic::Mean
+            | Statistic::Min
+            | Statistic::Max
+            | Statistic::Std
+            | Statistic::SampleStd
+            | Statistic::Median => {}
+        }
+        match stat {
+            Statistic::Mean => values.iter().sum::<f64>() / n as f64,
+            Statistic::Min => values.iter().copied().fold(values[0], minimum),
+            Statistic::Max => values.iter().copied().fold(values[0], maximum),
+            Statistic::Std | Statistic::SampleStd => {
+                let ddof = usize::from(stat == Statistic::SampleStd);
+                if n <= ddof {
+                    return f64::NAN;
+                }
+                let mean = values.iter().sum::<f64>() / n as f64;
+                let squares = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>();
+                (squares / (n - ddof) as f64).sqrt()
+            }
+            Statistic::Median => percentile_of(values, 50.0),
+            Statistic::Count | Statistic::Sum => unreachable!("answered above"),
+        }
     }
-    strides
+
+    /// The reduction `s` spells: a [`Statistic`]'s name, or `"pNN"`.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        if let Some(stat) = crate::naming::lookup(Statistic::NAMED, s) {
+            return Ok(Reduction::Named(stat));
+        }
+        // A percentile's digits only: no sign, exponent, space or bare dot,
+        // which `f64::from_str` would otherwise take.
+        let digits = s.strip_prefix('p').filter(|q| {
+            let mut parts = q.split('.');
+            let whole = parts.next().unwrap_or("");
+            let frac = parts.next();
+            parts.next().is_none()
+                && !whole.is_empty()
+                && whole.bytes().all(|b| b.is_ascii_digit())
+                && frac.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if let Some(q) = digits.and_then(|q| q.parse::<f64>().ok()) {
+            return Percent::new(q)
+                .map(Reduction::Percentile)
+                .map_err(|e| format!("reduction '{s}': {e}"));
+        }
+        Err(format!(
+            "unknown reduction '{s}', expected one of {:?} or a percentile \
+             spelled \"pNN\" (\"p90\", \"p62.5\")",
+            crate::naming::names(Statistic::NAMED)
+        ))
+    }
+
+    /// Its spelling: the statistic's name, or `"p62.5"`.
+    pub fn spelling(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Reduction::Named(stat) => stat.spelling().into(),
+            Reduction::Percentile(p) => format!("p{}", p.q()).into(),
+        }
+    }
+}
+
+/// The `q`-th percentile of `values` (reordered in place) by NumPy's default
+/// linear interpolation; NaN if any value is NaN or there are none. The one
+/// interpolation every [`Reduction`] reads.
+pub(crate) fn percentile_of(values: &mut [f64], q: f64) -> f64 {
+    if values.is_empty() || q.is_nan() || values.iter().any(|v| v.is_nan()) {
+        return f64::NAN;
+    }
+    let n = values.len();
+    debug_assert!(
+        (0.0..=100.0).contains(&q),
+        "a percentile's q is checked where it is given, got {q}"
+    );
+    let pos = q / 100.0 * (n - 1) as f64;
+    let lo = pos.floor() as usize;
+    let frac = pos - lo as f64;
+    // Selection, not a sort: the `lo`-th value in order, then the least of
+    // those after it is the next (O(n), where a sort is O(n log n) — per
+    // window in `rank_filter`).
+    let (_, &mut low, above) = values.select_nth_unstable_by(lo, f64::total_cmp);
+    match above.iter().copied().min_by(f64::total_cmp) {
+        Some(hi) => low * (1.0 - frac) + hi * frac,
+        None => low,
+    }
+}
+
+/// [`reduce_masked`](crate::ops::reduction::reduce_masked) along `axis` 0 or
+/// 1: each line's masked values, per channel, reduced by `reduction`.
+pub(crate) fn reduce_masked_along(
+    buffer: &ViewBuffer,
+    mask: &ViewBuffer,
+    reduction: Reduction,
+    axis: usize,
+) -> ViewBuffer {
+    let shape = buffer.shape();
+    let (h, w) = (shape[0], shape[1]);
+    let c = shape.get(2).copied().unwrap_or(1);
+    let values = buffer.cast_to(DType::F64).to_contiguous();
+    let values = values.as_slice::<f64>();
+    let mask = mask.cast_to(DType::F64).to_contiguous();
+    let keep = mask.as_slice::<f64>();
+    let at = |y: usize, x: usize, ch: usize| values[(y * w + x) * c + ch];
+    let set = |y: usize, x: usize| keep[y * w + x] > 0.0;
+    let mut selected = Vec::new();
+    // Axis 0 runs down each column, axis 1 along each row.
+    let (lines, len) = if axis == 0 { (w, h) } else { (h, w) };
+    let mut out = Vec::with_capacity(lines * c);
+    for line in 0..lines {
+        for ch in 0..c {
+            selected.clear();
+            for i in 0..len {
+                let (y, x) = if axis == 0 { (i, line) } else { (line, i) };
+                if set(y, x) {
+                    selected.push(at(y, x, ch));
+                }
+            }
+            out.push(reduction.of(&mut selected));
+        }
+    }
+    let out_shape = if shape.len() == 3 {
+        vec![lines, c]
+    } else {
+        vec![lines]
+    };
+    ViewBuffer::from_vec_with_shape(out, out_shape)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::dtype::with_dtype;
+
+    /// Deterministic values with ties, negatives and fractions.
+    fn values(n: usize) -> Vec<f64> {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        (0..n)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                ((state >> 40) % 41) as f64 * 0.75 - 9.0
+            })
+            .collect()
+    }
+
+    /// Every line of `buf` along `axis`, in the row-major order of the other
+    /// axes: each packed element scattered to its line by index arithmetic.
+    fn reference_lines<T: ViewType>(buf: &ViewBuffer, axis: usize) -> Vec<Vec<T>> {
+        let shape = buf.shape().to_vec();
+        let packed = buf.to_contiguous();
+        let data = packed.as_slice::<T>();
+        let len = shape[axis];
+        let mut lines = vec![Vec::with_capacity(len); line_count(&shape, axis)];
+        for (i, &v) in data.iter().enumerate() {
+            let (mut rest, mut slot, mut weight) = (i, 0, 1);
+            for d in (0..shape.len()).rev() {
+                let c = rest % shape[d];
+                rest /= shape[d];
+                if d != axis {
+                    slot += c * weight;
+                    weight *= shape[d];
+                }
+            }
+            lines[slot].push(v);
+        }
+        lines
+    }
+
+    /// The layouts a line is read from: packed, a transpose, and a flip of
+    /// every axis.
+    fn layouts(buf: &ViewBuffer) -> Vec<ViewBuffer> {
+        let rank = buf.shape().len();
+        let reversed: Vec<usize> = (0..rank).rev().collect();
+        let mut out = vec![buf.clone(), buf.permute(&reversed)];
+        out.push(buf.flip(&(0..rank).collect::<Vec<_>>()));
+        out
+    }
+
+    const SHAPES: &[&[usize]] = &[
+        &[7],
+        &[1],
+        &[4, 5],
+        &[1, 6],
+        &[3, 4, 3],
+        &[5, 1, 2],
+        &[2, 3, 2, 4],
+        // A line longer than the walk's own scratch.
+        &[9000, 2],
+    ];
+
+    /// Every axis line the kernels read is the line the per-element
+    /// reference gathers, for every dtype, rank, axis and layout: a
+    /// statistic and an arg-extreme over each are bit-identical.
+    #[test]
+    fn axis_lines_match_a_per_element_reference() {
+        let reductions = [
+            Reduction::Named(Statistic::Sum),
+            Reduction::Named(Statistic::Mean),
+            Reduction::Named(Statistic::Min),
+            Reduction::Named(Statistic::Max),
+            Reduction::Named(Statistic::Std),
+            Reduction::Named(Statistic::SampleStd),
+            Reduction::Named(Statistic::Median),
+            Reduction::Percentile(Percent::MEDIAN),
+        ];
+        for &dtype in DType::ALL {
+            for &shape in SHAPES {
+                let n: usize = shape.iter().product();
+                let mut data = values(n);
+                if matches!(dtype, DType::F32 | DType::F64) && n > 3 {
+                    data[n / 2] = f64::NAN;
+                }
+                let base = ViewBuffer::from_vec_with_shape(data, shape.to_vec()).cast_to(dtype);
+                for view in layouts(&base) {
+                    for axis in 0..view.shape().len() {
+                        with_dtype!(dtype, T => {
+                            let lines = reference_lines::<T>(&view, axis);
+                            let mut seen = 0;
+                            for_each_line::<T>(&view, axis, |line| {
+                                let same = line.len() == lines[seen].len()
+                                    && line.iter().zip(&lines[seen]).all(|(a, b)| {
+                                        f64::cast_from(*a).to_bits() == f64::cast_from(*b).to_bits()
+                                    });
+                                assert!(same, "{dtype:?} {shape:?} axis {axis} line {seen}");
+                                seen += 1;
+                            });
+                            assert_eq!(seen, lines.len());
+                            for reduction in reductions {
+                                let got = reduce_by(&view, reduction, Some(axis as u32));
+                                let want: Vec<u64> = lines
+                                    .iter()
+                                    .map(|l| line_stat::<T>(l, reduction).to_bits())
+                                    .collect();
+                                let got: Vec<u64> =
+                                    got.as_slice::<f64>().iter().map(|v| v.to_bits()).collect();
+                                assert_eq!(got, want, "{dtype:?} {shape:?} axis {axis}");
+                            }
+                            for (op, want) in [
+                                (ReductionOp::ArgMax { axis: axis as u32 }, Greater),
+                                (ReductionOp::ArgMin { axis: axis as u32 }, Less),
+                            ] {
+                                let got = op.execute_arg(&view);
+                                let expected: Vec<i64> = lines
+                                    .iter()
+                                    .map(|l| {
+                                        let mut best = 0;
+                                        for a in 1..l.len() {
+                                            if displaces(&l[best], &l[a], want) {
+                                                best = a;
+                                            }
+                                        }
+                                        best as i64
+                                    })
+                                    .collect();
+                                assert_eq!(got.as_slice::<i64>(), &expected[..]);
+                                assert_eq!(got.shape(), &reduced_shape(view.shape(), axis)[..]);
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    }
 }

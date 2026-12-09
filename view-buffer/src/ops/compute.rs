@@ -390,7 +390,34 @@ impl<M: Mode> ComputeOp<M> {
                 expand: true,
                 ..
             } => OpShape::RotateExpand(Sym::Known(*angle_deg)),
-            _ => OpShape::Preserve,
+            ComputeOp::Cast { .. }
+            | ComputeOp::Scale { .. }
+            | ComputeOp::Relu
+            | ComputeOp::Normalize { .. }
+            | ComputeOp::NormalizePreset { .. }
+            | ComputeOp::NormalizePercentile { .. }
+            | ComputeOp::NormalizeRange { .. }
+            | ComputeOp::Clamp { .. }
+            | ComputeOp::AdjustContrast { .. }
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::Invert
+            | ComputeOp::Neg
+            | ComputeOp::Abs
+            | ComputeOp::Sqrt
+            | ComputeOp::Square
+            | ComputeOp::Reciprocal
+            | ComputeOp::Sign
+            | ComputeOp::Floor
+            | ComputeOp::Ceil
+            | ComputeOp::Round
+            | ComputeOp::Trunc
+            | ComputeOp::ClampMin { .. }
+            | ComputeOp::ClampMax { .. }
+            | ComputeOp::AddConstant { .. }
+            | ComputeOp::SubtractConstant { .. }
+            | ComputeOp::Fused(_)
+            | ComputeOp::Scalar(_)
+            | ComputeOp::RotateAffine { .. } => OpShape::Preserve,
         }
     }
 
@@ -505,7 +532,36 @@ impl<M: Mode> ComputeOp<M> {
                 let v = |p| M::sym(p).known().map(f64::from);
                 return window("normalize_range", v(low), v(high));
             }
-            _ => {}
+            ComputeOp::Cast { .. }
+            | ComputeOp::Scale { .. }
+            | ComputeOp::Relu
+            | ComputeOp::Normalize { .. }
+            | ComputeOp::NormalizePreset { .. }
+            | ComputeOp::Clamp { .. }
+            | ComputeOp::AdjustContrast { .. }
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::Invert
+            | ComputeOp::Neg
+            | ComputeOp::Abs
+            | ComputeOp::Sqrt
+            | ComputeOp::Square
+            | ComputeOp::Reciprocal
+            | ComputeOp::Sign
+            | ComputeOp::Floor
+            | ComputeOp::Ceil
+            | ComputeOp::Round
+            | ComputeOp::Trunc
+            | ComputeOp::ClampMin { .. }
+            | ComputeOp::ClampMax { .. }
+            | ComputeOp::AddConstant { .. }
+            | ComputeOp::SubtractConstant { .. }
+            | ComputeOp::WarpAffine { .. }
+            | ComputeOp::RotateAndScale { .. }
+            | ComputeOp::Rotate { .. }
+            | ComputeOp::Affine(_)
+            | ComputeOp::Fused(_)
+            | ComputeOp::Scalar(_)
+            | ComputeOp::RotateAffine { .. } => {}
         }
         let ComputeOp::NormalizePreset { mean, std, .. } = self else {
             return Ok(());
@@ -612,7 +668,35 @@ impl ComputeOp {
                 interpolation: InterpolationType::Bilinear,
                 border_value: 0.0,
             })),
-            other => ViewDto::Compute(other),
+            other @ (ComputeOp::Cast { .. }
+            | ComputeOp::Scale { .. }
+            | ComputeOp::Relu
+            | ComputeOp::Normalize { .. }
+            | ComputeOp::NormalizePreset { .. }
+            | ComputeOp::NormalizePercentile { .. }
+            | ComputeOp::NormalizeRange { .. }
+            | ComputeOp::Clamp { .. }
+            | ComputeOp::AdjustContrast { .. }
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::Invert
+            | ComputeOp::Neg
+            | ComputeOp::Abs
+            | ComputeOp::Sqrt
+            | ComputeOp::Square
+            | ComputeOp::Reciprocal
+            | ComputeOp::Sign
+            | ComputeOp::Floor
+            | ComputeOp::Ceil
+            | ComputeOp::Round
+            | ComputeOp::Trunc
+            | ComputeOp::ClampMin { .. }
+            | ComputeOp::ClampMax { .. }
+            | ComputeOp::AddConstant { .. }
+            | ComputeOp::SubtractConstant { .. }
+            | ComputeOp::Affine(_)
+            | ComputeOp::Fused(_)
+            | ComputeOp::Scalar(_)
+            | ComputeOp::RotateAffine { .. }) => ViewDto::Compute(other),
         }
     }
 
@@ -635,7 +719,23 @@ impl ComputeOp {
             ComputeOp::AddConstant { value } => ScalarOp::Add(value),
             ComputeOp::SubtractConstant { value } => ScalarOp::Sub(value),
             ComputeOp::Scalar(ref s) => s.clone(),
-            _ => return None,
+            ComputeOp::Cast { .. }
+            | ComputeOp::Scale { .. }
+            | ComputeOp::Relu
+            | ComputeOp::Normalize { .. }
+            | ComputeOp::NormalizePreset { .. }
+            | ComputeOp::NormalizePercentile { .. }
+            | ComputeOp::NormalizeRange { .. }
+            | ComputeOp::Clamp { .. }
+            | ComputeOp::AdjustContrast { .. }
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::Invert
+            | ComputeOp::WarpAffine { .. }
+            | ComputeOp::RotateAndScale { .. }
+            | ComputeOp::Rotate { .. }
+            | ComputeOp::Affine(_)
+            | ComputeOp::Fused(_)
+            | ComputeOp::RotateAffine { .. } => return None,
         })
     }
 }
@@ -1047,7 +1147,35 @@ pub(crate) fn apply_compute_inner(buf: ViewBuffer, op: ComputeOp) -> ViewBuffer 
         } => crate::kernels::warp::rotate(buf, angle_deg, expand, interpolation, border_value),
         // Every per-value op: the scalar family, scale, relu, clamp, invert,
         // gamma, contrast, normalize and fused chains.
-        ref per_value => crate::kernels::elementwise::apply(buf, per_value),
+        ref per_value @ (ComputeOp::Scale { .. }
+        | ComputeOp::Relu
+        | ComputeOp::Normalize { .. }
+        | ComputeOp::NormalizePreset { .. }
+        | ComputeOp::NormalizePercentile { .. }
+        | ComputeOp::NormalizeRange { .. }
+        | ComputeOp::Clamp { .. }
+        | ComputeOp::AdjustContrast { .. }
+        | ComputeOp::AdjustGamma { .. }
+        | ComputeOp::Invert
+        | ComputeOp::Neg
+        | ComputeOp::Abs
+        | ComputeOp::Sqrt
+        | ComputeOp::Square
+        | ComputeOp::Reciprocal
+        | ComputeOp::Sign
+        | ComputeOp::Floor
+        | ComputeOp::Ceil
+        | ComputeOp::Round
+        | ComputeOp::Trunc
+        | ComputeOp::ClampMin { .. }
+        | ComputeOp::ClampMax { .. }
+        | ComputeOp::AddConstant { .. }
+        | ComputeOp::SubtractConstant { .. }
+        | ComputeOp::WarpAffine { .. }
+        | ComputeOp::RotateAndScale { .. }
+        | ComputeOp::Rotate { .. }
+        | ComputeOp::Fused(_)
+        | ComputeOp::Scalar(_)) => crate::kernels::elementwise::apply(buf, per_value),
     }
 }
 

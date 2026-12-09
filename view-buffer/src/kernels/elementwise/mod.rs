@@ -260,7 +260,7 @@ pub(crate) fn percentile_window(
 ) -> (f32, f32) {
     let mut values = stats::values_f64(buf);
     let mut at = |p: crate::ops::reduction::Percent| {
-        crate::ops::reduction::percentile_of(&mut values, p.q()) as f32
+        crate::kernels::reduction::percentile_of(&mut values, p.q()) as f32
     };
     (at(low), at(high))
 }

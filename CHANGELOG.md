@@ -12,6 +12,13 @@ is in the git history of this file.
 
 ## [Unreleased]
 
+### Breaking changes
+
+- An op that enlarges its input past 512 MiB (`resize`, `pad`, `pad_to_size`,
+  `warp_affine`, ...) is now an error for that row; it used to allocate, and
+  could abort the process. An op that does not enlarge its input (a cast, a
+  crop) is unaffected.
+
 ## [0.43.0] — 2026-12-08
 
 Every reduction is one method, `reduce()`, and an output's own type is
