@@ -1010,14 +1010,17 @@ class Pipeline(_OpsMixin):
 
         # Resolve scale factors
         if scale is None and scale_x is None and scale_y is None:
-            msg = "Must specify 'scale' or 'scale_x'/'scale_y'"
+            msg = "resize_scale: must specify 'scale' or 'scale_x'/'scale_y'"
             raise ValueError(msg)
 
         actual_scale_x = scale_x if scale_x is not None else scale
         actual_scale_y = scale_y if scale_y is not None else scale
 
         if actual_scale_x is None or actual_scale_y is None:
-            msg = "Must specify both scale factors or use 'scale' for uniform scaling"
+            msg = (
+                "resize_scale: must specify both scale factors or use 'scale' "
+                "for uniform scaling"
+            )
             raise ValueError(msg)
 
         return self._resize_scale(
@@ -1123,15 +1126,15 @@ class Pipeline(_OpsMixin):
         has_shape = shape is not None
 
         if not has_explicit and not has_shape:
-            msg = "Must specify width/height or shape, not neither"
+            msg = "rasterize: must specify width/height or shape, not neither"
             raise ValueError(msg)
         if has_explicit and has_shape:
-            msg = "Specify width/height or shape, not both"
+            msg = "rasterize: specify width/height or shape, not both"
             raise ValueError(msg)
 
         if shape is None:
             if width is None or height is None:
-                msg = "Both 'width' and 'height' must be specified together"
+                msg = "rasterize: both 'width' and 'height' must be specified together"
                 raise ValueError(msg)
             # H/W come from `GeometryOp::Rasterize`'s `shape` and the
             # single-channel output from the op's `fixed:1` channel rule; none
@@ -1141,7 +1144,7 @@ class Pipeline(_OpsMixin):
             from polars_cv.lazy import LazyPipelineExpr
 
             if not isinstance(shape, LazyPipelineExpr):
-                msg = "'shape' must be a LazyPipelineExpr"
+                msg = "rasterize: 'shape' must be a LazyPipelineExpr"
                 raise TypeError(msg)
             # The canvas is the node's: `_encode_field` records it in
             # `_node_refs`, which plans the canvas from its state and makes it
