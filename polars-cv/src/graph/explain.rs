@@ -91,7 +91,7 @@ pub(crate) struct OutputDesc {
 /// Describe `graph_json`. `inputs[i]` names plugin input `i`, the expression
 /// a slot or a root's column reads.
 pub(crate) fn describe(graph_json: &str, inputs: &[String]) -> PolarsResult<Description> {
-    let compiled = crate::graph::get_or_compile(graph_json)?;
+    let (compiled, _) = crate::graph::get_or_compile(graph_json)?;
     let graph = compiled.graph();
     let names = Names(inputs);
 

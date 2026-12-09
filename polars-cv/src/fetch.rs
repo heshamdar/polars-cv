@@ -757,6 +757,12 @@ impl<'a> Fetcher<'a> {
         }
     }
 
+    /// The cloud options this fetcher reads with (test instrumentation).
+    #[cfg(test)]
+    pub(crate) fn options(&self) -> Option<&CloudOptions> {
+        self.shared.options.as_ref()
+    }
+
     /// Row `row`'s bytes: `None` for a null path.
     ///
     /// Every read in the plugin passes through here (or

@@ -316,8 +316,8 @@ pub struct GraphKwargs {
 /// Everything data-dependent ("auto" dtype resolution, per-row decode/params)
 /// happens inside `CompiledGraph::execute` per call.
 fn execute_graph(inputs: &[Series], kwargs: &GraphKwargs) -> PolarsResult<Series> {
-    let compiled = crate::graph::get_or_compile(&kwargs.graph_json)?;
-    compiled.execute(inputs)
+    let (compiled, credentials) = crate::graph::get_or_compile(&kwargs.graph_json)?;
+    compiled.execute(inputs, &credentials)
 }
 
 /// Unified pipeline graph execution for single output.
@@ -352,7 +352,7 @@ fn check_geom_call(function: &str, args_json: &str) -> PyResult<()> {
 #[pyfunction]
 fn check_graph(graph_json: &str) -> PyResult<()> {
     let fail = |e: PolarsError| py_value_error(e.to_string());
-    let compiled = crate::graph::get_or_compile(graph_json).map_err(fail)?;
+    let (compiled, _) = crate::graph::get_or_compile(graph_json).map_err(fail)?;
     let graph = compiled.graph();
     let pending = crate::graph::compiled::column_facts_pending(graph).map_err(fail)?;
     for (alias, spec) in crate::graph::resolved_output_specs(graph, &[]).map_err(fail)? {
@@ -425,7 +425,7 @@ fn unified_output_dtype(input_fields: &[Field], kwargs: GraphKwargs) -> PolarsRe
     // uses, and `"auto"` sentinels are resolved by the same
     // `resolved_output_specs` — the planned and executed schema are computed
     // by exactly one piece of logic and cannot diverge.
-    let compiled = crate::graph::get_or_compile(&kwargs.graph_json)?;
+    let (compiled, _) = crate::graph::get_or_compile(&kwargs.graph_json)?;
     let graph = compiled.graph();
     let resolved = crate::graph::resolved_output_specs(
         graph,

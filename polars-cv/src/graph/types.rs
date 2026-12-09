@@ -706,9 +706,9 @@ mod node_wire_tests {
         };
         let a = Series::new("a".into(), &[blob(vec![1.0, 2.0])]);
         let b = Series::new("b".into(), &[blob(vec![10.0, 20.0])]);
-        let out = CompiledGraph::compile(graph)
+        let out = CompiledGraph::compile_json(graph)
             .unwrap()
-            .execute(&[a, b])
+            .execute_without_credentials(&[a, b])
             .unwrap();
         let sum = ViewBuffer::from_blob(out.binary().unwrap().get(0).unwrap()).unwrap();
         assert_eq!(sum.as_slice::<f32>(), &[11.0, 22.0]);

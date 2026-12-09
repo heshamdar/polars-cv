@@ -19,8 +19,11 @@ use crate::graph::decode::dtype_from_polars_leaf;
 use crate::graph::types::{NodeInput, OutputSpec, UnifiedGraph};
 use crate::plan::State;
 
-/// The exact graph JSON a graph was compiled from. Stored on the compiled
-/// graph so cache hits are validated by full equality, never by hash alone.
+use super::credentials::RedactedGraph;
+
+/// The redacted graph JSON a graph was compiled from (every `cloud_options`
+/// value a placeholder). Stored on the compiled graph so cache hits are
+/// validated by full equality, never by hash alone.
 pub(super) struct GraphKwargsKey {
     pub(super) graph_json: String,
 }
@@ -76,9 +79,6 @@ pub(super) struct PlannedDecode {
     /// The source declared `on_error: "null"`: a decode error becomes a null
     /// node output instead of failing the row.
     pub(super) source_null: bool,
-    /// Cloud credentials for a `file_path` source, parsed once at the edge
-    /// from the source spec's string map.
-    pub(super) cloud_options: Option<crate::cloud::CloudOptions>,
     /// The path allowlist the source's `allowed_roots` resolve to, or why they
     /// do not (none given, `[]`, `"*"` beside roots). Kept as the outcome
     /// rather than raised here: an `auto` source only reads paths when its
@@ -174,7 +174,7 @@ pub struct CompiledGraph {
     /// How many plugin inputs this graph reads: one past the highest slot or
     /// column binding. Checked against each call's inputs.
     pub(super) min_inputs: usize,
-    /// The exact kwargs this graph was compiled from, kept for exact-match
+    /// The redacted kwargs this graph was compiled from, kept for exact-match
     /// cache validation.
     pub(super) key: GraphKwargsKey,
     /// Which threads executed rows of this graph and, when armed, a wait
@@ -200,8 +200,10 @@ pub struct CompiledGraph {
 }
 
 impl CompiledGraph {
-    /// Compile a graph from the plugin kwargs.
-    pub fn compile(graph_json: &str) -> PolarsResult<Self> {
+    /// Compile a graph from the plugin kwargs, redacted: taking only the
+    /// redacted form is what keeps credentials out of the compiled graph.
+    pub(crate) fn compile(redacted: &RedactedGraph<'_>) -> PolarsResult<Self> {
+        let graph_json = redacted.json();
         let mut graph = UnifiedGraph::from_json(graph_json)?;
         let min_inputs = prepare_graph_params(&mut graph)?;
         // A graph that does not plan is refused whole, before any row runs.
@@ -255,12 +257,6 @@ impl CompiledGraph {
                         column: *column,
                         source: source.clone(),
                         source_null: source.nulls_on_error(),
-                        cloud_options: source
-                            .path_settings()
-                            .0
-                            .map(crate::cloud::CloudOptions::from_map)
-                            .transpose()
-                            .map_err(|e| polars_err!(ComputeError: "{e}"))?,
                         path_policy: crate::fetch::PathPolicy::resolve(source.path_settings().1),
                         hint: decode_hint(&steps, source),
                     }))
@@ -302,6 +298,13 @@ impl CompiledGraph {
             #[cfg(test)]
             plan_builds: AtomicUsize::new(0),
         })
+    }
+
+    /// Compile `graph_json`, dropping its credentials (tests that read no
+    /// cloud path).
+    #[cfg(test)]
+    pub(crate) fn compile_json(graph_json: &str) -> PolarsResult<Self> {
+        Self::compile(&super::credentials::split(graph_json)?.0)
     }
 
     /// The compiled form of one node, by id.

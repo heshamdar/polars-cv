@@ -35,6 +35,8 @@ is in the git history of this file.
   read outside `allowed_roots` (Linux and macOS).
 - `CloudOptions(token_command=...)` is stopped after 60 seconds and gets no
   stdin; an error repeats only the end of its stderr.
+- A source's `cloud_options` values (tokens, keys) are no longer kept by the
+  process after its query, nor printed by `explain()`.
 
 ### Changed
 

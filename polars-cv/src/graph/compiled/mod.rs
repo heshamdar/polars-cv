@@ -19,10 +19,17 @@
 //! Per-row decode, per-row shapes, and per-row nulls remain exactly per-row,
 //! so one cached graph is valid for inputs of any size, dtype mix, or null
 //! pattern. A cache hit additionally requires **full string equality** of the
-//! kwargs — the hash alone is never trusted.
+//! key — the hash alone is never trusted.
+//!
+//! A `CompiledGraph` must also contain **no credential**. The key and the
+//! compiled form are the graph with every `cloud_options` value replaced by a
+//! placeholder ([`credentials::split`]); `compile` accepts only that redacted
+//! form, and a call's parsed options travel beside the cached graph into
+//! `execute` and on to its fetchers, so each call reads with its own.
 
 mod cache;
 mod compile;
+mod credentials;
 mod run;
 #[cfg(test)]
 mod tests;

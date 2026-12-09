@@ -65,8 +65,10 @@ Execution is split into a cacheable **compile** phase and a per-call phase
 (`graph/compiled/`):
 
 1. `get_or_compile()` fetches a `CompiledGraph` from a process-wide cache
-   keyed by `graph_json` — hash plus full string equality, never the hash
-   alone. On miss, `CompiledGraph::compile()` parses the JSON, computes the
+   keyed by `graph_json` with every `cloud_options` value redacted
+   (`credentials::split`) — hash plus full string equality, never the hash
+   alone. It returns the call's own parsed cloud options beside the graph;
+   they go to `execute` and its fetchers and are never cached. On miss, `CompiledGraph::compile()` parses the JSON, computes the
    topological order, records the highest slot any param reads (each call
    checks it against the inputs supplied), and resolves
    all-literal ops once (`OpResolver::Static`); ops with dynamic params
@@ -79,7 +81,9 @@ Execution is split into a cacheable **compile** phase and a per-call phase
 
 **Cache-safety invariant:** `CompiledGraph` must contain nothing derived from
 the data (no input dtypes, shapes, row counts, or null masks) — one cached
-graph must behave identically across heterogeneous inputs. See the module
+graph must behave identically across heterogeneous inputs — and no
+credential: `compile` takes only the redacted graph, so graphs differing only
+in credentials share an entry and each call reads with its own. See the module
 docs in `graph/compiled/mod.rs` and `tests/test_graph_cache.py`.
 
 ### Op resolution

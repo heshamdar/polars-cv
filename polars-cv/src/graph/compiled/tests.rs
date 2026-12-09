@@ -55,8 +55,8 @@ fn blob_and_raw_sources_decode_via_zero_copy() {
     // blob: f32 buffer round-trips through source(blob) → relu → sink(blob).
     let buf = ViewBuffer::from_vec_with_shape(vec![1.0f32, -2.0, 3.0], vec![3]);
     let input = Series::new("b".into(), &[buf.to_blob()]);
-    let compiled = CompiledGraph::compile(SIMPLE_GRAPH).unwrap();
-    let out = compiled.execute(&[input]).unwrap();
+    let compiled = CompiledGraph::compile_json(SIMPLE_GRAPH).unwrap();
+    let out = compiled.execute_without_credentials(&[input]).unwrap();
     let out_bytes = out.binary().unwrap().get(0).unwrap();
     let decoded = ViewBuffer::from_blob(out_bytes).unwrap();
     assert_eq!(decoded.as_slice::<f32>(), &[1.0, 0.0, 3.0]);
@@ -76,8 +76,8 @@ fn blob_and_raw_sources_decode_via_zero_copy() {
             }
         }"#;
     let input = Series::new("r".into(), &[vec![1u8, 2, 3]]);
-    let compiled = CompiledGraph::compile(RAW_GRAPH).unwrap();
-    let out = compiled.execute(&[input]).unwrap();
+    let compiled = CompiledGraph::compile_json(RAW_GRAPH).unwrap();
+    let out = compiled.execute_without_credentials(&[input]).unwrap();
     let out_bytes = out.binary().unwrap().get(0).unwrap();
     let decoded = ViewBuffer::from_blob(out_bytes).unwrap();
     assert_eq!(decoded.as_slice::<f32>(), &[1.0, 2.0, 3.0]);
@@ -197,7 +197,7 @@ thread_local! {
 }
 
 fn exec(graph: &str, inputs: &[Series]) -> Series {
-    let compiled = CompiledGraph::compile(graph).expect("graph must compile");
+    let compiled = CompiledGraph::compile_json(graph).expect("graph must compile");
     EXECUTED_STEPS.with(|seen| {
         let mut seen = seen.borrow_mut();
         for step in compiled.plan.iter().flat_map(|np| &np.steps) {
@@ -218,7 +218,9 @@ fn exec(graph: &str, inputs: &[Series]) -> Series {
             }
         }
     });
-    compiled.execute(inputs).expect("graph must execute")
+    compiled
+        .execute_without_credentials(inputs)
+        .expect("graph must execute")
 }
 
 fn mask_blob() -> Vec<u8> {
@@ -522,9 +524,9 @@ fn every_graph_step_variant_executes() {
     };
     let blob_input = [Series::new("b".into(), std::slice::from_ref(&f32_blob))];
     assert_eq!(exec(&declared("[2, 2]"), &blob_input).null_count(), 0);
-    let err = CompiledGraph::compile(&declared("[2, 3]"))
+    let err = CompiledGraph::compile_json(&declared("[2, 3]"))
         .unwrap()
-        .execute(&blob_input)
+        .execute_without_credentials(&blob_input)
         .unwrap_err()
         .to_string();
     assert!(
@@ -588,12 +590,90 @@ fn percentile_reduction_is_scalar() {
 
 #[test]
 fn cache_hit_returns_same_compilation() {
-    let a = get_or_compile(SIMPLE_GRAPH).unwrap();
-    let b = get_or_compile(SIMPLE_GRAPH).unwrap();
+    let (a, _) = get_or_compile(SIMPLE_GRAPH).unwrap();
+    let (b, _) = get_or_compile(SIMPLE_GRAPH).unwrap();
     assert!(
         Arc::ptr_eq(&a, &b),
         "identical kwargs must hit the cache, not recompile"
     );
+}
+
+/// A graph reading `gs://bucket/` paths with `token` as its bearer token and
+/// as a pass-through SAS token, so a credential the reserved keys do not name
+/// is covered too.
+fn credentialed_graph(token: &str) -> String {
+    format!(
+        r#"{{"version": 2,
+            "nodes": {{"n0": {{"input": {{"decode": {{"column": 0, "source": {{
+                "format": "file_path", "allowed_roots": ["gs://bucket/"],
+                "cloud_options": {{"bearer_token": "{token}",
+                                   "azure_storage_sas_token": "{token}"}}}}}}}},
+                "ops": [{{"op": "relu"}}]}}}},
+            "outputs": {{"_output": {{"node": "n0", "sink": {{"format": "blob"}}}}}}}}"#
+    )
+}
+
+/// No credential outlives its call: the compiled-graph cache's keys and the
+/// compiled graph it holds carry none, whichever entry point compiled it
+/// (execution, schema, `check_graph` and `explain` all go through
+/// `get_or_compile`), and neither does `explain`'s text.
+#[test]
+fn no_credential_reaches_the_graph_cache() {
+    const SECRET: &str = "s3cr3t-bearer-0b5e7d";
+    let graph = credentialed_graph(SECRET);
+    let (compiled, credentials) = get_or_compile(&graph).unwrap();
+    assert_eq!(
+        credentials.for_node("n0").unwrap().bearer_token.as_deref(),
+        Some(SECRET),
+        "the call itself keeps its credentials"
+    );
+    for key in cached_keys() {
+        assert!(!key.contains(SECRET), "a cache key holds the secret: {key}");
+    }
+    let held = format!("{:?}", compiled.graph());
+    assert!(
+        !held.contains(SECRET),
+        "the compiled graph holds it: {held}"
+    );
+    assert!(held.contains(super::credentials::REDACTED), "{held}");
+    let described = crate::graph::explain::describe(&graph, &["paths".into()])
+        .unwrap()
+        .to_string();
+    assert!(
+        !described.contains(SECRET),
+        "explain prints it: {described}"
+    );
+}
+
+/// Two calls of one graph that differ only in credentials share a compiled
+/// entry, and each call's fetcher gets its own call's credentials: a rotated
+/// token is used by the next call, never the one cached first.
+#[test]
+fn each_call_reads_with_its_own_credentials() {
+    let paths = Series::new("p".into(), &["gs://bucket/a.png"]);
+    let (first, first_credentials) = get_or_compile(&credentialed_graph("token-a")).unwrap();
+    let (second, second_credentials) = get_or_compile(&credentialed_graph("token-b")).unwrap();
+    assert!(
+        Arc::ptr_eq(&first, &second),
+        "credentials are not part of the key"
+    );
+    for (compiled, credentials, token) in [
+        (&first, &first_credentials, "token-a"),
+        (&second, &second_credentials, "token-b"),
+    ] {
+        let inputs = std::slice::from_ref(&paths);
+        let fetchers = compiled.fetchers(inputs, credentials).unwrap();
+        let options = fetchers[0].as_ref().expect("a path fetcher").options();
+        let options = options.expect("the call's options");
+        assert_eq!(options.bearer_token.as_deref(), Some(token));
+        assert_eq!(
+            options
+                .config
+                .get("azure_storage_sas_token")
+                .map(String::as_str),
+            Some(token)
+        );
+    }
 }
 
 const RAW_CHAIN_GRAPH: &str = r#"{
@@ -625,11 +705,11 @@ fn static_segments_plan_once_per_source_layout() {
         vec![2, 12, 22, 32],
         vec![5, 6, 7, 8, 9, 10],
     ];
-    let compiled = CompiledGraph::compile(RAW_CHAIN_GRAPH).unwrap();
+    let compiled = CompiledGraph::compile_json(RAW_CHAIN_GRAPH).unwrap();
     let input = Series::new("r".into(), &rows);
     let mut out = None;
     let plans = plans_during(&compiled, || {
-        out = Some(compiled.execute(&[input]).unwrap())
+        out = Some(compiled.execute_without_credentials(&[input]).unwrap())
     });
     assert_eq!(
         plans, 2,
@@ -640,7 +720,7 @@ fn static_segments_plan_once_per_source_layout() {
     let out = out.unwrap();
     for (i, row) in rows.iter().enumerate() {
         let alone = compiled
-            .execute(&[Series::new("r".into(), std::slice::from_ref(row))])
+            .execute_without_credentials(&[Series::new("r".into(), std::slice::from_ref(row))])
             .unwrap();
         assert_eq!(
             out.binary().unwrap().get(i),
@@ -725,8 +805,8 @@ fn a_poisoned_graph_cache_still_serves() {
     });
     assert!(poisoned.is_err() && graph_cache().is_poisoned());
     let graph = SIMPLE_GRAPH.replace("relu", "abs");
-    let first = get_or_compile(&graph).unwrap();
-    let second = get_or_compile(&graph).unwrap();
+    let (first, _) = get_or_compile(&graph).unwrap();
+    let (second, _) = get_or_compile(&graph).unwrap();
     assert!(Arc::ptr_eq(&first, &second), "a hit after the poison");
 }
 
@@ -735,12 +815,13 @@ fn a_poisoned_graph_cache_still_serves() {
 /// pyo3-polars' FFI catch, which reports a bare panic with no message.
 #[test]
 fn a_panic_building_the_series_is_the_calls_error() {
-    let compiled = CompiledGraph::compile(SIMPLE_GRAPH).unwrap();
+    let compiled = CompiledGraph::compile_json(SIMPLE_GRAPH).unwrap();
     compiled.build_panics.store(true, Ordering::SeqCst);
     let blob = ViewBuffer::from_vec_with_shape(vec![1.0f32; 4], vec![2, 2, 1]).to_blob();
     let input = Series::new("b".into(), &[blob]);
-    let outcome =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compiled.execute(&[input])));
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        compiled.execute_without_credentials(&[input])
+    }));
     let err = outcome
         .expect("the panic left `execute`")
         .expect_err("a panicking build returned a Series")
@@ -756,9 +837,11 @@ fn a_panic_building_the_series_is_the_calls_error() {
 /// Image-sized allocations one single-row call of `graph` makes (one
 /// row runs inline, so the per-thread count sees all of it).
 fn copies_in_call(graph: &str, input: &Series, image_bytes: usize) -> usize {
-    let compiled = CompiledGraph::compile(graph).unwrap();
+    let compiled = CompiledGraph::compile_json(graph).unwrap();
     let (out, count) = crate::test_alloc::large_allocations(image_bytes, || {
-        compiled.execute(std::slice::from_ref(input)).unwrap()
+        compiled
+            .execute_without_credentials(std::slice::from_ref(input))
+            .unwrap()
     });
     assert_eq!(out.null_count(), 0);
     count
@@ -776,9 +859,9 @@ fn a_blob_row_read_in_place_carries_only_its_bytes() {
     let input = Series::new("b".into(), &blobs);
     let graph = r#"{"version": 2, "nodes": {"n0": {"input": {"decode": {"column": 0, "source": {"format": "blob", "dtype": "u8"}}}}},
             "outputs": {"_output": {"node": "n0", "sink": {"format": "tensor"}}}}"#;
-    let out = CompiledGraph::compile(graph)
+    let out = CompiledGraph::compile_json(graph)
         .unwrap()
-        .execute(&[input])
+        .execute_without_credentials(&[input])
         .unwrap();
     // The tensor sink's column is tagged: its fields are its storage's.
     let data = out
@@ -846,9 +929,11 @@ fn tensor_sinks_copy_each_row_once() {
 /// f32 `[h, w, c]` image-sized allocations one single-row call makes, and
 /// its output.
 fn f32_copies_in_call(graph: &str, input: &Series, elems: usize) -> (Series, usize) {
-    let compiled = CompiledGraph::compile(graph).unwrap();
+    let compiled = CompiledGraph::compile_json(graph).unwrap();
     crate::test_alloc::large_allocations(elems * 4, || {
-        compiled.execute(std::slice::from_ref(input)).unwrap()
+        compiled
+            .execute_without_credentials(std::slice::from_ref(input))
+            .unwrap()
     })
 }
 
@@ -980,18 +1065,20 @@ fn a_call_runs_its_rows_on_several_threads() {
         return;
     }
     let rows: Vec<Vec<u8>> = (0..256u32).map(|i| vec![i as u8; 64]).collect();
-    let compiled = CompiledGraph::compile(RAW_CHAIN_GRAPH).unwrap();
+    let compiled = CompiledGraph::compile_json(RAW_CHAIN_GRAPH).unwrap();
     // The call's second row waits (up to 5 s) for a second thread to
     // run a row: a parallel call gets one at once, a sequential call
     // times out.
     compiled.rendezvous.reset(true);
-    let out = compiled.execute(&[Series::new("r".into(), &rows)]).unwrap();
+    let out = compiled
+        .execute_without_credentials(&[Series::new("r".into(), &rows)])
+        .unwrap();
     let threads = compiled.rendezvous.threads();
     assert!(threads > 1, "256 rows ran on {threads} thread(s)");
     for (i, row) in rows.iter().enumerate() {
         // Each row must equal the same row executed alone.
         let alone = compiled
-            .execute(&[Series::new("r".into(), std::slice::from_ref(row))])
+            .execute_without_credentials(&[Series::new("r".into(), std::slice::from_ref(row))])
             .unwrap();
         assert_eq!(
             out.binary().unwrap().get(i),
@@ -1015,7 +1102,9 @@ fn while_calls_run<R>(compiled: &CompiledGraph, calls: usize, during: impl FnOnc
                         .unwrap()
                         .insert(std::thread::current().id());
                     let row = vec![vec![7u8; 64]];
-                    let out = compiled.execute(&[Series::new("r".into(), &row)]).unwrap();
+                    let out = compiled
+                        .execute_without_credentials(&[Series::new("r".into(), &row)])
+                        .unwrap();
                     assert_eq!(out.len(), 1);
                 })
             })
@@ -1050,7 +1139,7 @@ fn a_lone_call_spreads_whatever_ran_before() {
         eprintln!("skipped: the pool has a single thread");
         return;
     }
-    let compiled = CompiledGraph::compile(RAW_CHAIN_GRAPH).unwrap();
+    let compiled = CompiledGraph::compile_json(RAW_CHAIN_GRAPH).unwrap();
     // Two calls that overlap, as a streaming query's morsels do.
     while_calls_run(&compiled, 1, || threads_of_a_call(&compiled, false));
     let threads = threads_of_a_call(&compiled, true);
@@ -1068,7 +1157,7 @@ fn a_call_beside_a_small_call_takes_the_idle_threads() {
         eprintln!("skipped: the pool has a single thread");
         return;
     }
-    let compiled = CompiledGraph::compile(RAW_CHAIN_GRAPH).unwrap();
+    let compiled = CompiledGraph::compile_json(RAW_CHAIN_GRAPH).unwrap();
     let threads = while_calls_run(&compiled, 1, || threads_of_a_call(&compiled, true));
     assert!(threads > 1, "the call ran on {threads} thread(s)");
 }
@@ -1082,7 +1171,7 @@ fn a_call_runs_inline_while_the_pool_is_busy() {
     let _pool = crate::row_split::exclusive_pool();
     use pyo3_polars::export::polars_core::runtime::THREAD_POOL;
     let busy = THREAD_POOL.current_num_threads();
-    let compiled = CompiledGraph::compile(RAW_CHAIN_GRAPH).unwrap();
+    let compiled = CompiledGraph::compile_json(RAW_CHAIN_GRAPH).unwrap();
     let threads = while_calls_run(&compiled, busy, || threads_of_a_call(&compiled, false));
     assert_eq!(threads, 1);
 }
@@ -1092,7 +1181,9 @@ fn a_call_runs_inline_while_the_pool_is_busy() {
 fn threads_of_a_call(compiled: &CompiledGraph, rendezvous: bool) -> usize {
     let rows: Vec<Vec<u8>> = (0..256u32).map(|i| vec![i as u8; 64]).collect();
     compiled.rendezvous.reset(rendezvous);
-    let out = compiled.execute(&[Series::new("r".into(), &rows)]).unwrap();
+    let out = compiled
+        .execute_without_credentials(&[Series::new("r".into(), &rows)])
+        .unwrap();
     assert_eq!(out.len(), rows.len());
     compiled.rendezvous.threads()
 }
@@ -1100,13 +1191,17 @@ fn threads_of_a_call(compiled: &CompiledGraph, rendezvous: bool) -> usize {
 /// A segment with a per-row parameter is planned every row.
 #[test]
 fn dynamic_segments_are_not_cached() {
-    let compiled = CompiledGraph::compile(DYNAMIC_GRAPH).unwrap();
+    let compiled = CompiledGraph::compile_json(DYNAMIC_GRAPH).unwrap();
     let buf = ViewBuffer::from_vec_with_shape(vec![1.0f32, 2.0], vec![2]);
     let blobs = Series::new("b".into(), &[buf.to_blob(), buf.to_blob(), buf.to_blob()]);
     let factors = Series::new("f".into(), &[1.0f64, 2.0, 3.0]);
     let mut out = None;
     let plans = plans_during(&compiled, || {
-        out = Some(compiled.execute(&[blobs, factors]).unwrap())
+        out = Some(
+            compiled
+                .execute_without_credentials(&[blobs, factors])
+                .unwrap(),
+        )
     });
     assert_eq!(plans, 3);
     let out = out.unwrap();
@@ -1116,13 +1211,13 @@ fn dynamic_segments_are_not_cached() {
 
 #[test]
 fn static_ops_are_precompiled_and_dynamic_are_not() {
-    let compiled = CompiledGraph::compile(SIMPLE_GRAPH).unwrap();
+    let compiled = CompiledGraph::compile_json(SIMPLE_GRAPH).unwrap();
     assert!(matches!(
         compiled.node_plan("n0").steps[0].resolver,
         OpResolver::Static(_)
     ));
 
-    let compiled = CompiledGraph::compile(DYNAMIC_GRAPH).unwrap();
+    let compiled = CompiledGraph::compile_json(DYNAMIC_GRAPH).unwrap();
     assert!(matches!(
         compiled.node_plan("n0").steps[0].resolver,
         OpResolver::Dynamic(_)
@@ -1143,10 +1238,10 @@ fn static_ops_are_precompiled_and_dynamic_are_not() {
 fn a_slot_beyond_the_call_inputs_is_an_error() {
     // DYNAMIC_GRAPH reads its factor from input 1; a call with only the
     // image column must fail up front, not index past the inputs per row.
-    let compiled = CompiledGraph::compile(DYNAMIC_GRAPH).unwrap();
+    let compiled = CompiledGraph::compile_json(DYNAMIC_GRAPH).unwrap();
     let buf = ViewBuffer::from_vec_with_shape(vec![1.0f32], vec![1]);
     let err = compiled
-        .execute(&[Series::new("b".into(), &[buf.to_blob()])])
+        .execute_without_credentials(&[Series::new("b".into(), &[buf.to_blob()])])
         .unwrap_err();
     assert!(err.to_string().contains("reads 2 input columns"), "{err}");
 }
@@ -1156,7 +1251,7 @@ fn a_slot_beyond_the_call_inputs_is_an_error() {
 // output), or with a panic. They must now be clear compile errors.
 
 fn compile_err(graph_json: &str) -> String {
-    CompiledGraph::compile(graph_json)
+    CompiledGraph::compile_json(graph_json)
         .err()
         .expect("malformed graph must fail to compile")
         .to_string()
@@ -1311,9 +1406,9 @@ fn a_null_operand_nulls_the_node_for_every_reading_op() {
                 r#"{"format": "blob"}"#
             },
         );
-        let out = CompiledGraph::compile(&graph)
+        let out = CompiledGraph::compile_json(&graph)
             .unwrap_or_else(|e| panic!("{name}: {e}"))
-            .execute(&[input_col, operand_col])
+            .execute_without_credentials(&[input_col, operand_col])
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         let out = out.struct_().unwrap();
         let field = |n: &str| out.field_by_name(n).unwrap().null_count();
@@ -1343,7 +1438,7 @@ fn hint_for(source: &str, ops: &str) -> crate::execute::DecodeHint {
             "outputs": {{"_output": {{"node": "n0", "sink": {{"format": "blob"}}}}}}
         }}"#
     );
-    let compiled = CompiledGraph::compile(&graph).expect("graph must compile");
+    let compiled = CompiledGraph::compile_json(&graph).expect("graph must compile");
     compiled.plan[0].input.decode().expect("a root").hint
 }
 

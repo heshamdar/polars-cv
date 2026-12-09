@@ -27,6 +27,7 @@ use crate::graph::types::{OutputSpec, OutputValue, RowErrorPolicy, RowResult};
 use super::compile::{
     resolved_output_specs, CompiledGraph, NodePlan, OpResolver, PlannedDecode, PlannedInput,
 };
+use super::credentials::Credentials;
 
 /// Per-call execution state: everything derived from the actual input series.
 pub(super) struct ExecState<'a> {
@@ -109,17 +110,32 @@ impl CompiledGraph {
     /// the output Series) is the call's error, naming the pipeline. Left to
     /// pyo3-polars' FFI catch it reaches Python as a bare `PanicException`
     /// with no message.
-    pub fn execute(&self, inputs: &[Series]) -> PolarsResult<Series> {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.execute_call(inputs)))
-            .unwrap_or_else(|payload| {
-                Err(polars_err!(ComputeError:
+    /// `credentials` are this call's, from [`get_or_compile`](super::get_or_compile)
+    /// beside the graph: the compiled graph holds none.
+    pub(crate) fn execute(
+        &self,
+        inputs: &[Series],
+        credentials: &Credentials,
+    ) -> PolarsResult<Series> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.execute_call(inputs, credentials)
+        }))
+        .unwrap_or_else(|payload| {
+            Err(polars_err!(ComputeError:
                     "Pipeline batch failed ({}): internal error: the engine panicked: {}",
                     self.described(inputs), panic_message(payload.as_ref())))
-            })
+        })
+    }
+
+    /// [`execute`](Self::execute) with no cloud options (tests that read no
+    /// cloud path).
+    #[cfg(test)]
+    pub(crate) fn execute_without_credentials(&self, inputs: &[Series]) -> PolarsResult<Series> {
+        self.execute(inputs, &Credentials::default())
     }
 
     /// [`execute`](Self::execute)'s body.
-    fn execute_call(&self, inputs: &[Series]) -> PolarsResult<Series> {
+    fn execute_call(&self, inputs: &[Series], credentials: &Credentials) -> PolarsResult<Series> {
         let len = if !inputs.is_empty() {
             inputs[0].len()
         } else {
@@ -159,7 +175,7 @@ impl CompiledGraph {
             inputs,
             rows: len,
             resolved_outputs,
-            fetchers: self.fetchers(inputs)?,
+            fetchers: self.fetchers(inputs, credentials)?,
             routed_sources: self.route_auto_sources(inputs),
             output_nodes,
         };
@@ -571,12 +587,15 @@ impl CompiledGraph {
     /// below skips auto nodes bound to any other column type. Aligned with
     /// `plan`.
     ///
+    /// Cloud options are `credentials`, this call's, by node id.
+    ///
     /// A path column whose source has no usable `allowed_roots` is the
     /// call's error, under every `on_error` policy: `"null"` would otherwise
     /// turn a missing sandbox into a column of nulls.
     pub(super) fn fetchers<'a>(
         &'a self,
         inputs: &'a [Series],
+        credentials: &Credentials,
     ) -> PolarsResult<Vec<Option<crate::fetch::Fetcher<'a>>>> {
         self.plan
             .iter()
@@ -584,7 +603,6 @@ impl CompiledGraph {
                 let Some(PlannedDecode {
                     column,
                     source: Source::FilePath { .. } | Source::Auto { .. },
-                    cloud_options,
                     path_policy,
                     ..
                 }) = np.input.decode()
@@ -599,7 +617,7 @@ impl CompiledGraph {
                     .map_err(|e| polars_err!(ComputeError: "{}: {}", np.id, e))?;
                 Ok(Some(crate::fetch::Fetcher::new(
                     ca,
-                    cloud_options.as_ref(),
+                    credentials.for_node(&np.id),
                     policy,
                 )))
             })
