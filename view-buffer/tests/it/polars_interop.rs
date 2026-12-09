@@ -745,8 +745,8 @@ fn test_large_buffer_for_view_registration() {
     use view_buffer::ViewBuffer;
 
     // Create a large buffer simulating a high-resolution image (1920x1080x3)
-    let width = 1920;
-    let height = 1080;
+    // (Miri interprets ~100x slower: a 192x108 image there.)
+    let (width, height) = if cfg!(miri) { (192, 108) } else { (1920, 1080) };
     let channels = 3;
     let size = width * height * channels;
 

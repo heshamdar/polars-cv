@@ -158,6 +158,14 @@ run_check "pytest (fast lane, in-memory)" \
 if [[ $SLOW -eq 1 ]]; then
     run_check "pytest (slow lane)" \
         uv run --no-sync --directory polars-cv pytest tests/ -q -n auto -m "slow and not network"
+
+    # CI's weekly `miri` and `fuzz` jobs. Both need a nightly toolchain (Miri
+    # also its `miri` component, fuzz also `cargo install cargo-fuzz`); a
+    # missing one FAILs here like any absent tool. Fuzz runs for 20 s a target
+    # here against CI's 300 s: it checks that the targets build and survive
+    # their seeds, a longer search is `scripts/fuzz.sh 600`.
+    run_check "miri (view-buffer unsafe core)" scripts/miri.sh
+    run_check "fuzz (view-buffer parsers, 20 s each)" scripts/fuzz.sh 20
 fi
 
 run_check "ruff check"  uvx ruff check polars-cv/python polars-cv/tests polars-cv/benchmarks

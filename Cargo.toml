@@ -4,7 +4,7 @@ members = ["view-buffer", "polars-cv", "polars-cv-macros"]
 # The vendored crates are path dependencies inside this directory, which
 # would make them members: excluded, so workspace lints, tests and clippy
 # leave their (upstream) code alone.
-exclude = ["vendor"]
+exclude = ["vendor", "view-buffer/fuzz"]
 resolver = "2"
 
 # Every `unsafe` block states, in a `// SAFETY:` comment, the invariant it

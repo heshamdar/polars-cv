@@ -494,3 +494,70 @@ jobs:
           maturin develop
           # Only the slow-marked tests; still skip network ones.
           pytest tests/ -v --tb=short -n auto -m "slow and not network"
+
+  miri:
+    name: Miri (memory-safety of the unsafe core)
+    # view-buffer's ~70 `unsafe` blocks (core/buffer.rs, strided.rs, map.rs,
+    # interop/) run under Miri's interpreter, which reports undefined
+    # behaviour a normal run cannot see: a misaligned or out-of-bounds read,
+    # a dealloc with the wrong `Layout`, a stale pointer. 50-100x slower than
+    # a native run, so scheduled like `slow-tests`, not per push. The
+    # selection and what is left out (and why) is in view-buffer/AGENTS.md,
+    # "Robustness testing"; polars-cv is a PyO3 cdylib and cannot run here.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+
+      # Miri ships only with nightly. Installed by name rather than through a
+      # pinned date: a nightly that breaks Miri shows here as a red scheduled
+      # job, which is the signal, not a pre-push blocker.
+      - name: Install nightly Rust with Miri
+        run: rustup toolchain install nightly --profile minimal --component miri
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: miri
+
+      - name: Miri
+        run: scripts/miri.sh
+
+  fuzz:
+    name: Fuzz (cargo-fuzz, libFuzzer)
+    # The untrusted-input parsers (`parse_blob`, image decode, `decode_png_rows`,
+    # the scaled JPEG decoder), each fed arbitrary bytes for a fixed budget.
+    # Contract: `Err` or `Ok`, never a panic, UB or unbounded allocation.
+    # Scheduled like `slow-tests`: a fuzzer finds what it finds, so a pass is
+    # no guarantee and a per-push run would be a coin flip.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install nightly Rust
+        run: rustup toolchain install nightly --profile minimal
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "view-buffer/fuzz -> target"
+          key: fuzz
+
+      # cargo-fuzz has no install-action manifest, so `cargo install`, pinned.
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Fuzz every target (5 minutes each)
+        run: scripts/fuzz.sh 300
+
+      - name: Upload crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-artifacts
+          path: view-buffer/fuzz/artifacts/
+          if-no-files-found: ignore
