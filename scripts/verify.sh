@@ -101,6 +101,9 @@ run_check "cargo test polars-cv"     cargo test -p polars-cv
 # one-time `cargo install cargo-deny` (or the CI action) — a missing binary
 # shows here as a clear FAIL, consistent with this script's no-false-green rule.
 run_check "cargo deny"               cargo deny check
+# cargo-deny cannot see the vendored crates (no registry source): each must be
+# its upstream tarball plus the one patch committed for it. Needs the network.
+run_check "vendor = upstream + patch" python3 scripts/check_vendor.py --latest
 
 # The Python lanes need the compiled extension to match the working tree. The
 # install is editable, so Python sources are always current while the .so stays

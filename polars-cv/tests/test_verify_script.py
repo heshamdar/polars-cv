@@ -99,6 +99,7 @@ _CI_COMMAND_CLASSIFICATION: "dict[str, str | None]" = {
     "cargo clippy": "cargo clippy",
     "cargo test": "cargo test",
     "cargo deny": "cargo deny",
+    "python3 scripts/check_vendor.py": "check_vendor.py",
     "cargo check": "cargo check -p view-buffer",
     "maturin develop": "maturin develop",
     "pytest": "pytest",

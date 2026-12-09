@@ -353,6 +353,11 @@ jobs:
       - uses: taiki-e/install-action@cargo-deny
       - name: cargo deny check
         run: cargo deny check
+      # cargo-deny's advisory check skips a crate with no registry source, so
+      # the vendored crates are held to "upstream release + one committed
+      # patch" instead (vendor/patches/manifest.json).
+      - name: Vendored crates are upstream plus their patch
+        run: python3 scripts/check_vendor.py --latest
 
   dual-engine-and-coverage:
     name: Dual engine + coverage
