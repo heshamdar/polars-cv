@@ -43,6 +43,27 @@ def test_the_corpus_records_sharing() -> None:
     assert len(saved) >= 8 and len(fewer_decodes) >= 10
 
 
+#: Graphs written two ways that are one value, and near misses that are not:
+#: named here so a re-recorded fixture cannot move one across silently.
+WRITTEN_DIFFERENTLY = {
+    "masks_combined_either_way": True,
+    "an_integer_sum_either_way": True,
+    "a_size_from_this_and_its_literal": True,
+    "a_default_written_out": True,
+    # Not proven equal bit for bit, so never merged.
+    "a_float_sum_either_way": False,
+    "a_sum_of_unknown_dtype_either_way": False,
+    "a_difference_either_way": False,
+}
+
+
+@pytest.mark.parametrize("case_id", sorted(WRITTEN_DIFFERENTLY))
+def test_work_written_differently_is_shared_only_where_proven(case_id: str) -> None:
+    case = _fixture()["cases"][case_id]
+    saved = case["as_written"]["ops"] - case["work"]["ops"]
+    assert (saved > 0) == WRITTEN_DIFFERENTLY[case_id], case
+
+
 @pytest.mark.parametrize("case_id", sorted(CASES))
 def test_the_case_runs_the_recorded_work(case_id: str) -> None:
     expr, fmt = CASES[case_id]()

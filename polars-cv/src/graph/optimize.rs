@@ -36,7 +36,11 @@ pub(crate) fn optimize(written: Nodes, passes: &[LogicalPass]) -> Result<Nodes, 
             if pass == LogicalPass::CommonSubexpressionElimination {
                 // Compared as the rules read them, each `this` the plan
                 // decides a literal; rebuilt from the ops as written.
-                let runs = share(&bound(&graph)?, &graph.outputs)?;
+                let states = planned(&graph)?;
+                let commutes = commuting(&graph, &states)?;
+                let runs = share(&bound(&graph, &states)?, &graph.outputs, &|n, i| {
+                    commutes[n][i]
+                })?;
                 graph = rebuilt(&graph, &runs)?;
             } else {
                 run_node_pass(&mut graph, pass)?;
@@ -44,7 +48,7 @@ pub(crate) fn optimize(written: Nodes, passes: &[LogicalPass]) -> Result<Nodes, 
         }
         if format!("{graph:?}") == before {
             return Ok(Nodes {
-                nodes: bound(&graph)?,
+                nodes: bound(&graph, &planned(&graph)?)?,
                 outputs: graph.outputs,
             });
         }
@@ -141,12 +145,11 @@ fn rebuilt(graph: &Nodes, runs: &[Run]) -> Result<Nodes, String> {
 }
 
 /// The nodes with each op bound over the state it enters.
-fn bound(graph: &Nodes) -> Result<Vec<(String, GraphNode)>, String> {
-    let states = planned(graph)?;
+fn bound(graph: &Nodes, states: &[Vec<State>]) -> Result<Vec<(String, GraphNode)>, String> {
     graph
         .nodes
         .iter()
-        .zip(&states)
+        .zip(states)
         .map(|((id, node), states)| {
             let ops = node
                 .ops
@@ -157,6 +160,50 @@ fn bound(graph: &Nodes) -> Result<Vec<(String, GraphNode)>, String> {
                 .map_err(|e| format!("node '{id}': {e}"))?;
             let input = node.input.clone();
             Ok((id.clone(), GraphNode { input, ops }))
+        })
+        .collect()
+}
+
+/// For each op of each node: whether it is a binary op that commutes over
+/// the dtypes the plan gives its input and its operand
+/// (`BinaryOp::commutative`).
+fn commuting(graph: &Nodes, states: &[Vec<State>]) -> Result<Vec<Vec<bool>>, String> {
+    use crate::catalog::graph::Role;
+    use crate::graph::step::GraphStep;
+    use view_buffer::PlannedDType;
+    let index: HashMap<&str, usize> = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, (id, _))| (id.as_str(), i))
+        .collect();
+    let known = |state: &State| match state.dtype {
+        PlannedDType::Known(dtype) => Some(dtype),
+        PlannedDType::SomeFloat | PlannedDType::Unknown => None,
+    };
+    graph
+        .nodes
+        .iter()
+        .zip(states)
+        .map(|((_, node), boundaries)| {
+            node.ops
+                .iter()
+                .zip(boundaries)
+                .map(|(op, entering)| {
+                    let GraphStep::Graph(op) = op else {
+                        return Ok(false);
+                    };
+                    let Role::Binary(kind, other) = op.role() else {
+                        return Ok(false);
+                    };
+                    let other = index
+                        .get(other.0.as_str())
+                        .and_then(|&n| states[n].last())
+                        .ok_or_else(|| format!("node '{}' is not in the graph", other.0))?;
+                    let common = known(entering).zip(known(other)).map(|(l, r)| l.promote(r));
+                    Ok(kind.commutative(common))
+                })
+                .collect()
         })
         .collect()
 }

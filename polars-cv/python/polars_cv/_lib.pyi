@@ -111,11 +111,6 @@ def check_graph(graph_json: str) -> None:
     """Compile and plan a graph and check every output's sink, as the plugin
     will; raise ``ValueError``."""
 
-def _share_graph(written_json: str) -> str:
-    """Common-subexpression elimination's decision for a graph as written
-    (``{"nodes": [[id, node], ...], "outputs": [id, ...]}``): its runs, as
-    JSON. See ``PipelineGraph._optimize_common_subexpressions``."""
-
 def _optimize_nodes(written_json: str, passes: list[str]) -> str:
     """A graph as written (``{"nodes": [[id, node], ...], "outputs": [id,
     ...]}``, ops unbound) with the named logical passes applied, in the same

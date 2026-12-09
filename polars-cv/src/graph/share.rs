@@ -84,8 +84,14 @@ fn same(a: &Value, b: &Value) -> bool {
 }
 
 /// The runs of `nodes` (in their written order) that `outputs` need, each
-/// after the runs it reads.
-pub(crate) fn share(nodes: &[(String, GraphNode)], outputs: &[String]) -> Result<Vec<Run>, String> {
+/// after the runs it reads. `commutes(node, position)` says whether that op
+/// and the one with its input and its operand exchanged are one value
+/// (`BinaryOp::commutative`).
+pub(crate) fn share(
+    nodes: &[(String, GraphNode)],
+    outputs: &[String],
+    commutes: &dyn Fn(usize, usize) -> bool,
+) -> Result<Vec<Run>, String> {
     let index: HashMap<&str, usize> = nodes
         .iter()
         .enumerate()
@@ -102,12 +108,27 @@ pub(crate) fn share(nodes: &[(String, GraphNode)], outputs: &[String]) -> Result
     // The atoms following each atom (decodes follow `None`): where an equal
     // one is looked for.
     let mut following: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
-    let mut intern = |atom: Atom| -> usize {
-        let after = following.entry(atom.prev).or_default();
-        if let Some(&same) = after.iter().find(|&&a| same(&atoms[a].value, &atom.value)) {
+    fn find(
+        atoms: &[Atom],
+        following: &HashMap<Option<usize>, Vec<usize>>,
+        prev: Option<usize>,
+        value: &Value,
+    ) -> Option<usize> {
+        let after = following.get(&prev)?;
+        after
+            .iter()
+            .copied()
+            .find(|&a| same(&atoms[a].value, value))
+    }
+    let mut intern = |atom: Atom, exchanged: Option<(usize, Value)>| -> usize {
+        let found = find(&atoms, &following, atom.prev, &atom.value).or_else(|| {
+            let (prev, value) = exchanged.as_ref()?;
+            find(&atoms, &following, Some(*prev), value)
+        });
+        if let Some(same) = found {
             return same;
         }
-        after.push(atoms.len());
+        following.entry(atom.prev).or_default().push(atoms.len());
         atoms.push(atom);
         atoms.len() - 1
     };
@@ -125,12 +146,15 @@ pub(crate) fn share(nodes: &[(String, GraphNode)], outputs: &[String]) -> Result
                     column: *column,
                     source: source.clone(),
                 };
-                let atom = intern(Atom {
-                    prev: None,
-                    value,
-                    origin: (n, None),
-                    reads: Vec::new(),
-                });
+                let atom = intern(
+                    Atom {
+                        prev: None,
+                        value,
+                        origin: (n, None),
+                        reads: Vec::new(),
+                    },
+                    None,
+                );
                 decode[n] = Some(atom);
                 atom
             }
@@ -144,12 +168,27 @@ pub(crate) fn share(nodes: &[(String, GraphNode)], outputs: &[String]) -> Result
                 operand.0 = format!("@{read}");
                 reads.push(read);
             }
-            atom = intern(Atom {
-                prev: Some(atom),
-                value: Value::Op(op),
-                origin: (n, Some(position)),
-                reads,
-            });
+            // The same op read the other way round: its operand as its
+            // input, its input as its operand.
+            let exchanged = match reads[..] {
+                [operand] if commutes(n, position) => {
+                    let mut other = op.clone();
+                    for read in other.operands_mut() {
+                        read.0 = format!("@{atom}");
+                    }
+                    Some((operand, Value::Op(other)))
+                }
+                _ => None,
+            };
+            atom = intern(
+                Atom {
+                    prev: Some(atom),
+                    value: Value::Op(op),
+                    origin: (n, Some(position)),
+                    reads,
+                },
+                exchanged,
+            );
         }
         last[n] = Some(atom);
     }
@@ -310,7 +349,7 @@ mod tests {
         let written: Written =
             crate::wire::from_str(&format!(r#"{{"nodes": {nodes}, "outputs": {outputs}}}"#))
                 .unwrap();
-        share(&written.nodes, &written.outputs).unwrap()
+        share(&written.nodes, &written.outputs, &|_, _| false).unwrap()
     }
 
     const DECODE: &str = r#"{"decode": {"column": 0, "source": {"format": "image_bytes"}}}"#;
@@ -382,6 +421,38 @@ mod tests {
         assert_eq!(got[1].computes, ["x", "y"]);
     }
 
+    /// `a op b` and `b op a` are one value where the op commutes, and two
+    /// where it does not; the one written first is the one kept.
+    #[test]
+    fn exchanged_operands_are_one_value_where_the_op_commutes() {
+        let root = |column: usize| {
+            format!(
+                r#"{{"input": {{"decode": {{"column": {column}, "source": {{"format": "image_bytes"}}}}}}, "ops": []}}"#
+            )
+        };
+        let and = |input: &str, other: &str| {
+            format!(
+                r#"{{"input": {{"node": "{input}"}}, "ops": [{{"op": "bitwise_and", "other": "{other}"}}]}}"#
+            )
+        };
+        let written: Written = crate::wire::from_str(&format!(
+            r#"{{"nodes": [["a", {}], ["b", {}], ["x", {}], ["y", {}]], "outputs": ["x", "y"]}}"#,
+            root(0),
+            root(1),
+            and("a", "b"),
+            and("b", "a")
+        ))
+        .unwrap();
+        let shared =
+            |commutes: bool| share(&written.nodes, &written.outputs, &|_, _| commutes).unwrap();
+        let one = shared(true);
+        // `a`'s decode has one reader now, so it runs with the op.
+        assert_eq!(one.len(), 2);
+        assert_eq!(one[1].computes, ["x", "y"]);
+        assert_eq!(one[1].ops, [("x".to_string(), 0)]);
+        assert_eq!(shared(false).len(), 4);
+    }
+
     #[test]
     fn a_node_the_graph_does_not_have_is_refused() {
         let written: Written = crate::wire::from_str(
@@ -389,7 +460,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            share(&written.nodes, &written.outputs).unwrap_err(),
+            share(&written.nodes, &written.outputs, &|_, _| false).unwrap_err(),
             "node 'zz' is not in the graph"
         );
     }

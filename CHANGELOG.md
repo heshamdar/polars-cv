@@ -45,6 +45,9 @@ is in the git history of this file.
   path is compared with it.
 - A local path that is not a regular file (a device, a FIFO, a directory) is
   an error rather than read.
+- `a.bitwise_and(b)` and `b.bitwise_and(a)` in one graph are computed once,
+  as are `add`, `multiply`, `blend`, `maximum` and `minimum` over a known
+  integer dtype.
 
 ### Fixed
 

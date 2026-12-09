@@ -1,9 +1,9 @@
 """The sharing corpus: what each graph costs a row, and what it returns.
 
-Common-subexpression elimination is moving from Python
-(``PipelineGraph._optimize_common_subexpressions``) into the Rust planner.
-This corpus is what makes the move checkable: for a set of graphs covering
-every kind of sharing done today, it records
+Common-subexpression elimination moved from Python into the Rust planner
+(``graph::optimize``), and gains new kinds of sharing there. This corpus is
+what makes each step checkable: for a set of graphs covering every kind of
+sharing done, and the near misses that must stay apart, it records
 
 - ``work`` — how many decodes, ops and nodes one row runs with every pass on,
   and ``as_written`` — the same with every pass off;
@@ -27,7 +27,7 @@ from typing import Any, Callable
 
 import polars as pl
 
-from polars_cv import LazyPipelineExpr, Pipeline
+from polars_cv import LazyPipelineExpr, Pipeline, this
 from tests._golden_cases import fingerprint
 from tests.conftest import make_image_png
 
@@ -165,6 +165,50 @@ def _equal_after_crop_pushdown() -> Built:
     return a.merge_pipe(b), _tensors("a", "b")
 
 
+def _either_way(op: str, pipe: Pipeline) -> Built:
+    """``a <op> b`` and ``b <op> a`` over two columns, each through ``pipe``."""
+    a, b = _img().pipe(pipe), pl.col("other").cv.pipe(pipe)
+    ab = getattr(a, op)(b).alias("ab")
+    ba = getattr(b, op)(a).alias("ba")
+    return ab.merge_pipe(ba), _tensors("ab", "ba")
+
+
+def _masks_combined_either_way() -> Built:
+    # A bitwise op takes integers only, so it commutes whatever the dtype.
+    return _either_way("bitwise_and", U8.grayscale().threshold(100))
+
+
+def _an_integer_sum_either_way() -> Built:
+    return _either_way("add", U8.grayscale())
+
+
+def _a_float_sum_either_way() -> Built:
+    # Not shared: two NaNs add to the first one's payload.
+    return _either_way("add", U8.grayscale().cast("f32"))
+
+
+def _a_sum_of_unknown_dtype_either_way() -> Built:
+    # Not shared: the decode may be float, and nothing says it is not.
+    return _either_way("add", Pipeline().source("image_bytes").grayscale())
+
+
+def _a_difference_either_way() -> Built:
+    return _either_way("subtract", U8.grayscale())
+
+
+def _a_size_from_this_and_its_literal() -> Built:
+    small = U8.resize(height=8, width=8)
+    a = _img().pipe(small.crop(height=this.height // 2, width=8)).alias("a")
+    b = _img().pipe(small.crop(height=4, width=8)).alias("b")
+    return a.merge_pipe(b), _tensors("a", "b")
+
+
+def _a_default_written_out() -> Built:
+    a = _img().pipe(U8.resize(height=8, width=8)).alias("a")
+    b = _img().pipe(U8.resize(height=8, width=8, filter="lanczos3")).alias("b")
+    return a.merge_pipe(b), _tensors("a", "b")
+
+
 def _branching_and_rejoining() -> Built:
     base = U8.resize_max(16)
     bright = _img().pipe(base.grayscale().channel_select(0).threshold(pl.col("t")))
@@ -235,6 +279,13 @@ CASES: "dict[str, Callable[[], Built]]" = {
     "one_value_in_two_formats": _one_value_in_two_formats,
     "equal_after_identity_elimination": _equal_after_identity_elimination,
     "equal_after_crop_pushdown": _equal_after_crop_pushdown,
+    "masks_combined_either_way": _masks_combined_either_way,
+    "an_integer_sum_either_way": _an_integer_sum_either_way,
+    "a_float_sum_either_way": _a_float_sum_either_way,
+    "a_sum_of_unknown_dtype_either_way": _a_sum_of_unknown_dtype_either_way,
+    "a_difference_either_way": _a_difference_either_way,
+    "a_size_from_this_and_its_literal": _a_size_from_this_and_its_literal,
+    "a_default_written_out": _a_default_written_out,
     "branching_and_rejoining": _branching_and_rejoining,
     "three_outputs_of_one_preprocess": _three_outputs_of_one_preprocess,
     "tree/both": _tree(("both",)),
