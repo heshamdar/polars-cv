@@ -20,7 +20,7 @@ While originally designed as an independent crate, it is currently **tightly cou
 - Geometry operations (contour extraction, rasterization, measures, pairwise matching)
 - `ViewExpr` — lazy expression graph builder
 - `ExecutionPlan` — optimized execution with kernel fusion
-- Interop with Arrow, ndarray, image, and Polars-arrow
+- Interop with ndarray, image, and Polars-arrow
 
 ### What This Crate Does NOT Do
 
@@ -82,7 +82,7 @@ src/
 │                       # contour-column ops live in the plugin's `.contour` namespace
 │                       # and call measures/predicates/pairwise/transforms directly.
 ├── protocol.rs         # VIEW binary protocol (header + data serialization)
-└── interop/            # Arrow, ndarray, image crate, fast_image_resize, Polars-arrow integration
+└── interop/            # ndarray, image crate, fast_image_resize, Polars-arrow integration
 ```
 
 ### Where code goes
@@ -112,7 +112,7 @@ not a function in an `ops/` file or in the runner.
 
 ### ViewBuffer
 
-Strided multi-dimensional array backed by a Rust `Vec` or Arrow buffer.
+Strided multi-dimensional array backed by a Rust `Vec` or a polars-arrow buffer.
 
 - **Shape:** `[height, width, channels]` for images, arbitrary for other data
 - **Strides:** Byte strides per dimension — enables zero-copy transpose, flip, crop
@@ -379,14 +379,13 @@ interop modules only.
 | Feature | Dependencies | Purpose |
 |---------|-------------|---------|
 | `ndarray_interop` (default) | ndarray | Zero-copy ndarray views |
-| `arrow_interop` | arrow | Arrow buffer interop |
 | `polars_interop` | polars-arrow | Polars-specific Arrow interop |
 | `serde` | serde, serde_json, bytemuck | Serialization support |
 
 ## Removed Subsystems
 
-Two layers from view-buffer's original life as a standalone crate were deleted
-once nothing reached them. Both are listed here so the next author does not
+Three layers from view-buffer's original life as a standalone crate were deleted
+once nothing reached them. They are listed here so the next author does not
 reinvent them without a consumer:
 
 - **Pipeline composition (`ops/io.rs`).** `SourceFormat`, `SinkFormat` and
@@ -408,6 +407,13 @@ reinvent them without a consumer:
 
   If a cost/allocation explain surface is wanted later, build it against
   `MemoryEffect` and wire it to a user-facing API in the same change.
+- **Apache Arrow interop (the `arrow_interop` feature).** `interop/arrow.rs`
+  (`FromArrow`/`ToArrow`), `interop/arrow_ffi.rs` (the C Data Interface),
+  `ViewBuffer::from_arrow_buffer` and `BufferStorage::Arrow`. The plugin
+  reads columns through polars-arrow (`polars_interop`) and never enabled
+  it; only `--all-features` builds compiled it. Its safe constructors
+  checked neither length nor alignment, and every `match` over
+  `BufferStorage` carried an arm for it.
 
 ## Tiling (Removed)
 
@@ -429,5 +435,5 @@ A tiled execution strategy was implemented, benchmarked, and removed — it did 
   lowering: they compute and store in f64 unfused, and the f32 kernel would
   round them. Equivalence is guarded by `tests/it/fused_ops.rs`, which
   compares every fused chain bit-for-bit against per-op execution.
-- Zero-copy interop avoids unnecessary allocations between Arrow, ndarray, and image
+- Zero-copy interop avoids unnecessary allocations between polars-arrow, ndarray, and image
 - Contiguous buffers enable SIMD-friendly iteration patterns

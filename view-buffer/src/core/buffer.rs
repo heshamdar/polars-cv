@@ -28,7 +28,6 @@
 //!
 //! - **Rust storage** (`Arc<AlignedBytes>`): Zero-copy requires sole ownership (refcount == 1)
 //! - **PolarsArrow storage**: Always zero-copy via `Buffer::sliced()`
-//! - **Arrow storage**: Not currently supported for zero-copy transfer
 
 use std::sync::Arc;
 
@@ -115,9 +114,6 @@ pub enum BufferStorage {
     /// the alignment of the original (typically typed-Vec) allocation so
     /// dropping deallocates with the layout it was allocated with.
     Rust(Arc<AlignedBytes>),
-    /// Arrow buffer for zero-copy interop.
-    #[cfg(feature = "arrow_interop")]
-    Arrow(arrow::buffer::Buffer),
     /// Polars-arrow buffer for zero-copy Polars integration.
     /// The offset field allows referencing a slice within the buffer.
     #[cfg(feature = "polars_interop")]
@@ -139,8 +135,6 @@ impl BufferStorage {
     pub fn as_ptr(&self) -> *const u8 {
         match self {
             BufferStorage::Rust(v) => v.as_ptr(),
-            #[cfg(feature = "arrow_interop")]
-            BufferStorage::Arrow(b) => b.as_ptr(),
             #[cfg(feature = "polars_interop")]
             BufferStorage::PolarsArrow { buffer, offset, .. } => {
                 // Safety: offset is validated at construction time to be within bounds
@@ -155,8 +149,6 @@ impl BufferStorage {
     pub fn len(&self) -> usize {
         match self {
             BufferStorage::Rust(v) => v.len(),
-            #[cfg(feature = "arrow_interop")]
-            BufferStorage::Arrow(b) => b.len(),
             #[cfg(feature = "polars_interop")]
             BufferStorage::PolarsArrow { len, .. } => *len,
         }
@@ -325,20 +317,6 @@ impl ViewBuffer {
         debug_assert!(alignment.is_power_of_two(), "Alignment must be power of 2");
         let ptr = self.data.as_ptr();
         (ptr as usize).is_multiple_of(alignment)
-    }
-
-    /// Creates a ViewBuffer from an Arrow buffer (zero-copy).
-    #[cfg(feature = "arrow_interop")]
-    pub fn from_arrow_buffer(
-        buffer: arrow::buffer::Buffer,
-        shape: Vec<usize>,
-        dtype: DType,
-    ) -> Self {
-        let layout = Layout::new_contiguous(shape, dtype);
-        Self {
-            data: BufferStorage::Arrow(buffer),
-            layout,
-        }
     }
 
     /// Creates a ViewBuffer from a Polars-arrow buffer (zero-copy).
@@ -677,8 +655,6 @@ impl ViewBuffer {
     pub fn storage_id(&self) -> usize {
         match &self.data {
             BufferStorage::Rust(arc) => Arc::as_ptr(arc) as usize,
-            #[cfg(feature = "arrow_interop")]
-            BufferStorage::Arrow(buf) => buf.as_ptr() as usize,
             #[cfg(feature = "polars_interop")]
             BufferStorage::PolarsArrow { buffer, offset, .. } => {
                 // Include offset in the ID to distinguish different views into the same buffer
@@ -731,8 +707,6 @@ impl ViewBuffer {
                 // with a different alignment).
                 Arc::try_unwrap(arc).ok().map(AlignedBytes::into_vec)
             }
-            #[cfg(feature = "arrow_interop")]
-            BufferStorage::Arrow(_) => None,
             #[cfg(feature = "polars_interop")]
             BufferStorage::PolarsArrow { .. } => None,
         }
@@ -1004,14 +978,6 @@ impl ViewBuffer {
                     .packed_polars_buffer()
                 }
             }
-
-            // Arrow storage - not supported for zero-copy, materialize to contiguous
-            #[cfg(feature = "arrow_interop")]
-            data @ BufferStorage::Arrow(_) => ViewBuffer {
-                data,
-                layout: self.layout,
-            }
-            .packed_polars_buffer(),
         }
     }
 
@@ -1091,9 +1057,6 @@ impl ViewBuffer {
                     ratio >= threshold
                 }
             },
-
-            #[cfg(feature = "arrow_interop")]
-            BufferStorage::Arrow(_) => false,
         }
     }
 
@@ -1116,7 +1079,6 @@ impl ViewBuffer {
     ///
     /// - For `Rust` storage: sole owner, contiguous, and policy allows the slice ratio
     /// - For `PolarsArrow` storage: contiguous (always zero-copy via slicing)
-    /// - For `Arrow` storage: always false (not supported)
     ///
     /// # Arguments
     /// * `policy` - The slice policy to evaluate against
@@ -1147,8 +1109,6 @@ impl ViewBuffer {
                     }
                 }
             }
-            #[cfg(feature = "arrow_interop")]
-            BufferStorage::Arrow(_) => false,
             BufferStorage::PolarsArrow { .. } => {
                 // PolarsArrow is always zero-copy if contiguous (via Buffer::sliced)
                 self.layout.is_contiguous()
@@ -1168,8 +1128,6 @@ impl ViewBuffer {
                     && self.layout.is_contiguous()
                     && self.layout.offset == 0
             }
-            #[cfg(feature = "arrow_interop")]
-            BufferStorage::Arrow(_) => false,
         }
     }
 
@@ -1678,7 +1636,7 @@ impl ViewBuffer {
 
     /// The elements as a mutable slice, when this buffer may be written in
     /// place: contiguous, of dtype `T`, in its own Rust allocation, and the
-    /// allocation's sole owner (no other `ViewBuffer`, and no Arrow or Polars
+    /// allocation's sole owner (no other `ViewBuffer`, and no Polars
     /// column, can see the write).
     ///
     /// **The one sole-owner check**: every kernel that writes its input in
@@ -1697,12 +1655,9 @@ impl ViewBuffer {
         if !self.layout.is_contiguous() {
             return None;
         }
-        // Only a Rust allocation can be written; Arrow and polars memory
-        // is shared.
+        // Only a Rust allocation can be written; polars memory is shared.
         let bytes = match self.data {
             BufferStorage::Rust(ref mut arc) => Arc::get_mut(arc)?,
-            #[cfg(feature = "arrow_interop")]
-            BufferStorage::Arrow(_) => return None,
             #[cfg(feature = "polars_interop")]
             BufferStorage::PolarsArrow { .. } => return None,
         };

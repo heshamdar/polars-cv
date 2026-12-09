@@ -11,7 +11,7 @@ polars-cv itself, which exposes everything here as Polars expressions.
 ## What it provides
 
 - **`ViewBuffer`**: an N-dimensional, strided array over shared storage (a Rust
-  `Vec` or an Arrow buffer). Transpose, reshape, flip, crop, squeeze and
+  `Vec` or a polars-arrow buffer). Transpose, reshape, flip, crop, squeeze and
   expand-dims change only the layout and copy nothing.
 - **`ViewExpr`**: a lazy expression graph. `.plan()` optimises it (fusing runs
   of element-wise scalar ops into one pass, reading views in place) and
@@ -24,7 +24,7 @@ polars-cv itself, which exposes everything here as Polars expressions.
 - **Geometry**: contour extraction, rasterisation (with supersampling),
   measures, shaping (`offset`, `stroke`, `smooth`, set operations) and
   pairwise matching (`geometry/`).
-- **Interop**: zero-copy views to and from `ndarray`, Arrow and polars-arrow,
+- **Interop**: zero-copy views to and from `ndarray` and polars-arrow,
   plus `image`-crate decoding and encoding.
 - **The VIEW binary protocol** (`protocol.rs`): a 64-byte header plus shape,
   strides and contiguous data, for moving buffers between processes or
@@ -38,7 +38,6 @@ hashing are always built in; the features below gate the interop modules.
 | Feature | Enables |
 |---------|---------|
 | `ndarray_interop` (default) | Zero-copy `ndarray::ArrayViewD` views (`AsNdarray`, `FromNdarray`) |
-| `arrow_interop` | Zero-copy Arrow buffers (`FromArrow`, `ToArrow`) |
 | `polars_interop` | polars-arrow buffers, as the polars-cv plugin uses |
 | `serde` | `Serialize`/`Deserialize` for the op types |
 | `all_interops` | Every interop above |
