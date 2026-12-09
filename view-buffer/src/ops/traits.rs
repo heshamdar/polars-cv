@@ -156,7 +156,7 @@ pub trait Op {
     /// Declares under what condition this op is a no-op — the plan-time
     /// authority for whether an identity-elimination pass may delete it.
     ///
-    /// See [`IdentityRule`] for the four closed variants. Required (no default):
+    /// See [`IdentityRule`] for the three closed variants. Required (no default):
     /// an op that omits it would silently inherit a claim it may not deserve.
     /// The conservative, always-correct answer for any computing op is
     /// [`IdentityRule::Never`]. The two contextual variants are value-semantic
