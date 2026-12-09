@@ -667,18 +667,9 @@ impl ViewBuffer {
             return None;
         }
         let contig = self.to_contiguous();
-        Some(match contig.dtype() {
-            DType::U8 => contig.as_slice::<u8>()[0] as f64,
-            DType::I8 => contig.as_slice::<i8>()[0] as f64,
-            DType::U16 => contig.as_slice::<u16>()[0] as f64,
-            DType::I16 => contig.as_slice::<i16>()[0] as f64,
-            DType::U32 => contig.as_slice::<u32>()[0] as f64,
-            DType::I32 => contig.as_slice::<i32>()[0] as f64,
-            DType::U64 => contig.as_slice::<u64>()[0] as f64,
-            DType::I64 => contig.as_slice::<i64>()[0] as f64,
-            DType::F32 => contig.as_slice::<f32>()[0] as f64,
-            DType::F64 => contig.as_slice::<f64>()[0],
-        })
+        Some(with_dtype!(contig.dtype(), T => {
+            <f64 as crate::core::convert::CastFrom<T>>::cast_from(contig.as_slice::<T>()[0])
+        }))
     }
 
     /// Returns a unique identifier for the underlying storage.
