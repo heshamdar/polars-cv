@@ -318,13 +318,16 @@ planner's schema fold reads; the rule covers every required method.
 `validation::validate_concrete` — the executor's call before an op runs on a
 row, behind `ViewExpr::try_apply_op` — runs `Op::validate` and then
 `validation::check_output_size`: the op's `OpShape` evaluated on the row's
-sizes, in checked arithmetic. An output with more elements than every input
-and more bytes than `ImageAdapter::decode_budget()` (`image`'s default
-`Limits`, the budget a decode is held to) is a `ValidationError`, because a
-failed allocation aborts the process and no row policy sees it. An output no
-larger than an input is never refused. A step the plugin runs outside
-`try_apply_op` (a graph op) is covered only if its own `validate_concrete`
-calls `check_output_size`. Guard: `tests/it/validation.rs::output_size_budget`.
+sizes, in checked arithmetic. An output with more elements than its inputs
+hold together and more bytes than `validation::output_budget()`
+(`ImageAdapter::decode_budget()`: `image`'s default `Limits`, the budget a
+decode is held to) is `ValidationError::OutputTooLarge`, because a failed
+allocation aborts the process and no row policy sees it. An output no larger
+than its inputs is never refused. `check_output_size` takes the shape and
+dtype rules, not an `Op`, so the plugin's graph-only steps call the same
+function (`GraphStep::validate_concrete`); an output whose size only the data
+gives calls `check_output_shape` once it knows it. Guard:
+`tests/it/validation.rs::output_size_budget`.
 
 ## Alpha Channel Support
 
