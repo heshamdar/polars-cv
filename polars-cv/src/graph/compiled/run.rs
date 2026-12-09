@@ -103,7 +103,23 @@ impl CompiledGraph {
     /// Returns:
     /// - Binary/typed column if single output ("_output" only)
     /// - Struct column with named fields if multiple outputs
+    ///
+    /// A panic anywhere in the call (a row's is caught at the row, so this is
+    /// one from the code around the rows: setting the call up, or building
+    /// the output Series) is the call's error, naming the pipeline. Left to
+    /// pyo3-polars' FFI catch it reaches Python as a bare `PanicException`
+    /// with no message.
     pub fn execute(&self, inputs: &[Series]) -> PolarsResult<Series> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.execute_call(inputs)))
+            .unwrap_or_else(|payload| {
+                Err(polars_err!(ComputeError:
+                    "Pipeline batch failed ({}): internal error: the engine panicked: {}",
+                    self.described(inputs), panic_message(payload.as_ref())))
+            })
+    }
+
+    /// [`execute`](Self::execute)'s body.
+    fn execute_call(&self, inputs: &[Series]) -> PolarsResult<Series> {
         let len = if !inputs.is_empty() {
             inputs[0].len()
         } else {
@@ -153,18 +169,14 @@ impl CompiledGraph {
         // (`row_split::split`, shared with the geometry accessors).
         let plan_cache = PlanCache::new(&self.plan);
         let first_failure = AtomicUsize::new(usize::MAX);
+        // A panic outside a row's own catch unwinds through `split.run` (it
+        // re-raises a range's panic on this thread) to `execute`'s catch.
         let run_range = |range_idx: usize, rows: Range<usize>| -> RangeOutcome {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.execute_rows(&state, rows, range_idx, &plan_cache, &first_failure)
-            }))
-            .map_err(|payload| {
-                polars_err!(ComputeError : "Pipeline batch failed ({}): {}",
-                    self.described(inputs), panic_message(payload.as_ref()))
-            })?
-            .map_err(|msg| {
-                polars_err!(ComputeError : "Pipeline execution failed ({}): {}",
-                    self.described(inputs), msg)
-            })
+            self.execute_rows(&state, rows, range_idx, &plan_cache, &first_failure)
+                .map_err(|msg| {
+                    polars_err!(ComputeError : "Pipeline execution failed ({}): {}",
+                        self.described(inputs), msg)
+                })
         };
         // Held until the columns are built: filling them splits the same way.
         let split = crate::row_split::split();
@@ -187,6 +199,10 @@ impl CompiledGraph {
             error_messages.extend(range_messages);
         }
 
+        #[cfg(test)]
+        if self.build_panics.load(Ordering::SeqCst) {
+            panic!("a panic while building the output Series");
+        }
         if !self.graph.returns_struct() {
             let (_, spec) = &state.resolved_outputs[0];
             // Take ownership of the row results so the encoder can move each
@@ -739,13 +755,17 @@ pub(super) fn run_segment(
         let steps = plan(source.clone())?;
         return Ok((execute(source, &steps), true));
     };
-    if let Some(steps) = cached(&cache.read().unwrap()) {
+    // Through a poisoned lock too: a plan is pushed whole, after planning
+    // succeeded, so a row that panicked while planning under the write lock
+    // left the list as it found it. Unwrapping the poison made that one row's
+    // panic every later row's.
+    if let Some(steps) = cached(&cache.read().unwrap_or_else(|p| p.into_inner())) {
         return Ok((execute(source, &steps), false));
     }
     // Planned under the write lock: a range that misses on the same layout
     // meanwhile waits here and then finds this plan, rather than planning
     // its own. Only planning is serialised; execution happens after release.
-    let mut plans = cache.write().unwrap();
+    let mut plans = cache.write().unwrap_or_else(|p| p.into_inner());
     if let Some(steps) = cached(&plans) {
         drop(plans);
         return Ok((execute(source, &steps), false));

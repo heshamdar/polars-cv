@@ -17,6 +17,10 @@ is in the git history of this file.
 - `source(decode_max_size=)` no longer decodes a JPEG whose scaled decode
   would exceed the image decode memory limit: such a file is decoded in full,
   or refused with the limit's error.
+- A panic while a pipeline's output column is built is reported as a
+  `ComputeError` naming the pipeline, not a bare `PanicException`.
+- A row that panics while its ops are planned no longer fails the later rows
+  of the same call.
 
 ## [0.43.0] — 2026-12-08
 

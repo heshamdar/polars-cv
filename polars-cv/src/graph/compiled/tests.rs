@@ -677,6 +677,82 @@ fn a_cache_hit_allocates_nothing() {
     assert_eq!(count, 0, "{count} allocations to find a cached plan");
 }
 
+/// A row that panics while planning under a segment's plan lock (an engine
+/// bug, caught as that row's error) poisons it. The list holds only whole
+/// plans, so later rows read it as it is: they used to panic on the poison,
+/// each reported as an engine panic of its own.
+#[test]
+fn a_poisoned_plan_lock_does_not_fail_later_rows() {
+    let source = ViewBuffer::from_vec_with_shape(vec![1u8; 8 * 8 * 3], vec![8, 8, 3]);
+    let ops = [ViewDto::Compute(view_buffer::ComputeOp::Invert)];
+    let refs: Vec<&ViewDto> = ops.iter().collect();
+    let cache: RwLock<Vec<CachedPlan>> = RwLock::default();
+    let cfg = view_buffer::OptConfig::default();
+    let run = || {
+        run_segment(
+            NodeOutput::from_buffer(source.clone()),
+            &refs,
+            Some(&cache),
+            &cfg,
+        )
+    };
+
+    let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _plans = cache.write().unwrap();
+        panic!("a row panicked while planning");
+    }));
+    assert!(poisoned.is_err() && cache.is_poisoned());
+
+    // A miss (planned under the write lock), then a hit (the read lock).
+    let (_, planned) = run().unwrap();
+    assert!(planned);
+    let (out, planned) = run().unwrap();
+    assert!(
+        !planned,
+        "the plan made through the poisoned lock was not kept"
+    );
+    assert_eq!(out.as_buffer().unwrap().as_slice::<u8>()[0], 254);
+}
+
+/// A panic while the compiled-graph cache's lock is held (it holds whole
+/// entries at every step) must not fail every later pipeline call in the
+/// process.
+#[test]
+fn a_poisoned_graph_cache_still_serves() {
+    let poisoned = std::panic::catch_unwind(|| {
+        let _entries = graph_cache().lock().unwrap_or_else(|p| p.into_inner());
+        panic!("a panic under the graph cache lock");
+    });
+    assert!(poisoned.is_err() && graph_cache().is_poisoned());
+    let graph = SIMPLE_GRAPH.replace("relu", "abs");
+    let first = get_or_compile(&graph).unwrap();
+    let second = get_or_compile(&graph).unwrap();
+    assert!(Arc::ptr_eq(&first, &second), "a hit after the poison");
+}
+
+/// A panic while the output Series are built (outside every row's catch) is
+/// the call's error, naming the pipeline and the panic. It used to unwind to
+/// pyo3-polars' FFI catch, which reports a bare panic with no message.
+#[test]
+fn a_panic_building_the_series_is_the_calls_error() {
+    let compiled = CompiledGraph::compile(SIMPLE_GRAPH).unwrap();
+    compiled.build_panics.store(true, Ordering::SeqCst);
+    let blob = ViewBuffer::from_vec_with_shape(vec![1.0f32; 4], vec![2, 2, 1]).to_blob();
+    let input = Series::new("b".into(), &[blob]);
+    let outcome =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compiled.execute(&[input])));
+    let err = outcome
+        .expect("the panic left `execute`")
+        .expect_err("a panicking build returned a Series")
+        .to_string();
+    assert!(
+        err.contains("Pipeline batch failed")
+            && err.contains("internal error: the engine panicked")
+            && err.contains("a panic while building the output Series"),
+        "{err}"
+    );
+}
+
 /// Image-sized allocations one single-row call of `graph` makes (one
 /// row runs inline, so the per-thread count sees all of it).
 fn copies_in_call(graph: &str, input: &Series, image_bytes: usize) -> usize {

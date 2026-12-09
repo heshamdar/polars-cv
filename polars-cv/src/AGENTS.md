@@ -55,7 +55,8 @@ LTO); `--release` is for distributable wheels.
 | `ext_types.rs` | `ExtType`: the polars-cv Arrow extension types. Builds tagged *outputs* only (`ExtType::tag` / `dtype`, e.g. `SinkKind::NdArray`); inputs never arrive tagged because `polars_cv._plugin.call` passes `.ext.storage()`, so nothing registers with polars-core's extension registry |
 | `cloud.rs` | Cloud storage and HTTP file reads via `object_store` + `reqwest` |
 | `cloud_auth.rs` | Bearer-token sourcing for the OAuth backends (GCS/Azure): federated ADC delegation to `gcloud`, `token_command`, expiry-aware caching |
-| `namespaces/contour.rs` | Contour namespace plugin functions (IoU, matching, label_reduce, bbox variants) |
+| `namespaces/contour.rs` | Contour namespace plugin functions (IoU, matching, label_reduce) and the matching drivers the bbox matchers share |
+| `namespaces/bbox.rs` | BBox namespace plugin functions (per-box measures and transforms, NMS, `bbox_pairwise_iou`, `bbox_correspond`) |
 | `namespaces/point.rs` | Point geometry plugin functions |
 | `namespaces/params.rs` | `GeomParams` — per-row resolution of those namespace functions' typed kwargs (`Param<T>` fields, `ColumnRef` operands), with the shared null policy and the check that every extra input is read exactly once |
 
@@ -172,7 +173,7 @@ These functions bypass `vb_graph` but use its per-row wire form. Each parses its
 
 Key functions in `namespaces/contour.rs`:
 - `contour_pairwise_iou`, `contour_correspond`, `contour_label_reduce`
-- `bbox_pairwise_iou`, `bbox_correspond` — rectangle overlap is a two-interval
+- `bbox_pairwise_iou`, `bbox_correspond` (these two live in `namespaces/bbox.rs`) — rectangle overlap is a two-interval
   intersection, so these stay analytic (`pairwise::bbox_iou`) rather than going
   through general polygon boolean ops. Both share `pairwise_rows` /
   `correspond_rows` (and `pairwise::greedy_assign`) with the contour matcher,
@@ -195,7 +196,10 @@ the one mode where the two happened to agree.
 ### `execute.rs`
 
 Source decoding (`decode_image_bytes`) and byte-sink
-encoding (`encode_sink`), shared by the graph executor.
+encoding (`encode_sink`), shared by the graph executor. Every reduced decode
+(`decode_max_size`'s scaled JPEG, `decode_from_plan`'s) checks
+`ImageAdapter::within_decode_budget` before it allocates and declines to the
+full decoder, which refuses what is over it.
 
 ## Adding a New Operation (Rust Side)
 
@@ -205,10 +209,10 @@ encoding (`encode_sink`), shared by the graph executor.
 
 ## Error Handling
 
-- Data-dependent errors are `Result`s: every op's required `Op::validate` runs against the concrete input before the op executes (`ViewExpr::try_apply_op` for buffer segments; direct calls for the other steps), so a shape the plan never saw is a row error. A remaining panic is an engine bug: it is caught per row in `CompiledGraph::execute_rows`, reported as "internal error: the engine panicked: …", and follows the `RowErrorPolicy`. A batch-level catch in `execute` is only a backstop for series building. `tests/test_engine_no_panics.py` guards the no-panic property.
+- Data-dependent errors are `Result`s: every op's required `Op::validate` runs against the concrete input before the op executes (`ViewExpr::try_apply_op` for buffer segments; direct calls for the other steps), so a shape the plan never saw is a row error. A remaining panic is an engine bug: it is caught per row in `CompiledGraph::execute_rows`, reported as "internal error: the engine panicked: …", and follows the `RowErrorPolicy`. A call-level catch around the whole of `CompiledGraph::execute` is the backstop for everything outside a row (call setup, a range's own loop, `build_series_from_spec`): "Pipeline batch failed (…): internal error: the engine panicked: …", under every policy. Without it the panic reaches pyo3-polars' FFI catch, which reports a bare `PanicException` with no message. `tests/test_engine_no_panics.py` guards the no-panic property.
 - Source decoding errors produce `polars_err!(ComputeError: ...)` with descriptive messages
 - Null inputs produce null outputs (null propagation)
-- `on_error="null"` on source spec: decode errors produce `None` for that node instead of propagating (parsed once at compile into `CompiledGraph::source_null_nodes`)
+- `on_error="null"` on source spec: decode errors produce `None` for that node instead of propagating (read once at compile into the node's `PlannedDecode.source_null`)
 - Graph-level `RowErrorPolicy` (`graph.on_error`: `raise` | `null` | `null_with_message`): any `Result` error while producing a row either fails the expression (raise), nulls all of that row's outputs (null), or additionally records the message in a reserved `_error: String` struct field (null_with_message — forces struct output even for single-output graphs; `unified_output_dtype` mirrors this so plan==exec). Set from Python via `Pipeline.on_error()`. Engine panics are covered: they are caught per row and treated as that row's error.
 - `NullParamPolicy` (`params.rs`; `graph.on_null_param`: `raise` | `null`) — a **null in a per-row expression parameter column**, which is not the same thing as an error. It is a shared mechanism, not per-op: every null reaches `ParamCol::on_null`, the only caller of the null error, which flags the `ParamCtx` (`null_hit: Cell<bool>`) under `Null` and always returns `Err` so resolution short-circuits with no placeholder value reaching an op. One site in `graph/compiled/run.rs` clears the flag before a fallible resolution and tests it after — dynamic op resolution (a source has no per-row parameter) — and turns a flagged error into `continue 'nodes`, leaving the node without an output. That is the *existing* null-propagation path (`source(on_error="null")`), so nulling is **node-scoped**: only outputs depending on that node go null. Set from Python via `Pipeline.on_null_param()`; the geometry namespaces get it as an `on_null` kwarg applied by `GeomParams::row`. Independent of `RowErrorPolicy`, so it records no `_error` message and does not weaken any other error reporting.
 - A step reads another node only as one of its `GraphStep::operands`, through `RowOutputs::operands` (`graph/row.rs`): the positions are compiled once from `operands()`, and a node with no output this row nulls the reader there, for every step alike, so a null operand propagates node-scoped like a null input. `RowOutputs`'s storage is private to its module and `run_step` receives only the gathered operands, so a step that reads another node some other way does not compile; a new operand-reading op only declares the operand in `operands()`. A reference to a node the graph does not have is refused when the graph is parsed (`UnifiedGraph::check_references`), never at a row.

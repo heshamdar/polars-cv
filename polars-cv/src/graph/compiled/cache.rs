@@ -22,6 +22,15 @@ pub(super) fn graph_cache() -> &'static Mutex<CacheEntries> {
     CACHE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+/// The cache's entries, through a poisoned lock too. Every state the entries
+/// pass through under the lock is a list of whole `(hash, graph)` pairs (a
+/// lookup moves one to the front, an insert adds one and truncates), so a
+/// panic while it was held leaves at worst one entry missing: a later miss.
+/// Unwrapping the poison instead made every later pipeline call panic.
+fn entries() -> std::sync::MutexGuard<'static, CacheEntries> {
+    graph_cache().lock().unwrap_or_else(|p| p.into_inner())
+}
+
 pub(super) fn cache_key_hash(graph_json: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -38,7 +47,7 @@ pub(crate) fn get_or_compile(graph_json: &str) -> PolarsResult<Arc<CompiledGraph
     let hash = cache_key_hash(graph_json);
 
     {
-        let mut cache = graph_cache().lock().unwrap();
+        let mut cache = entries();
         if let Some(pos) = cache
             .iter()
             .position(|(h, compiled)| *h == hash && compiled.key.graph_json == graph_json)
@@ -54,7 +63,7 @@ pub(crate) fn get_or_compile(graph_json: &str) -> PolarsResult<Arc<CompiledGraph
     // twice, which is harmless (the result is deterministic).
     let compiled = Arc::new(CompiledGraph::compile(graph_json)?);
 
-    let mut cache = graph_cache().lock().unwrap();
+    let mut cache = entries();
     let already_present = cache
         .iter()
         .any(|(h, c)| *h == hash && c.key.graph_json == graph_json);
