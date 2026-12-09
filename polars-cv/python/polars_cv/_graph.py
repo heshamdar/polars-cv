@@ -1,5 +1,6 @@
 """
-Pipeline graph representation and serialization.
+``PipelineGraph`` and ``GraphNode``: a DAG of pipelines, its optimisation phase,
+its JSON serialization and the one plugin call it becomes.
 
 This module provides the PipelineGraph class which represents a DAG of
 pipeline operations and handles serialization for the Rust backend.

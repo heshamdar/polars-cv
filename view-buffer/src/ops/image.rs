@@ -1,3 +1,10 @@
+//! The image ops (`ImageOpKind`: threshold, the resize family, blur,
+//! grayscale, canny, morphology, the pad family, …): their contracts and
+//! `apply_image_inner`, their entry.
+//!
+//! The entry converts the input to the op's working dtype and dispatches to
+//! the kernel bodies in `crate::kernels`; no kernel body lives here.
+
 use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{with_dtype, DType, DTypeCategory, OutputDTypeRule};
 use crate::kernels::{blur, canny, channel, distance, equalize, grid, morph, pixel, rank, resize};

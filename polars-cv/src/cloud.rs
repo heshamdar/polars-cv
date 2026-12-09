@@ -1,4 +1,6 @@
-//! Cloud storage abstraction for file_path source.
+//! The transport behind every path-based read: local files, the
+//! `object_store` backends (S3, GCS, Azure) and HTTP(S), configured by
+//! `CloudOptions`.
 //!
 //! This module provides support for reading files from:
 //! - Local filesystem (file:// or absolute/relative paths)

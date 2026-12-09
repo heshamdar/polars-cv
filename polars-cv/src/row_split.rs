@@ -47,6 +47,7 @@
 //! (`graph::compiled`) and the geometry accessors (`namespaces::params`) both run
 //! their rows through [`run_split`], or [`split`] when a call splits more
 //! than one phase (running the rows, then filling the output column).
+//! A test that asserts thread counts takes `exclusive_pool()` first.
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};

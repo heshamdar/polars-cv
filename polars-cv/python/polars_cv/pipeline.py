@@ -1,5 +1,9 @@
 """
-Pipeline builder for polars-cv.
+``Pipeline``, the immutable builder: it inherits the generated ops and
+``source()``, and its hand-written sugar declares the ops it lowers to (``_sugar``).
+
+The ops themselves are held by the Rust ``Plan``; every method returns a new
+``Pipeline``.
 
 This module provides the Pipeline class for building lazy image/array
 processing pipelines that can be applied to Polars DataFrame columns.

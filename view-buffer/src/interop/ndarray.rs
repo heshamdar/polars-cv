@@ -1,4 +1,5 @@
-//! ndarray interoperability.
+//! ndarray interoperability: zero-copy views between `ViewBuffer` and
+//! `ndarray`, negative strides included.
 //!
 //! This module provides zero-copy conversion between ViewBuffer and ndarray.
 //! It properly handles negative strides (from flip operations) by using

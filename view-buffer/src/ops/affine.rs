@@ -1,3 +1,10 @@
+//! Affine warp parameters: `AffineParams` (a forward 2x3 matrix, the output
+//! size, interpolation and border value) with its matrix algebra, and
+//! `InterpolationType`.
+//!
+//! `AffineParams::rotation_matrix_2d` is the one rotation matrix, read by
+//! `from_rotation` and by `rotate_and_scale` when it lowers.
+
 use serde::{Deserialize, Serialize};
 
 /// Interpolation method for affine transforms.
