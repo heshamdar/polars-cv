@@ -19,6 +19,30 @@ is in the git history of this file.
   `pad`, `warp_affine`, `rasterize`, `crops` and the like. It used to allocate,
   and could abort the process.
 
+### Security
+
+- `allowed_roots` compares an `http(s)://` path as the URL that is requested:
+  `%2e%2e`, a backslash and similar spellings no longer read outside a root. A
+  URL or object key with a `.` or `..` segment, encoded or not, is refused.
+- An HTTP redirect is followed only to a location `allowed_roots` admits, and
+  the refusal names the location. `["*"]` still follows any `http(s)` redirect,
+  up to 10.
+- A remote read is refused past 1 GiB (set `POLARS_CV_MAX_REMOTE_BYTES`, in
+  bytes, to change the limit), and an HTTP read that receives nothing for 60
+  seconds fails instead of waiting.
+- A local path swapped for a symlink while it is being read can no longer
+  read outside `allowed_roots` (Linux and macOS).
+- `CloudOptions(token_command=...)` is stopped after 60 seconds and gets no
+  stdin; an error repeats only the end of its stderr.
+
+### Changed
+
+- An `http(s)://` entry of `allowed_roots` with credentials, a query or a
+  fragment is an error. Host case and a default port no longer matter when a
+  path is compared with it.
+- A local path that is not a regular file (a device, a FIFO, a directory) is
+  an error rather than read.
+
 ### Fixed
 
 - `source(decode_max_size=)` no longer decodes a JPEG whose scaled decode
@@ -28,6 +52,8 @@ is in the git history of this file.
   `ComputeError` naming the pipeline, not a bare `PanicException`.
 - A row that panics while its ops are planned no longer fails the later rows
   of the same call.
+- `cloud_options={"anonymous": ...}` given as text other than `"true"` or
+  `"false"` is an error; it was read as `False`.
 
 ## [0.43.0] — 2026-12-08
 
