@@ -12,6 +12,12 @@ is in the git history of this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- `source(decode_max_size=)` no longer decodes a JPEG whose scaled decode
+  would exceed the image decode memory limit: such a file is decoded in full,
+  or refused with the limit's error.
+
 ## [0.43.0] — 2026-12-08
 
 Every reduction is one method, `reduce()`, and an output's own type is

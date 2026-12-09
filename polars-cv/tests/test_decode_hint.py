@@ -197,3 +197,31 @@ class TestJpegScaledDecode:
         )
         out = df.with_columns(out=pl.col("paths").cv.pipe(pipe).sink("tensor"))
         assert numpy_from_struct(out["out"][0]).shape == (75, 100, 3)
+
+
+@plugin_required
+class TestDecodeBudget:
+    """`decode_max_size` holds its scaled decode to the decode memory limit."""
+
+    @staticmethod
+    def _claiming(data: bytes, marker: bytes, side: int) -> bytes:
+        """`data` with its frame header claiming `side` x `side`."""
+        import struct
+
+        patched = bytearray(data)
+        sof = patched.index(marker)
+        patched[sof + 5 : sof + 9] = struct.pack(">HH", side, side)
+        return bytes(patched)
+
+    @staticmethod
+    def _decode(data: bytes, max_size: int) -> pl.DataFrame:
+        pipe = Pipeline().source("image_bytes", decode_max_size=max_size)
+        df = pl.DataFrame({"img": [data]}, schema={"img": pl.Binary})
+        return df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+
+    def test_a_scaled_decode_over_the_budget_is_refused(self) -> None:
+        """A 2 KB file claiming 30000 x 30000: at 1/2 scale that is
+        15000 x 15000 x 3 (675 MB), over the limit a decode is held to."""
+        data = self._claiming(_jpeg(64, 64), b"\xff\xc0", 30000)
+        with pytest.raises(pl.exceptions.ComputeError, match="Memory limit"):
+            self._decode(data, 15000)
