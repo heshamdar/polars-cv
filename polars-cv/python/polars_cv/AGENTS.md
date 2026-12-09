@@ -85,7 +85,8 @@ When `.sink()` is called, a `PipelineGraph` is built:
    numbers every op by what it computes (its input atom and its wire form, slots
    as graph inputs, operands as atoms), so equal work anywhere is one atom, and
    rebuilds one node per linear run of atoms (a run ends at an output, an operand
-   read by id, or a fork). Build-time ids of replaced nodes resolve through
+   read by id, or a fork). Rust decides (`graph::share`, comparing the typed
+   ops; `_shared_runs`) and Python rebuilds the pipelines (`_rebuild`). Build-time ids of replaced nodes resolve through
    `_renamed`; a node computing what one written node did keeps its id
 5. The graph is serialized to JSON (wire version 2): each node is
    `{"input": {"decode": {"column", "source"}} | {"node": id}, "ops": [...]}`,

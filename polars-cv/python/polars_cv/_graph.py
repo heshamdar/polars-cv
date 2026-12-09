@@ -471,9 +471,9 @@ class PipelineGraph:
 
         **Value numbering.** Every op of every node is an *atom*, named by
         what it computes: the atom before it (the node's source, or the atom
-        its input node ends on) and the op as the wire spells it, with its
-        expression parameters as graph inputs and the nodes it reads as their
-        atoms. A source atom is its column and source spec. Two atoms with one
+        its input node ends on) and the typed op, with its expression
+        parameters as graph inputs and the nodes it reads as their atoms. A
+        source atom is its column and source. Two atoms with one
         name are one atom, so equal work is shared wherever it was written:
         two decodes of a column, a prefix two of five pipelines have, ops
         below a shared node, an op whose operands were built twice, and a node
@@ -489,9 +489,38 @@ class PipelineGraph:
         Build-time ids of replaced nodes keep resolving (``_renamed``): a
         plan's operands name nodes by build-time id, and the wire names each
         by the node that now computes it.
-        """
-        from polars_cv._lib import Plan
 
+        Rust decides (``graph::share``); :meth:`_rebuild` plans the answer.
+        """
+        runs = _CSE_DECISIONS[_CSE_DECISION](self)
+        self._rebuild(runs)
+
+    def _shared_runs(self) -> list[dict[str, Any]]:
+        """The pass's decision, from Rust (``graph::share``): each node of the
+        shared graph as the written ops it is made of. The nodes cross under
+        their build-time ids, a replaced one as the node that now computes it."""
+        from polars_cv._lib import _share_graph
+
+        table = self._slot_table()
+        named = {node_id: node_id for node_id in self._nodes} | self._renamed
+        nodes: list[list[Any]] = []
+        for node_id, node in self._nodes.items():
+            if node.column is not None:
+                reads: int | str = table.index(node.column)
+            else:
+                assert node.input is not None  # a node without a column reads one
+                reads = node.input
+            nodes.append(
+                [node_id, node.pipeline._to_node_dict(table.index, named, reads)]
+            )
+        written = {"nodes": nodes, "outputs": self._output_node_ids()}
+        return json.loads(_share_graph(json.dumps(written)))
+
+    # TODO(cse wire v3): delete with `_CSE_DECISION`; kept for one differential
+    # run against `_shared_runs` (`tests/test_cse_corpus.py`).
+    def _shared_runs_python(self) -> list[dict[str, Any]]:
+        """The decision as Python made it before Rust did: the same runs, by
+        the ops' wire spelling."""
         table = self._slot_table()
         mark = "\x00atom:"  # an operand's atom on the wire; no field holds NUL
 
@@ -594,12 +623,40 @@ class PipelineGraph:
         for last in run_of:
             place(last)
 
+        roots_in_order = [source_atom[n] for n in old_order if n in source_atom]
+        root_rank = {a: i for i, a in enumerate(dict.fromkeys(roots_in_order))}
+        slot = {run[-1]: i for i, run in enumerate(runs)}
+        answer: list[dict[str, Any]] = []
+        for run in runs:
+            before = prev[run[0]]
+            entering = None
+            if before is not None:
+                node_id, position = origin[before]
+                entering = [node_id, position + 1]
+            answer.append(
+                {
+                    "first": origin[run[0]][0],
+                    "input": None if before is None else slot[before],
+                    "entering": entering,
+                    "ops": [list(origin[a]) for a in run if origin[a][1] >= 0],
+                    "computes": [n for n in old_order if final[n] == run[-1]],
+                    "rank": root_rank.get(run[0], len(root_rank)),
+                }
+            )
+        return answer
+
+    def _rebuild(self, runs: list[dict[str, Any]]) -> None:
+        """Replace the nodes with one per run, its ops replanned in order
+        from the state entering the run."""
+        from polars_cv._lib import Plan
+
         old = self._nodes
         policies = {attr: self._graph_policy(attr) for attr in _POLICIES}
-        node_of: dict[int, str] = {}  # a run's last atom -> its node
+        ids: list[str] = []  # each run's node
+        ranks: dict[str, int] = {}
         nodes: dict[str, GraphNode] = {}
         for i, run in enumerate(runs):
-            first_node, _ = origin[run[0]]
+            first_node = run["first"]
             # Derived through `_clone` (the one copy, so every setting carries
             # over), then given its own plan, expressions and node reads.
             pipeline = old[first_node].pipeline._clone()
@@ -607,30 +664,29 @@ class PipelineGraph:
             for attr, policy in policies.items():
                 setattr(pipeline, attr, policy)
             template = old[first_node].pipeline
-            before = prev[run[0]]
             source_json = template._plan.source_json()
             input_node: str | None = None
-            if before is None and source_json is not None:
+            column = None
+            if run["input"] is None and source_json is not None:
                 source = _rewired(json.loads(source_json), template, pipeline)
                 pipeline._plan = Plan().with_source(json.dumps(source))
-                ops, column = run[1:], old[first_node].column
-            elif before is not None:
-                entering = self._state_after(old, origin, before)
+                column = old[first_node].column
+            elif run["input"] is not None:
+                at_node, boundary = run["entering"]
+                entering = old[at_node].pipeline._plan.state_at(boundary)
                 pipeline._plan = Plan.continuing(entering)
-                ops, column = run, None
-                input_node = node_of[before]
+                input_node = ids[run["input"]]
             else:
                 msg = "a root node's pipeline has no source; start it with `.source()`"
                 raise ValueError(msg)
-            for atom in ops:
-                node_id, position = origin[atom]
+            for node_id, position in run["ops"]:
                 src = old[node_id].pipeline
                 op = _rewired(json.loads(src._plan.ops_json()[position]), src, pipeline)
                 pipeline._plan = pipeline._plan.push(json.dumps(op), src._refs())
                 for ref in src._node_refs:
                     pipeline._read_node(ref)
             # A node computing what one written node did keeps its id.
-            same = [n for n in old_order if final[n] == run[-1]]
+            same = run["computes"]
             node_id = same[0] if same else f"_cse_{i}"
             aliases = [old[n].alias for n in same if old[n].alias]
             nodes[node_id] = GraphNode(
@@ -640,21 +696,14 @@ class PipelineGraph:
                 input=input_node,
                 alias=aliases[0] if aliases else None,
             )
-            node_of[run[-1]] = node_id
+            ids.append(node_id)
+            ranks[node_id] = run["rank"]
 
         # Root nodes first, in their columns' original order: the first column
         # is the plugin's first input, which names the output. (The wire is
         # not read in order; Rust orders nodes by their dependencies.)
-        roots_in_order = [source_atom[n] for n in old_order if n in source_atom]
-        root_rank = {a: i for i, a in enumerate(dict.fromkeys(roots_in_order))}
-        first_atom = {node_of[run[-1]]: run[0] for run in runs}
-        nodes = dict(
-            sorted(
-                nodes.items(),
-                key=lambda item: root_rank.get(first_atom[item[0]], len(root_rank)),
-            )
-        )
-        renamed = {n: node_of[a] for n, a in final.items() if a in node_of}
+        nodes = dict(sorted(nodes.items(), key=lambda item: ranks[item[0]]))
+        renamed = {n: ids[i] for i, run in enumerate(runs) for n in run["computes"]}
         self._renamed = {
             k: renamed.get(v, v) for k, v in self._renamed.items()
         } | renamed
@@ -671,14 +720,6 @@ class PipelineGraph:
                 alias: (renamed[n], fmt, params)
                 for alias, (n, fmt, params) in self._multi_output.outputs.items()
             }
-
-    @staticmethod
-    def _state_after(
-        nodes: dict[str, GraphNode], origin: list[tuple[str, int]], atom: int
-    ) -> Any:
-        """The planned state an atom produces."""
-        node_id, position = origin[atom]
-        return nodes[node_id].pipeline._plan.state_at(position + 1)
 
     def to_expr(self) -> pl.Expr:
         """
@@ -928,6 +969,14 @@ class PipelineGraph:
 #: implementation. A declared pass with no implementation (or one implemented
 #: but undeclared) refuses the import, so ``OptFlags`` never offers a pass
 #: ``optimize`` cannot run.
+#: Which decision CSE takes: Rust's, or Python's (kept until the corpus has
+#: run against both; see `_shared_runs_python`).
+_CSE_DECISION = "rust"
+_CSE_DECISIONS: dict[str, Callable[[PipelineGraph], list[dict[str, Any]]]] = {
+    "rust": PipelineGraph._shared_runs,
+    "python": PipelineGraph._shared_runs_python,
+}
+
 _GRAPH_PASS_IMPLS: dict[str, Callable[[PipelineGraph], None]] = {
     "common_subexpression_elimination": PipelineGraph._optimize_common_subexpressions,
 }

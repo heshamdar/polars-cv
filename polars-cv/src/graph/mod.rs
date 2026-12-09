@@ -13,6 +13,7 @@ pub(crate) mod types;
 
 pub(crate) mod compiled;
 pub(crate) mod row;
+pub(crate) mod share;
 pub(crate) mod step;
 
 pub(crate) mod sink_kind;

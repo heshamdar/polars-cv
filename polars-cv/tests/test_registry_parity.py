@@ -242,6 +242,7 @@ _REQUIRED_LIB_HOOKS = (
     # The graph described from the same planning: as text
     # (`PipelineGraph.explain`) and as JSON (`show_graph` draws it).
     "explain_graph",
+    "_share_graph",
     "describe_graph",
 )
 

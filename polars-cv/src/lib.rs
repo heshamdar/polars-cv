@@ -82,6 +82,7 @@ fn polars_cv_lib(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_this_repr, m)?)?;
     m.add_function(wrap_pyfunction!(check_graph, m)?)?;
     m.add_function(wrap_pyfunction!(explain_graph, m)?)?;
+    m.add_function(wrap_pyfunction!(_share_graph, m)?)?;
     m.add_function(wrap_pyfunction!(describe_graph, m)?)?;
     m.add_function(wrap_pyfunction!(check_geom_call, m)?)?;
     m.add_function(wrap_pyfunction!(geom_catalog, m)?)?;
@@ -363,6 +364,16 @@ fn check_graph(graph_json: &str) -> PyResult<()> {
         checked.map_err(|e| py_value_error(format!("output '{alias}': {e}")))?;
     }
     Ok(())
+}
+
+/// Common-subexpression elimination's decision for a graph as written
+/// (`{"nodes": [[id, node], ...], "outputs": [id, ...]}`): the runs of
+/// [`graph::share::share`], as JSON.
+#[pyfunction]
+fn _share_graph(written_json: &str) -> PyResult<String> {
+    let written = wire::from_str(written_json).map_err(py_value_error)?;
+    let runs = crate::graph::share::share(&written).map_err(py_value_error)?;
+    Ok(serde_json::to_string(&runs).expect("runs serialize"))
 }
 
 /// The graph as text (`PipelineGraph.explain()`): the

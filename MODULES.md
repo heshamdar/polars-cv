@@ -98,6 +98,7 @@ has no usable header. The rest of each header (in the file) says more.
 - [`mod.rs`](polars-cv/src/graph/mod.rs): The pipeline graph: its wire types, its compiled and cached form, the per-row executor, and source decoding and sink encoding.
 - [`node_output.rs`](polars-cv/src/graph/node_output.rs): A graph node's value for one row, in whichever domain it produced.
 - [`row.rs`](polars-cv/src/graph/row.rs): One row's node outputs, and how a step runs over them.
+- [`share.rs`](polars-cv/src/graph/share.rs): Common-subexpression elimination over a graph's nodes: which ops compute one value, and which runs of ops become one node.
 - [`sink_kind.rs`](polars-cv/src/graph/sink_kind.rs): What a `(domain, sink format)` pair produces — decided once.
 - [`step.rs`](polars-cv/src/graph/step.rs): `GraphStep` — the executor's operation vocabulary, and the typed op.
 - [`types.rs`](polars-cv/src/graph/types.rs): Core types for the unified pipeline graph.
