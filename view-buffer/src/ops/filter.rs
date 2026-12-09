@@ -172,9 +172,10 @@ impl<M: Mode> Op for ConvolveOp<M> {
 pub fn apply_convolve2d(buf: &ViewBuffer, op: &ConvolveOp) -> ViewBuffer {
     let out_dtype = op.output_dtype_rule().resolve(buf.dtype());
     let dtype = buf.dtype();
-    let out = with_dtype!(dtype, T => match dtype.accumulator() {
-        DType::F64 => convolve_in::<T, f64>(buf, op),
-        _ => convolve_in::<T, f32>(buf, op),
+    let out = with_dtype!(dtype, T => if dtype.accumulator() == DType::F64 {
+        convolve_in::<T, f64>(buf, op)
+    } else {
+        convolve_in::<T, f32>(buf, op)
     });
     if out.dtype() == out_dtype {
         out

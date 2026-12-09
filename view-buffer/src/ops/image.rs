@@ -982,9 +982,10 @@ fn apply_image_dispatch(work_buf: ViewBuffer, op: ImageOp) -> ViewBuffer {
             // Every dtype in its own element type, accumulating in its
             // `DType::accumulator`.
             let dtype = rows_buf.dtype();
-            with_dtype!(dtype, T => match dtype.accumulator() {
-                DType::F64 => blur::separable_gaussian_blur_typed::<T, f64>(&rows_buf, sigma),
-                _ => blur::separable_gaussian_blur_typed::<T, f32>(&rows_buf, sigma),
+            with_dtype!(dtype, T => if dtype.accumulator() == DType::F64 {
+                blur::separable_gaussian_blur_typed::<T, f64>(&rows_buf, sigma)
+            } else {
+                blur::separable_gaussian_blur_typed::<T, f32>(&rows_buf, sigma)
             })
         }
         // Deferred resizes: dimensions come from the kind's shape — the same
@@ -1008,7 +1009,22 @@ fn apply_image_dispatch(work_buf: ViewBuffer, op: ImageOp) -> ViewBuffer {
                 | ImageOpKind::ResizeToWidth { filter, .. }
                 | ImageOpKind::ResizeMax { filter, .. }
                 | ImageOpKind::ResizeMin { filter, .. } => *filter,
-                _ => unreachable!(),
+                ImageOpKind::Threshold { .. }
+                | ImageOpKind::Resize { .. }
+                | ImageOpKind::Blur { .. }
+                | ImageOpKind::Grayscale { .. }
+                | ImageOpKind::Canny { .. }
+                | ImageOpKind::HistogramEqualize
+                | ImageOpKind::RankFilter { .. }
+                | ImageOpKind::Erode { .. }
+                | ImageOpKind::Dilate { .. }
+                | ImageOpKind::MorphGradient { .. }
+                | ImageOpKind::DistanceTransform { .. }
+                | ImageOpKind::CoordinateGrid { .. }
+                | ImageOpKind::Pad { .. }
+                | ImageOpKind::PadToSize { .. }
+                | ImageOpKind::Letterbox { .. }
+                | ImageOpKind::ChannelSwap { .. } => unreachable!(),
             };
             resize::resize_strided(work_buf, w as u32, h as u32, filter)
         }
@@ -1315,7 +1331,11 @@ mod rule_tests {
         };
         let radius = |op: ImageOp<Wire>| match op.spatial_dependency() {
             SpatialDependency::Neighborhood(NeighborhoodSupport { radius }) => radius,
-            other => panic!("a blur is a neighborhood, got {other:?}"),
+            other @ (SpatialDependency::Pointwise
+            | SpatialDependency::Global
+            | SpatialDependency::Geometric(_)) => {
+                panic!("a blur is a neighborhood, got {other:?}")
+            }
         };
         assert_eq!(radius(blur(Param::Slot(1))), Sym::PerRow);
         assert_eq!(radius(blur(Param::Lit(1.0))), Sym::Known(3));

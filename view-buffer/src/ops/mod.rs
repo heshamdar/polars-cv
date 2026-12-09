@@ -17,6 +17,8 @@
 //! their parameters (histogram, reduction, …) report it. The per-node value
 //! that carries one of them belongs to the plugin's graph.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 

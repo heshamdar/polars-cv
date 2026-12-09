@@ -137,7 +137,9 @@ impl PerceptualHashOp {
             HashAlgorithm::Perceptual => {
                 crate::kernels::phash::phash(buffer, hash_width as usize, n_bytes)
             }
-            alg => {
+            alg @ (HashAlgorithm::Average
+            | HashAlgorithm::Difference
+            | HashAlgorithm::Blockhash) => {
                 let dynamic_image = ImageAdapter::to_dynamic_image(buffer)
                     .expect("Failed to convert buffer to image for hashing");
                 // image_hasher: Mean is aHash, Gradient dHash.

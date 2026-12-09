@@ -275,10 +275,16 @@ pub trait Op {
 ```
 
 A required method is only as good as the `match` behind it: a `_ =>` arm in
-an impl's rule is a default for every variant added after it. So every
-`impl Op` block carries `#[deny(clippy::wildcard_enum_match_arm)]`: each rule
+an impl's rule is a default for every variant added after it, and so is one
+in the inherent method the impl delegates to (`ComputeOp::shape`,
+`HistogramOp::output_domain`, `lowered`, …). So `ops/mod.rs` and
+`geometry/ops.rs` carry `#![deny(clippy::wildcard_enum_match_arm)]` for the
+whole module tree (every `impl Op` block repeats it): each match over an enum
 lists its variants, and a new variant does not pass clippy until every rule
-says what it is. A rule's value is held to what runs where a test can see it:
+says what it is. A new method is covered without remembering an attribute.
+A match over an enum that is no op family opts out where it stands, with a
+`reason` (`masked_select`'s mask dtype). The lint does not see `matches!`,
+`if let`/`let … else`, a guard arm or a tuple pattern: review those by hand. A rule's value is held to what runs where a test can see it:
 `every_op_declared_a_view_shares_its_inputs_storage`
 (`tests/it/memory_effect_verification.rs`) runs every view op that declares
 `MemoryEffect::View` (the catalogue's samples, and the engine-internal views)

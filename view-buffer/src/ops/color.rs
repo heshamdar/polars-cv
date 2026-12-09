@@ -40,7 +40,7 @@ impl ColorSpace {
     pub fn channels(&self) -> usize {
         match self {
             Self::Gray => 1,
-            _ => 3,
+            Self::Rgb | Self::Bgr | Self::Hsv | Self::Lab | Self::YCbCr => 3,
         }
     }
 }

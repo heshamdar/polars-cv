@@ -120,7 +120,12 @@ impl Reduction {
             Statistic::Sum if n == 0 => return 0.0,
             Statistic::Sum => return values.iter().sum(),
             _ if n == 0 => return f64::NAN,
-            _ => {}
+            Statistic::Mean
+            | Statistic::Min
+            | Statistic::Max
+            | Statistic::Std
+            | Statistic::SampleStd
+            | Statistic::Median => {}
         }
         match stat {
             Statistic::Mean => values.iter().sum::<f64>() / n as f64,
@@ -337,6 +342,10 @@ pub fn reduce_masked(
 /// dtype: row-major, every channel of a selected pixel together (NumPy's
 /// `image[mask > 0].ravel()`). Shapes and the mask's dtype are checked by
 /// [`validate_masked_reduce`] first.
+#[allow(
+    clippy::wildcard_enum_match_arm,
+    reason = "a mask's `DType`, not an op family: the catch-all is a panic naming the dtype"
+)]
 pub fn masked_select(buffer: &ViewBuffer, mask: &ViewBuffer) -> ViewBuffer {
     let c = buffer.shape().get(2).copied().unwrap_or(1);
     crate::core::dtype::with_dtype!(buffer.dtype(), T => match mask.dtype() {
@@ -479,7 +488,10 @@ impl<M: Mode> ReductionOp<M> {
                 h: size::<M>(height),
                 w: size::<M>(width),
             },
-            _ => OpShape::Reduce { axis: self.axis() },
+            ReductionOp::ArgMax { .. }
+            | ReductionOp::ArgMin { .. }
+            | ReductionOp::PopCount
+            | ReductionOp::By { .. } => OpShape::Reduce { axis: self.axis() },
         }
     }
 

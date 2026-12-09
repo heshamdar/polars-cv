@@ -550,7 +550,30 @@ impl OpShape {
                 OpShape::InputRank => Some(1),
                 // Both operands have the one rank, so either tells it.
                 OpShape::Elementwise => inputs.iter().flatten().next().copied(),
-                _ => None,
+                OpShape::Preserve
+                | OpShape::Dynamic
+                | OpShape::SingleChannel
+                | OpShape::ColorChannels { .. }
+                | OpShape::DropChannelAxis
+                | OpShape::SwapHw
+                | OpShape::MaybeSwapHw
+                | OpShape::RotateExpand(_)
+                | OpShape::SetHw { .. }
+                | OpShape::ScaleHw { .. }
+                | OpShape::HeightTo(_)
+                | OpShape::WidthTo(_)
+                | OpShape::LongSideTo(_)
+                | OpShape::ShortSideTo(_)
+                | OpShape::Pad { .. }
+                | OpShape::AtLeastHw { .. }
+                | OpShape::Crop { .. }
+                | OpShape::Blocks { .. }
+                | OpShape::ClipWindow { .. }
+                | OpShape::Reduce { .. }
+                | OpShape::RemoveAxis(_)
+                | OpShape::InsertAxis(_)
+                | OpShape::HwOf { .. }
+                | OpShape::Stack { .. } => None,
             },
         }
     }
@@ -682,7 +705,34 @@ impl OpShape {
                 }
                 len.iter().all(Option::is_none)
             }
-            _ => false,
+            OpShape::Fixed(_)
+            | OpShape::Dynamic
+            | OpShape::SingleChannel
+            | OpShape::ColorChannels { .. }
+            | OpShape::DropChannelAxis
+            | OpShape::ExpandChannels(_)
+            | OpShape::SwapHw
+            | OpShape::MaybeSwapHw
+            | OpShape::RotateExpand(_)
+            | OpShape::SetHw { .. }
+            | OpShape::ScaleHw { .. }
+            | OpShape::HeightTo(_)
+            | OpShape::WidthTo(_)
+            | OpShape::LongSideTo(_)
+            | OpShape::ShortSideTo(_)
+            | OpShape::AtLeastHw { .. }
+            | OpShape::Transpose(_)
+            | OpShape::Blocks { .. }
+            | OpShape::ClipWindow { .. }
+            | OpShape::Reduce { .. }
+            | OpShape::Elementwise
+            | OpShape::RemoveAxis(_)
+            | OpShape::InsertAxis(_)
+            | OpShape::JoinChannels
+            | OpShape::InputRank
+            | OpShape::Canvas { .. }
+            | OpShape::HwOf { .. }
+            | OpShape::Stack { .. } => false,
         };
         for_any_input || input.is_some_and(|input| self.dims(&[input]).as_deref() == Some(input))
     }

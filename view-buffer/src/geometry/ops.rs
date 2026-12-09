@@ -1,5 +1,7 @@
 //! Geometry operation enum for pipeline integration.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use crate::mode::{known, Exec, FieldType, Mode, NodeRef, Param, TypeDesc, Wire};
 use polars_cv_macros::{Ops, Resolve};
 
@@ -345,7 +347,21 @@ impl<M: Mode> GeometryOp<M> {
                 )),
                 _ => Ok(()),
             },
-            _ => Ok(()),
+            GeometryOp::Area { .. }
+            | GeometryOp::Perimeter
+            | GeometryOp::Centroid
+            | GeometryOp::BoundingBox
+            | GeometryOp::Translate { .. }
+            | GeometryOp::Scale { .. }
+            | GeometryOp::Simplify { .. }
+            | GeometryOp::ConvexHull
+            | GeometryOp::Boundary
+            | GeometryOp::Close
+            | GeometryOp::UnionAll
+            | GeometryOp::Smooth { .. }
+            | GeometryOp::Largest { .. }
+            | GeometryOp::Rasterize { .. }
+            | GeometryOp::ExtractContours { .. } => Ok(()),
         }
     }
 
@@ -412,7 +428,23 @@ impl GeometryOp {
                 background,
                 supersample,
             },
-            other => other,
+            other @ (GeometryOp::Area { .. }
+            | GeometryOp::Perimeter
+            | GeometryOp::Centroid
+            | GeometryOp::BoundingBox
+            | GeometryOp::Translate { .. }
+            | GeometryOp::Scale { .. }
+            | GeometryOp::Simplify { .. }
+            | GeometryOp::ConvexHull
+            | GeometryOp::Boundary
+            | GeometryOp::Close
+            | GeometryOp::Offset { .. }
+            | GeometryOp::UnionAll
+            | GeometryOp::Smooth { .. }
+            | GeometryOp::Densify { .. }
+            | GeometryOp::Stroke { .. }
+            | GeometryOp::Largest { .. }
+            | GeometryOp::ExtractContours { .. }) => other,
         }
     }
 
@@ -423,7 +455,24 @@ impl GeometryOp {
                 size: RasterSize::Fixed([h, w]),
                 ..
             } => Some((*h, *w)),
-            _ => None,
+            GeometryOp::Area { .. }
+            | GeometryOp::Perimeter
+            | GeometryOp::Centroid
+            | GeometryOp::BoundingBox
+            | GeometryOp::Translate { .. }
+            | GeometryOp::Scale { .. }
+            | GeometryOp::Simplify { .. }
+            | GeometryOp::ConvexHull
+            | GeometryOp::Boundary
+            | GeometryOp::Close
+            | GeometryOp::Offset { .. }
+            | GeometryOp::UnionAll
+            | GeometryOp::Smooth { .. }
+            | GeometryOp::Densify { .. }
+            | GeometryOp::Stroke { .. }
+            | GeometryOp::Largest { .. }
+            | GeometryOp::Rasterize { .. }
+            | GeometryOp::ExtractContours { .. } => None,
         }
     }
 }

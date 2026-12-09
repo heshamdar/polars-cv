@@ -201,7 +201,10 @@ impl<M: Mode> HistogramOp<M> {
     pub fn output_domain(&self) -> Domain {
         match M::lit(&self.output) {
             HistogramOutput::Quantized => Domain::Buffer,
-            _ => Domain::Vector,
+            HistogramOutput::Counts
+            | HistogramOutput::Normalized
+            | HistogramOutput::Edges
+            | HistogramOutput::Buckets => Domain::Vector,
         }
     }
 }
