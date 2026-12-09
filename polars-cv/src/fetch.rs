@@ -59,6 +59,8 @@ use futures::future::AbortHandle;
 use polars::prelude::*;
 use pyo3_polars::export::polars_core::runtime::ASYNC;
 
+use url::Url;
+
 use crate::cloud::{self, CloudOptions};
 
 /// Make `path` absolute and resolve `.` / `..` textually.
@@ -123,9 +125,198 @@ fn resolve_best_effort(path: &Path) -> PathBuf {
 enum AllowedRoot {
     /// A local directory, resolved as far as it exists.
     Local(PathBuf),
-    /// A remote URI prefix, normalized to end in `/` so that
+    /// An `http(s)://` location, compared as a URL: see [`HttpRoot`].
+    Http(HttpRoot),
+    /// An object-store URI prefix, normalized to end in `/` so that
     /// `s3://bucket/public` cannot also admit `s3://bucket/public-evil/...`.
-    Remote(String),
+    /// Compared as text: an object key is sent as written.
+    Object(String),
+}
+
+/// An allowed `http(s)://` location, held as the parts a request is made of.
+///
+/// A URL is not its text: `%2e%2e`, `\`, a tab inside `..`, an upper-case
+/// host and an explicit default port all parse to something other than what
+/// they spell, so a text prefix admits URLs that request something else. A
+/// candidate is admitted when its parsed scheme, host and port equal the
+/// root's and its path segments start with the root's.
+#[derive(Debug, Clone)]
+struct HttpRoot {
+    /// The root as its denial shows it.
+    shown: String,
+    scheme: String,
+    host: Option<String>,
+    port: Option<u16>,
+    /// Path segments, without the empty one a trailing `/` leaves.
+    segments: Vec<String>,
+}
+
+impl HttpRoot {
+    fn new(root: &str, url: &Url) -> Result<Self, String> {
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(format!(
+                "allowed_roots entry '{root}' carries credentials (user@host), which \
+                 an allowed location does not have. Write the host alone."
+            ));
+        }
+        if url.query().is_some() || url.fragment().is_some() {
+            return Err(format!(
+                "allowed_roots entry '{root}' has a query or fragment; an allowed \
+                 location is a scheme, a host and a path."
+            ));
+        }
+        let mut shown = url.to_string();
+        if !shown.ends_with('/') {
+            shown.push('/');
+        }
+        Ok(Self {
+            shown,
+            scheme: url.scheme().to_string(),
+            host: url.host_str().map(str::to_string),
+            port: url.port_or_known_default(),
+            segments: path_segments(url),
+        })
+    }
+
+    fn admits(&self, url: &Url) -> bool {
+        url.scheme() == self.scheme
+            && url.host_str() == self.host.as_deref()
+            && url.port_or_known_default() == self.port
+            && path_segments(url).starts_with(&self.segments)
+    }
+}
+
+/// A URL's path segments, without the empty one a trailing `/` leaves.
+fn path_segments(url: &Url) -> Vec<String> {
+    let mut segments: Vec<String> = url
+        .path_segments()
+        .map(|s| s.map(str::to_string).collect())
+        .unwrap_or_default();
+    if segments.last().is_some_and(String::is_empty) {
+        segments.pop();
+    }
+    segments
+}
+
+/// Whether some reading of `path` has a `.` or `..` segment: as written, or
+/// once `%2e`, `%2f` and `%5c` are decoded and `\` is taken for a separator.
+///
+/// URL parsing resolves the segments it recognises, but `..%2fsecret` is one
+/// opaque segment to it and two to a server that decodes before it routes; an
+/// object key goes out as written, through HTTP layers that may not leave it
+/// so. Neither is a shape anybody writes on purpose, so under a policy both
+/// are refused rather than reasoned about.
+fn has_dot_segment(path: &str) -> bool {
+    let mut decoded = String::with_capacity(path.len());
+    let mut rest = path;
+    while let Some(at) = rest.find('%') {
+        decoded.push_str(&rest[..at]);
+        let code = rest.get(at + 1..at + 3).map(str::to_ascii_lowercase);
+        match code.as_deref() {
+            Some("2e") => decoded.push('.'),
+            Some("2f") => decoded.push('/'),
+            Some("5c") => decoded.push('\\'),
+            _ => {
+                decoded.push('%');
+                rest = &rest[at + 1..];
+                continue;
+            }
+        }
+        rest = &rest[at + 3..];
+    }
+    decoded.push_str(rest);
+    decoded
+        .split(['/', '\\'])
+        .any(|segment| segment == "." || segment == "..")
+}
+
+/// A path the policy admitted, as the read takes it: the read is handed what
+/// the check judged, not the string to read a second time.
+pub(crate) enum Admitted<'p> {
+    Local(LocalFile<'p>),
+    Remote(cloud::Remote),
+}
+
+/// An admitted local path.
+pub(crate) struct LocalFile<'p> {
+    /// The file to open: resolved, under a list of roots.
+    path: PathBuf,
+    /// The roots it was admitted by; `None` under `["*"]`.
+    roots: Option<&'p [AllowedRoot]>,
+}
+
+impl LocalFile<'_> {
+    /// Open the file, and under a list of roots confirm that what opened is
+    /// inside one.
+    ///
+    /// The check resolved a name, and a name can be re-pointed (a symlink
+    /// swapped in) before it is opened. So the path opened is the resolved
+    /// one, and where the platform can say which file a handle holds (Linux,
+    /// macOS) that file's own path is checked again: a swap then finds the
+    /// read refused, whatever it won. Elsewhere the window is narrowed to a
+    /// swap of the resolved path itself, not closed.
+    pub(crate) fn open(&self) -> std::io::Result<std::fs::File> {
+        let file = cloud::open_regular_file(&self.path)?;
+        if let Some(roots) = self.roots {
+            if let Some(opened) = opened_path(&file) {
+                if !inside_a_local_root(roots, &opened) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "the path changed while it was being opened, and now \
+                         resolves outside every allowed root",
+                    ));
+                }
+            }
+        }
+        Ok(file)
+    }
+
+    /// The whole file.
+    fn read(&self) -> std::io::Result<Vec<u8>> {
+        use std::io::Read;
+        let mut file = self.open()?;
+        let mut bytes = Vec::with_capacity(file.metadata()?.len() as usize);
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+}
+
+fn inside_a_local_root(roots: &[AllowedRoot], resolved: &Path) -> bool {
+    roots.iter().any(|root| match root {
+        AllowedRoot::Local(dir) => resolved.starts_with(dir),
+        AllowedRoot::Http(_) | AllowedRoot::Object(_) => false,
+    })
+}
+
+/// The path of the file `file` holds, where the platform records one.
+#[cfg(target_os = "linux")]
+fn opened_path(file: &std::fs::File) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    // `None` without a mounted `/proc`.
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
+}
+
+/// The path of the file `file` holds, where the platform records one.
+#[cfg(target_os = "macos")]
+fn opened_path(file: &std::fs::File) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: `F_GETPATH` writes a NUL-terminated path of at most `PATH_MAX`
+    // bytes into the buffer, which is that long; the descriptor is open for
+    // as long as `file` is borrowed.
+    let status = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) };
+    if status == -1 {
+        return None;
+    }
+    let len = buf.iter().position(|&b| b == 0)?;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len])))
+}
+
+/// The path of the file `file` holds, where the platform records one.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn opened_path(_file: &std::fs::File) -> Option<PathBuf> {
+    None
 }
 
 /// Where a path column is permitted to read from.
@@ -139,7 +330,7 @@ enum AllowedRoot {
 /// Local and remote entries live in one list because they are one question —
 /// "may this column read that?" — and splitting them is how a sandbox comes to
 /// cover the filesystem while leaving `s3://` open. An entry is remote if it
-/// parses as a remote URI (`cloud::is_remote_path`), local otherwise.
+/// parses as a remote URI (`cloud::Remote::parse`), local otherwise.
 #[derive(Debug, Clone)]
 pub struct PathPolicy {
     scope: Scope,
@@ -172,7 +363,9 @@ impl PathPolicy {
     /// Local roots are canonicalized so the comparison in [`check`](Self::check)
     /// is between two resolved paths; a root that does not exist is kept in
     /// lexical form rather than dropped, so a typo'd root denies everything
-    /// instead of silently widening the policy. A remote root is a URI prefix.
+    /// instead of silently widening the policy. An object-store root is a URI
+    /// prefix; an `http(s)://` root is a URL ([`HttpRoot`]), refused when it
+    /// carries credentials, a query or a fragment.
     pub fn resolve(allowed_roots: Option<&[String]>) -> Result<Self, String> {
         let Some(roots) = allowed_roots else {
             return Err(format!(
@@ -202,27 +395,28 @@ impl PathPolicy {
                 ))
             };
         }
-        Ok(Self {
-            scope: Scope::Roots(
-                roots
-                    .iter()
-                    .map(|root| {
-                        if cloud::is_remote_path(root) {
-                            let mut prefix = root.clone();
-                            if !prefix.ends_with('/') {
-                                prefix.push('/');
-                            }
-                            AllowedRoot::Remote(prefix)
-                        } else {
-                            AllowedRoot::Local(resolve_best_effort(Path::new(root)))
+        let roots = roots
+            .iter()
+            .map(|root| {
+                Ok(match cloud::Remote::parse(root) {
+                    Some(cloud::Remote::Http(url)) => AllowedRoot::Http(HttpRoot::new(root, &url)?),
+                    Some(cloud::Remote::Object(mut prefix)) => {
+                        if !prefix.ends_with('/') {
+                            prefix.push('/');
                         }
-                    })
-                    .collect(),
-            ),
+                        AllowedRoot::Object(prefix)
+                    }
+                    None => AllowedRoot::Local(resolve_best_effort(Path::new(root))),
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Self {
+            scope: Scope::Roots(roots),
         })
     }
 
-    /// Refuse `path` unless it falls inside an allowed root.
+    /// Refuse `path` unless it falls inside an allowed root; admitted, it
+    /// comes back as the read takes it ([`Admitted`]).
     ///
     /// Local paths are canonicalized before comparison, so `..` segments and
     /// symlinks are resolved rather than compared as text — a check against the
@@ -233,45 +427,73 @@ impl PathPolicy {
     ///
     /// The comparison is component-wise ([`Path::starts_with`]), so an allowed
     /// root of `/data/images` does not also admit `/data/images-private`.
-    pub fn check(&self, path: &str) -> Result<(), String> {
-        let Scope::Roots(roots) = &self.scope else {
-            return Ok(());
+    ///
+    /// An `http(s)://` path is compared as the URL the request will be made
+    /// to ([`HttpRoot`]), and that parsed URL is what the read is handed.
+    pub(crate) fn check(&self, path: &str) -> Result<Admitted<'_>, String> {
+        let roots = match &self.scope {
+            Scope::Any => None,
+            Scope::Roots(roots) => Some(roots.as_slice()),
         };
-        if cloud::is_remote_path(path) {
-            // Object stores treat a key literally, but an HTTP server in front
-            // of one may normalize `..` and walk out of the prefix. Under a
-            // policy that is not a risk worth carrying for a key shape nobody
-            // writes on purpose.
-            if path.split('/').any(|segment| segment == "..") {
-                return Err(Self::denial(roots, path, "it contains a '..' segment"));
+        if let Some(remote) = cloud::Remote::parse(path) {
+            if let Some(roots) = roots {
+                Self::check_remote(roots, path, &remote)?;
             }
-            let allowed = roots.iter().any(|root| match root {
-                AllowedRoot::Remote(prefix) => {
-                    path.starts_with(prefix.as_str())
-                        // `s3://bucket/public/` also permits the exact prefix
-                        // with no trailing slash.
-                        || path.len() + 1 == prefix.len() && prefix.starts_with(path)
-                }
-                AllowedRoot::Local(_) => false,
-            });
-            return if allowed {
-                Ok(())
-            } else {
-                Err(Self::denial(
-                    roots,
-                    path,
-                    "it is outside every allowed root",
-                ))
-            };
+            return Ok(Admitted::Remote(remote));
         }
         // The file the read will open ([`cloud::local_file_path`]), not a
         // second reading of the string: a URL it refuses is refused here too.
-        let candidate =
-            cloud::local_file_path(path).map_err(|e| Self::denial(roots, path, &e.to_string()))?;
+        let candidate = cloud::local_file_path(path).map_err(|e| match roots {
+            Some(roots) => Self::denial(roots, path, &e.to_string()),
+            None => format!("Failed to read local file '{path}': {e}"),
+        })?;
+        let Some(roots) = roots else {
+            return Ok(Admitted::Local(LocalFile {
+                path: candidate,
+                roots: None,
+            }));
+        };
         let resolved = resolve_best_effort(&candidate);
-        let allowed = roots.iter().any(|root| match root {
-            AllowedRoot::Local(dir) => resolved.starts_with(dir),
-            AllowedRoot::Remote(_) => false,
+        if inside_a_local_root(roots, &resolved) {
+            Ok(Admitted::Local(LocalFile {
+                path: resolved,
+                roots: Some(roots),
+            }))
+        } else {
+            Err(Self::denial(
+                roots,
+                path,
+                "it is outside every allowed root",
+            ))
+        }
+    }
+
+    fn check_remote(
+        roots: &[AllowedRoot],
+        path: &str,
+        remote: &cloud::Remote,
+    ) -> Result<(), String> {
+        // For a URL, only its path: a query is not routed on.
+        let routed = match remote {
+            cloud::Remote::Http(_) => path.split(['?', '#']).next().unwrap_or(path),
+            cloud::Remote::Object(_) => path,
+        };
+        if has_dot_segment(routed) {
+            return Err(Self::denial(
+                roots,
+                path,
+                "it contains a '.' or '..' segment",
+            ));
+        }
+        let allowed = roots.iter().any(|root| match (root, remote) {
+            (AllowedRoot::Http(root), cloud::Remote::Http(url)) => root.admits(url),
+            (AllowedRoot::Object(prefix), cloud::Remote::Object(path)) => {
+                path.starts_with(prefix.as_str())
+                    // `s3://bucket/public/` also permits the exact prefix
+                    // with no trailing slash.
+                    || path.len() + 1 == prefix.len() && prefix.starts_with(path.as_str())
+            }
+            _ => false,
         });
         if allowed {
             Ok(())
@@ -284,13 +506,33 @@ impl PathPolicy {
         }
     }
 
+    /// Admit the location an HTTP read was redirected to, or say why not.
+    ///
+    /// A redirect is the server choosing the next path, so it is judged as a
+    /// path from the column is: by the same roots, before it is requested. An
+    /// allowed host cannot send a read to another host, or to a part of
+    /// itself the policy does not name.
+    pub(crate) fn admit_redirect(&self, location: &Url) -> Result<Url, String> {
+        match self.check(location.as_str()) {
+            Ok(Admitted::Remote(cloud::Remote::Http(url))) => Ok(url),
+            Ok(_) => Err(format!(
+                "the redirect to '{location}' is not followed: it is not an http(s) URL"
+            )),
+            Err(denial) => Err(format!(
+                "the redirect is not followed: {denial} Add the location to \
+                 allowed_roots to follow it."
+            )),
+        }
+    }
+
     /// A denial that says what was refused and what would be accepted.
     fn denial(roots: &[AllowedRoot], path: &str, reason: &str) -> String {
         let roots: Vec<String> = roots
             .iter()
             .map(|root| match root {
                 AllowedRoot::Local(dir) => dir.display().to_string(),
-                AllowedRoot::Remote(prefix) => prefix.clone(),
+                AllowedRoot::Http(root) => root.shown.clone(),
+                AllowedRoot::Object(prefix) => prefix.clone(),
             })
             .collect();
         format!(
@@ -326,6 +568,8 @@ pub struct Fetcher<'a> {
 /// What a call's in-flight fetches share with it.
 struct Shared {
     options: Option<CloudOptions>,
+    /// The call's policy, for the redirects a fetch meets.
+    policy: PathPolicy,
     /// How much of each object the window fetches: the whole of it, or for a
     /// header fetcher ([`Fetcher::headers`]) a prefix.
     reach: cloud::Reach,
@@ -337,6 +581,8 @@ struct Shared {
 /// One distinct remote path of a call.
 struct Entry {
     path: String,
+    /// The path as the policy admitted it: what is requested.
+    target: cloud::Remote,
     /// Rows that have yet to read this path. The body is freed when the last
     /// one has.
     uses_left: AtomicUsize,
@@ -368,10 +614,16 @@ impl Entry {
         }
         let (entry, shared) = (Arc::clone(self), Arc::clone(shared));
         let (fetch, handle) = futures::future::abortable(async move {
-            let result =
-                cloud::read_remote_budgeted(&entry.path, shared.options.as_ref(), shared.reach)
-                    .await;
+            let unfinished = Unfinished(Arc::clone(&entry));
+            let result = cloud::read_remote_budgeted(
+                &entry.target,
+                shared.options.as_ref(),
+                shared.reach,
+                &shared.policy,
+            )
+            .await;
             entry.finish(result, &shared);
+            drop(unfinished);
         });
         *state = State::Fetching(handle);
         drop(state);
@@ -423,6 +675,26 @@ impl Entry {
     }
 }
 
+/// Held by a fetch while it runs: dropped before [`Entry::finish`] has run
+/// (the task panicked, or was aborted), it ends the fetch as an error.
+///
+/// [`Entry::wait`] has no timeout of its own, because a fetch has no honest
+/// total one: every wait inside a fetch is bounded instead (connect and idle
+/// timeouts, the body cap, a token command's deadline). That leaves a fetch
+/// that ends without an answer, which would park its rows for good; this is
+/// what answers them.
+struct Unfinished(Arc<Entry>);
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        let mut state = self.0.lock();
+        if matches!(*state, State::Fetching(_)) {
+            *state = State::Done(Err("the fetch ended without a result".to_string()));
+            self.0.done.notify_all();
+        }
+    }
+}
+
 /// How much of a remote object a header read fetches first, as the first
 /// local read takes: an image header is usually in the first few KiB.
 const HEADER_PREFIX: usize = 64 * 1024;
@@ -451,10 +723,14 @@ impl<'a> Fetcher<'a> {
         let slots = ca
             .iter()
             .map(|path| {
-                let path = path.filter(|p| cloud::is_remote_path(p) && policy.check(p).is_ok())?;
+                let path = path?;
+                let Ok(Admitted::Remote(target)) = policy.check(path) else {
+                    return None;
+                };
                 let slot = *index.entry(path).or_insert_with(|| {
                     entries.push(Arc::new(Entry {
                         path: path.to_string(),
+                        target,
                         uses_left: AtomicUsize::new(0),
                         state: Mutex::new(State::Idle),
                         done: Condvar::new(),
@@ -472,6 +748,7 @@ impl<'a> Fetcher<'a> {
             entries,
             shared: Arc::new(Shared {
                 options: options.cloned(),
+                policy: policy.clone(),
                 reach,
                 resident: AtomicUsize::new(0),
                 peak: AtomicUsize::new(0),
@@ -496,19 +773,18 @@ impl<'a> Fetcher<'a> {
         let Some(path) = self.ca.get(row) else {
             return Ok(None);
         };
-        self.policy.check(path)?;
-        if !cloud::is_remote_path(path) {
-            // Already known non-remote: read the path `cloud::local_file_path`
-            // resolves, as the policy check above judged it. (Routing it
-            // through a URL parser would read a bare colon-bearing filename as
-            // a bogus cloud URL.)
-            return cloud::read_local_path(path)
-                .map(|b| Some(Bytes::Local(b)))
-                .map_err(|e| format!("Failed to read local file '{path}': {e}"));
-        }
-        let entry = self.slots[row]
-            .map(|slot| &self.entries[slot])
-            .ok_or_else(|| format!("internal: remote path '{path}' has no fetch"))?;
+        let Some(slot) = self.slots[row] else {
+            // Not an admitted remote path: a refusal, or a local file, read
+            // as the check resolved it.
+            return match self.policy.check(path)? {
+                Admitted::Local(file) => file
+                    .read()
+                    .map(|b| Some(Bytes::Local(b)))
+                    .map_err(|e| format!("Failed to read local file '{path}': {e}")),
+                Admitted::Remote(_) => Err(format!("internal: remote path '{path}' has no fetch")),
+            };
+        };
+        let entry = &self.entries[slot];
         for ahead in row..(row + 1 + self.window).min(self.slots.len()) {
             if let Some(slot) = self.slots[ahead] {
                 self.entries[slot].start(&self.shared);
@@ -574,7 +850,7 @@ impl<'a> HeaderFetcher<'a> {
         let Some(path) = window.ca.get(row) else {
             return Ok(None);
         };
-        if cloud::is_remote_path(path) {
+        if let Some(slot) = window.slots[row] {
             let Some(prefix) = window.fetched(row)? else {
                 return Ok(None);
             };
@@ -593,22 +869,34 @@ impl<'a> HeaderFetcher<'a> {
             // `block_in_place_on` is safe from any thread polars runs rows on.
             let whole = ASYNC
                 .block_in_place_on(cloud::read_remote_budgeted(
-                    path,
+                    &window.entries[slot].target,
                     window.shared.options.as_ref(),
                     cloud::Reach::Whole,
+                    window.policy,
                 ))
                 .map_err(|e| format!("Failed to read remote file '{path}': {e}"))?;
             return Ok(parse(&whole));
         }
-        window.policy.check(path)?;
+        let Admitted::Local(file) = window.policy.check(path)? else {
+            return Err(format!("internal: remote path '{path}' has no fetch"));
+        };
+        // One handle, read further each time: the file checked is the file
+        // every prefix comes from.
+        let failed = |e: std::io::Error| format!("Failed to read local file '{path}': {e}");
+        let mut file = file.open().map_err(failed)?;
+        let mut bytes = Vec::new();
         let mut limit = HEADER_PREFIX;
         loop {
-            let (bytes, eof) = cloud::read_local_prefix(path, limit)
-                .map_err(|e| format!("Failed to read local file '{path}': {e}"))?;
+            use std::io::Read;
+            let more = (limit - bytes.len()) as u64;
+            let read = (&mut file)
+                .take(more)
+                .read_to_end(&mut bytes)
+                .map_err(failed)?;
             if let Some(found) = parse(&bytes) {
                 return Ok(Some(found));
             }
-            if eof {
+            if (read as u64) < more {
                 return Ok(None);
             }
             limit = limit.saturating_mul(4);
@@ -867,6 +1155,142 @@ mod tests {
         assert!(p.check("https://host/pub/../secret/x").is_err());
     }
 
+    /// An `http(s)://` path is judged as the URL the request is made to. Each
+    /// refused spelling here starts with the root's text and requests
+    /// something outside it.
+    #[test]
+    fn an_http_path_is_judged_as_the_url_it_requests() {
+        let p = policy(&["https://host/pub"]);
+        for inside in [
+            "https://host/pub/a.png",
+            "https://host/pub",
+            "https://host/pub/",
+            "https://host/pub/deep/er/a.png?size=2#frag",
+            // The same location, spelled otherwise.
+            "https://HOST/pub/a.png",
+            "HTTPS://host/pub/a.png",
+            "https://host:443/pub/a.png",
+            // An encoded separator alone walks nowhere.
+            "https://host/pub/o%2Fa.png",
+            "https://host/pub/a..b/..c/d...png",
+        ] {
+            assert!(p.check(inside).is_ok(), "{inside}");
+        }
+        for outside in [
+            // Dot segments a URL parser resolves, however they are spelled.
+            "https://host/pub/%2e%2e/private/x",
+            "https://host/pub/%2E%2E/private/x",
+            "https://host/pub/%2e./private/x",
+            "https://host/pub/.%2E/private/x",
+            "https://host/pub/./%2e%2e/private/x",
+            "https://host/pub/.\t./private/x",
+            "https://host/pub/.\n./private/x",
+            "https://host/pub\\..\\private\\x",
+            "https://host/pub/..\\private/x",
+            // Ones it does not, which a server that decodes first would.
+            "https://host/pub/..%2fprivate/x",
+            "https://host/pub/%2e%2e%2Fprivate%2fx",
+            "https://host/pub/..%5cprivate/x",
+            "https://host/pub/a/%2f../x",
+            // A dot segment that stays inside is still nothing anybody writes.
+            "https://host/pub/a/../b.png",
+            "https://host/pub/./a.png",
+            // Not the root's path, host, port or scheme.
+            "https://host/public-private/x",
+            "https://host/pu",
+            "https://host/PUB/a.png",
+            "https://host.evil.com/pub/a.png",
+            "https://host@evil.com/pub/a.png",
+            "https://host:443@evil.com/pub/a.png",
+            "https://host%2fpub@evil.com/pub/a.png",
+            "https://evil.com/https://host/pub/a.png",
+            "https://host:8443/pub/a.png",
+            "http://host/pub/a.png",
+            "http://host:443/pub/a.png",
+            "https://host/?https://host/pub/a.png",
+            "https://host/x#/pub/a.png",
+        ] {
+            let err = p
+                .check(outside)
+                .err()
+                .unwrap_or_else(|| panic!("{outside}"));
+            assert!(err.contains("is not permitted"), "{outside}: {err}");
+        }
+    }
+
+    /// What is admitted is what is requested: the read gets the parsed URL
+    /// the check compared, not the string to parse again.
+    #[test]
+    fn the_admitted_url_is_the_one_compared() {
+        let p = policy(&["http://Host:80/pub/"]);
+        let Ok(Admitted::Remote(cloud::Remote::Http(url))) = p.check("HTTP://HOST/pub/a%20b.png")
+        else {
+            panic!("not admitted as an http URL");
+        };
+        assert_eq!(url.as_str(), "http://host/pub/a%20b.png");
+    }
+
+    #[test]
+    fn an_http_root_is_a_location_and_nothing_else() {
+        // A bare host admits the whole host, and only that host.
+        let p = policy(&["https://host"]);
+        assert!(p.check("https://host/any/thing.png").is_ok());
+        assert!(p.check("https://host.evil.com/any/thing.png").is_err());
+        assert!(p.check("https://host@evil.com/").is_err());
+        for bad in [
+            "https://user@host/pub",
+            "https://user:pw@host/pub",
+            "https://host/pub?x=1",
+            "https://host/pub#x",
+        ] {
+            let err = PathPolicy::resolve(Some(&[bad.to_string()])).unwrap_err();
+            assert!(err.contains("allowed_roots entry"), "{bad}: {err}");
+        }
+    }
+
+    /// An object key is sent as written, so it is compared as written; a dot
+    /// segment in any spelling is still refused.
+    #[test]
+    fn an_object_key_with_a_dot_segment_is_refused_however_spelled() {
+        let p = policy(&["s3://bucket/public"]);
+        assert!(p.check("s3://bucket/public/a%20b/c.d..png").is_ok());
+        for outside in [
+            "s3://bucket/public/../private/x",
+            "s3://bucket/public/%2e%2e/private/x",
+            "s3://bucket/public/.%2E/private/x",
+            "s3://bucket/public/..%2fprivate/x",
+            "s3://bucket/public/./x",
+            "S3://bucket/public/x",
+            "s3://bucket@other/public/x",
+        ] {
+            assert!(p.check(outside).is_err(), "{outside}");
+        }
+    }
+
+    /// A redirect is judged by the roots a path is, and its refusal names the
+    /// target and the way to allow it.
+    #[test]
+    fn a_redirect_is_admitted_only_inside_the_roots() {
+        let to = |s: &str| Url::parse(s).unwrap();
+        let p = policy(&["https://host/pub"]);
+        assert!(p.admit_redirect(&to("https://host/pub/b.png")).is_ok());
+        for outside in [
+            "https://host/private/x",
+            "https://evil.com/pub/b.png",
+            "http://169.254.169.254/latest/meta-data/",
+        ] {
+            let err = p.admit_redirect(&to(outside)).unwrap_err();
+            assert!(err.contains(outside), "{err}");
+            assert!(err.contains("allowed_roots"), "{err}");
+        }
+        // Under the opt-in any http(s) location is followed, and nothing else.
+        assert!(open().admit_redirect(&to("http://other/x")).is_ok());
+        for other in ["file:///etc/passwd", "s3://bucket/key", "ftp://host/x"] {
+            let err = open().admit_redirect(&to(other)).unwrap_err();
+            assert!(err.contains("not an http(s) URL"), "{err}");
+        }
+    }
+
     #[test]
     fn local_paths_are_resolved_before_comparison() {
         let root = std::env::temp_dir().join("polars_cv_policy_root");
@@ -988,6 +1412,131 @@ mod tests {
         assert_eq!(read(&uri, &p).unwrap().unwrap(), payload);
 
         std::fs::remove_file(&path).ok();
+    }
+
+    /// A bare filename containing a colon (legal on Unix) is read literally,
+    /// not parsed as a URL with the scheme before the colon.
+    #[cfg(unix)]
+    #[test]
+    fn a_filename_with_a_colon_is_a_path() {
+        let dir = std::env::temp_dir().join("polars_cv_fetch_colon");
+        std::fs::create_dir_all(&dir).unwrap();
+        let colon = dir.join("frame:2.txt");
+        std::fs::write(&colon, b"colon").unwrap();
+        assert_eq!(
+            read(colon.to_str().unwrap(), &open()).unwrap().unwrap(),
+            b"colon"
+        );
+        assert_eq!(
+            read(colon.to_str().unwrap(), &policy(&[dir.to_str().unwrap()]))
+                .unwrap()
+                .unwrap(),
+            b"colon"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A device is not a file to read as an image: it has no size, so no
+    /// read of it ends by itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_a_regular_file_is_refused() {
+        for path in ["/dev/null", "/dev/zero"] {
+            let err = read(path, &open()).unwrap_err();
+            assert!(err.contains("not a regular file"), "{path}: {err}");
+        }
+        let ca = column(&[Some("/dev/zero")]);
+        let p = open();
+        let err = HeaderFetcher::new(&ca, None, &p)
+            .header(0, |_| None::<()>)
+            .unwrap_err();
+        assert!(err.contains("not a regular file"), "{err}");
+    }
+
+    /// A name that is re-pointed between the check and the open does not
+    /// read what it now points at: a symlink inside the root is flipped
+    /// between a file inside it and one outside while rows read it, and no
+    /// read returns the outside file's bytes.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_swapped_after_the_check_does_not_escape() {
+        use std::sync::atomic::AtomicBool;
+        let base = std::env::temp_dir().join(format!("polars_cv_toctou_{}", std::process::id()));
+        let (root, outside) = (base.join("root"), base.join("outside"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("benign.bin"), b"benign").unwrap();
+        std::fs::write(outside.join("secret.bin"), b"SECRET").unwrap();
+        let link = root.join("link.bin");
+        std::os::unix::fs::symlink(root.join("benign.bin"), &link).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let flipper = {
+            let (stop, root, outside, link) = (
+                Arc::clone(&stop),
+                root.clone(),
+                outside.clone(),
+                link.clone(),
+            );
+            std::thread::spawn(move || {
+                let staged = root.join("staged");
+                let mut out = false;
+                while !stop.load(Ordering::Relaxed) {
+                    out = !out;
+                    let target = if out {
+                        outside.join("secret.bin")
+                    } else {
+                        root.join("benign.bin")
+                    };
+                    // Atomic: the name always resolves, to one or the other.
+                    std::os::unix::fs::symlink(target, &staged).unwrap();
+                    std::fs::rename(&staged, &link).unwrap();
+                }
+            })
+        };
+
+        let p = policy(&[root.to_str().unwrap()]);
+        let (mut read_benign, mut leaked) = (0, 0);
+        for _ in 0..20_000 {
+            match read(link.to_str().unwrap(), &p) {
+                Ok(Some(bytes)) if bytes == b"benign" => read_benign += 1,
+                Ok(Some(bytes)) if bytes == b"SECRET" => leaked += 1,
+                Ok(other) => panic!("read {other:?}"),
+                Err(_) => {}
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        flipper.join().unwrap();
+        std::fs::remove_dir_all(&base).ok();
+        assert_eq!(leaked, 0, "the file outside the root was read");
+        assert!(read_benign > 0, "the file inside the root never read");
+    }
+
+    /// A fetch that ends without an answer (its task panicked) reports to the
+    /// rows waiting on it, which would otherwise wait for good.
+    #[test]
+    fn a_fetch_that_dies_answers_its_waiters() {
+        let entry = Arc::new(Entry {
+            path: "http://h/x".into(),
+            target: cloud::Remote::parse("http://h/x").unwrap(),
+            uses_left: AtomicUsize::new(1),
+            state: Mutex::new(State::Idle),
+            done: Condvar::new(),
+        });
+        let dying = Arc::clone(&entry);
+        let (fetch, handle) = futures::future::abortable(async move {
+            let _unfinished = Unfinished(dying);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            panic!("a fetch task dying mid-read");
+        });
+        *entry.lock() = State::Fetching(handle);
+        drop(ASYNC.spawn(fetch));
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(entry.wait()));
+        let waited = receive
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the waiter was never answered");
+        assert!(waited.unwrap_err().contains("ended without a result"));
     }
 
     #[test]

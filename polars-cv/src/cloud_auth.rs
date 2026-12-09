@@ -303,20 +303,26 @@ fn static_provider(kind: Bearer, token: String) -> PlCredentialProvider {
 ///
 /// The lock is held across the command run, which is what collapses a burst of
 /// concurrent first-time reads into a single invocation instead of a stampede.
+/// It is an async lock and the command runs on the runtime's blocking pool, so
+/// the reads waiting on a slow broker are parked tasks, not blocked runtime
+/// threads.
 fn command_provider(kind: Bearer, command: Vec<String>, label: String) -> PlCredentialProvider {
-    let cached: Arc<Mutex<Option<(String, u64)>>> = Arc::new(Mutex::new(None));
+    let cached: Arc<futures::lock::Mutex<Option<(String, u64)>>> = Arc::default();
     PlCredentialProvider::from_func(move || {
         let command = command.clone();
         let label = label.clone();
         let cached = cached.clone();
         Box::pin(async move {
-            let mut guard = cached.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = cached.lock().await;
             if let Some((token, expiry)) = guard.as_ref() {
                 if *expiry > now_unix() {
                     return Ok((kind.wrap(token.clone()), *expiry));
                 }
             }
-            let token = run_token_command(&command)
+            let token = pyo3_polars::export::polars_core::runtime::ASYNC
+                .spawn_blocking(move || run_token_command(&command, TOKEN_COMMAND_TIMEOUT))
+                .await
+                .unwrap_or_else(|e| Err(format!("failed to run: {e}")))
                 .map_err(|e| polars::prelude::polars_err!(ComputeError: "{label}: {e}"))?;
             // A token command's stdout is opaque, so a real expiry is not
             // obtainable in general. The assumed window is unchanged from when
@@ -489,6 +495,16 @@ pub(crate) fn credential_source(cloud_type: &CloudType, options: Option<&CloudOp
     choose(cloud_type, options, &process_env).label(cloud_type)
 }
 
+/// How long a token command may run. Minting a token is a network round trip
+/// at most; a command still running after this is waiting on something (a
+/// prompt, a browser) no read can give it.
+const TOKEN_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The most a token command's stdout is read as a token, and the most of its
+/// stderr an error repeats.
+const TOKEN_MAX_BYTES: usize = 64 * 1024;
+const STDERR_SHOWN_BYTES: usize = 512;
+
 /// Run a token command and return its trimmed stdout. Errors do not repeat the
 /// command: the caller's label names it.
 ///
@@ -496,27 +512,109 @@ pub(crate) fn credential_source(cloud_type: &CloudType, options: Option<&CloudOp
 /// operating system as they are: no shell, on any platform, so a `;` or a
 /// `$(...)` in an argument is that text and not a command. A caller that wants
 /// shell syntax says so by naming the shell as the program (`["sh", "-c", ..]`).
-fn run_token_command(argv: &[String]) -> Result<String, String> {
+///
+/// The command gets no stdin (a prompt fails at once instead of waiting for a
+/// terminal the plugin is not) and `timeout` to exit and close its output in;
+/// past that it is killed. Blocking: call it off the async runtime's threads.
+fn run_token_command(argv: &[String], timeout: Duration) -> Result<String, String> {
+    use std::process::Stdio;
+    use std::time::Instant;
+
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| "failed to run: an empty argument vector".to_string())?;
-    let output = std::process::Command::new(program)
+    let mut child = std::process::Command::new(program)
         .args(args)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("failed to run: {e}"))?;
+    let deadline = Instant::now() + timeout;
+    // Both pipes are drained as the command runs, or one that fills blocks it.
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
 
-    if !output.status.success() {
+    let timed_out = |child: &mut std::process::Child| {
+        // Best effort: the command may have exited in between.
+        let _ = child.kill();
+        let _ = child.wait();
+        format!(
+            "did not finish within {}s and was stopped",
+            timeout.as_secs()
+        )
+    };
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => return Err(timed_out(&mut child)),
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Err(e) => return Err(format!("failed to run: {e}")),
+        }
+    };
+    // The command has exited, but a process it started may hold a pipe open:
+    // the output is waited for under the same deadline.
+    let mut output = |pipe: &std::sync::mpsc::Receiver<Vec<u8>>| {
+        pipe.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| timed_out(&mut child))
+    };
+    let (stdout, stderr) = (output(&stdout)?, output(&stderr)?);
+
+    let token = String::from_utf8_lossy(&stdout).trim().to_string();
+    if !status.success() {
         return Err(format!(
-            "exited with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            "exited with {status}: {}",
+            shown_stderr(&stderr, &token)
         ));
     }
-    let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if token.is_empty() {
         return Err("produced no output".to_string());
     }
     Ok(token)
+}
+
+/// Read a child's pipe to its end on a thread, keeping the first
+/// [`TOKEN_MAX_BYTES`] and discarding the rest.
+fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    use std::io::Read;
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        if let Some(mut pipe) = pipe {
+            // A read error ends the output where it stopped.
+            let _ = (&mut pipe)
+                .take(TOKEN_MAX_BYTES as u64)
+                .read_to_end(&mut kept);
+            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+        }
+        let _ = send.send(kept);
+    });
+    receive
+}
+
+/// What an error repeats of a failed command's stderr.
+///
+/// It is kept because it is the only diagnosis there is ("broker down",
+/// "no active account"), for a command the caller chose. It is bounded to its
+/// last [`STDERR_SHOWN_BYTES`], where a failure's reason is, because an error
+/// travels: into logs, and under `on_error="null_with_message"` into a
+/// column. Whatever the command printed to stdout is taken to be a token and
+/// never repeated.
+fn shown_stderr(stderr: &[u8], stdout: &str) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let mut text = text.trim().to_string();
+    if !stdout.is_empty() {
+        text = text.replace(stdout, "<redacted>");
+    }
+    let mut start = text.len().saturating_sub(STDERR_SHOWN_BYTES);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    if start == 0 {
+        text
+    } else {
+        format!("…{}", &text[start..])
+    }
 }
 
 #[cfg(test)]
@@ -691,7 +789,10 @@ mod tests {
     #[test]
     fn token_command_arguments_reach_the_program_literally() {
         let argv = ["printf", "%s", "a;b $(echo x)"].map(String::from);
-        assert_eq!(run_token_command(&argv).unwrap(), "a;b $(echo x)");
+        assert_eq!(
+            run_token_command(&argv, TOKEN_COMMAND_TIMEOUT).unwrap(),
+            "a;b $(echo x)"
+        );
     }
 
     /// The same, through the option as the wire carries it and the provider a
@@ -710,8 +811,65 @@ mod tests {
     #[test]
     fn a_missing_program_is_an_error_not_a_shell_lookup() {
         let argv = ["/nonexistent/polars-cv/broker".to_string()];
-        let err = run_token_command(&argv).unwrap_err();
+        let err = run_token_command(&argv, TOKEN_COMMAND_TIMEOUT).unwrap_err();
         assert!(err.starts_with("failed to run:"), "{err}");
+    }
+
+    fn sh(script: &str) -> Vec<String> {
+        ["sh", "-c", script].map(String::from).to_vec()
+    }
+
+    /// A command that never finishes is stopped at its deadline and reported,
+    /// instead of holding every read that waits on its token.
+    #[test]
+    fn a_token_command_that_hangs_is_stopped() {
+        let started = std::time::Instant::now();
+        let err = run_token_command(&sh("sleep 30"), Duration::from_millis(300)).unwrap_err();
+        assert!(err.contains("did not finish within"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(10), "{err}");
+        // So is one that exits but leaves a process holding its output open.
+        let started = std::time::Instant::now();
+        let err = run_token_command(&sh("sleep 30 & printf tok"), Duration::from_millis(300))
+            .unwrap_err();
+        assert!(err.contains("did not finish within"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(10), "{err}");
+    }
+
+    /// A token command has no stdin: one that reads it sees end-of-input at
+    /// once, whatever the plugin's own stdin is.
+    #[test]
+    fn a_token_command_reads_no_stdin() {
+        let argv = sh("if [ -t 0 ]; then printf tty; else cat; printf eof; fi");
+        assert_eq!(
+            run_token_command(&argv, Duration::from_secs(20)).unwrap(),
+            "eof"
+        );
+    }
+
+    /// A failed command's stderr is repeated for its diagnosis, but only its
+    /// end, and never the stdout it printed: an error travels further than a
+    /// broker's debug output should.
+    #[test]
+    fn a_failed_token_command_repeats_a_bounded_stderr_and_no_stdout() {
+        let noisy = sh("i=0; while [ $i -lt 400 ]; do echo 0123456789abcdef >&2; \
+             i=$((i+1)); done; echo broker down >&2; exit 3");
+        let err = run_token_command(&noisy, Duration::from_secs(20)).unwrap_err();
+        assert!(err.ends_with("broker down"), "{err}");
+        assert!(err.len() < STDERR_SHOWN_BYTES + 100, "{} bytes", err.len());
+
+        let leaky = sh("printf ya29.minted; echo 'refused token ya29.minted' >&2; exit 1");
+        let err = run_token_command(&leaky, Duration::from_secs(20)).unwrap_err();
+        assert!(!err.contains("ya29.minted"), "{err}");
+        assert!(err.contains("refused token <redacted>"), "{err}");
+    }
+
+    /// More output than any token has does not block the command on a full
+    /// pipe: it is read to its end and what is past the bound is dropped.
+    #[test]
+    fn a_token_command_with_a_flood_of_output_still_ends() {
+        let flood = sh("head -c 1000000 /dev/zero | tr '\\0' x");
+        let token = run_token_command(&flood, Duration::from_secs(20)).unwrap();
+        assert_eq!(token.len(), TOKEN_MAX_BYTES);
     }
 
     #[test]

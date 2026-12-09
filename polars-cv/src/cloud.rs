@@ -76,6 +76,8 @@ use std::str::FromStr;
 use thiserror::Error;
 use url::Url;
 
+use crate::fetch::PathPolicy;
+
 /// Errors that can occur during cloud file operations.
 #[derive(Error, Debug)]
 pub enum CloudError {
@@ -95,7 +97,7 @@ pub enum CloudError {
 /// configuration keys; the reserved `anonymous`, `bearer_token`, and
 /// `token_command` inputs are lifted out into their own fields (see the module
 /// docs).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct CloudOptions {
     /// Options forwarded verbatim to the backend builder via `with_config`,
     /// keyed by `object_store`'s native config keys.
@@ -112,6 +114,28 @@ pub struct CloudOptions {
     pub anonymous: Option<bool>,
 }
 
+/// Option names and the kind of credential, never a value: `config` carries
+/// access keys and SAS tokens under names this module does not enumerate, so
+/// every value is withheld, not only the ones known to be secret.
+impl std::fmt::Debug for CloudOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut keys: Vec<&String> = self.config.keys().collect();
+        keys.sort_unstable();
+        f.debug_struct("CloudOptions")
+            .field("config", &format_args!("{keys:?} (values withheld)"))
+            .field(
+                "bearer_token",
+                &self
+                    .bearer_token
+                    .as_ref()
+                    .map(|_| format_args!("<redacted>")),
+            )
+            .field("token_command", &self.token_command)
+            .field("anonymous", &self.anonymous)
+            .finish()
+    }
+}
+
 impl CloudOptions {
     /// Create options from the wire map (string key/value pairs from Python).
     ///
@@ -124,7 +148,8 @@ impl CloudOptions {
     ///
     /// Fallible because `token_command` is a JSON-encoded argument vector and
     /// the shape it had before it (a shell string) is refused here, not read
-    /// as a program's name.
+    /// as a program's name, and because `anonymous` is `"true"` or `"false"`
+    /// and nothing else: any other spelling once read as `false`.
     pub fn from_map(map: &HashMap<String, String>) -> Result<Self, String> {
         let mut config: HashMap<String, String> = HashMap::new();
 
@@ -147,7 +172,18 @@ impl CloudOptions {
         let mut anonymous = None;
         for (k, v) in map {
             match k.as_str() {
-                "anonymous" => anonymous = Some(v == "true"),
+                "anonymous" => {
+                    anonymous = Some(match v.as_str() {
+                        "true" => true,
+                        "false" => false,
+                        other => {
+                            return Err(format!(
+                                "cloud option 'anonymous' must be \"true\" or \"false\", \
+                                 got {other:?}"
+                            ))
+                        }
+                    })
+                }
                 "bearer_token" => bearer_token = Some(v.clone()),
                 "token_command" => token_command = Some(parse_token_command(v)?),
                 "gcs_service_account_key"
@@ -332,27 +368,95 @@ fn polars_options(
 /// **There is no barrier.** Reads were once fetched in waves of 16 scoped
 /// threads, each wave joined before the next, so the slowest file stalled its
 /// wave. Each read is now its own task that takes a permit when one frees.
+///
+/// `target` is what [`PathPolicy::check`] admitted, and `policy` is asked
+/// again for every redirect an HTTP server answers with, so no hop of a read
+/// is outside it.
 pub(crate) async fn read_remote_budgeted(
-    path: &str,
+    target: &Remote,
     options: Option<&CloudOptions>,
     reach: Reach,
+    policy: &PathPolicy,
 ) -> Result<Vec<u8>, String> {
-    with_concurrency_budget(1, || read_remote(path, options, reach))
+    with_concurrency_budget(1, || read_remote(target, options, reach, policy))
         .await
         .map_err(|e| e.to_string())
+}
+
+/// A remote path, parsed once: what the `allowed_roots` check judges is the
+/// value the read requests, so the two cannot read one string two ways.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Remote {
+    /// `http(s)://`: the URL as it will be requested. Parsing has already
+    /// resolved `.`/`..` segments (percent-encoded ones too), lower-cased the
+    /// host and turned `\` into `/`, as the request would.
+    Http(Url),
+    /// `s3://`, `gs://`, `az://`, `abfs[s]://`: the path as written. polars
+    /// splits it into bucket and key textually and the key is sent literally.
+    Object(String),
+}
+
+impl Remote {
+    /// `path` as a remote target; `None` for a local path. The only
+    /// remote/local split the fetch path makes.
+    pub(crate) fn parse(path: &str) -> Option<Self> {
+        let url = Url::parse(path).ok()?;
+        match url.scheme() {
+            "http" | "https" => Some(Remote::Http(url)),
+            "s3" | "gs" | "az" | "abfs" | "abfss" => Some(Remote::Object(path.to_string())),
+            _ => None,
+        }
+    }
+}
+
+/// The most bytes one remote read may return, unless
+/// `POLARS_CV_MAX_REMOTE_BYTES` says otherwise: a server chooses how much it
+/// sends, and every byte of it is held in memory.
+const DEFAULT_MAX_REMOTE_BYTES: u64 = 1 << 30;
+
+/// The environment variable that replaces [`DEFAULT_MAX_REMOTE_BYTES`].
+const MAX_REMOTE_BYTES_VAR: &str = "POLARS_CV_MAX_REMOTE_BYTES";
+
+/// The cap in effect. A value that is not a byte count is an error, not the
+/// default: a mistyped limit must not read as the limit having been set.
+fn max_remote_bytes() -> Result<u64, CloudError> {
+    remote_cap(std::env::var_os(MAX_REMOTE_BYTES_VAR).as_deref())
+}
+
+/// [`max_remote_bytes`] for the variable's value, unset when `None`.
+fn remote_cap(raw: Option<&std::ffi::OsStr>) -> Result<u64, CloudError> {
+    let Some(raw) = raw else {
+        return Ok(DEFAULT_MAX_REMOTE_BYTES);
+    };
+    raw.to_str()
+        .and_then(|raw| raw.trim().parse().ok())
+        .ok_or_else(|| {
+            CloudError::ReadError(format!(
+                "{MAX_REMOTE_BYTES_VAR} must be a whole number of bytes, got {raw:?}"
+            ))
+        })
+}
+
+/// The refusal of a body larger than the cap, naming the way to raise it.
+fn too_large(what: &str, cap: u64) -> String {
+    format!(
+        "{what} is larger than the {cap}-byte limit on one remote read; \
+         set {MAX_REMOTE_BYTES_VAR} (bytes) to raise it"
+    )
 }
 
 /// Read one remote file, whichever scheme names it: the single async remote
 /// read, so a change to auth, retries or error text lands for every caller.
 async fn read_remote(
-    path: &str,
+    target: &Remote,
     options: Option<&CloudOptions>,
     reach: Reach,
+    policy: &PathPolicy,
 ) -> Result<Vec<u8>, CloudError> {
-    if path.starts_with("http://") || path.starts_with("https://") {
-        read_http(path, reach).await
-    } else {
-        read_object(path, options, reach).await
+    let cap = max_remote_bytes()?;
+    match target {
+        Remote::Http(url) => read_http(http_client(), url, reach, policy, cap).await,
+        Remote::Object(path) => read_object(path, options, reach, cap).await,
     }
 }
 
@@ -394,6 +498,7 @@ async fn read_object(
     path: &str,
     options: Option<&CloudOptions>,
     reach: Reach,
+    cap: u64,
 ) -> Result<Vec<u8>, CloudError> {
     let url = PlRefPath::new(path);
     let scheme = url
@@ -407,8 +512,18 @@ async fn read_object(
         .exec_with_rebuild_retry_on_err(|store| {
             let key = &key;
             async move {
+                // An object's size is known before its body is read. Too
+                // large is this read's answer (the inner `Err`), not a store
+                // error to rebuild the store and retry on.
+                let whole = || async {
+                    let object = store.get(key).await?;
+                    if object.meta.size > cap {
+                        return Ok(Err(too_large("the object", cap)));
+                    }
+                    object.bytes().await.map(Ok)
+                };
                 match reach {
-                    Reach::Whole => store.get(key).await?.bytes().await,
+                    Reach::Whole => whole().await,
                     // A range past the end returns the rest of the object
                     // (`GetRange::Bounded`). The raw store's `get_range`,
                     // inside the one budget permit this read holds:
@@ -419,15 +534,16 @@ async fn read_object(
                         // `object_store` reports as `Generic`. Any refusal a
                         // whole read would not meet the same way is retried
                         // as one, inside this read's permit.
-                        Err(e) if !fails_whole_too(&e) => store.get(key).await?.bytes().await,
-                        other => other,
+                        Err(e) if !fails_whole_too(&e) => whole().await,
+                        other => other.map(Ok),
                     },
                 }
             }
         })
         .await
+        .map_err(|e| CloudError::ReadError(e.to_string()))?
         .map(|bytes| bytes.to_vec())
-        .map_err(|e| CloudError::ReadError(e.to_string()))
+        .map_err(CloudError::ReadError)
 }
 
 /// A remote object, or prefix, opened in the store a read of it uses.
@@ -512,8 +628,7 @@ pub fn check_access(
     path: &str,
     options: Option<&CloudOptions>,
 ) -> Result<AccessReport, CloudError> {
-    let remote =
-        is_remote_path(path) && !path.starts_with("http://") && !path.starts_with("https://");
+    let remote = matches!(Remote::parse(path), Some(Remote::Object(_)));
     let url = PlRefPath::new(path);
     let scheme = url.scheme().filter(|_| remote).ok_or_else(|| {
         CloudError::UrlParse(format!(
@@ -588,24 +703,21 @@ pub fn local_file_path(path: &str) -> Result<PathBuf, CloudError> {
         })
 }
 
-/// Read a path already known to be local (not a remote/cloud URL), as
-/// [`local_file_path`] resolves it.
-pub fn read_local_path(path: &str) -> Result<Vec<u8>, CloudError> {
-    std::fs::read(local_file_path(path)?).map_err(|e| CloudError::ReadError(e.to_string()))
-}
-
-/// The first `limit` bytes of a local file (all of it if shorter), and whether
-/// that reached its end. Resolves `path` as [`read_local_path`] does.
-pub fn read_local_prefix(path: &str, limit: usize) -> Result<(Vec<u8>, bool), CloudError> {
-    use std::io::Read;
-    let file = std::fs::File::open(local_file_path(path)?)
-        .map_err(|e| CloudError::ReadError(e.to_string()))?;
-    let mut bytes = Vec::with_capacity(limit.min(1 << 20));
-    file.take(limit as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|e| CloudError::ReadError(e.to_string()))?;
-    let eof = bytes.len() < limit;
-    Ok((bytes, eof))
+/// Open a local file to read as image bytes: a regular file, nothing else.
+///
+/// Local reads have no size cap, because a regular file has a size and a
+/// large TIFF is a legitimate one. What has none is a device or a FIFO
+/// (`/dev/zero` never ends, a pipe nobody writes to never starts), so those
+/// are refused instead.
+pub(crate) fn open_regular_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
 }
 
 /// The plugin-wide HTTP client, and therefore the plugin-wide connection pool.
@@ -628,94 +740,125 @@ pub fn read_local_prefix(path: &str, limit: usize) -> Result<(Vec<u8>, bool), Cl
 fn http_client() -> &'static reqwest::Client {
     use std::sync::OnceLock;
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .user_agent(concat!("polars-cv/", env!("CARGO_PKG_VERSION")))
-            // Bound only the *connect* phase. A read timeout would have to bound
-            // the whole body, and this client fetches images of unknown size
-            // over links of unknown speed.
-            .connect_timeout(std::time::Duration::from_secs(30))
-            .build()
-            // `build()` fails only on a bad TLS backend configuration, which is
-            // fixed at compile time by the `rustls-tls` feature — not something
-            // a caller's input can reach.
-            .expect("failed to build the shared HTTP client")
-    })
+    CLIENT.get_or_init(|| build_http_client(HTTP_IDLE_TIMEOUT))
 }
 
-/// Read a file from an HTTP or HTTPS URL.
+/// How long an HTTP read may go without receiving a byte (the response's
+/// headers included) before it fails.
+const HTTP_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How many redirects one HTTP read follows.
+const MAX_REDIRECTS: usize = 10;
+
+/// The HTTP client, failing a read that stalls for `idle`.
+fn build_http_client(idle: std::time::Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(concat!("polars-cv/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(30))
+        // Not a total timeout: this client fetches images of unknown size
+        // over links of unknown speed, so only a stall is bounded. A server
+        // that stops sending fails the read instead of holding its row, and
+        // a budget permit, forever.
+        .read_timeout(idle)
+        // reqwest would follow a redirect wherever it points. [`read_http`]
+        // follows them itself, asking the caller's `PathPolicy` about each:
+        // the client is plugin-wide and the policy is per call.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        // `build()` fails only on a bad TLS backend configuration, which is
+        // fixed at compile time by the `rustls-tls` feature — not something
+        // a caller's input can reach.
+        .expect("failed to build the shared HTTP client")
+}
+
+/// Read an HTTP or HTTPS URL: at most `cap` bytes, every redirect on the way
+/// admitted by `policy` before it is requested.
 ///
 /// Async reqwest, driven on polars' `ASYNC` runtime by the callers.
-///
-/// # Arguments
-/// * `url` - The HTTP/HTTPS URL to fetch
-///
-/// # Returns
-/// The file contents as bytes.
-///
-/// # Example
-/// ```ignore
-/// let bytes = read_http("https://example.com/image.png", Reach::Whole)?;
-/// ```
-async fn read_http(url: &str, reach: Reach) -> Result<Vec<u8>, CloudError> {
-    let url_string = url.to_string();
-
-    {
-        let client = http_client();
-        let send = |reach: Reach| {
-            let mut request = client.get(&url_string);
-            if let Reach::Prefix(n) = reach {
-                request = request.header(reqwest::header::RANGE, format!("bytes=0-{}", n - 1));
-            }
-            request.send()
-        };
-        let mut response = send(reach)
+async fn read_http(
+    client: &reqwest::Client,
+    url: &Url,
+    reach: Reach,
+    policy: &PathPolicy,
+    cap: u64,
+) -> Result<Vec<u8>, CloudError> {
+    use reqwest::StatusCode;
+    let (mut url, mut reach, mut redirects) = (url.clone(), reach, 0);
+    loop {
+        let mut request = client.get(url.clone());
+        if let Reach::Prefix(n) = reach {
+            request = request.header(reqwest::header::RANGE, format!("bytes=0-{}", n - 1));
+        }
+        let response = request
+            .send()
             .await
             .map_err(|e| CloudError::ReadError(format!("HTTP request failed: {e}")))?;
+        let status = response.status();
+        if matches!(
+            status,
+            StatusCode::MOVED_PERMANENTLY
+                | StatusCode::FOUND
+                | StatusCode::SEE_OTHER
+                | StatusCode::TEMPORARY_REDIRECT
+                | StatusCode::PERMANENT_REDIRECT
+        ) {
+            redirects += 1;
+            if redirects > MAX_REDIRECTS {
+                return Err(CloudError::ReadError(format!(
+                    "more than {MAX_REDIRECTS} redirects, last from {url}"
+                )));
+            }
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|l| l.to_str().ok())
+                .and_then(|l| url.join(l).ok())
+                .ok_or_else(|| {
+                    CloudError::ReadError(format!(
+                        "HTTP {status} from {url} names no location to redirect to"
+                    ))
+                })?;
+            url = policy
+                .admit_redirect(&location)
+                .map_err(|e| CloudError::ReadError(format!("{url} redirects elsewhere: {e}")))?;
+            continue;
+        }
         // A range nothing satisfies: an empty object has no byte 0. Read it
         // whole, as any other object a header is not found in.
-        if reach != Reach::Whole && response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE
-        {
-            response = send(Reach::Whole)
-                .await
-                .map_err(|e| CloudError::ReadError(format!("HTTP request failed: {e}")))?;
+        if reach != Reach::Whole && status == StatusCode::RANGE_NOT_SATISFIABLE {
+            reach = Reach::Whole;
+            continue;
         }
-
-        if !response.status().is_success() {
+        if !status.is_success() {
             return Err(CloudError::ReadError(format!(
-                "HTTP {} for URL: {url_string}",
-                response.status()
+                "HTTP {status} for URL: {url}"
             )));
         }
-
-        response
-            .bytes()
-            .await
-            .map(|b| b.to_vec())
-            .map_err(|e| CloudError::ReadError(format!("Failed to read response body: {e}")))
+        return read_body(response, cap).await;
     }
 }
 
-/// Check if a path is a remote URL (cloud storage or HTTP).
-///
-/// Returns true for:
-/// - Cloud storage URLs: s3://, gs://, az://, abfs://, abfss://
-/// - HTTP URLs: http://, https://
-///
-/// This is the only remote/local split the fetch path makes. A second
-/// predicate `is_cloud_path` sat here excluding HTTP, called by nothing but
-/// its own test; the distinction it drew is not one any caller needed, and an
-/// unused classifier next to a used one is an invitation to pick the wrong
-/// one.
-pub fn is_remote_path(path: &str) -> bool {
-    if let Ok(url) = Url::parse(path) {
-        matches!(
-            url.scheme(),
-            "s3" | "gs" | "az" | "abfs" | "abfss" | "http" | "https"
-        )
-    } else {
-        false
+/// A response's body, refused once it is known to pass `cap`: by its declared
+/// length before a byte is read, and by what arrives otherwise.
+async fn read_body(mut response: reqwest::Response, cap: u64) -> Result<Vec<u8>, CloudError> {
+    let too_large = || CloudError::ReadError(too_large("the response body", cap));
+    let declared = response.content_length();
+    if declared.is_some_and(|len| len > cap) {
+        return Err(too_large());
     }
+    // A declared length is a hint to reserve by, bounded in case it is a lie.
+    let mut body = Vec::with_capacity(declared.unwrap_or(0).min(1 << 20) as usize);
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| CloudError::ReadError(format!("Failed to read response body: {e}")))?
+    {
+        if (body.len() + chunk.len()) as u64 > cap {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 #[cfg(test)]
@@ -725,6 +868,7 @@ mod tests {
 
     #[test]
     fn test_is_remote_path() {
+        let is_remote_path = |path: &str| Remote::parse(path).is_some();
         // Cloud storage paths
         assert!(is_remote_path("s3://bucket/key"));
         assert!(is_remote_path("gs://bucket/key"));
@@ -739,48 +883,13 @@ mod tests {
         assert!(!is_remote_path("file:///local/path.png"));
     }
 
-    #[test]
-    fn test_read_local_file() {
-        // Create a temp file for testing
-        let temp_dir = std::env::temp_dir();
-        let test_path = temp_dir.join("polars_cv_test.txt");
-        std::fs::write(&test_path, b"test content").unwrap();
-
-        let result = read_local_path(test_path.to_str().unwrap());
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), b"test content");
-
-        // Cleanup
-        std::fs::remove_file(test_path).ok();
+    /// The opt-in policy, for tests that are not about the sandbox.
+    fn open() -> PathPolicy {
+        PathPolicy::resolve(Some(&["*".to_string()])).unwrap()
     }
 
-    #[test]
-    fn test_read_local_path_variants() {
-        let dir = std::env::temp_dir().join("polars_cv_local_path_test");
-        std::fs::create_dir_all(&dir).unwrap();
-
-        // Bare path.
-        let bare = dir.join("plain.txt");
-        std::fs::write(&bare, b"bare").unwrap();
-        assert_eq!(
-            read_local_path(bare.to_str().unwrap()).unwrap(),
-            b"bare".to_vec()
-        );
-
-        // file:// URL for the same path.
-        let file_url = format!("file://{}", bare.to_str().unwrap());
-        assert_eq!(read_local_path(&file_url).unwrap(), b"bare".to_vec());
-
-        // Bare filename containing a colon (legal on Unix): must be read
-        // literally, not mis-parsed as a URL with scheme before the colon.
-        let colon = dir.join("frame:2.txt");
-        std::fs::write(&colon, b"colon").unwrap();
-        assert_eq!(
-            read_local_path(colon.to_str().unwrap()).unwrap(),
-            b"colon".to_vec()
-        );
-
-        std::fs::remove_dir_all(&dir).ok();
+    fn remote(path: &str) -> Remote {
+        Remote::parse(path).unwrap()
     }
 
     fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
@@ -1023,9 +1132,10 @@ mod tests {
         let opts = CloudOptions::from_map(&map(&[("not_a_real_key", "x")])).unwrap();
         let err = ASYNC
             .block_on(read_remote(
-                "gs://bucket/obj.png",
+                &remote("gs://bucket/obj.png"),
                 Some(&opts),
                 Reach::Whole,
+                &open(),
             ))
             .unwrap_err();
         assert!(
@@ -1044,9 +1154,10 @@ mod tests {
             CloudOptions::from_map(&map(&[("token_command", r#"["printf", "tok"]"#)])).unwrap();
         let err = ASYNC
             .block_on(read_remote(
-                "s3://bucket/obj.png",
+                &remote("s3://bucket/obj.png"),
                 Some(&opts),
                 Reach::Whole,
+                &open(),
             ))
             .unwrap_err();
         assert!(
@@ -1108,13 +1219,167 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// `anonymous` is `"true"` or `"false"`. Any other spelling once read as
+    /// `false`: a caller who wrote `"True"` got signed requests and no word.
+    #[test]
+    fn anonymous_is_true_or_false_and_nothing_else() {
+        let parsed = |v: &str| CloudOptions::from_map(&map(&[("anonymous", v)]));
+        assert_eq!(parsed("true").unwrap().anonymous, Some(true));
+        assert_eq!(parsed("false").unwrap().anonymous, Some(false));
+        for bad in ["True", "TRUE", "1", "yes", "", " true", "False", "no"] {
+            let err = parsed(bad).expect_err(bad);
+            assert!(err.contains("'anonymous'"), "{bad:?}: {err}");
+            assert!(err.contains(&format!("{bad:?}")), "{bad:?}: {err}");
+        }
+    }
+
+    /// A `CloudOptions` in a log or a test failure names its options and
+    /// never a value: the bearer token, and whatever `config` carries.
+    #[test]
+    fn cloud_options_do_not_print_their_secrets() {
+        let opts = CloudOptions::from_map(&map(&[
+            ("bearer_token", "ya29.secret-token"),
+            ("aws_secret_access_key", "wJalr-secret-key"),
+            ("azure_storage_sas_key", "sv=secret-sas"),
+            ("aws_region", "eu-west-1"),
+            ("anonymous", "false"),
+        ]))
+        .unwrap();
+        let shown = format!("{opts:?} {:?}", Some(&opts));
+        for secret in ["secret-token", "secret-key", "secret-sas"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+        // Still says which options are set.
+        for name in ["aws_secret_access_key", "aws_region", "bearer_token"] {
+            assert!(shown.contains(name), "{shown}");
+        }
+        assert!(shown.contains("<redacted>"), "{shown}");
+        let unset = format!("{:?}", CloudOptions::default());
+        assert!(unset.contains("bearer_token: None"), "{unset}");
+    }
+
+    /// A loopback server that reads one request per connection and then lets
+    /// `respond` write whatever it likes to the socket.
+    fn serve(respond: fn(&mut std::net::TcpStream)) -> Url {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/x", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                        line.clear();
+                    }
+                    respond(&mut stream);
+                });
+            }
+        });
+        Url::parse(&base).unwrap()
+    }
+
+    /// `read_http` as a read makes it, with the idle timeout and cap a test
+    /// can wait for, within `limit` (a read that never returns fails here
+    /// rather than hanging the suite).
+    fn http(
+        url: &Url,
+        idle: std::time::Duration,
+        cap: u64,
+        limit: std::time::Duration,
+    ) -> Result<Vec<u8>, String> {
+        let (send, receive) = std::sync::mpsc::channel();
+        let url = url.clone();
+        std::thread::spawn(move || {
+            let (client, policy) = (build_http_client(idle), open());
+            let read = read_http(&client, &url, Reach::Whole, &policy, cap);
+            let _ = send.send(ASYNC.block_on(read).map_err(|e| e.to_string()));
+        });
+        receive
+            .recv_timeout(limit)
+            .expect("the read did not return: nothing bounded it")
+    }
+
+    const SECOND: std::time::Duration = std::time::Duration::from_secs(1);
+
+    /// A body is refused once it is known to pass the cap: by its declared
+    /// length, and, for a server that declares none (or lies), as it arrives.
+    #[test]
+    fn an_http_body_past_the_cap_is_refused() {
+        use std::io::Write;
+        let declared = serve(|stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n");
+            let _ = stream.write_all(&[0u8; 1000]);
+        });
+        // No length, and no end: the body stops when the reader does.
+        let endless = serve(|stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+            while stream.write_all(&[0u8; 4096]).is_ok() {}
+        });
+        for url in [&declared, &endless] {
+            let err = http(url, 10 * SECOND, 999, 20 * SECOND).unwrap_err();
+            assert!(err.contains("larger than the 999-byte limit"), "{err}");
+            assert!(err.contains("POLARS_CV_MAX_REMOTE_BYTES"), "{err}");
+        }
+        // At the cap exactly, it reads.
+        let body = http(&declared, 10 * SECOND, 1000, 20 * SECOND).unwrap();
+        assert_eq!(body.len(), 1000);
+    }
+
+    /// A server that stops sending fails the read after the idle timeout,
+    /// whether it stalls before its headers or part-way through its body.
+    #[test]
+    fn a_stalled_http_read_times_out() {
+        use std::io::Write;
+        let silent = serve(|_stream| std::thread::sleep(60 * SECOND));
+        let half = serve(|stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nhalf");
+            std::thread::sleep(60 * SECOND);
+        });
+        for url in [&silent, &half] {
+            let err = http(url, SECOND / 4, u64::MAX, 20 * SECOND).unwrap_err();
+            assert!(
+                err.contains("HTTP request failed") || err.contains("Failed to read response"),
+                "{err}"
+            );
+        }
+        // A slow body that keeps arriving is not a stall: each read is inside
+        // the idle timeout though the whole takes several of them.
+        let slow = serve(|stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n");
+            for _ in 0..8 {
+                std::thread::sleep(SECOND / 10);
+                let _ = stream.write_all(b"x");
+            }
+        });
+        let body = http(&slow, SECOND / 2, u64::MAX, 20 * SECOND).unwrap();
+        assert_eq!(body, b"xxxxxxxx");
+    }
+
+    /// The cap's variable is a byte count or an error, never a silent default.
+    #[test]
+    fn the_remote_cap_is_a_byte_count_or_an_error() {
+        use std::ffi::OsStr;
+        assert_eq!(remote_cap(None).unwrap(), DEFAULT_MAX_REMOTE_BYTES);
+        assert_eq!(remote_cap(Some(OsStr::new("4096"))).unwrap(), 4096);
+        for bad in ["", "1GB", "-1", "1e9", "unlimited"] {
+            let err = remote_cap(Some(OsStr::new(bad))).unwrap_err().to_string();
+            assert!(err.contains(MAX_REMOTE_BYTES_VAR), "{bad:?}: {err}");
+        }
+    }
+
     // Integration test for HTTP - requires network access
     // Run with: cargo test --features cloud -- --ignored
     #[test]
     #[ignore]
     fn test_read_http_url() {
         // Use httpbin.org which returns known content
-        let result = ASYNC.block_on(read_http("https://httpbin.org/bytes/100", Reach::Whole));
+        let result = ASYNC.block_on(read_remote(
+            &remote("https://httpbin.org/bytes/100"),
+            None,
+            Reach::Whole,
+            &open(),
+        ));
         assert!(result.is_ok());
         assert_eq!(result.unwrap().len(), 100);
     }
@@ -1124,9 +1389,10 @@ mod tests {
     fn test_read_http_image() {
         // Test with httpbin's PNG image endpoint
         let result = ASYNC.block_on(read_remote(
-            "https://httpbin.org/image/png",
+            &remote("https://httpbin.org/image/png"),
             None,
             Reach::Whole,
+            &open(),
         ));
         assert!(result.is_ok());
         // PNG files start with these magic bytes
