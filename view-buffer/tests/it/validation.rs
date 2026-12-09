@@ -300,8 +300,8 @@ mod output_size_budget {
             .unwrap_err()
             .to_string();
         assert!(err.contains("would take 1152000000 bytes"), "{err}");
-        let limit = output_budget().expect("a limit");
-        assert!(err.contains(&format!("({limit} bytes,")), "{err}");
+        let limit = output_budget().expect("a valid setting").expect("a limit");
+        assert!(err.contains(&format!("({limit} bytes;")), "{err}");
         let err = check_output_shape(&[usize::MAX, 3], DType::U8, 48)
             .unwrap_err()
             .to_string();

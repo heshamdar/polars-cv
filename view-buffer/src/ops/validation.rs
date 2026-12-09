@@ -53,7 +53,8 @@ pub enum ValidationError {
     /// raised).
     #[error(
         "the output, shape {shape:?} of {}, would take {}: over the memory limit for one \
-         op's output ({limit} bytes, the limit an image decode is held to)",
+         op's output ({limit} bytes; set POLARS_CV_MAX_OUTPUT_BYTES to a byte count, or to \
+         \"none\", to change it)",
         dtype.numpy_name(),
         show_bytes(.bytes)
     )]
@@ -87,12 +88,36 @@ pub fn validate_concrete(
     )
 }
 
+/// The environment variable that replaces the default [`output_budget`].
+pub const OUTPUT_BUDGET_VAR: &str = "POLARS_CV_MAX_OUTPUT_BYTES";
+
 /// The most bytes one op's output may take when it is larger than what the op
-/// was given: the allocation budget an image decode is held to
-/// ([`ImageAdapter::decode_budget`](crate::interop::image::ImageAdapter::decode_budget),
-/// where the number lives). `None` is no limit.
-pub fn output_budget() -> Option<u64> {
-    crate::interop::image::ImageAdapter::decode_budget()
+/// was given. By default the allocation budget an image decode is held to
+/// ([`ImageAdapter::decode_budget`](crate::interop::image::ImageAdapter::decode_budget));
+/// [`OUTPUT_BUDGET_VAR`] replaces it with a byte count, or removes it with
+/// `none`. `Ok(None)` is no limit. Read on each check that reaches it (only an
+/// op that grows its input), so a change takes effect on the next row.
+pub fn output_budget() -> Result<Option<u64>, ValidationError> {
+    budget_from(std::env::var_os(OUTPUT_BUDGET_VAR).as_deref())
+}
+
+/// [`output_budget`] for the variable's value, unset when `None`. A value
+/// that is neither a byte count nor `none` is an error, not the default: a
+/// mistyped limit must not read as the limit having been set.
+fn budget_from(raw: Option<&std::ffi::OsStr>) -> Result<Option<u64>, ValidationError> {
+    let Some(raw) = raw else {
+        return Ok(crate::interop::image::ImageAdapter::decode_budget());
+    };
+    match raw.to_str().map(str::trim) {
+        Some(text) if text.eq_ignore_ascii_case("none") => Ok(None),
+        Some(text) => text.parse().map(Some).map_err(|_| ()),
+        None => Err(()),
+    }
+    .map_err(|()| ValidationError::Generic {
+        message: format!(
+            "{OUTPUT_BUDGET_VAR} must be a whole number of bytes or \"none\", got {raw:?}"
+        ),
+    })
 }
 
 /// Refuse an op with these rules whose output, over these known inputs, has
@@ -154,7 +179,7 @@ pub fn check_output_shape(
     if out.is_some_and(|n| n <= given) {
         return Ok(());
     }
-    let Some(limit) = output_budget() else {
+    let Some(limit) = output_budget()? else {
         return Ok(());
     };
     let bytes = out.and_then(|n| n.checked_mul(dtype.size_of() as u64));
@@ -399,5 +424,29 @@ mod tests {
 
         assert!(is_unsigned_dtype(DType::U8));
         assert!(!is_unsigned_dtype(DType::I8));
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::{budget_from, OUTPUT_BUDGET_VAR};
+    use crate::interop::image::ImageAdapter;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn the_budget_is_the_decode_budget_unless_the_variable_says_otherwise() {
+        assert_eq!(budget_from(None).unwrap(), ImageAdapter::decode_budget());
+        assert_eq!(budget_from(Some(OsStr::new("4096"))).unwrap(), Some(4096));
+        assert_eq!(budget_from(Some(OsStr::new(" 4096 "))).unwrap(), Some(4096));
+        assert_eq!(budget_from(Some(OsStr::new("none"))).unwrap(), None);
+        assert_eq!(budget_from(Some(OsStr::new("NONE"))).unwrap(), None);
+    }
+
+    #[test]
+    fn a_value_that_is_no_byte_count_is_an_error_not_the_default() {
+        for bad in ["", "512MiB", "-1", "unlimited", "1e9"] {
+            let err = budget_from(Some(OsStr::new(bad))).unwrap_err().to_string();
+            assert!(err.contains(OUTPUT_BUDGET_VAR), "{bad:?}: {err}");
+        }
     }
 }

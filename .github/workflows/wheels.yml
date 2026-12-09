@@ -265,15 +265,10 @@ jobs:
           POLARS_CV_TEST_INSTALLED: "1"
         # The lane every push runs, whole, structural guards included (they
         # read the extension's catalogues, and the source-hash check passes
-        # because wheel and checkout are one commit). Two tests are left out:
-        # - test_imported_package_is_the_source_tree asserts the opposite of
-        #   this lane: that polars_cv is the checkout's editable copy.
-        # - test_disabled_runs_each_call_on_its_own_thread first asserts that
-        #   64 tiny rows were split over more than one thread. A release build
-        #   often finishes them on the calling thread before a helper joins
-        #   (2 failures in 6 local runs of this lane; none on a debug build).
+        # because wheel and checkout are one commit). One test is left out:
+        # test_imported_package_is_the_source_tree asserts the opposite of this
+        # lane: that polars_cv is the checkout's editable copy.
         run: |
           ".venv/$VENV_BIN/python" -m pytest tests/ -q --tb=short -n auto \
             -m "not network and not slow" \
-            --deselect tests/test_version_consistency.py::test_imported_package_is_the_source_tree \
-            --deselect tests/test_parallel_rows.py::TestRowParallelismSwitch::test_disabled_runs_each_call_on_its_own_thread
+            --deselect tests/test_version_consistency.py::test_imported_package_is_the_source_tree

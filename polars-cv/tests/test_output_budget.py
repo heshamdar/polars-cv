@@ -132,3 +132,40 @@ def test_a_size_whose_bytes_overflow_is_refused() -> None:
     )
     [message] = out["o"].struct.field("_error").to_list()
     assert message is not None and "over the memory limit" in message, message
+
+
+class TestTheLimitIsConfigurable:
+    """``POLARS_CV_MAX_OUTPUT_BYTES`` replaces the default limit with a byte
+    count, or removes it with ``none``; anything else is an error naming the
+    variable, never the default."""
+
+    def _resize(self, size: int) -> pl.DataFrame:
+        pipe, image = SIZED_BY_A_ROW["resize"]
+        return _frame(image, [size]).select(
+            o=pl.col("img").cv.pipe(pipe).sink("tensor")
+        )
+
+    def test_a_smaller_limit_refuses_what_the_default_allows(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert self._resize(64).height == 1
+        monkeypatch.setenv("POLARS_CV_MAX_OUTPUT_BYTES", "1000")
+        with pytest.raises(pl.exceptions.ComputeError, match="1000 bytes") as excinfo:
+            self._resize(64)
+        assert "POLARS_CV_MAX_OUTPUT_BYTES" in str(excinfo.value)
+
+    def test_none_removes_the_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("POLARS_CV_MAX_OUTPUT_BYTES", "1000")
+        with pytest.raises(pl.exceptions.ComputeError):
+            self._resize(64)
+        monkeypatch.setenv("POLARS_CV_MAX_OUTPUT_BYTES", "none")
+        assert self._resize(64).height == 1
+
+    def test_a_value_that_is_no_byte_count_is_an_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("POLARS_CV_MAX_OUTPUT_BYTES", "512MiB")
+        with pytest.raises(
+            pl.exceptions.ComputeError, match="POLARS_CV_MAX_OUTPUT_BYTES"
+        ):
+            self._resize(64)

@@ -116,9 +116,16 @@ class TestRowParallelismSwitch:
 
         if pl.thread_pool_size() < 2:
             pytest.skip("the pool has a single thread")
-        images = [make_test_png(32, 32, (i % 256, 0, 0)) for i in range(64)]
+        # Enough work per row that an optimised build still invites a helper:
+        # 64 rows of a 32x32 decode finished on the calling thread before one
+        # joined (2 runs in 6 against a release wheel), and the test's first
+        # assertion failed though the switch was never in doubt.
+        images = [
+            make_test_png(96, 96, (i % 256, (3 * i) % 256, (7 * i) % 256))
+            for i in range(256)
+        ]
         df = pl.DataFrame({"image": images})
-        pipe = Pipeline().source("image_bytes").resize(height=16, width=16)
+        pipe = Pipeline().source("image_bytes").resize(height=64, width=64).blur(1.5)
         expr = pl.col("image").cv.pipe(pipe).sink("tensor").alias("o")
         split = df.select(expr)
         assert lib._last_split_workers() > 1

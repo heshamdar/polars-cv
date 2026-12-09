@@ -17,7 +17,8 @@ is in the git history of this file.
 - An op whose output would be larger than its input and over 512 MiB (the
   image decode limit) is now that row's error, following `on_error`: `resize`,
   `pad`, `warp_affine`, `rasterize`, `crops` and the like. It used to allocate,
-  and could abort the process.
+  and could abort the process. Set `POLARS_CV_MAX_OUTPUT_BYTES` to a byte
+  count, or to `none`, to change the limit.
 
 ### Security
 
