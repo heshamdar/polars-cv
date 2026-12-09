@@ -356,6 +356,19 @@ pub(crate) fn run_step(
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
+                // The stack's shape with its count, which only the row knows
+                // (`step_buffers` checked every step whose rule knows it all).
+                let known = view_buffer::ops::shape_rule::known_dims(image.shape());
+                let stack: Vec<usize> = graph
+                    .shape()
+                    .dims(&[&known])
+                    .ok_or_else(|| named("internal: a stack of crops has no shape".into()))?
+                    .into_iter()
+                    .map(|d| d.known().unwrap_or(windows.len()))
+                    .collect();
+                let elements = crate::graph::budget::elements(&[image.shape()]);
+                crate::graph::budget::check_output(&stack, image.dtype(), elements)
+                    .map_err(named)?;
                 view_buffer::ops::crop_resize_stack(&image, &windows, *height, *width, *filter)
                     .map(NodeOutput::from_buffer)
                     .map_err(named)
@@ -383,6 +396,8 @@ fn step_buffers(
         let shapes: SmallVec<[&[usize]; 4]> = buffers.iter().map(|b| b.shape()).collect();
         let dtypes: SmallVec<[view_buffer::DType; 4]> = buffers.iter().map(|b| b.dtype()).collect();
         step.validate_concrete(&shapes, &dtypes)
+            .map_err(|e| format!("{name}: {e}"))?;
+        crate::graph::budget::check_op(&step.shape(), step.output_dtype_rule(), &shapes, &dtypes)
             .map_err(|e| format!("{name}: {e}"))?;
     }
     Ok(buffers)

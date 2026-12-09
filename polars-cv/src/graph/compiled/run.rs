@@ -743,9 +743,20 @@ pub(super) fn run_segment(
         for op in ops {
             // The validated entry point: an op that cannot run on the
             // shape reaching it is this row's error, not a kernel panic.
+            // Before the node is built: nothing is allocated until the plan
+            // executes, and the op's shape over this input is the size it
+            // will be asked for.
+            let contract = op.as_op();
+            crate::graph::budget::check_op(
+                &contract.shape(),
+                contract.output_dtype_rule(),
+                &[&expr.shape],
+                &[expr.dtype],
+            )
+            .map_err(|e| format!("{}: {e}", contract.name()))?;
             expr = expr
                 .try_apply_op((*op).clone())
-                .map_err(|e| format!("{}: {e}", op.as_op().name()))?;
+                .map_err(|e| format!("{}: {e}", contract.name()))?;
         }
         Ok(expr.plan_with(cfg).steps.into())
     };

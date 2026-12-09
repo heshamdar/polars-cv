@@ -12,6 +12,13 @@ is in the git history of this file.
 
 ## [Unreleased]
 
+### Changed
+
+- An op whose output would be larger than its input and over 512 MiB (the
+  image decode limit) is refused as the row's error, following `on_error`,
+  instead of attempting the allocation: `resize`, `pad`, `rasterize`, `crops`
+  and the like, sized by a literal or a per-row expression.
+
 ### Fixed
 
 - `source(decode_max_size=)` no longer decodes a JPEG whose scaled decode

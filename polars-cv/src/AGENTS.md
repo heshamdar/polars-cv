@@ -201,6 +201,15 @@ encoding (`encode_sink`), shared by the graph executor. Every reduced decode
 `ImageAdapter::within_decode_budget` before it allocates and declines to the
 full decoder, which refuses what is over it.
 
+### `graph/budget.rs`
+
+The memory limit on one op's output, checked from the op's own shape rule
+before it runs (`step_buffers` for a step, `run_segment`'s planning for a fused
+op, `run_geometry_op` for geometry, `crops` once its count is known): an output
+of more elements than the op was given and over the decode budget is the row's
+error. A failed allocation aborts the process, so this is the only place such
+a size can become an error.
+
 ## Adding a New Operation (Rust Side)
 
 1. **`view-buffer`**: Implement the op — see [`view-buffer/AGENTS.md`](../../view-buffer/AGENTS.md)
