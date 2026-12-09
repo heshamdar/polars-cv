@@ -74,6 +74,34 @@
     ]
   },
   {
+    "name": "adjust_brightness",
+    "python": "adjust_brightness",
+    "visibility": "internal",
+    "doc": "Scale values by `factor`, saturating at the dtype's own range:\n`clamp(x * factor, 0, MAX)`, where `MAX` is an integer dtype's largest\nvalue (255 for u8, 65535 for u16) and 1 for a float.\n\nThe public `Pipeline.adjust_brightness` is sugar over this op that\nadds `preserve_dtype` (a trailing cast).",
+    "fields": [
+      {
+        "name": "factor",
+        "doc": "Brightness factor. 1.0 = no change, >1 = brighter, <1 = darker.",
+        "type": {
+          "kind": "scalar",
+          "per_row": true,
+          "py": "float",
+          "this": true
+        }
+      }
+    ],
+    "domains": [
+      {
+        "input": "buffer",
+        "output": "buffer"
+      },
+      {
+        "input": "scalar",
+        "output": "scalar"
+      }
+    ]
+  },
+  {
     "name": "adjust_contrast",
     "python": "adjust_contrast",
     "visibility": "public",

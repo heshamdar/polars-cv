@@ -342,6 +342,8 @@ mod tests {
     use crate::core::dtype::DType;
 
     /// The warp as it was before Phase 7, kept verbatim as the parity oracle.
+    // Verbatim includes its `NumCast` conversions (clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     pub(super) fn reference_warp<T>(
         buf: ViewBuffer,
         params: &crate::ops::affine::AffineParams,

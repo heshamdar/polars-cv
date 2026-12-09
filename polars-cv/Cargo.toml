@@ -18,12 +18,11 @@ crate-type = ["cdylib"]
 [dependencies]
 # Inline per-row scratch in the executor (`PendingSegment::ops`).
 smallvec = "1.15"
-# Core library - use serde feature for pipeline serialization
+# Core library
 # NOTE: Do NOT enable "python" feature to avoid pyo3 version conflict
 view-buffer = { path = "../view-buffer", default-features = false, features = [
     "polars_interop",
     "ndarray_interop",
-    "serde",
 ] }
 
 # `#[derive(Op)]` for the typed op catalogue (`src/catalog/`).

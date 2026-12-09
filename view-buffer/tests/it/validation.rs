@@ -264,7 +264,7 @@ mod output_size_budget {
                     Err(e) => e.to_string(),
                 };
                 assert!(
-                    err.contains("budget") || err.contains("too large to address"),
+                    err.contains("over the memory limit for one op's output"),
                     "{name}: {err}"
                 );
             }
@@ -282,6 +282,51 @@ mod output_size_budget {
         let over = resize(rows + 1, width as u32);
         assert!(validate_concrete(ok.as_op(), &[&[4, 4]], &[DType::U8]).is_ok());
         assert!(validate_concrete(over.as_op(), &[&[4, 4]], &[DType::U8]).is_err());
+    }
+
+    /// The rule on a known output shape, where every caller ends: more
+    /// elements than the op was given and over the budget is refused, with
+    /// the size and the limit in the one message; a count no `u64` holds is
+    /// refused, not wrapped.
+    #[test]
+    fn a_known_output_shape_is_held_to_the_limit() {
+        use view_buffer::ops::validation::{check_output_shape, output_budget};
+        let big = [12_000usize, 12_000, 4];
+        let given: u64 = big.iter().product::<usize>() as u64;
+        assert!(check_output_shape(&big, DType::U8, given).is_ok());
+        assert!(check_output_shape(&big, DType::F64, given).is_ok());
+        assert!(check_output_shape(&[10_000, 10_000, 3], DType::U8, 48).is_ok());
+        let err = check_output_shape(&[12_000, 12_000, 4, 2], DType::U8, given)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("would take 1152000000 bytes"), "{err}");
+        let limit = output_budget().expect("a limit");
+        assert!(err.contains(&format!("({limit} bytes,")), "{err}");
+        let err = check_output_shape(&[usize::MAX, 3], DType::U8, 48)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("more bytes than can be addressed"), "{err}");
+    }
+
+    /// A size the rule leaves to the data is not checked before it is known,
+    /// and an op with no buffer input is held by the dtype its rule fixes.
+    #[test]
+    fn rules_without_an_op_are_checked_the_same_way() {
+        use view_buffer::ops::shape_rule::{OpShape, Sym};
+        use view_buffer::ops::validation::check_output_size;
+        use view_buffer::OutputDTypeRule;
+        let preserve = OutputDTypeRule::PreserveInput;
+        let per_row = OpShape::Fixed(vec![Sym::PerRow]);
+        assert!(check_output_size(&per_row, preserve.clone(), &[&[4, 4]], &[DType::U8]).is_ok());
+        assert!(check_output_size(&OpShape::Dynamic, preserve, &[&[4, 4]], &[DType::U8]).is_ok());
+        let canvas = OpShape::Fixed(vec![Sym::Known(40_000), Sym::Known(40_000)]);
+        let fixed = OutputDTypeRule::Fixed(DType::U8);
+        assert!(check_output_size(&canvas, fixed.clone(), &[], &[]).is_err());
+        // Two inputs that together hold the output: nothing grew.
+        let half: &[usize] = &[20_000, 20_000];
+        assert!(
+            check_output_size(&canvas, fixed, &[half, half, half, half], &[DType::U8; 4]).is_ok()
+        );
     }
 
     /// An output no larger than its input is never refused, whatever its

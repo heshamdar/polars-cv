@@ -189,7 +189,10 @@ packed into its scratch by the same unit copies (the binary ops, whose two
 operands have one shape: nothing broadcasts). Do not write
 another index odometer over strides; a kernel that cannot read a view in place
 packs it with `to_contiguous()` (or a row of it, as convolve2d's ring does)
-and runs its dense path.
+and runs its dense path. `core::strided` and `core::map` are `pub(in
+crate::core)`, and `kernels` is declared inside `core` (`core/mod.rs`, the
+files stay in `src/kernels/`), so a traversal named from `ops/`, `geometry/`
+or `execution/` does not compile.
 
 Per-value compute ops (the scalar family, scale, relu, clamp, invert, gamma,
 contrast, normalize, fused chains) run only through `kernels::elementwise::apply`:
@@ -318,13 +321,16 @@ planner's schema fold reads; the rule covers every required method.
 `validation::validate_concrete` — the executor's call before an op runs on a
 row, behind `ViewExpr::try_apply_op` — runs `Op::validate` and then
 `validation::check_output_size`: the op's `OpShape` evaluated on the row's
-sizes, in checked arithmetic. An output with more elements than every input
-and more bytes than `ImageAdapter::decode_budget()` (`image`'s default
-`Limits`, the budget a decode is held to) is a `ValidationError`, because a
-failed allocation aborts the process and no row policy sees it. An output no
-larger than an input is never refused. A step the plugin runs outside
-`try_apply_op` (a graph op) is covered only if its own `validate_concrete`
-calls `check_output_size`. Guard: `tests/it/validation.rs::output_size_budget`.
+sizes, in checked arithmetic. An output with more elements than its inputs
+hold together and more bytes than `validation::output_budget()`
+(`ImageAdapter::decode_budget()`: `image`'s default `Limits`, the budget a
+decode is held to) is `ValidationError::OutputTooLarge`, because a failed
+allocation aborts the process and no row policy sees it. An output no larger
+than its inputs is never refused. `check_output_size` takes the shape and
+dtype rules, not an `Op`, so the plugin's graph-only steps call the same
+function (`GraphStep::validate_concrete`); an output whose size only the data
+gives calls `check_output_shape` once it knows it. Guard:
+`tests/it/validation.rs::output_size_budget`.
 
 ## Alpha Channel Support
 
@@ -388,9 +394,7 @@ hashing (`image_hasher`) are unconditional dependencies, not features:
 view-buffer is unpublished and nothing builds without them, so no op is
 `cfg`-gated and there is no feature-off stub. `serde` and `serde_json` are
 unconditional too (the typed op wire, `mode`), and so is every
-`Serialize`/`Deserialize` derive. The remaining features gate interop
-modules only; `serde` is an empty feature kept until `polars-cv/Cargo.toml`
-stops naming it.
+`Serialize`/`Deserialize` derive. The features gate interop modules only.
 
 | Feature | Dependencies | Purpose |
 |---------|-------------|---------|

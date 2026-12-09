@@ -26,7 +26,8 @@ pub mod execution;
 pub mod expr;
 pub mod geometry;
 pub mod interop;
-pub(crate) mod kernels;
+// Declared in `core/mod.rs`, inside the traversal's visibility (see there).
+pub(crate) use core::kernels;
 pub mod mode;
 pub mod naming;
 pub mod ops;

@@ -201,14 +201,15 @@ encoding (`encode_sink`), shared by the graph executor. Every reduced decode
 `ImageAdapter::within_decode_budget` before it allocates and declines to the
 full decoder, which refuses what is over it.
 
-### `graph/budget.rs`
+### Output-size budget
 
-The memory limit on one op's output, checked from the op's own shape rule
-before it runs (`step_buffers` for a step, `run_segment`'s planning for a fused
-op, `run_geometry_op` for geometry, `crops` once its count is known): an output
-of more elements than the op was given and over the decode budget is the row's
-error. A failed allocation aborts the process, so this is the only place such
-a size can become an error.
+The memory limit on one op's output is the engine's
+(`view_buffer::ops::validation::check_output_size`, the one statement of the
+rule and its error). The plugin never restates it: a fused op meets it in
+`ViewExpr::try_apply_op`, a geometry op in the engine's `validate_concrete`
+(`run_geometry_op`), every other step in `GraphStep::validate_concrete`
+(`step_buffers`), and `crops`, whose count only the row knows, calls
+`validation::check_output_shape` once it has it.
 
 ## Adding a New Operation (Rust Side)
 

@@ -183,6 +183,8 @@ mod blur_dispatch_tests {
     use crate::ops::{ImageOp, ImageOpKind};
 
     /// The blur as it was before Phase 8, kept verbatim as the parity oracle.
+    // Verbatim includes its `NumCast` conversions (clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     pub(super) fn reference_blur_body<T>(contig_buf: &ViewBuffer, sigma: f32) -> ViewBuffer
     where
         T: crate::core::dtype::ViewType + Default + Copy + num_traits::NumCast,

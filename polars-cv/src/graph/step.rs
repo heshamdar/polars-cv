@@ -167,22 +167,31 @@ impl<M: Mode> GraphStep<M> {
     }
 
     /// [`validate`](Self::validate) over inputs whose every size and dtype is
-    /// known — execution's call, before the step runs on a row.
+    /// known, then the engine's output-size budget on the step's own shape
+    /// rule (`validation::check_output_size`, as the engine's
+    /// `validate_concrete` applies it to its ops) — execution's call, before
+    /// the step runs on a row.
     pub fn validate_concrete(
         &self,
         shapes: &[&[usize]],
         dtypes: &[view_buffer::DType],
     ) -> Result<(), view_buffer::ops::validation::ValidationError> {
-        let shapes: Vec<Vec<view_buffer::ops::Dim>> = shapes
+        let known: Vec<Vec<view_buffer::ops::Dim>> = shapes
             .iter()
             .map(|s| view_buffer::ops::shape_rule::known_dims(s))
             .collect();
-        let shapes: Vec<&[view_buffer::ops::Dim]> = shapes.iter().map(Vec::as_slice).collect();
-        let dtypes: Vec<view_buffer::PlannedDType> = dtypes
+        let known: Vec<&[view_buffer::ops::Dim]> = known.iter().map(Vec::as_slice).collect();
+        let planned: Vec<view_buffer::PlannedDType> = dtypes
             .iter()
             .map(|&d| view_buffer::PlannedDType::Known(d))
             .collect();
-        self.validate(&shapes, &dtypes)
+        self.validate(&known, &planned)?;
+        view_buffer::ops::validation::check_output_size(
+            &self.shape(),
+            self.output_dtype_rule(),
+            shapes,
+            dtypes,
+        )
     }
 
     /// The other graph nodes this step reads by id, in input order after its

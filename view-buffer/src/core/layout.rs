@@ -157,9 +157,25 @@ impl Layout {
         let mut strides = Strides::from_elem(0, shape.len());
         let mut current_stride = dtype.size_of() as isize;
 
+        // The one place a shape becomes a byte count. Checked in every
+        // profile: a count past `isize` would wrap in release into strides
+        // that address the wrong bytes. (A buffer of no elements has no byte
+        // to address, whatever its other axes say.)
+        let empty = shape.contains(&0);
         for i in (0..shape.len()).rev() {
             strides[i] = current_stride;
-            current_stride *= shape[i] as isize;
+            current_stride = match isize::try_from(shape[i])
+                .ok()
+                .and_then(|n| current_stride.checked_mul(n))
+            {
+                Some(bytes) => bytes,
+                None if empty => 0,
+                None => panic!(
+                    "a buffer of shape {:?} and dtype {} is more bytes than can be addressed",
+                    shape.as_slice(),
+                    dtype.numpy_name()
+                ),
+            };
         }
 
         Self {
