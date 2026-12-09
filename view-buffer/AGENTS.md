@@ -391,9 +391,7 @@ hashing (`image_hasher`) are unconditional dependencies, not features:
 view-buffer is unpublished and nothing builds without them, so no op is
 `cfg`-gated and there is no feature-off stub. `serde` and `serde_json` are
 unconditional too (the typed op wire, `mode`), and so is every
-`Serialize`/`Deserialize` derive. The remaining features gate interop
-modules only; `serde` is an empty feature kept until `polars-cv/Cargo.toml`
-stops naming it.
+`Serialize`/`Deserialize` derive. The features gate interop modules only.
 
 | Feature | Dependencies | Purpose |
 |---------|-------------|---------|

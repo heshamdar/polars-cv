@@ -106,8 +106,3 @@ all_interops = [
     "ndarray_interop",
     "polars_interop",
 ]
-
-# Enables nothing: serde is an unconditional dependency (the typed op wire)
-# and every derive is unconditional. Kept only because polars-cv/Cargo.toml
-# still names it; delete it together with that line.
-serde = []
