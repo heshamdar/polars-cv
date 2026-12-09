@@ -329,6 +329,81 @@ impl ViewOp<crate::mode::Wire> {
         };
         Some((before, after))
     }
+
+    /// Whether this window, taken right after `earlier` (another window),
+    /// provably keeps everything `earlier` let through: it starts at or
+    /// before the first row and column, and reaches at least as far as
+    /// `earlier` can be tall and wide. Taking it then changes nothing.
+    ///
+    /// `false` wherever that is not proven: a per-row parameter, an op that
+    /// is not a window, or an `earlier` that runs to the end of its input
+    /// while this one stops at a size.
+    pub fn keeps_all_of(&self, earlier: &Self) -> bool {
+        use crate::ops::shape_rule::Sym;
+        // (origin, extent) per axis, for a window on the H/W plane.
+        type Axes = [(Sym<i64>, Option<Sym<usize>>); 2];
+        fn window(op: &ViewOp<crate::mode::Wire>) -> Option<Axes> {
+            use crate::mode::{Mode, Wire};
+            let len = |p: &Option<crate::mode::Param<u32>>| {
+                p.as_ref().map(|p| Wire::sym(p).map(|n| n as usize))
+            };
+            match op {
+                ViewOp::Crop {
+                    top,
+                    left,
+                    height,
+                    width,
+                } => Some([
+                    (Wire::sym(top).map(i64::from), len(height)),
+                    (Wire::sym(left).map(i64::from), len(width)),
+                ]),
+                ViewOp::CropClip {
+                    top,
+                    left,
+                    height,
+                    width,
+                } => Some([(Wire::sym(top), len(height)), (Wire::sym(left), len(width))]),
+                ViewOp::CropPad { .. }
+                | ViewOp::Transpose { .. }
+                | ViewOp::Reshape { .. }
+                | ViewOp::Flip { .. }
+                | ViewOp::ChannelSelect { .. }
+                | ViewOp::Squeeze { .. }
+                | ViewOp::ExpandDims { .. }
+                | ViewOp::Slice { .. }
+                | ViewOp::Rotate90
+                | ViewOp::Rotate180
+                | ViewOp::Rotate270 => None,
+            }
+        }
+        let (Some(this), Some(earlier)) = (window(self), window(earlier)) else {
+            return false;
+        };
+        this.iter()
+            .zip(&earlier)
+            .all(|((origin, len), (from, kept))| {
+                let Sym::Known(origin) = *origin else {
+                    return false;
+                };
+                if origin > 0 {
+                    return false;
+                }
+                match (len, kept, from) {
+                    // To the end of whatever `earlier` kept.
+                    (None, _, _) => true,
+                    (Some(Sym::Known(len)), Some(Sym::Known(kept)), Sym::Known(from)) => {
+                        // The most `earlier` can keep: its extent, less what a
+                        // negative origin puts before the input.
+                        let (Ok(len), Ok(kept)) = (i64::try_from(*len), i64::try_from(*kept))
+                        else {
+                            return false;
+                        };
+                        origin + len >= kept + (*from).min(0)
+                    }
+                    (Some(_), _, _) => false,
+                }
+            })
+    }
 }
 
 impl<M: Mode> ViewOp<M> {

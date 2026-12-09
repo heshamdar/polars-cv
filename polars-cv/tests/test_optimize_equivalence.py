@@ -471,12 +471,11 @@ class TestNeighborhoodPushdownEquivalence:
         assert ops(True)[0] == "crop_clip", f"{case_id}: the window stayed behind"
         assert "crop_clip" not in ops(False) or case_id == "blur_clipped"
 
-    def test_a_filter_already_reading_a_window_is_left(self) -> None:
-        # The form the pass leaves is the form it does not touch.
+    def test_a_filter_between_two_windows_reads_what_the_second_needs(self) -> None:
         (_, build) = next(c for c in _FILTER_CROP_CASES if c[0] == "user_window_first")
         pipe = build(_src())  # type: ignore[operator]
         graph = pl.col("image").cv.pipe(pipe).graph("tensor")
-        assert graph_ops(graph) == [["crop", "blur", "crop"]]
+        assert graph_ops(graph) == [["crop", "crop_clip", "blur", "crop"]]
 
 
 @plugin_required

@@ -220,11 +220,12 @@ fn hoist_spatial_windows(node: &Node<'_>) -> Result<Vec<usize>, String> {
 /// nothing else (another node, or its own input's shape through `this`,
 /// which the window would shrink).
 ///
-/// An op that already reads a window is left: one directly before it, or
-/// before the pointwise ops leading up to it, which is where
+/// A grown window that would keep everything an earlier window already let
+/// through is not taken: the earlier one directly before the op, or before
+/// the pointwise ops leading up to it, which is where
 /// [`hoist_spatial_windows`] moves the window this pass puts there. That is
-/// the form this pass leaves, so it is what stops it applying twice; it also
-/// leaves a filter between two windows the user wrote.
+/// what this pass's own result looks like, so it is what stops it applying
+/// twice; a filter between two windows the user wrote is still narrowed.
 fn widen_windows(node: &Node<'_>) -> Option<Vec<crate::catalog::TypedOp>> {
     use view_buffer::ops::{OpShape, Sym};
     let reach = |step: &crate::catalog::TypedOp| match step.spatial_dependency() {
@@ -243,18 +244,19 @@ fn widen_windows(node: &Node<'_>) -> Option<Vec<crate::catalog::TypedOp>> {
     let mut ops: Vec<crate::catalog::TypedOp> = Vec::with_capacity(node.ops.len() + 2);
     let mut changed = false;
     for step in node.ops {
-        let windowed = match ops.split_last() {
-            Some((_, before)) => before
+        // The window the op already reads, if it reads one.
+        let earlier = ops.split_last().and_then(|(_, before)| {
+            before
                 .iter()
                 .rev()
                 .find(|op| !crosses_pointwise(op))
-                .is_some_and(|op| op.is_spatial_window()),
-            None => false,
-        };
-        let grown = match ops.last().and_then(reach) {
-            Some(radius) if !windowed => step.dilated_window(radius),
-            _ => None,
-        };
+                .filter(|op| op.is_spatial_window())
+        });
+        let grown = ops
+            .last()
+            .and_then(reach)
+            .and_then(|radius| step.dilated_window(radius))
+            .filter(|(before, _)| !earlier.is_some_and(|earlier| before.keeps_all_of(earlier)));
         match grown {
             Some((before, after)) => {
                 let op = ops.pop().expect("an op precedes the window");
@@ -371,9 +373,18 @@ mod tests {
     #[test]
     fn the_pushdown_leaves_what_it_made_and_what_it_cannot_prove() {
         let crop = json!({"op": "crop", "top": 10, "left": 2, "height": 4, "width": 6});
-        // Its own result: the filter already reads a window.
+        // Its own result: the grown window would keep all the first kept.
         let once = widened(&[json!({"op": "blur", "sigma": 1.0}), crop.clone()]).unwrap();
         assert_eq!(widened(&once), None);
+        // So does a second window the user wrote, where it is that wide.
+        assert_eq!(
+            widened(&[
+                json!({"op": "crop", "top": 0, "left": 0, "height": 12, "width": 12}),
+                json!({"op": "blur", "sigma": 1.0}),
+                json!({"op": "crop", "top": 3, "left": 3, "height": 6, "width": 6}),
+            ]),
+            None
+        );
         for kept in [
             // A reach known only per row.
             vec![json!({"op": "blur", "sigma": {"$slot": 0}}), crop.clone()],
@@ -428,6 +439,29 @@ mod tests {
         }
         let names: Vec<&str> = o.iter().map(crate::catalog::TypedOp::name).collect();
         assert_eq!(names, ["crop_clip", "grayscale", "blur", "crop"]);
+    }
+
+    /// A filter between two windows the user wrote reads only what the
+    /// second needs of the first.
+    #[test]
+    fn a_filter_between_two_windows_is_narrowed() {
+        let got = widened(&[
+            json!({"op": "crop", "top": 2, "left": 2, "height": 30, "width": 30}),
+            json!({"op": "grayscale"}),
+            json!({"op": "blur", "sigma": 1.0}),
+            json!({"op": "crop", "top": 10, "left": 12, "height": 4, "width": 6}),
+        ])
+        .unwrap();
+        assert_eq!(
+            got[1..],
+            [
+                json!({"op": "grayscale", "keepdims": true}),
+                json!({"op": "crop_clip", "top": 7, "left": 9, "height": 10, "width": 12}),
+                json!({"op": "blur", "sigma": 1.0}),
+                json!({"op": "crop", "top": 3, "left": 3, "height": 4, "width": 6}),
+            ]
+        );
+        assert_eq!(widened(&got), None);
     }
 
     #[test]

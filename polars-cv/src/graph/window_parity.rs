@@ -137,16 +137,20 @@ fn window(
 
 /// What the pass makes of `[filter, window]`, if it applies.
 fn pushed(filter: &TypedOp, window: &TypedOp) -> Option<Vec<TypedOp>> {
-    let ops = [filter.clone(), window.clone()];
+    pushed_all(&[filter.clone(), window.clone()])
+}
+
+/// What the pass makes of `ops`, if it applies.
+fn pushed_all(ops: &[TypedOp]) -> Option<Vec<TypedOp>> {
     // The pass reads no state: the reach and the window are the ops' own.
     let state = crate::plan::State::new(
         Domain::Buffer,
         view_buffer::PlannedDType::Unknown,
         crate::plan::PlannedShape::unknown(),
     );
-    let states = vec![state; 3];
+    let states = vec![state; ops.len() + 1];
     let node = Node {
-        ops: &ops,
+        ops,
         states: &states,
     };
     rewritten(LogicalPass::NeighborhoodWindowPushdown, &node).unwrap()
@@ -244,6 +248,71 @@ fn a_window_before_a_filter_is_the_window_after_it() {
     assert!(compared > 2000, "only {compared} cases compared");
     assert!(
         refused_alike > 50,
+        "only {refused_alike} windows refused both ways"
+    );
+}
+
+/// The same where the filter already reads a window the user wrote: the pass
+/// narrows it to what the second window needs, in the first's coordinates.
+#[test]
+fn a_filter_between_two_windows_is_the_same_narrowed() {
+    let leads = [
+        (3, 2, Some(30), Some(34)),
+        (0, 0, Some(20), None),
+        (-2, 5, Some(25), Some(60)),
+    ];
+    let (mut compared, mut refused_alike, mut narrowed) = (0usize, 0usize, 0usize);
+    let mut problems: Vec<String> = Vec::new();
+    for filter in filters() {
+        for dtype in [DType::U8, DType::F32] {
+            for c in [3usize, 1] {
+                let input = image([37, 41, c], dtype);
+                if run(std::slice::from_ref(&filter), &input, dtype).is_err() {
+                    continue;
+                }
+                for lead in leads {
+                    let lead = window("crop_clip", lead).unwrap();
+                    for &at in WINDOWS {
+                        for kind in ["crop", "crop_clip"] {
+                            let Some(window) = window(kind, at) else {
+                                continue;
+                            };
+                            let before = [lead.clone(), filter.clone(), window];
+                            let Some(after) = pushed_all(&before) else {
+                                continue;
+                            };
+                            narrowed += 1;
+                            match (run(&before, &input, dtype), run(&after, &input, dtype)) {
+                                (Ok(a), Ok(b)) if a == b => compared += 1,
+                                (Err(_), Err(_)) => refused_alike += 1,
+                                (a, b) => problems.push(format!(
+                                    "{} between {} and {kind}{at:?} on {dtype:?} c={c}: {:?} / {:?}",
+                                    crate::plan::wire(&filter),
+                                    crate::plan::wire(&lead),
+                                    a.map(|_| "ran"),
+                                    b.map(|_| "ran"),
+                                )),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "{} of {narrowed} cases differ:\n{}",
+        problems.len(),
+        problems
+            .iter()
+            .take(40)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(compared > 1000, "only {compared} cases compared");
+    assert!(
+        refused_alike > 20,
         "only {refused_alike} windows refused both ways"
     );
 }

@@ -304,6 +304,18 @@ impl GraphStep<view_buffer::mode::Wire> {
             .dilated(radius)
             .map(|(before, after)| (wrap(before), wrap(after)))
     }
+
+    /// Whether this step, a window, keeps everything the window `earlier`
+    /// let through (`ViewOp::keeps_all_of`); `false` unless both are windows
+    /// and it is proven.
+    pub fn keeps_all_of(&self, earlier: &Self) -> bool {
+        match (self, earlier) {
+            (GraphStep::Buffer(ViewDto::View(this)), GraphStep::Buffer(ViewDto::View(earlier))) => {
+                this.keeps_all_of(earlier)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// A step's contract: an engine op's [`Op`] impl, or a graph op's own rules.

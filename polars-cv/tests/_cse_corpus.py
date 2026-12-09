@@ -228,9 +228,15 @@ def _two_windows_after_a_shared_filter() -> Built:
 
 
 def _a_filter_between_two_windows() -> Built:
-    # A filter that already reads a window is left as written.
+    # The filter reads what the second window needs of the first.
     pipe = U8.crop(top=2, left=2, height=20, width=20).blur(1.0)
-    return _img().pipe(pipe.crop(top=4, left=4, height=6, width=6)), "tensor"
+    return _img().pipe(pipe.crop(top=8, left=8, height=6, width=6)), "tensor"
+
+
+def _a_window_the_filter_already_fits() -> Built:
+    # The grown window would keep all the first window kept: nothing to add.
+    pipe = U8.crop(top=2, left=2, height=12, width=12).blur(1.0)
+    return _img().pipe(pipe.crop(top=3, left=3, height=6, width=6)), "tensor"
 
 
 def _branching_and_rejoining() -> Built:
@@ -314,6 +320,7 @@ CASES: "dict[str, Callable[[], Built]]" = {
     "a_window_after_two_filters": _a_window_after_two_filters,
     "two_windows_after_a_shared_filter": _two_windows_after_a_shared_filter,
     "a_filter_between_two_windows": _a_filter_between_two_windows,
+    "a_window_the_filter_already_fits": _a_window_the_filter_already_fits,
     "branching_and_rejoining": _branching_and_rejoining,
     "three_outputs_of_one_preprocess": _three_outputs_of_one_preprocess,
     "tree/both": _tree(("both",)),
