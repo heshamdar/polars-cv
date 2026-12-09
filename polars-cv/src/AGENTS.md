@@ -16,49 +16,11 @@ The **Rust plugin layer** bridging the Python API with `view-buffer`. Responsibl
 
 **This is execution-time code.** It runs when Polars evaluates the expression, not when the user constructs the pipeline.
 
-## Build
-
-```bash
-cd polars-cv
-maturin develop            # Builds cdylib (debug) and installs into .venv
-```
-
-Debug, not `--release`: it is what CI and `scripts/verify.sh` build, every test
-passes against it, and `--release` re-optimises the whole polars stack for
-several minutes. Benchmarks build with `--profile benchmark` (release with thin
-LTO); `--release` is for distributable wheels.
-
 ## Key Files
 
-| File | Responsibility |
-|------|---------------|
-| `lib.rs` | PyO3 module entry, `vb_graph` expression function, `unified_output_dtype`, and the `#[pymodule]` that registers every Python-visible class and function, and the `#[pyfunction]` catalogue/check FFI (`enum_catalog`, `op_catalog`, `io_catalog`, `geom_catalog`, `check_graph`, `explain_graph`/`describe_graph`, `check_geom_call`, the geometry `*_schema` functions). The `Plan`/`PlanState` classes and `_plan_from_json`/`_plan_state_from_json` are defined in `plan.rs`, `pass_catalog` in `passes.rs`, `ArrowBytes` and `binary_rows` in `output.rs` |
-| `image_metadata.rs` | Header-only metadata plugin functions (`image_width`, `image_height`, `image_channels`, `image_dtype`) |
-| `fetch.rs` | Stage one of every path-based read: path column → bytes through `Fetcher` (one per call and path column: each row fetches its path and a window of the next rows' on polars' `ASYNC`, distinct paths once, a body freed after its last row; `bytes`, `header`) and `parse_on_error`. Shared by the `file_path` source and `read_bytes.rs`; owns `PathPolicy`, the `allowed_roots` sandbox both of them check against. Fetch concurrency is **not** a knob here — it is polars-io's `POLARS_CONCURRENCY_BUDGET` semaphore (the plugin's copy, separate from the host's), taken one permit per request in `cloud.rs` |
-| `read_bytes.rs` | `read_file_bytes` plugin function — `fetch.rs` with the decode omitted, for byte-identical passthrough |
-| `graph/types.rs` | `UnifiedGraph`, `GraphNode`, `OutputSpec`, `RowResult` — graph execution engine, `on_error` handling |
-| `graph/compiled/` | `CompiledGraph`: `compile.rs` (parse, slot-bound params, topo order, output planning, static op resolution), `cache.rs` (the process-wide compiled-graph cache, `get_or_compile`), `run.rs` (the row loop: `ExecState`, fused engine segments and their per-layout plan cache, `Carried`, the output-schema guard); the module docs hold the cache-safety invariants |
-| `graph/row.rs` | `RowOutputs` — one row's node outputs, read for a step only through `RowOutputs::operands` (positions compiled from the step's `operands()`; a null operand nulls the reader), and `run_step`, every non-fusable step's body, given its input and operands already gathered and validated |
-| `graph/decode.rs` | Source decoding: a row of an input column to the buffer a node starts from (blob/raw/image bytes, in place where the bytes allow; list/array columns) |
-| `graph/encode.rs` | Sinks: `dtype_for_output` (the planned output dtype), `encode_node_output` (each row's value), `build_series_from_spec` (the Series the rows assemble into) |
-| `graph/explain.rs` | `describe`: the graph as it will run (`Description`), built from `planned_node_states` and the schema's output types; its `Display` is `explain()`, its JSON what `show_graph()` draws |
-| `namespaces/exec.rs` | `execute_geometry_op` / `execute_region_op` — the one geometry-step runner, shared by the pipeline graph and the op-backed `.contour` accessors |
-| `catalog/` | The typed op catalogue: `typed_ops!` lists the op families (view-buffer's engine enums, and `catalog/graph.rs`'s `GraphOp` for graph-only ops), each generic over `Mode` and deriving `Ops`/`Resolve`; `TypedOp` holds the `Wire` op, resolved per row to the `Exec` op and wrapped as a `GraphStep`; `op_catalog.json` is generated from it |
-| `formats/` | Typed sources and sinks: the `Source`/`Sink` families (`#[derive(Ops)]`, one variant per format), tagged by `"format"` (`io_catalog.json`) |
-| `execute.rs` | Decode/encode helpers shared by graph execution |
-| `graph/step.rs` | `GraphStep<M>` — a node's operation, generic over the mode: `Buffer(ViewDto)`, the domain-changing engine families (geometry, reduction, histogram, perceptual hash), `Lut(LutOp)` (a buffer op that can fail on a value) and `Graph(GraphOp)`. `GraphStep<Wire>` is the typed op; its rule methods are what the planner and the FFI read |
-| `allocator.rs` | The global allocator: polars' own (its `polars.polars._allocator` capsule), except in the lib's unit tests, where `test_alloc` counts allocations. pyo3-polars' `PolarsAllocator` with an allocation-free capsule lookup (C API only, no `Python::attach`): under pyo3 0.29.3 `PolarsAllocator` re-entered itself on macOS and the extension segfaulted on import (pola-rs/polars#29731); a re-entered lookup now aborts with that reason. `_lib.__allocator__` reports the allocator it chose and `tests/test_allocator.py` requires `"polars"`: without the capsule it falls back to the system `malloc` |
-| `row_split.rs` | `run_split`/`split` — the one row splitter: a call's rows in contiguous ranges, run on the calling thread and on whatever `THREAD_POOL` threads are idle, results in row order. A call first times a few rows on its own thread (`Probe`) and invites one helper per 200 µs of the work that measurement says is left, so the count never depends on how fast the host wakes a thread. One plugin-wide budget (`BUSY`, the pool's size) counts every thread running rows; nothing outlives a call, so how one query ran cannot decide how the next runs. Tests asserting thread counts take `exclusive_pool()`. Geometry functions reach it only through `GeomParams::map_rows`, which adds the per-range null-parameter context |
-| `namespaces/columns.rs` | `ContourColumn`, `PointColumn`, `BBoxColumn` — the one reader per geometry type: rows read straight from the column's Arrow arrays, numeric fields by name (`POINT_FIELD_SPELLINGS`, `BBOX_FIELD_NAMES`), a null field an error naming the row. Every geometry consumer reads through them (the `.contour`/`.point`/`.bbox` functions, the `contour` source, `label_reduce`) |
-| `params.rs` | `ParamCtx`/`ParamCol` — the per-call view of expression-parameter columns every typed `Param<T>` reads through, with the null policy. The planner never resolves an op: it reads the `Wire` op's rules, where a per-row value is unknown |
-| `output.rs` | Numpy/torch zero-copy struct output (`NumpyRowOutput`, `build_numpy_series`) |
-| `ext_types.rs` | `ExtType`: the polars-cv Arrow extension types. Builds tagged *outputs* only (`ExtType::tag` / `dtype`, e.g. `SinkKind::NdArray`); inputs never arrive tagged because `polars_cv._plugin.call` passes `.ext.storage()`, so nothing registers with polars-core's extension registry |
-| `cloud.rs` | Cloud storage and HTTP file reads via `object_store` + `reqwest` |
-| `cloud_auth.rs` | Bearer-token sourcing for the OAuth backends (GCS/Azure): federated ADC delegation to `gcloud`, `token_command`, expiry-aware caching |
-| `namespaces/contour.rs` | Contour namespace plugin functions (IoU, matching, label_reduce) and the matching drivers the bbox matchers share |
-| `namespaces/bbox.rs` | BBox namespace plugin functions (per-box measures and transforms, NMS, `bbox_pairwise_iou`, `bbox_correspond`) |
-| `namespaces/point.rs` | Point geometry plugin functions |
-| `namespaces/params.rs` | `GeomParams` — per-row resolution of those namespace functions' typed kwargs (`Param<T>` fields, `ColumnRef` operands), with the shared null policy and the check that every extra input is read exactly once |
+What each module is for is in [`MODULES.md`](../../MODULES.md), generated from
+the modules' `//!` headers (first sentence = summary); the rest of each header
+says more. A new module needs one.
 
 **The graph wire format is closed, struct by struct.** `GraphNode`,
 `UnifiedGraph`, `OutputSpec` and `GraphKwargs` carry
@@ -191,25 +153,6 @@ reintroduce a plugin-local scorer — the previous one drifted into a second dia
 no `boundary` mode and no centroid fallback, and the only parity test covered `bbox`,
 the one mode where the two happened to agree.
 
-## Module Notes
-
-### `execute.rs`
-
-Source decoding (`decode_image_bytes`) and byte-sink
-encoding (`encode_sink`), shared by the graph executor. Every reduced decode
-(`decode_max_size`'s scaled JPEG, `decode_from_plan`'s) checks
-`ImageAdapter::within_decode_budget` before it allocates and declines to the
-full decoder, which refuses what is over it.
-
-### `graph/budget.rs`
-
-The memory limit on one op's output, checked from the op's own shape rule
-before it runs (`step_buffers` for a step, `run_segment`'s planning for a fused
-op, `run_geometry_op` for geometry, `crops` once its count is known): an output
-of more elements than the op was given and over the decode budget is the row's
-error. A failed allocation aborts the process, so this is the only place such
-a size can become an error.
-
 ## Adding a New Operation (Rust Side)
 
 1. **`view-buffer`**: Implement the op — see [`view-buffer/AGENTS.md`](../../view-buffer/AGENTS.md)
@@ -229,13 +172,7 @@ a size can become an error.
 
 ## Dependencies
 
-| Crate | Purpose |
-|-------|---------|
-| `view-buffer` | The kernel library (path dependency `../view-buffer`) |
-| `polars` | DataFrame operations, Series types |
-| `pyo3` / `pyo3-polars` | Python bindings, `#[polars_expr]` derive macro |
-| `image` | Image decoding/encoding |
-| `object_store` | Cloud storage (S3, GCS, Azure) |
-| `reqwest` | HTTP file fetching |
-| `serde` / `serde_json` | JSON graph deserialization |
-| (no `tokio` dependency) | Futures run on polars' `ASYNC` runtime (`polars_core::runtime::ASYNC`, the plugin's copy); root `clippy.toml` refuses building another tokio runtime |
+`polars-cv/Cargo.toml` lists them, each with the reason for its features.
+There is deliberately no `tokio` dependency: futures run on polars' `ASYNC`
+runtime (`polars_core::runtime::ASYNC`, the plugin's copy), and the root
+`clippy.toml` refuses building another tokio runtime.

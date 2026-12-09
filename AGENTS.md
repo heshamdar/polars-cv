@@ -7,26 +7,21 @@
 
 | File | Scope |
 |------|-------|
+| [`CLAUDE.md`](CLAUDE.md) | Working agreements (how to change this code) and the commands. Read it before changing anything |
+| [`MODULES.md`](MODULES.md) | Every module and what it is for, generated from the modules' own doc headers |
 | [`GLOSSARY.md`](GLOSSARY.md) | One meaning per overloaded word (view, plan, node, step, graph, …) and the type names that use a word another way |
 | [`polars-cv/python/polars_cv/AGENTS.md`](polars-cv/python/polars_cv/AGENTS.md) | Python API — pipeline builder, lazy composition, graph serialization (schema inference is the Rust `Plan`'s) |
 | [`polars-cv/python/polars_cv/geometry/AGENTS.md`](polars-cv/python/polars_cv/geometry/AGENTS.md) | Geometry subsystem — point/contour/bbox schemas and namespaces |
 | [`polars-cv/src/AGENTS.md`](polars-cv/src/AGENTS.md) | Rust plugin — graph execution, source/sink encoding, op dispatch |
 | [`view-buffer/AGENTS.md`](view-buffer/AGENTS.md) | Kernel library (the engine) — ViewBuffer, ViewExpr, operations, execution |
 | [`polars-cv/tests/AGENTS.md`](polars-cv/tests/AGENTS.md) | Testing conventions and fixtures |
+| [`polars-cv/tests/parity/AGENTS.md`](polars-cv/tests/parity/AGENTS.md) | The generative parity suite |
 | [`polars-cv/benchmarks/AGENTS.md`](polars-cv/benchmarks/AGENTS.md) | Benchmark framework |
 
 ## What Is polars-cv?
 
-A **Polars plugin for high-performance vision and array operations**. Users define pipelines that operate directly on DataFrame columns instead of orchestrating OpenCV, PIL, NumPy, etc.
-
-```python
-import polars as pl
-from polars_cv import Pipeline
-
-pipe = Pipeline().source("image_bytes").resize(height=224, width=224).grayscale()
-pipe = Pipeline().source("image_bytes").grayscale().threshold(128).erode(ksize=3).dilate(ksize=3)
-df.with_columns(processed=pl.col("image").cv.pipe(pipe).sink("tensor"))
-```
+A Polars plugin for vision and array operations; the overview and a first
+example are in [`CLAUDE.md`](CLAUDE.md#what-this-project-is).
 
 This is a **pre-release, largely AI-developed project**. Fix inconsistencies when you encounter them, or document them in the relevant AGENTS.md.
 
@@ -93,36 +88,20 @@ what a null in a per-row expression parameter means. `.cv` deliberately has no
 ## Directory Structure
 
 ```
-./                                  # Repository root (the Cargo workspace)
-├── AGENTS.md                       # ← You are here
-├── Cargo.toml                      # Workspace Cargo.toml
-├── CONTRIBUTING.md                 # Dev setup, PR workflow, release process, CI
-├── GLOSSARY.md                     # One meaning per overloaded word
-├── view-buffer/                    # Rust kernel library (the engine)
-│   ├── AGENTS.md
-│   └── src/
-├── polars-cv/                      # Main package (Rust + Python)
-│   ├── Cargo.toml
-│   ├── pyproject.toml
-│   ├── src/                        # Rust plugin source
-│   │   └── AGENTS.md
-│   ├── python/polars_cv/           # Python package
-│   │   ├── AGENTS.md
-│   │   └── geometry/AGENTS.md
-│   ├── tests/                      # Python tests (pytest)
-│   │   └── AGENTS.md
-│   ├── benchmarks/                 # Regression suite over the checkout
-│   │   └── AGENTS.md
-│   ├── examples/                   # Runnable demos (numbered 01–15 + detection_data.py)
-│   ├── docs/                       # MkDocs user-guide documentation
-│   └── scripts/                    # Generators (gen_ops.py, ...) and utilities
-├── scripts/                        # Repo tooling: verify.sh (CI checks), with-pyo3-env.sh (PyO3 env for cargo), dev-clean.sh (reclaim disk)
-├── polars-cv-macros/               # Proc macros: #[derive(Ops)], #[derive(Resolve)] for the typed catalogue
-├── benchmarks/                     # Published-wheel comparison against PIL, OpenCV and others
-├── docker/                         # Linux build container (Dockerfile, compose.yaml)
-├── .github/                        # CI and publish workflows, issue and PR templates
-└── CHANGELOG.md                    # Keep-a-Changelog release history
+./                       # Repository root (the Cargo workspace)
+├── view-buffer/         # Rust kernel library (the engine)
+├── polars-cv/           # Main package: src/ (Rust plugin), python/polars_cv/, tests/,
+│                        # benchmarks/ (regression suite over the checkout), examples/,
+│                        # docs/ (MkDocs user guide), scripts/ (generators and utilities)
+├── polars-cv-macros/    # Proc macros: #[derive(Ops)], #[derive(Resolve)] for the typed catalogue
+├── scripts/             # Repo tooling: verify.sh, with-pyo3-env.sh, dev-clean.sh
+├── benchmarks/          # Published-wheel comparison against PIL, OpenCV and others
+├── docker/              # Linux build container (Dockerfile, compose.yaml)
+└── .github/             # CI and publish workflows, issue and PR templates
 ```
+
+What each source file is for is in [`MODULES.md`](MODULES.md), generated from
+the modules' own doc headers; do not restate it here.
 
 See root [`CONTRIBUTING.md`](CONTRIBUTING.md) for the release process and CI, and
 [`docker/README.md`](docker/README.md) for the Docker build environment. The two
@@ -142,20 +121,96 @@ See root [`CONTRIBUTING.md`](CONTRIBUTING.md) for the release process and CI, an
 | Working on benchmarks | Root → Benchmarks |
 | Fixing schema inference or dtype contracts | Root → Python API → Rust Plugin |
 
+## Adding a New Operation
+
+1. Implement in **view-buffer** (`view-buffer/src/ops/`) if it is a buffer→buffer
+   engine op — its contract and `execute` entry in the appropriate `ops/` module,
+   its kernel body in `kernels/` (the rule is in `view-buffer/AGENTS.md`, "Where
+   code goes"), truthful `Op` contracts (shape/dtype/domain/channel rules), and
+   register it in `ViewDto`
+   (`tests/it/apply_op_coverage.rs` requires a probe per variant). Graph-level
+   steps (node references, input columns) become `GraphOp` variants in
+   `polars-cv/src/catalog/graph.rs` instead, each given a `Role`.
+2. Define it in the **typed catalogue**: a variant of its family enum —
+   the engine enum in view-buffer (`ImageOpKind<M>`, `ComputeOp<M>`, …) for an
+   engine op, `GraphOp<M>` in `polars-cv/src/catalog/graph.rs` for a graph-level
+   one — with `#[op(name = "...", sample = {...})]` (plus `python = ` /
+   `visibility = ` where needed). Its fields are the wire's: `M::V<T>` (may be
+   per-row) or `M::L<T>` (structural), each with a doc comment (the generated
+   `Args:` entry) and, where Python has one, `#[param(default = ...)]` (an op's
+   only required field is generated positional-or-keyword, every other
+   keyword-only); the variant's doc comment is the Python docstring. The
+   family's one generic `shape()` covers the variant (a per-row field reads
+   `Sym::PerRow` via `M::sym`/`size`), and its `check()` refuses any
+   parameter combination no row can run. Kernels match the `Exec` variant,
+   where `M::V<u32>` *is* `u32`. A new family is one `typed_ops!` line.
+   Every `Op` rule is generic over the mode, reading a per-row field through
+   `M::sym`/`known` and saying nothing about one it does not know. An op
+   that executes as another (`ComputeOp::lowered`, inside
+   `ViewExpr::apply_op`) keeps its shape (`a_lowered_op_keeps_its_shape`). A
+   parameter read only under some branch becomes an enum variant, never an
+   optional field that can be ignored. The Python planner picks up the op's
+   schema effect through `Plan.push` — no Python-side schema special cases.
+3. Re-bless the catalogue (`POLARS_CV_BLESS=1 scripts/with-pyo3-env.sh cargo
+   test -p polars-cv catalog_matches`), regenerate the builder (`python
+   scripts/gen_ops.py`) and `maturin develop`. The generated method appends
+   through `Pipeline._append_typed` → `_push` → `Plan.push`, the only way in. The same run writes the matching `LazyPipelineExpr` method into
+   `_lazy_forwarders.py` from the built `Pipeline`, and every `lazy_only`
+   op's (node fields as `LazyPipelineExpr` operands, the rest typed and
+   defaulted as for `Pipeline`) into `_LazyOpsMixin` — do **not** hand-mirror
+   either. Hand-written `Pipeline` methods are for sugar over generated
+   ones (`flip_h`, `sobel`, …), each declaring the ops it lowers to with
+   `@_sugar(...)` (its `Domain:` line is composed from them, and
+   `test_sugar_appends_exactly_the_ops_it_declares` holds it to them); a
+   `lazy_only` op is never hand-written on `LazyPipelineExpr`
+   (`test_every_lazy_only_op_is_a_generated_lazy_method`).
+4. Write tests covering both unit (builder validation) and integration (actual execution) cases.
+
+**What makes an op "not implemented properly" here is not style, it is
+reachability.** The registries are what make an op resolvable, planned,
+and surfaced to Python. An op that skips one of them does not get a degraded
+experience — it gets rejected: no `Op` contract means no compile, no
+`typed_ops!` line means the wire rejects it as "Unknown operation" and no
+builder is generated for it, and a shape effect the contract does not describe invalidates the hints rather
+than publishing a schema execution cannot produce. If you are tempted to add a
+Python-side special case for an op's schema, that is the signal the op's Rust
+contract is incomplete — fix the contract.
+
 ## Build and Development
 
-```bash
-cd polars-cv
-maturin develop                    # Build Rust plugin (debug) into .venv
-uv run pytest tests/               # Run tests
-uv run ruff check python/ tests/   # Lint Python
-../scripts/with-pyo3-env.sh cargo clippy --workspace   # Lint Rust
-```
+The commands are in [`CLAUDE.md`](CLAUDE.md#commands). The rules behind them:
 
-Run cargo through `scripts/with-pyo3-env.sh` (or `source` it): it supplies the
-PyO3 environment `maturin develop` sets, without which cargo and maturin
-invalidate each other's builds and every switch rebuilds the polars stack. On
-the web, the SessionStart hook exports it into every session shell.
+- **One dev build: `maturin develop` (debug).** `--release` is for the wheels
+  CI builds. Benchmarks need an optimised build, `maturin develop --profile
+  benchmark` (release with thin LTO; `run_suite` refuses a debug one): see
+  `polars-cv/benchmarks/regression/README.md`.
+- **Always `uv sync --no-install-project`.** polars-cv uses the maturin
+  backend, so a plain `uv sync` compiles the whole polars stack under
+  `[profile.release]` (fat LTO), which `maturin develop` then overwrites.
+  `[tool.uv] package = false` in `pyproject.toml` keeps `uv run` from building
+  the project. A `uv sync --no-install-project` without `--inexact` uninstalls
+  the editable project: re-run `maturin develop` after one.
+- **Toolchain.** Every crate sets `rust-version = "1.96"` (the MSRV), so cargo
+  refuses to compile on anything older (`error: rustc <old> is not supported`).
+  A fresh container often ships a stale `stable`: run `rustup update stable`.
+  Without a build the plugin-dependent suite self-skips silently
+  (`@plugin_required`), so a green-looking run can be one that tested nothing.
+  Bump `rust-version` only deliberately.
+- **Keep `target/` small.** `scripts/dev-clean.sh` drops `target/release` and
+  the wheels (`--all` also drops `target/debug`). Add a view-buffer integration
+  test as a module of `tests/it/main.rs`, never as a new `tests/*.rs`: one test
+  binary, not one per file. The workspace's own crates keep debuginfo inline
+  (`split-debuginfo = "off"` per package in the root `Cargo.toml`).
+- **Web sessions** are provisioned by the SessionStart hook
+  (`.claude/hooks/session-start.sh`, async): it updates the Rust toolchain,
+  syncs the `dev` and `docs` groups, exports the PyO3 env to the session,
+  installs the pre-commit hook and `cargo-deny`, clears a stale release tree,
+  and cleans `target/` when `rustc -vV` changes. **It does not build: run
+  `maturin develop` yourself** (from `polars-cv/`) before testing or
+  committing. `.claude/hooks/.session-start.done` appears once it has finished.
+
+`test_build_efficiency.py` holds the `uv sync` flags, the profile settings, the
+single test binary and what the hook does.
 
 Local x86_64 builds pick up `target-cpu=x86-64-v3` from [`.cargo/config.toml`](.cargo/config.toml)
 (per-triple, not `[build].rustflags` — a global flag breaks aarch64 Darwin/`ring`).
@@ -191,8 +246,7 @@ change to one of them is a new decision, raised as a GitHub issue first.
   Geometry outputs stay plain structs (opt-in tagging: #219).
 - **JPEG encoder: `image`'s stays** (2026-09-28). `jpeg-encoder` passed the
   speed gate (1.62–1.65× geomean, ΔPSNR ≤ 0.04 dB) but writes 5–13% larger
-  files on smooth content. IJG stays out of `deny.toml`. The eval is
-  `view-buffer/tests/jpeg_encode_eval.rs`.
+  files on smooth content. IJG stays out of `deny.toml`.
 - **A resize of more than 4 channels is refused** by its contract, not split
   into channel groups (`TestResizeChannelLimit`).
 - **Integer `invert` is `MAX + MIN − x`** (`!x`) in the input dtype.
@@ -213,11 +267,6 @@ change to one of them is a new decision, raised as a GitHub issue first.
   `extract_contours` traces. No built-in colormaps: `apply_lut` takes
   explicit tables. Line width, cap and join belong to `stroke()`, never to
   `rasterize`, which fills regions only; `offset` takes `join` alone.
-- **Ordered windows (`over(order_by=)`) are not used in `_grouped_scan.py`**
-  (measured 15–35% faster on the scan alone): `over` takes one `descending`
-  flag for all keys, callers mix directions, and negating a key misplaces
-  NaN. The reasons are in that module.
-
 ## Changelog
 
 [`CHANGELOG.md`](CHANGELOG.md) is for **users deciding whether and how to
@@ -303,16 +352,10 @@ changes; they explain *why* the code is shaped the way it is.
   sweep in `tests/test_append_contract.py` whose op table is
   completeness-asserted against the real chainable-op list.
 
-  This replaced a convention where each builder made the update calls by hand.
-  It failed the way hand-maintained sequences do: every builder ran the schema
-  fold, only 19 of 60 also updated the shape hints, and the ratchet guarding it
-  enumerated one of the two calls. Prefer a mechanism callers cannot step
-  around over a test that lists what they must remember.
-
 ## Canonical Paths
 
 The concrete list behind the "canonical paths are mandatory" principle in the
-root [`CLAUDE.md`](CLAUDE.md#canonical-paths). Each row is a fact with exactly
+root [`CLAUDE.md`](CLAUDE.md#canonical-paths-are-mandatory-and-bypasses-are-rejected). Each row is a fact with exactly
 one authority, the mechanism that owns it, and the guard that rejects a second
 declaration. **Read from the authority; never restate it.** If you need
 something the authority cannot express, extend the authority — do not open a
@@ -379,11 +422,8 @@ side channel.
 | The uv version CI installs | `.tool-versions` at the repo root, read by every `setup-uv` step (and no `python` entry, which would override each job's matrix) | `test_every_setup_uv_step_installs_the_pinned_uv`, `test_tool_versions_pins_an_exact_uv` (fixtures in `test_ci_tool_pins.py`) |
 | Which license files the published sdist carries | `scripts/check_sdist.py`, run by `publish.yml` on the sdist before any upload | `test_publish_checks_the_sdist_before_uploading` and the archive fixtures in `test_sdist_metadata.py`; `test_sdist_build.py` builds one and runs the check |
 | What each module is for (the module index) | The module's own doc header: a Rust file's leading `//!` block, a Python module's docstring; its first sentence is the summary. `scripts/gen_module_index.py` collects them into `MODULES.md` | `test_every_module_has_a_doc_header_that_summarises_it`, `test_modules_md_is_current` (regenerate-and-diff), `test_the_index_lists_every_module_discovery_finds`; checker fixtures in `test_module_index.py` |
+| File paths the agent docs cite (`AGENTS.md`, `CLAUDE.md`, `GLOSSARY.md`, `CONTRIBUTING.md`) | The tree: a cited path names a file (`tests/_doc_paths.py` says how one resolves) | `test_the_agent_docs_cite_only_files_that_exist`; a deliberate mention of a removed file is listed in its `REMOVED`, held by `test_every_removed_path_is_still_cited_and_still_gone`; fixtures in `test_doc_paths.py` |
 | That every example script still runs | `polars-cv/examples/`, every file run by `test_examples.py` (slow lane) | `test_examples_run` |
-
-The former exception — the op spec riding its params on `#[serde(flatten)]`, which
-cannot refuse an unknown key — is gone: every op is a variant of a `#[derive(Ops)]` family, whose wire
-refuses an unknown field, and the untyped legacy spec was deleted in 0.29.0.
 
 An enum that belongs to the plugin rather than the engine declares itself with
 the same exported `named_variants!` and lands in `PLUGIN_REGISTRY`, which the
@@ -425,25 +465,19 @@ current instead.
 6. *Path sandboxing (default-deny, #171).* `fetch::PathPolicy` and the
    `allowed_roots` option on `source("file_path", ...)` (and an `auto` source
    over a path column), `.cv.read_bytes(...)` and the header-metadata methods.
-   It began as an opt-in whose absence meant "allow everything"
-   (`PathPolicy::default()`, substituted at three readers); that open default is
-   gone, a deliberate breaking change. A path column is data, so a reader that
-   is not told where it may read reads nothing: an absent `allowed_roots` is an
-   error naming the option and both ways out (a list of roots, or
-   `allowed_roots=["*"]`, the explicit unrestricted opt-in), whatever
-   `on_error` says, and it is raised before any row is read. `[]` and `"*"`
-   beside real roots are refused too. Every reader turns its `allowed_roots`
-   into a policy through `PathPolicy::resolve`, the only constructor (no
+   A path column is data, so a reader that is not told where it may read reads
+   nothing: an absent `allowed_roots` is an error naming the option and both
+   ways out (a list of roots, or `allowed_roots=["*"]`, the explicit
+   unrestricted opt-in), whatever `on_error` says, raised before any row is
+   read, for remote URLs as for local paths (#180). `[]` and `"*"` beside real
+   roots are refused too. `PathPolicy::resolve` is the only constructor (no
    `Default`), and both fetch functions take the policy as a *required*
-   argument, so a new reader cannot reach a path by omitting it, nor
-   reintroduce the open default without the compiler objecting. Remote URLs
-   keep their semantics: a remote root is a URI prefix, a remote path must
-   start with one and contain no `..`, local and remote roots never admit each
-   other's paths, and `["*"]` admits both. An absent `allowed_roots` denies
-   remote URLs as it does local paths, decided in #180: ambient credentials
-   are rarely scoped to one prefix, and `http(s)://` has no credential boundary
-   at all, so "the credentials bound it" is not a sandbox. The error names
-   remote URLs and shows a remote root, so a cloud pipeline sees its fix.
+   argument. Remote roots: an object-store root (`s3://`, `gs://`, …) is a URI
+   prefix; an `http(s)://` root is compared by scheme, host, port and whole
+   path segments (a query or fragment is not part of the path), and a
+   redirect's target is checked too. A remote path with a `.` or `..` segment,
+   as written or percent-decoded, is refused; local and remote roots never
+   admit each other's paths; `["*"]` admits both.
 
 7. *The typed op protocol (0.29.0).* One typed Rust definition per op, source and sink; a
    generated Python builder, enums and pass flags; a Rust planner
@@ -478,6 +512,3 @@ than cite an issue id. Settled questions are in
   known at plan time (e.g. a `list` source with explicit dims, or post-`resize`);
   making it a silent conditional default would violate "explicit over implicit",
   so it is intentionally not done.
-- **f64 and the 32/64-bit integers through the float-promoting scalar ops are excluded from kernel fusion**,
-  which computes in f32. Correct, but slower than it needs to be. This is a perf
-  limitation, tracked in the root **Known Issues** section, not a defect.
