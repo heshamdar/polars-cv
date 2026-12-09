@@ -64,7 +64,7 @@ src/
 │   ├── shape_rule.rs   # OpShape — shape arithmetic, rank (its length) and channels (axis 2): the authority
 │   ├── spatial_rule.rs # SpatialDependency — what an output pixel reads (Pointwise/Neighborhood/Global/Geometric)
 │   ├── validation.rs   # Plan-time shape/dtype constraint checks
-│   └── util.rs         # Shared index/coordinate helpers
+│   └── util.rs         # displaces/maximum/minimum — the one NaN ordering rule
 ├── expr.rs             # ViewExpr — lazy expression graph builder
 ├── kernels/            # Kernel bodies, one module per kind of computation (see "Where code goes")
 │   ├── elementwise/    # The engine every per-value compute op runs through: lowering,

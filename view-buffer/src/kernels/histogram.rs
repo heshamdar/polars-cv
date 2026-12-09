@@ -1,5 +1,6 @@
 //! Histogram binning: which bin a value is in, every comparison exact.
 
+use crate::core::convert::CastFrom;
 use crate::core::cut::{AgainstCut, Cut};
 use crate::ops::histogram::HistogramClosed;
 
@@ -34,7 +35,10 @@ impl Binner {
     }
 
     #[inline(always)]
-    pub(crate) fn of<T: AgainstCut + num_traits::NumCast>(&self, x: T) -> Option<usize> {
+    pub(crate) fn of<T: AgainstCut>(&self, x: T) -> Option<usize>
+    where
+        f64: CastFrom<T>,
+    {
         let n = self.cuts.len() - 1;
         // Inside [e_0, e_n] (NaN is inside nothing).
         if !x.reaches(&self.cuts[0]) || x.above(&self.cuts[n]) {
@@ -43,7 +47,7 @@ impl Binner {
         let last = n - 1;
         let mut b = match self.uniform {
             Some((lo, width)) if width > 0.0 => {
-                let xf: f64 = num_traits::NumCast::from(x).unwrap_or(lo);
+                let xf = f64::cast_from(x);
                 let guess = ((xf - lo) / width).floor();
                 if guess.is_nan() || guess < 0.0 {
                     0

@@ -4,6 +4,7 @@
 //! quantizing arrays into discrete bins.
 
 use crate::core::buffer::ViewBuffer;
+use crate::core::convert::CastFrom;
 use crate::core::cut::{AgainstCut, Cut};
 use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule, ViewType};
 use crate::kernels::histogram::Binner;
@@ -294,12 +295,13 @@ impl HistogramOp {
     /// The edges: given, or equal-width over the given or detected range.
     fn edges_for<T>(&self, data: &[T]) -> Result<Vec<f64>, String>
     where
-        T: AgainstCut + num_traits::NumCast + PartialOrd,
+        T: AgainstCut + PartialOrd,
+        f64: CastFrom<T>,
     {
         if let Some(e) = self.explicit_edges() {
             return Ok(e);
         }
-        let to_f64 = |x: T| -> f64 { num_traits::NumCast::from(x).unwrap_or(f64::NAN) };
+        let to_f64 = f64::cast_from;
         let (lo, hi) = match self.value_range() {
             // `check` refused a bad range already; an engine caller that
             // skipped it meets the same rule here.
@@ -353,7 +355,8 @@ impl HistogramOp {
 
     fn execute_typed<T>(&self, buffer: &ViewBuffer) -> Result<ViewBuffer, String>
     where
-        T: Copy + AgainstCut + num_traits::NumCast + PartialOrd + ViewType + 'static,
+        T: Copy + AgainstCut + PartialOrd + ViewType + 'static,
+        f64: CastFrom<T>,
     {
         let data = buffer.as_slice::<T>();
         let shape = buffer.shape();
