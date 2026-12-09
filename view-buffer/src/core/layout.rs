@@ -1,4 +1,6 @@
-//! Memory layout types for view-buffer.
+//! Memory layout: `Layout` (shape, byte strides, offset, dtype) and
+//! `LayoutFacts`, the one place its predicates (contiguous, packed rows, what
+//! an external library accepts) are answered.
 
 use crate::core::dtype::DType;
 use smallvec::SmallVec;

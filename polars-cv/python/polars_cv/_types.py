@@ -1,5 +1,8 @@
 """
-Type definitions for polars-cv.
+Core type definitions: ``SlotTable`` (a graph's plugin inputs), ``CloudOptions``
+and the ``IntOrExpr``-style parameter aliases.
+
+The enums are generated into ``_ops_generated.py``.
 
 This module contains the core type definitions used throughout the package.
 """

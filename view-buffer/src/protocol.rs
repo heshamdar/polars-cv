@@ -1,3 +1,9 @@
+//! The VIEW binary protocol: the 64-byte `ViewHeader` a blob starts with, and
+//! `parse_blob`, the one parser and validator of a blob's layout.
+//!
+//! Every header field is untrusted column data, so a `BlobLayout` exists only
+//! once bounds and alignment have been checked.
+
 use crate::core::dtype::DType;
 use crate::core::layout::{Dims, Strides};
 

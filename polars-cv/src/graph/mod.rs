@@ -1,4 +1,5 @@
-//! Unified pipeline graph module.
+//! The pipeline graph: its wire types, its compiled and cached form, the
+//! per-row executor, and source decoding and sink encoding.
 //!
 //! This module provides the graph-based pipeline execution system, including:
 //! - `UnifiedGraph`: The main graph structure for multi-output pipelines

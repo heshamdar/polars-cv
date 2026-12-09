@@ -1,3 +1,9 @@
+//! `ScalarOp` and `FusedKernel`: the elementary per-value ops a compute op
+//! lowers to, and a chain of them run in one pass.
+//!
+//! A fused kernel reads any numeric dtype, computes in `f32` and writes its
+//! `out_dtype` in the same pass.
+
 use crate::core::DType;
 use serde::{Deserialize, Serialize};
 

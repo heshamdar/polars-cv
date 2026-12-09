@@ -1,4 +1,5 @@
-//! Point plugin functions for polars-cv.
+//! The `.point` plugin functions: transforms, distances and predicates over a
+//! point column.
 //!
 //! Coordinate transforms (normalize, translate, scale, rotate, …), distances
 //! (Euclidean, Manhattan, to a contour) and predicates over a point column.

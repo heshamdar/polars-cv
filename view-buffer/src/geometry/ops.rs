@@ -1,4 +1,5 @@
-//! Geometry operation enum for pipeline integration.
+//! `GeometryOp`: the geometry ops a pipeline graph routes, one variant per
+//! wire op, with their contracts and settings enums.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 

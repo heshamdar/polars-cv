@@ -1,4 +1,5 @@
-//! Contour plugin functions for polars-cv.
+//! The `.contour` plugin functions, and the set-matching row drivers
+//! (`pairwise_rows`, `correspond_rows`) the bbox matchers share.
 //!
 //! This module provides Polars expression functions for contour geometry operations,
 //! including measures (area, perimeter), predicates (is_convex, contains_point),

@@ -1,4 +1,6 @@
-//! Output encoding for the tensor sink with zero-copy support.
+//! The `tensor` sink's zero-copy struct output (`NumpyRowOutput`,
+//! `build_numpy_series`), and `ArrowBytes` / `binary_rows`, which give Python
+//! the address of each row of a `Binary` column without copying it.
 //!
 //! This module provides zero-copy output encoding for the `tensor` sink.
 //! Instead of prepending a header to binary data (which requires copying), we return

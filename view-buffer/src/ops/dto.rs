@@ -1,3 +1,10 @@
+//! `ViewDto`: the engine's buffer-op vocabulary, one variant per op family,
+//! and the one dispatch from a plan step to its family's entry.
+//!
+//! Every variant is executable through `ViewExpr::apply_op`; graph-level
+//! concerns (several inputs, node references, domain changes) live in the
+//! polars-cv plugin's `GraphStep`, never here.
+
 use crate::core::buffer::ViewBuffer;
 use crate::mode::{Exec, Mode};
 use crate::ops::color::apply_color_convert;

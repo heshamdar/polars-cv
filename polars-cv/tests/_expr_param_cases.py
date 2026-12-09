@@ -1,7 +1,7 @@
 """The one table of "every ``Pipeline`` parameter that accepts an expression".
 
 A parameter is *expression-eligible* iff its value has no effect on the output
-shape, rank or dtype — the rule stated in the root ``CLAUDE.md`` — and the way
+shape, rank or dtype — the rule stated in ``polars_cv/AGENTS.md`` — and the way
 a parameter opts in is ``Pipeline._wire`` (directly, or — for a typed op —
 through ``_encode_field`` on a ``Param`` field). The visible
 consequence of opting in is the annotation: ``IntOrExpr``, ``FloatOrExpr``,

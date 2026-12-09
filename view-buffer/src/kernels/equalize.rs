@@ -1,4 +1,5 @@
-//! Histogram equalization.
+//! Histogram equalization: each u8 channel mapped through its normalised
+//! cumulative histogram, as one 256-entry table per channel.
 
 use crate::core::buffer::ViewBuffer;
 use crate::kernels::elementwise;

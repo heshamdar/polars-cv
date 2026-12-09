@@ -11,13 +11,8 @@ Geometry data is represented as Polars Struct columns with well-defined schemas.
 
 ## Key Files
 
-| File | Responsibility |
-|------|---------------|
-| `__init__.py` | Re-exports schemas and `BBoxNamespace` |
-| `bbox.py` | `BBoxNamespace` (`.bbox`) — pairwise IoU, match detections for bounding boxes |
-| `schemas.py` | Schema constants (`POINT_SCHEMA`, `CONTOUR_SCHEMA`, `CONTOUR_SET_SCHEMA`, `CORRESPONDENCE_SCHEMA`, `BBOX_SCHEMA`, etc.), validation helpers, factory functions |
-| `contours.py` | `ContourNamespace` (`.contour`) — area, perimeter, centroid, bounding_box, IoU/Dice/Hausdorff, set-level correspondence (`pairwise_iou`, `correspond`), and heatmap scoring (`label_reduce`) |
-| `points.py` | `PointNamespace` (`.point`) — normalize, to_absolute, translate, scale, rotate, distance, angle_to, etc. |
+What each module is for is in [`MODULES.md`](../../../../MODULES.md), generated
+from the module docstrings.
 
 ## Schemas
 
@@ -173,7 +168,7 @@ names the offending row — see the `threshold` range check in
 
 ## Schema export policy
 
-- `ANNOTATED_POINT_SCHEMA` is a deliberately geometry-only export (`polars_cv.geometry.ANNOTATED_POINT_SCHEMA`): it describes an internal structure, unlike the user-facing geometry schemas re-exported at the package top level. Import it from `polars_cv.geometry` when needed. `CORRESPONDENCE_SCHEMA` is *not* in that category and is exported at the top level: it is what `.contour.correspond()` / `.bbox.correspond()` return, a result users read. (`polars_cv.metrics` does not import it: it declares the correspondence it accepts as its own `MATCH_SCHEMA`, and `tests/test_match_schema.py` holds the two together.)
+- `ANNOTATED_POINT_SCHEMA` is a deliberately geometry-only export (`polars_cv.geometry.ANNOTATED_POINT_SCHEMA`): it describes an internal structure, unlike the user-facing geometry schemas re-exported at the package top level. Import it from `polars_cv.geometry` when needed. `CORRESPONDENCE_SCHEMA` is *not* in that category and is exported at the top level: it is what `.contour.correspond()` / `.bbox.correspond()` return, a result users read.
 
 ## Arity: one contour or a set of them
 

@@ -1,4 +1,6 @@
-//! Core operation traits and types.
+//! The `Op` trait, the contract every op declares, and the vocabulary its
+//! rules answer in: `MemoryEffect` (the materialisation authority),
+//! `InputLayout` and `IdentityRule`.
 
 use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule, PlannedDType};
 use crate::ops::shape_rule::{Dim, OpShape};

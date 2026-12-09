@@ -1,4 +1,6 @@
-//! Padding kernels: constant, edge, reflect, and symmetric modes.
+//! Padding: the `PadMode` / `PadPosition` settings and the `pad` /
+//! `pad_to_size` entries, in constant, edge, reflect and symmetric modes.
+//! The loops are in `kernels/pad.rs`.
 //!
 //! All padding math lives here in the engine (it was previously implemented
 //! inside the polars-cv plugin's graph executor). One dtype-generic

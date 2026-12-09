@@ -1,4 +1,5 @@
-//! Buffer storage and view types.
+//! `ViewBuffer`, the strided zero-copy view every op reads and returns, and
+//! the storage it shares (`BufferStorage`).
 //!
 //! This module provides the core [`ViewBuffer`] type for zero-copy tensor operations
 //! and efficient interoperability with Polars.

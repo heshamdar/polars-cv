@@ -4,6 +4,10 @@
 //! (with the reduced JPEG/PNG decodes a node's [`DecodeHint`] and the
 //! source's `decode_max_size` allow), and [`encode_sink`] encodes a buffer
 //! for the byte sinks (`png`/`jpeg`/`webp`/`tiff`/`blob`).
+//!
+//! Every reduced decode checks `ImageAdapter::within_decode_budget` before it
+//! allocates, and declines to the full decoder, which refuses what is over
+//! the budget.
 
 use polars::prelude::*;
 

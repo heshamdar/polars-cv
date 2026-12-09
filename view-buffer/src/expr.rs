@@ -1,3 +1,14 @@
+//! `ViewExpr`: a lazy chain of engine ops over one source buffer, and the
+//! execution plan it lowers to.
+//!
+//! `ViewExpr::apply_op` is the single construction authority: it derives each
+//! new node's shape, strides and dtype from the op's own contract
+//! (`try_apply_op` validates against the concrete input first).
+//! `optimize_with` applies the engine-tier rewrites, which `engine_passes!`
+//! declares here together with their `OptConfig` toggles, and `plan_with`
+//! lowers the chain to an `ExecutionPlan`, inserting the materialisation each
+//! op's `MemoryEffect` asks for.
+
 use std::sync::Arc;
 
 use crate::core::buffer::ViewBuffer;

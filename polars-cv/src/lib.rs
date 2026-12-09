@@ -1,4 +1,10 @@
-//! polars-cv: A Polars plugin for vision/array operations.
+//! The plugin crate root: the one `#[pymodule]` (`_lib`), the `vb_graph`
+//! expression function with its plan-time dtype inference, and the catalogue
+//! and check FFI the Python builder reads.
+//!
+//! The `#[pymodule]` registers every class and function the Python side sees,
+//! wherever it is defined (`Plan`/`PlanState` in `plan.rs`, `pass_catalog` in
+//! `passes.rs`, `ArrowBytes`/`binary_rows` in `output.rs`).
 //!
 //! This crate provides expression functions for applying image and array
 //! processing pipelines to Polars DataFrame columns, powered by view-buffer.

@@ -1,4 +1,6 @@
-//! Data type definitions for view-buffer.
+//! `DType` and its single-authority tables: `dtype_table!` (every spelling of
+//! a dtype), `with_dtype!` (the exhaustive runtime dispatch to an element
+//! type) and the output-dtype rules (`OutputDTypeRule`, `PlannedDType`).
 
 use serde::{Deserialize, Serialize};
 

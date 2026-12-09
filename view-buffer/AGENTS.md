@@ -30,60 +30,9 @@ While originally designed as an independent crate, it is currently **tightly cou
 
 ## Module Structure
 
-```
-src/
-├── lib.rs              # Crate root, re-exports
-├── core/               # ViewBuffer, DType, Layout
-│   ├── dispatch.rs     # SimdKernel + dispatch(): the one way a kernel gets an AVX2 build
-│   │                   # (debug builds assert both builds' outputs are byte-identical)
-│   ├── convert.rs      # CastFrom: the one element-conversion rule (every kernel's store),
-│   │                   # its bulk map (cast_to) and the f16 sink's conversion (to_f16_bits)
-│   ├── map.rs          # ElementMap/PixelMap + map_owned/map_new/map_pixels: the one
-│   │                   # traversal of a per-value or per-pixel kernel (in place when
-│   │                   # sole owner, any view read where it lies, dispatched)
-│   └── strided.rs      # Walk: the one walk over a view's memory (packing, runs of whole
-│                       # pixels for the maps)
-├── ops/                # Operations
-│   ├── mod.rs          # Module aggregator / re-exports for all op types
-│   ├── dto.rs          # ViewDto — serializable operation enum
-│   ├── traits.rs       # Op trait and core op types (MemoryEffect — the materialisation authority)
-│   ├── image.rs        # ImageOp, ImageOpKind (resize, blur, canny, erode, dilate, morph_gradient, distance_transform, etc.); `apply_image_inner` is their entry
-│   ├── color.rs        # ColorConvertOp, ColorSpace; `apply_color_convert` is the entry
-│   ├── filter.rs       # ConvolveOp, BorderMode — 2D convolution; `apply_convolve2d` is the entry
-│   ├── compute.rs      # ComputeOp (cast, scale, normalize, clamp, relu, contrast, gamma, invert, affine, rotate_affine)
-│   ├── scalar.rs       # ScalarOp — elementary f32 ops fusable into a single kernel
-│   ├── affine.rs       # AffineParams, InterpolationType, from_rotation() — affine transform parameters
-│   ├── binary.rs       # BinaryOp (add, subtract, multiply, blend, bitwise)
-│   ├── reduction.rs    # Reduction ops (sum, mean, std, min, max, argmin/argmax, percentile)
-│   ├── histogram.rs    # Histogram computation
-│   ├── lut.rs          # LutOp (apply_lut): a table read per u8/u16 value; its own GraphStep family so a value past the table is a row error
-│   ├── phash.rs        # Perceptual hashing (aHash/pHash/dHash) ops
-│   ├── view.rs         # ViewOp enum — zero-copy layout ops (transpose, reshape, flip, crop, channel_select)
-│   ├── mask.rs         # apply_mask — mask a buffer by another
-│   ├── pad.rs          # PadMode, PadPosition — padding settings
-│   ├── shape_rule.rs   # OpShape — shape arithmetic, rank (its length) and channels (axis 2): the authority
-│   ├── spatial_rule.rs # SpatialDependency — what an output pixel reads (Pointwise/Neighborhood/Global/Geometric)
-│   ├── validation.rs   # Plan-time shape/dtype constraint checks
-│   └── util.rs         # displaces/maximum/minimum — the one NaN ordering rule
-├── expr.rs             # ViewExpr — lazy expression graph builder
-├── kernels/            # Kernel bodies, one module per kind of computation (see "Where code goes")
-│   ├── elementwise/    # The engine every per-value compute op runs through: lowering,
-│   │                   # statistics, integer / table / blocked / pass strategy, in-place writes;
-│   │                   # legacy.rs + tests.rs hold the pre-engine code as its test oracle
-│   ├── binary.rs  blur.rs  canny.rs  channel.rs  color.rs  distance.rs  equalize.rs  filter.rs
-│   ├── grid.rs  histogram.rs  lut.rs  mask.rs  morph.rs  pad.rs  phash.rs  pixel.rs  rank.rs
-│   ├── reduction.rs  resample.rs  resize.rs  warp.rs
-│   └── mod.rs          # the rule, and what the domains share
-├── execution/          # ExecutionPlan (plan.rs), plan execution (runner.rs: `execute_plan`)
-├── geometry/           # Contour, Point, BoundingBox, extraction, rasterization, measures, pairwise
-│                       # Polygon maths is `geo`'s throughout — this layer maps
-│                       # Contour <-> geo types and owns degenerate-input conventions.
-│                       # `GeometryOp` lists only ops the Pipeline *graph* routes;
-│                       # contour-column ops live in the plugin's `.contour` namespace
-│                       # and call measures/predicates/pairwise/transforms directly.
-├── protocol.rs         # VIEW binary protocol (header + data serialization)
-└── interop/            # ndarray, image crate, fast_image_resize, Polars-arrow integration
-```
+What each module is for is in [`MODULES.md`](../MODULES.md), generated from the
+modules' `//!` headers (first sentence = summary); the rest of each header says
+more. A new module needs one.
 
 ### Where code goes
 
@@ -385,7 +334,7 @@ Key implementation points:
    `kernels/<kind>.rs` (see "Where code goes"); `ViewDto::execute` calls the entry
 5. Expose it to Python through the typed catalogue: re-bless, `gen_ops.py`,
    `maturin develop` — the full procedure is "Adding a New Operation" in the
-   root `CLAUDE.md`
+   root `AGENTS.md`
 
 ## Feature Flags
 
@@ -394,12 +343,8 @@ hashing (`image_hasher`) are unconditional dependencies, not features:
 view-buffer is unpublished and nothing builds without them, so no op is
 `cfg`-gated and there is no feature-off stub. `serde` and `serde_json` are
 unconditional too (the typed op wire, `mode`), and so is every
-`Serialize`/`Deserialize` derive. The features gate interop modules only.
-
-| Feature | Dependencies | Purpose |
-|---------|-------------|---------|
-| `ndarray_interop` (default) | ndarray | Zero-copy ndarray views |
-| `polars_interop` | polars-arrow | Polars-specific Arrow interop |
+`Serialize`/`Deserialize` derive. The remaining features gate interop
+modules only; `[features]` in `view-buffer/Cargo.toml` lists them.
 
 ## Removed Subsystems
 
