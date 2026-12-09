@@ -26,7 +26,6 @@ use crate::ops::spatial_rule::SpatialDependency;
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use crate::ops::validation::ValidationError;
 
-#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 /// Binary operations between two arrays.
@@ -39,8 +38,7 @@ use serde::{Deserialize, Serialize};
 /// Operations have type-dependent semantics:
 /// - For `u8`/`u16`: Image-processing semantics (saturating, normalized)
 /// - For `f32`/`f64`: Standard numerical semantics
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum BinaryOp {
     /// Element-wise addition.
     ///

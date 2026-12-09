@@ -373,14 +373,16 @@ Key implementation points:
 Image codecs (`image`, `tiff`), resize (`fast_image_resize`) and perceptual
 hashing (`image_hasher`) are unconditional dependencies, not features:
 view-buffer is unpublished and nothing builds without them, so no op is
-`cfg`-gated and there is no feature-off stub. The remaining features gate
-interop modules only.
+`cfg`-gated and there is no feature-off stub. `serde` and `serde_json` are
+unconditional too (the typed op wire, `mode`), and so is every
+`Serialize`/`Deserialize` derive. The remaining features gate interop
+modules only; `serde` is an empty feature kept until `polars-cv/Cargo.toml`
+stops naming it.
 
 | Feature | Dependencies | Purpose |
 |---------|-------------|---------|
 | `ndarray_interop` (default) | ndarray | Zero-copy ndarray views |
 | `polars_interop` | polars-arrow | Polars-specific Arrow interop |
-| `serde` | serde, serde_json, bytemuck | Serialization support |
 
 ## Removed Subsystems
 

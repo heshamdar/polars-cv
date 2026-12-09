@@ -1,5 +1,4 @@
 use crate::core::DType;
-#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 /// Elementary scalar operations that can be fused into a single kernel.
@@ -10,8 +9,7 @@ use serde::{Deserialize, Serialize};
 /// to `f32` where it uses it; the f64 path ([`ScalarOp::apply_f64`]) uses the
 /// constant as given. One representation: a constant is never rounded before
 /// the arithmetic that reads it is chosen.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ScalarOp {
     Add(f64),
     /// Subtraction of a constant. Kept distinct from `Add(-c)` so lowered ops
@@ -130,7 +128,6 @@ impl ScalarOp {
     }
 }
 
-#[cfg(feature = "serde")]
 fn default_out_dtype() -> DType {
     DType::F32
 }
@@ -143,12 +140,11 @@ fn default_out_dtype() -> DType {
 /// like a fused trailing `Cast` — `round()`-then-saturate for integer
 /// targets, matching `ViewBuffer::cast_to`). This removes the separate
 /// cast materializations that used to bracket every fused chain.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FusedKernel {
     pub ops: Vec<ScalarOp>,
     /// Output dtype the f32 result is converted to in the same pass.
-    #[cfg_attr(feature = "serde", serde(default = "default_out_dtype"))]
+    #[serde(default = "default_out_dtype")]
     pub out_dtype: DType,
 }
 

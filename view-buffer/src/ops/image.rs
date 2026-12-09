@@ -8,7 +8,6 @@ use crate::ops::spatial_rule::SpatialDependency;
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use polars_cv_macros::{Ops, Resolve};
 
-#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 /// The image ops: one variant per wire op (see `crate::mode`). Each
@@ -474,8 +473,7 @@ pub fn letterbox_fit(in_h: usize, in_w: usize, height: u32, width: u32) -> (usiz
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum FilterType {
     Nearest,
     Triangle,

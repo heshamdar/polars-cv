@@ -7,13 +7,11 @@ use crate::core::dtype::{DType, PlannedDType};
 use crate::ops::shape_rule::{known_dims, show_dims, Dim};
 use thiserror::Error;
 
-#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 /// Why an operation cannot run on its inputs. Every variant is a verdict on
 /// a known fact (see [`Op::validate`](crate::ops::traits::Op::validate)).
-#[derive(Debug, Clone, Error)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, Error, Serialize, Deserialize)]
 pub enum ValidationError {
     /// Shape requirement not met.
     #[error("Shape requirement: {requirement}. Got shape {}", show_dims(.got))]

@@ -39,7 +39,6 @@ hashing are always built in; the features below gate the interop modules.
 |---------|---------|
 | `ndarray_interop` (default) | Zero-copy `ndarray::ArrayViewD` views (`AsNdarray`, `FromNdarray`) |
 | `polars_interop` | polars-arrow buffers, as the polars-cv plugin uses |
-| `serde` | `Serialize`/`Deserialize` for the op types |
 | `all_interops` | Every interop above |
 
 ## Examples

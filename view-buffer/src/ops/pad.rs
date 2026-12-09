@@ -12,12 +12,10 @@
 
 use crate::core::buffer::ViewBuffer;
 
-#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 /// Padding mode for Pad operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PadMode {
     /// Fill with constant value.
     Constant,
@@ -30,8 +28,7 @@ pub enum PadMode {
 }
 
 /// Position for PadToSize operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PadPosition {
     /// Center content in padded area.
     Center,

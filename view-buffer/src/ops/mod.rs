@@ -19,7 +19,6 @@
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
-#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 pub mod affine;
@@ -78,8 +77,7 @@ pub use crate::geometry::ops::GeometryOp;
 ///
 /// Operations declare their input and output domains, enabling
 /// compile-time validation of pipeline structure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Domain {
     /// Image or array data (ViewBuffer).
     Buffer,

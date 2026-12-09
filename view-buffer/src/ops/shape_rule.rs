@@ -8,8 +8,7 @@
 //! a second time beside it.
 
 /// One dimension of a shape at plan time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Dim {
     /// A size known before execution.
     Known(usize),

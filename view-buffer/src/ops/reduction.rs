@@ -17,8 +17,7 @@ use polars_cv_macros::{Ops, Resolve};
 
 /// A reduction that is not a percentile, by name. A [`Reduction`] is one of
 /// these or a percentile, spelled `"pNN"` beside them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Statistic {
     Sum,
     Mean,

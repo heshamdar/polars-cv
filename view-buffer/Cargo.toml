@@ -67,7 +67,6 @@ serde_json = { version = "1.0", features = ["float_roundtrip"] }
 serde_path_to_error = "0.1"
 # `#[derive(Ops)]`/`#[derive(Resolve)]`: the engine enums are the catalogue.
 polars-cv-macros = { path = "../polars-cv-macros" }
-bytemuck = { version = "1.14", features = ["derive"], optional = true }
 
 [dev-dependencies]
 anyhow = "1.0"
@@ -108,5 +107,7 @@ all_interops = [
     "polars_interop",
 ]
 
-# Serialization support
-serde = ["dep:bytemuck"]
+# Enables nothing: serde is an unconditional dependency (the typed op wire)
+# and every derive is unconditional. Kept only because polars-cv/Cargo.toml
+# still names it; delete it together with that line.
+serde = []
