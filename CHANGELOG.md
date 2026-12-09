@@ -56,6 +56,8 @@ is in the git history of this file.
 - `adjust_brightness` saturates at the pixel dtype's own range instead of 255:
   a `u16` image at 65535, `i16` at 32767, a float image at 1.0 (floats were
   not clamped). `u8` results are unchanged.
+- An empty VIEW blob (a zero-sized axis) with sizes or strides too large to
+  address is refused or read as empty. A debug build panicked on it.
 - A row that panics while its ops are planned no longer fails the later rows
   of the same call.
 - `cloud_options={"anonymous": ...}` given as text other than `"true"` or

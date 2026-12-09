@@ -121,6 +121,16 @@ pub fn parse_blob(data: &[u8]) -> Result<BlobLayout, String> {
     let element_bytes = num_elements
         .checked_mul(elem)
         .ok_or_else(|| "Data length overflow: buffer too large".to_string())?;
+    // An empty buffer (a zero axis) passes the checks above whatever its
+    // other sizes are, and everything downstream multiplies sizes and strides
+    // without checking: the sizes are held to what `isize` can address here.
+    shape
+        .iter()
+        .filter(|&&dim| dim != 0)
+        .try_fold(elem as isize, |acc, &dim| {
+            acc.checked_mul(isize::try_from(dim).ok()?)
+        })
+        .ok_or_else(|| format!("Blob shape is too large to address: shape={shape:?}"))?;
     // Checked: a near-usize::MAX offset must not wrap below the blob length.
     let data_end = data_offset
         .checked_add(element_bytes)
@@ -137,7 +147,9 @@ pub fn parse_blob(data: &[u8]) -> Result<BlobLayout, String> {
         ));
     }
 
-    if flags == 1 || strides.is_empty() {
+    // No element is read through an empty buffer's strides, so they are not
+    // checked and not kept: it is the contiguous buffer of its shape.
+    if flags == 1 || strides.is_empty() || num_elements == 0 {
         return Ok(BlobLayout {
             dtype,
             shape,

@@ -101,6 +101,10 @@ _CI_COMMAND_CLASSIFICATION: "dict[str, str | None]" = {
     "cargo deny": "cargo deny",
     "python3 scripts/check_vendor.py": "check_vendor.py",
     "cargo check": "cargo check -p view-buffer",
+    # The weekly-only lanes, each one script that CI and `verify.sh --slow`
+    # both run (the selection and the budgets are written once there).
+    "scripts/miri.sh": "scripts/miri.sh",
+    "scripts/fuzz.sh": "scripts/fuzz.sh",
     "maturin develop": "maturin develop",
     "pytest": "pytest",
     "uvx ruff check": "ruff check",
@@ -113,6 +117,8 @@ _CI_COMMAND_CLASSIFICATION: "dict[str, str | None]" = {
     "uv venv": None,
     "uv pip": None,
     "source": None,
+    "rustup": None,
+    "cargo install": None,
     # Deliberately NOT here: `uv run python`. Exempting it classified every
     # `uv run python scripts/check_*.py` as setup, so a whole family of
     # checkers could join CI unnoticed. A Python script that gates the build

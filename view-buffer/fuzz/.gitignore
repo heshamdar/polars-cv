@@ -1,0 +1,4 @@
+target
+artifacts
+# The fuzzer's working corpus; the committed seeds are in seeds/.
+corpus

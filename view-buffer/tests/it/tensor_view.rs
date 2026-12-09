@@ -135,6 +135,10 @@ fn accepted_exactly_when_every_index_is_in_bounds() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the `half` crate converts with aarch64 FP16 / x86 F16C intrinsics, which Miri does not implement"
+)]
 fn f16_bits_read_back_as_the_f32_they_are() {
     let values = [0.0f32, -0.0, 1.0, -2.5, 65504.0, f32::INFINITY, 6.1e-5];
     let buf = ViewBuffer::from_vec(values.to_vec());

@@ -882,7 +882,8 @@ mod tests {
     fn a_cursor_reads_every_random_view_in_logical_order() {
         let mut rng = Lcg(0xC0_FFEE);
         for dtype in [DType::U8, DType::U16, DType::F32, DType::F64] {
-            for case in 0..300 {
+            // Miri interprets ~100x slower: the first cases of the same seeded sequence.
+            for case in 0..if cfg!(miri) { 12 } else { 300 } {
                 let view = random_view(&mut rng, dtype);
                 let want = naive_bytes(&view);
                 let elems = 4096 / dtype.size_of();
@@ -915,7 +916,7 @@ mod tests {
     fn the_walk_reads_every_random_view_in_logical_order() {
         let mut rng = Lcg(0x5EED_CAFE);
         for dtype in [DType::U8, DType::U16, DType::F32, DType::F64] {
-            for case in 0..400 {
+            for case in 0..if cfg!(miri) { 12 } else { 400 } {
                 let view = random_view(&mut rng, dtype);
                 let label = format!(
                     "{dtype:?} case {case}: shape {:?} strides {:?}",
@@ -953,6 +954,12 @@ mod tests {
     /// 270° rotations, both flips), a crop of one, and a batch whose rows
     /// run on from one image into the next.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "an exhaustive sweep (4 dtypes x 5 unit sizes x every tile edge squared, \
+                  tens of thousands of packs): hours under Miri; the random-view tests above \
+                  still run the tiled walk"
+    )]
     fn a_tiled_pack_is_the_reference_at_every_tile_edge() {
         let edges = [
             1,
@@ -1040,16 +1047,18 @@ mod tests {
     #[test]
     fn a_run_holds_whole_grains_in_every_layout() {
         let mut views: Vec<(String, ViewBuffer)> = Vec::new();
+        // Miri: a narrower image, still wider than the scratch holds whole pixels of.
+        let width = if cfg!(miri) { 120 } else { 700 };
         let chw = ViewBuffer::from_vec_with_shape(
-            (0..3 * 40 * 700).map(|i| i as u8).collect::<Vec<u8>>(),
-            vec![3, 40, 700],
+            (0..3 * 40 * width).map(|i| i as u8).collect::<Vec<u8>>(),
+            vec![3, 40, width],
         );
         views.push((
             "channel-first as channels-last".into(),
             chw.permute(&[1, 2, 0]),
         ));
         let mut rng = Lcg(0x6A1E);
-        for case in 0..400 {
+        for case in 0..if cfg!(miri) { 12 } else { 400 } {
             let view = random_view(&mut rng, DType::U16);
             views.push((format!("random case {case}"), view));
         }
