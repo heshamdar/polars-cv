@@ -29,32 +29,32 @@ use crate::formats::source::Source;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Written {
-    nodes: Vec<(String, GraphNode)>,
-    outputs: Vec<String>,
+    pub(crate) nodes: Vec<(String, GraphNode)>,
+    pub(crate) outputs: Vec<String>,
 }
 
 /// One node of the shared graph.
 #[derive(Debug, Serialize, PartialEq)]
 pub(crate) struct Run {
     /// The written node its first atom came from.
-    first: String,
+    pub(crate) first: String,
     /// The run it reads (an index into the answer); `None` for a root, which
     /// decodes `first`'s column through `first`'s source.
-    input: Option<usize>,
+    pub(crate) input: Option<usize>,
     /// Where the state it enters is planned: `(node, op boundary)`. `None`
     /// for a root.
-    entering: Option<(String, usize)>,
+    pub(crate) entering: Option<(String, usize)>,
     /// Its ops, each as `(written node, op position)`.
-    ops: Vec<(String, usize)>,
+    pub(crate) ops: Vec<(String, usize)>,
     /// The written nodes it computes, in written order.
-    computes: Vec<String>,
+    pub(crate) computes: Vec<String>,
     /// Its place among the nodes: a root's is its decode's first appearance
     /// in written order, and every other run follows the roots.
-    rank: usize,
+    pub(crate) rank: usize,
 }
 
 /// What an atom computes, as compared.
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 enum Value {
     Decode {
         column: usize,
@@ -74,9 +74,18 @@ struct Atom {
     reads: Vec<usize>,
 }
 
-/// The runs of `written`, each after the runs it reads.
-pub(crate) fn share(written: &Written) -> Result<Vec<Run>, String> {
-    let nodes = &written.nodes;
+/// Whether two values are one. A NaN parameter is unequal to itself, which
+/// would leave an op holding one unshared; such a value compares by how it
+/// prints, where NaN is NaN.
+fn same(a: &Value, b: &Value) -> bool {
+    #[allow(clippy::eq_op)]
+    let reflexive = a == a;
+    a == b || (!reflexive && format!("{a:?}") == format!("{b:?}"))
+}
+
+/// The runs of `nodes` (in their written order) that `outputs` need, each
+/// after the runs it reads.
+pub(crate) fn share(nodes: &[(String, GraphNode)], outputs: &[String]) -> Result<Vec<Run>, String> {
     let index: HashMap<&str, usize> = nodes
         .iter()
         .enumerate()
@@ -95,7 +104,7 @@ pub(crate) fn share(written: &Written) -> Result<Vec<Run>, String> {
     let mut following: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
     let mut intern = |atom: Atom| -> usize {
         let after = following.entry(atom.prev).or_default();
-        if let Some(&same) = after.iter().find(|&&a| atoms[a].value == atom.value) {
+        if let Some(&same) = after.iter().find(|&&a| same(&atoms[a].value, &atom.value)) {
             return same;
         }
         after.push(atoms.len());
@@ -147,10 +156,10 @@ pub(crate) fn share(written: &Written) -> Result<Vec<Run>, String> {
     let last: Vec<usize> = last.into_iter().flatten().collect();
 
     // The atoms the outputs need, and which of them must end a node.
-    let mut outputs: HashSet<usize> = HashSet::new();
-    for id in &written.outputs {
-        outputs.insert(last[at(id)?]);
-    }
+    let outputs = outputs
+        .iter()
+        .map(|id| Ok(last[at(id)?]))
+        .collect::<Result<HashSet<usize>, String>>()?;
     let mut needed = vec![false; atoms.len()];
     let mut stack: Vec<usize> = outputs.iter().copied().collect();
     while let Some(atom) = stack.pop() {
@@ -301,7 +310,7 @@ mod tests {
         let written: Written =
             crate::wire::from_str(&format!(r#"{{"nodes": {nodes}, "outputs": {outputs}}}"#))
                 .unwrap();
-        share(&written).unwrap()
+        share(&written.nodes, &written.outputs).unwrap()
     }
 
     const DECODE: &str = r#"{"decode": {"column": 0, "source": {"format": "image_bytes"}}}"#;
@@ -380,7 +389,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            share(&written).unwrap_err(),
+            share(&written.nodes, &written.outputs).unwrap_err(),
             "node 'zz' is not in the graph"
         );
     }

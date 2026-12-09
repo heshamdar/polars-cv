@@ -79,7 +79,11 @@ class Plan:
     def to_spec(self, slot_map: list[int], node_map: dict[str, str]) -> str: ...
     def operands(self) -> list[str]: ...
     def to_node(
-        self, slot_map: list[int], node_map: dict[str, str], reads: int | str
+        self,
+        slot_map: list[int],
+        node_map: dict[str, str],
+        reads: int | str,
+        bind: bool = True,
     ) -> str: ...
 
 def pass_catalog() -> str:
@@ -112,6 +116,11 @@ def _share_graph(written_json: str) -> str:
     """Common-subexpression elimination's decision for a graph as written
     (``{"nodes": [[id, node], ...], "outputs": [id, ...]}``): its runs, as
     JSON. See ``PipelineGraph._optimize_common_subexpressions``."""
+
+def _optimize_nodes(written_json: str, passes: list[str]) -> str:
+    """A graph as written (``{"nodes": [[id, node], ...], "outputs": [id,
+    ...]}``, ops unbound) with the named logical passes applied, in the same
+    form with every op bound."""
 
 def explain_graph(graph_json: str, inputs: list[str]) -> str:
     """The graph as text, from the plugin's own planning; ``inputs[i]`` names

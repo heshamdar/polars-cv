@@ -547,7 +547,7 @@ pub(crate) enum OutputValue {
 /// `shape_hints` went on being serialized long after the last reader was
 /// removed. Anything Python sends must be declared here, including the fields
 /// only Python consumes.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GraphNode {
     /// What this node reads: one declaration, so a node cannot both decode a
@@ -567,7 +567,7 @@ pub struct GraphNode {
 /// restated the nodes the ops read — and needed three checks to reconcile
 /// them. A node's dependencies are now its input and its ops'
 /// [`operands`](crate::graph::step::GraphStep::operands).
-#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum NodeInput {
     /// A root: decodes plugin input `column` through `source`.

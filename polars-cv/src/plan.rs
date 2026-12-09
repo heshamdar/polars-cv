@@ -417,7 +417,7 @@ fn declare(
 /// no buffer. The plan keeps the op as written, so a pipeline replanned onto
 /// another input binds again; execution evaluates whatever is still unbound
 /// per row.
-fn bound<'o>(
+pub(crate) fn bound<'o>(
     op: &'o crate::catalog::TypedOp,
     state: &State,
 ) -> Result<std::borrow::Cow<'o, crate::catalog::TypedOp>, String> {
@@ -877,7 +877,7 @@ impl Plan {
     ) -> Result<serde_json::Value, String> {
         let mut spec = serde_json::json!({
             "source": self.source.as_ref().map(wire),
-            "ops": self.wire_ops(nodes)?,
+            "ops": self.wire_ops(nodes, true)?,
         });
         remap_slots(&mut spec, slot_map)?;
         Ok(spec)
@@ -894,6 +894,7 @@ impl Plan {
         slot_map: &[usize],
         nodes: &NodeMap,
         reads: Reads,
+        bind: bool,
     ) -> Result<serde_json::Value, String> {
         let input = match (reads, &self.source) {
             (Reads::Column(column), Some(source)) => crate::graph::types::NodeInput::Decode {
@@ -916,19 +917,23 @@ impl Plan {
         };
         let mut spec = serde_json::json!({
             "input": wire(&input),
-            "ops": self.wire_ops(nodes)?,
+            "ops": self.wire_ops(nodes, bind)?,
         });
         remap_slots(&mut spec, slot_map)?;
         Ok(spec)
     }
 
-    /// Each op on the wire, as [`bound`] over the state it enters, with every
-    /// node it reads renamed by `nodes`.
-    fn wire_ops(&self, nodes: &NodeMap) -> Result<Vec<serde_json::Value>, String> {
+    /// Each op on the wire, with every node it reads renamed by `nodes`:
+    /// as [`bound`] over the state it enters (`bind`), or as written.
+    fn wire_ops(&self, nodes: &NodeMap, bind: bool) -> Result<Vec<serde_json::Value>, String> {
         let mut ops = Vec::with_capacity(self.ops.len());
         for planned in &self.ops {
             // As the rules read it: a `this` the plan decided is a literal.
-            let mut op = bound(&planned.op, &planned.entering)?.into_owned();
+            let mut op = if bind {
+                bound(&planned.op, &planned.entering)?.into_owned()
+            } else {
+                planned.op.clone()
+            };
             for node in op.operands_mut() {
                 let named = nodes.get(&node.0).ok_or_else(|| {
                     format!(
@@ -1155,8 +1160,15 @@ impl Plan {
     /// The graph node this plan serializes as (`{"input": ..., "ops": [...]}`),
     /// reading `reads` — a plugin input position for a root, the wire id of
     /// the node it follows otherwise (see [`Plan::node_spec`]).
-    fn to_node(&self, slot_map: Vec<usize>, node_map: NodeMap, reads: Reads) -> PyResult<String> {
-        self.node_spec(&slot_map, &node_map, reads)
+    #[pyo3(signature = (slot_map, node_map, reads, bind=true))]
+    fn to_node(
+        &self,
+        slot_map: Vec<usize>,
+        node_map: NodeMap,
+        reads: Reads,
+        bind: bool,
+    ) -> PyResult<String> {
+        self.node_spec(&slot_map, &node_map, reads, bind)
             .map(|spec| spec.to_string())
             .map_err(py_value_error)
     }
@@ -1250,7 +1262,7 @@ mod tests {
             .pushed(op(json!({"op": "grayscale"})), Refs::new())
             .unwrap();
         let spec = root
-            .node_spec(&[], &NodeMap::new(), Reads::Column(3))
+            .node_spec(&[], &NodeMap::new(), Reads::Column(3), true)
             .unwrap();
         assert_eq!(spec["input"]["decode"]["column"], 3);
         assert_eq!(spec["input"]["decode"]["source"]["format"], "image_bytes");
@@ -1261,16 +1273,16 @@ mod tests {
             .pushed(op(json!({"op": "grayscale"})), Refs::new())
             .unwrap();
         let spec = follow
-            .node_spec(&[], &NodeMap::new(), Reads::Node("n0".into()))
+            .node_spec(&[], &NodeMap::new(), Reads::Node("n0".into()), true)
             .unwrap();
         assert_eq!(spec["input"], json!({"node": "n0"}));
 
         let err = follow
-            .node_spec(&[], &NodeMap::new(), Reads::Column(0))
+            .node_spec(&[], &NodeMap::new(), Reads::Column(0), true)
             .unwrap_err();
         assert!(err.contains("has no source"), "{err}");
         let err = root
-            .node_spec(&[], &NodeMap::new(), Reads::Node("n0".into()))
+            .node_spec(&[], &NodeMap::new(), Reads::Node("n0".into()), true)
             .unwrap_err();
         assert!(err.contains("has a source"), "{err}");
     }

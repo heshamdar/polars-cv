@@ -8,6 +8,7 @@
 
 // Internal modules with descriptive names
 pub(crate) mod node_output;
+pub(crate) mod optimize;
 #[path = "types.rs"]
 pub(crate) mod types;
 

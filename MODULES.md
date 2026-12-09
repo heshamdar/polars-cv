@@ -97,6 +97,7 @@ has no usable header. The rest of each header (in the file) says more.
 - [`explain.rs`](polars-cv/src/graph/explain.rs): A graph described as it will run: its nodes in execution order, each op with the state the planner gives its result, the fused segments, the outputs with their planned dtypes, and the engine passes.
 - [`mod.rs`](polars-cv/src/graph/mod.rs): The pipeline graph: its wire types, its compiled and cached form, the per-row executor, and source decoding and sink encoding.
 - [`node_output.rs`](polars-cv/src/graph/node_output.rs): A graph node's value for one row, in whichever domain it produced.
+- [`optimize.rs`](polars-cv/src/graph/optimize.rs): The logical optimisation of a graph as written: common-subexpression elimination ([`share`](super::share)) and the node-scope passes ([`passes`](crate::passes)), repeated until a round changes nothing.
 - [`row.rs`](polars-cv/src/graph/row.rs): One row's node outputs, and how a step runs over them.
 - [`share.rs`](polars-cv/src/graph/share.rs): Common-subexpression elimination over a graph's nodes: which ops compute one value, and which runs of ops become one node.
 - [`sink_kind.rs`](polars-cv/src/graph/sink_kind.rs): What a `(domain, sink format)` pair produces — decided once.

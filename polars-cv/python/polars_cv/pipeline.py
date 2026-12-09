@@ -1252,7 +1252,11 @@ class Pipeline(_OpsMixin):
         )
 
     def _to_node_dict(
-        self, slot_of: "SlotOf", node_of: "dict[str, str]", reads: "int | str"
+        self,
+        slot_of: "SlotOf",
+        node_of: "dict[str, str]",
+        reads: "int | str",
+        bind: bool = True,
     ) -> dict:
         """This pipeline as a graph node, ``{"input": ..., "ops": [...]}``.
 
@@ -1267,7 +1271,9 @@ class Pipeline(_OpsMixin):
             reads: Plugin input position (a root) or wire node id.
         """
         return json.loads(
-            self._plan.to_node([slot_of(e) for e in self._exprs], node_of, reads)
+            self._plan.to_node(
+                [slot_of(e) for e in self._exprs], node_of, reads, bind
+            )
         )
 
     # --- Serialization ---
