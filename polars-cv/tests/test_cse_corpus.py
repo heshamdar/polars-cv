@@ -51,22 +51,6 @@ def test_the_case_runs_the_recorded_work(case_id: str) -> None:
     assert work(expr, fmt, False) == want["as_written"]
 
 
-# TODO(cse wire v3): delete with `_graph._CSE_DECISION`.
-@pytest.mark.parametrize("case_id", sorted(CASES))
-def test_rust_and_python_decide_alike(
-    case_id: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The graph each decision serializes is the same graph, byte for byte."""
-    from polars_cv import _graph
-
-    def wire(decision: str) -> str:
-        monkeypatch.setattr(_graph, "_CSE_DECISION", decision)
-        expr, fmt = CASES[case_id]()
-        return expr.graph(fmt, opt_flags=True)._to_json()
-
-    assert wire("rust") == wire("python")
-
-
 @plugin_required
 @pytest.mark.parametrize("opt_flags", [True, False], ids=["passes-on", "passes-off"])
 @pytest.mark.parametrize("case_id", sorted(CASES))

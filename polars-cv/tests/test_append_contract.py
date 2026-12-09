@@ -50,7 +50,7 @@ pytestmark = pytest.mark.structural
 def test_the_plan_cannot_be_edited_from_python() -> None:
     """A pipeline's ops live in its Rust ``Plan``, which has no setter: the
     only way to change them is a method that plans every op it keeps
-    (``push``, ``select``, ``with_source``, ``rebased``, ``run_pass``)."""
+    (``push``, ``select``, ``with_source``, ``rebased``)."""
     plan = Pipeline().source("image_bytes").grayscale()._plan
     for name in ("state", "has_source", "source_format"):
         with pytest.raises(AttributeError):

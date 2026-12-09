@@ -6,20 +6,18 @@ serialization emits whatever graph it is handed and does nothing else; the one
 :meth:`PipelineGraph.optimize` call between them rewrites the logical graph into
 an equivalent physical graph.
 
-Which optimizations exist is declared where each runs — the graph-scope passes
-(CSE) by :mod:`polars_cv._graph_passes`, since only Python holds the
-expressions' identities they compare; the node-scope logical passes by Rust's
-``LogicalPass`` (``src/passes.rs``); the engine's by ``engine_passes!``
+Which optimizations exist is declared where each runs — the logical passes by
+Rust's ``LogicalPass`` (``src/passes.rs``); the engine's by ``engine_passes!``
 (view-buffer, which also declares ``OptConfig``) — and reaches this module as
 the generated ``PASS_CATALOG``, from which it builds
 :data:`OPTIMIZATION_PASSES` and the control surface that toggles them,
-:class:`OptFlags`. It spans every tier: the graph and logical passes applied by
-``PipelineGraph.optimize``, and the per-row engine-lowering rewrites (scalar fusion, cast
-elimination, flip/transpose algebra) that run in the Rust engine on the
-*already optimized* graph. Each pass carries a ``tier`` saying how it is
-toggled; engine flags ride to Rust in the graph's ``opt`` object. Mandatory
-correctness lowering (materialization, the f64 fusion exclusion) is not an
-optimization and carries no toggle.
+:class:`OptFlags`. It spans both tiers: the logical passes
+``PipelineGraph.optimize`` asks Rust to apply, and the per-row engine-lowering
+rewrites (scalar fusion, cast elimination, flip/transpose algebra) that run in
+the Rust engine on the *already optimized* graph. Each pass carries a ``tier``
+saying how it is toggled; engine flags ride to Rust in the graph's ``opt``
+object. Mandatory correctness lowering (materialization, the f64 fusion
+exclusion) is not an optimization and carries no toggle.
 
 Every pass is output-preserving and **byte-identical** when toggled: each
 rewrites or shares a computation without changing a single output byte, and the
@@ -49,11 +47,10 @@ class PassSpec:
         name: Stable identifier; also the :class:`OptFlags` field name (both
             are generated from the catalogue).
         summary: One-line description for ``explain`` output and docs.
-        tier: ``"graph"`` — declared and applied by Python
-            (:mod:`polars_cv._graph_passes`), comparing and merging the graph's
-            nodes before serialization; ``"logical"`` — a node-scope rewrite
-            ``PipelineGraph.optimize`` applies to each node, decided by Rust
-            (``Plan.run_pass``); or ``"engine"`` — a per-row lowering rewrite in the
+        tier: ``"logical"`` — a rewrite of the graph before it runs
+            (sharing equal work, or reordering or deleting a node's ops),
+            which ``PipelineGraph.optimize`` asks Rust to apply
+            (``graph::optimize``); or ``"engine"`` — a per-row lowering rewrite in the
             Rust engine, whose flag is serialized into the graph's ``opt``
             object and gates the matching ``OptConfig`` field. Mandatory
             correctness lowering (materialization, the f64 fusion exclusion) is
@@ -81,10 +78,9 @@ ENGINE_PASS_NAMES: tuple[str, ...] = tuple(
     p.name for p in OPTIMIZATION_PASSES if p.tier == "engine"
 )
 
-#: Graph- and logical-tier pass names — the rewrites ``PipelineGraph.optimize``
-#: applies.
+#: Logical-tier pass names — the rewrites ``PipelineGraph.optimize`` asks for.
 LOGICAL_PASS_NAMES: tuple[str, ...] = tuple(
-    p.name for p in OPTIMIZATION_PASSES if p.tier in ("graph", "logical")
+    p.name for p in OPTIMIZATION_PASSES if p.tier == "logical"
 )
 
 

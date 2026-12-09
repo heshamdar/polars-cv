@@ -116,6 +116,13 @@ def op_names(p: "Pipeline | LazyPipelineExpr") -> list[str]:
     return [op.op for op in ops_of(p)]
 
 
+def graph_ops(graph: Any) -> list[list[str]]:
+    """The op names of each node the plugin runs for *graph* (a
+    ``PipelineGraph``), in node order: Rust's nodes once it is optimized, the
+    nodes as written before."""
+    return [[op["op"] for op in n["ops"]] for n in graph._physical_nodes().values()]
+
+
 class SourceView:
     """A source's settings by name, as the caller passed them (a per-row one
     as its expression).

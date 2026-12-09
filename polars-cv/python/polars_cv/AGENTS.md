@@ -81,19 +81,20 @@ When `.sink()` is called, a `PipelineGraph` is built:
 1. All `LazyPipelineExpr` nodes are traversed
 2. Each becomes a `GraphNode` with its pipeline spec, what it reads (`column` for a root, `input` for a continuation) and optional alias
 3. Output specs are attached to terminal nodes
-4. Nodes no output reads are dropped; then CSE (`_optimize_common_subexpressions`)
-   numbers every op by what it computes (its input atom and its wire form, slots
-   as graph inputs, operands as atoms), so equal work anywhere is one atom, and
-   rebuilds one node per linear run of atoms (a run ends at an output, an operand
-   read by id, or a fork). Rust decides (`graph::share`, comparing the typed
-   ops; `_shared_runs`) and Python rebuilds the pipelines (`_rebuild`). Build-time ids of replaced nodes resolve through
-   `_renamed`; a node computing what one written node did keeps its id
+4. Nodes no output reads are dropped, and `optimize()` sends the rest to Rust
+   as written (`_optimize_nodes`). Rust (`graph::optimize`) applies the enabled
+   logical passes until nothing changes: CSE (`graph::share`) numbers every op
+   by what it computes, so equal work anywhere is one value, and gives each
+   linear run of values one node (a run ends at an output, an operand read by
+   id, or a fork); the node passes delete or reorder a node's ops. Python keeps
+   the answer (`_physical`) and decides nothing
 5. The graph is serialized to JSON (wire version 2): each node is
    `{"input": {"decode": {"column", "source"}} | {"node": id}, "ops": [...]}`,
-   written by Rust (`Plan.to_node`, through `Pipeline._to_node_dict`), which
-   refuses a source its input contradicts. Nodes are named by position (`n0`,
-   `n1`, ...), never by their build-time `uuid4` ids: the plan renames every
-   node an op reads and refuses one the graph does not name. The same pipeline
+   written by Rust: as written by `Plan.to_node` (through
+   `Pipeline._to_node_dict`), which refuses a source its input contradicts, and
+   optimized by `graph::optimize::Physical`. Nodes are named by position (`n0`,
+   `n1`, ...), never by their build-time `uuid4` ids, and the plugin inputs are
+   the ones the optimized graph still reads, renumbered in order. The same pipeline
    built twice therefore serializes identically, which is what polars' plugin
    CSE (it compares kwargs) and the compiled-graph cache key on
    (`tests/test_plugin_cse.py`)
@@ -106,8 +107,7 @@ a binary operand, a mask — is recorded in `Pipeline._node_refs` (by
 node's state, by id) and makes the node a dependency:
 `LazyPipelineExpr._dependencies()` is its `_input`, the nodes its ops read
 (`Plan.operands`, Rust's `operands()`) and `merge_pipe`'s `_merged` branches, and
-`PipelineGraph._dependencies()` the same over the graph (through CSE's
-`_renamed`); Rust derives the same set from `input` plus the ops' `operands()`.
+`PipelineGraph._dependencies()` the same over the graph; Rust derives the same set from `input` plus the ops' `operands()`.
 There is no separate positional `upstream` list restating the operands: a
 builder could forget to extend one, so the dependencies are derived.
 
@@ -120,8 +120,8 @@ pipeline's Rust `Plan`, which keeps the state entering each op; Python holds
 the plan object and never an op list. Every change is a `Plan` method that
 plans each op it keeps: `push` (an append, with `refs` — the states of the
 nodes the op reads by id), `with_source` (which plans the ops again from the
-source's state), `select` (a slice, reorder or deletion), `rebased` (a
-continuation onto an upstream node's state) and `run_pass`. So no per-position
+source's state), `select` (a slice, reorder or deletion) and `rebased` (a
+continuation onto an upstream node's state). So no per-position
 fact is ever re-keyed by hand, and an `assert_shape` is planned like any op.
 The tracked state is one `PlanState` (`Pipeline._state`: domain, dtype, rank,
 known sizes), computed only in Rust and never edited in Python.

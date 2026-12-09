@@ -381,34 +381,27 @@ fn _share_graph(written_json: &str) -> PyResult<String> {
 
 /// A graph as written, with the named logical passes applied
 /// ([`graph::optimize`]): `{"nodes": [[id, node], ...], "outputs": [id, ...]}`
-/// in and out.
+/// in, ops as written; the physical graph out
+/// ([`graph::optimize::Physical`]).
 #[pyfunction]
 fn _optimize_nodes(written_json: &str, passes: Vec<String>) -> PyResult<String> {
-    use crate::graph::optimize::{optimize, Nodes, Passes};
+    use crate::graph::optimize::{optimize, Nodes, Physical};
     let written: crate::graph::share::Written =
         wire::from_str(written_json).map_err(py_value_error)?;
-    let mut chosen = Passes::default();
-    for name in &passes {
-        match view_buffer::naming::lookup(crate::passes::LogicalPass::NAMED, name) {
-            Some(pass) => chosen.node.push(pass),
-            None if name == "common_subexpression_elimination" => chosen.share = true,
-            None => return Err(py_value_error(format!("unknown pass {name:?}"))),
-        }
-    }
+    let chosen = passes
+        .iter()
+        .map(|name| {
+            view_buffer::naming::lookup(crate::passes::LogicalPass::NAMED, name)
+                .ok_or_else(|| py_value_error(format!("unknown pass {name:?}")))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
     let graph = Nodes {
         nodes: written.nodes,
         outputs: written.outputs,
     };
     let graph = optimize(graph, &chosen).map_err(py_value_error)?;
-    let nodes: Vec<_> = graph
-        .nodes
-        .iter()
-        .map(|(id, node)| {
-            let ops: Vec<_> = node.ops.iter().map(crate::plan::wire).collect();
-            serde_json::json!([id, {"input": crate::plan::wire(&node.input), "ops": ops}])
-        })
-        .collect();
-    Ok(serde_json::json!({"nodes": nodes, "outputs": graph.outputs}).to_string())
+    let physical = Physical::of(&graph).map_err(py_value_error)?;
+    Ok(serde_json::to_string(&physical).expect("a physical graph serializes"))
 }
 
 /// The graph as text (`PipelineGraph.explain()`): the

@@ -12,11 +12,10 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 import polars as pl
 
-from polars_cv._graph_passes import GRAPH_PASSES
 from polars_cv._ops_generated import Sink
 from polars_cv._types import SlotTable
 
@@ -184,9 +183,9 @@ class PipelineGraph:
         # ``OptFlags`` and serialized in the graph's ``opt`` object for Rust.
         # Empty until optimized; an empty/absent object means all-on in Rust.
         self._opt_config: dict[str, bool] = {}
-        # Build-time ids of nodes CSE replaced, by the node now computing
-        # their value: plans name the nodes they read by build-time id.
-        self._renamed: dict[str, str] = {}
+        # The graph the plugin runs, from ``optimize()``: Rust's answer
+        # (``graph::optimize::Physical``) to the nodes as written.
+        self._physical: dict[str, Any] | None = None
 
     def add_node(
         self,
@@ -302,104 +301,60 @@ class PipelineGraph:
     # --- Optimization phase ---
 
     def optimize(self, flags: "OptFlags") -> "PipelineGraph":
-        """Rewrite the logical graph into an equivalent physical graph.
+        """Have Rust rewrite the logical graph into an equivalent physical one.
 
         The single optimization phase (see :mod:`polars_cv._optimize`).
-        Construction and serialization never optimize; this applies each
-        registered pass, gated by ``flags``, in :data:`OPTIMIZATION_PASSES`
-        order, mutating the graph in place and returning ``self`` for chaining.
+        Construction and serialization never optimize. Python decides
+        nothing here: it sends the nodes as written and the names of the
+        enabled passes, and Rust (``graph::optimize``) answers with the graph
+        the plugin runs, which :meth:`_to_dict` serializes.
 
-        The tiers are handled differently, by each pass's ``tier``:
-
-        - **graph** passes (CSE) are applied here by Python, which declares them
-          (:mod:`polars_cv._graph_passes`), comparing and merging nodes.
-        - **logical** passes (identity elimination, spatial-window pushdown)
-          are applied here node by node, each decided by Rust
-          (``Plan.run_pass``).
+        - **logical** passes (common-subexpression elimination, identity
+          elimination, spatial-window pushdown) feed each other, so Rust
+          repeats them until a round changes nothing.
         - **engine** passes are per-row lowering that runs later in Rust; their
           flags are captured into :attr:`_opt_config` and serialized in the
           graph's ``opt`` object (see :meth:`_to_dict`), gating the Rust
-          ``OptConfig``. Nothing is rewritten here for them.
-
-        The run order is *data* (the tuple's order), not hand-wired here, so
-        adding a pass is a registry edit; a fixed order keeps the physical graph
-        deterministic. The logical passes do not fight: identity elimination only
-        deletes no-ops (it can expose more that follows), and pushdown moves a
-        crop only past ``Pointwise`` ops.
+          ``OptConfig``.
 
         Every pass is output-preserving and byte-identical when toggled (see
-        ``tests/test_optimize_equivalence.py``).
-
-        The passes rewrite node pipelines in place, so the graph first takes its
-        own clone of each one: ``cv.pipe(p)`` holds the caller's ``Pipeline`` by
-        reference, and ``Pipeline`` is immutable from the caller's view — the
-        physical graph must own independent copies to mutate.
+        ``tests/test_optimize_equivalence.py``). The nodes as written are left
+        as they are.
         """
-        from polars_cv._optimize import OPTIMIZATION_PASSES
+        from polars_cv._lib import _optimize_nodes
+        from polars_cv._optimize import LOGICAL_PASS_NAMES
 
         self._drop_unread_nodes()
-        for node in self._nodes.values():
-            node.pipeline = node.pipeline._clone()
-        rewrites = [
-            spec
-            for spec in OPTIMIZATION_PASSES
-            if spec.tier in ("graph", "logical") and flags.enabled(spec.name)
-        ]
-        # The passes feed each other: a node pass can make two nodes equal
-        # (a no-op removed, a crop moved) that CSE then shares, and CSE's
-        # fusion gives the node passes longer runs to work on. So they repeat
-        # until a round changes nothing. Each pass only removes or moves ops,
-        # or merges nodes, so that is a few rounds; a graph still changing
-        # after `_MAX_ROUNDS` is a pass that does not settle, and is refused.
-        for _ in range(_MAX_ROUNDS):
-            before = self._fingerprint()
-            for spec in rewrites:
-                if spec.tier == "graph":
-                    _GRAPH_PASS_IMPLS[spec.name](self)
-                else:
-                    # Node scope: Rust (`Plan.run_pass`) decides, and refuses a
-                    # name that is not a `LogicalPass`.
-                    for node in self._nodes.values():
-                        node.pipeline._run_node_pass(spec.name)
-            if self._fingerprint() == before:
-                break
-        else:
-            msg = f"the logical passes did not settle in {_MAX_ROUNDS} rounds"
-            raise RuntimeError(msg)
-        # Engine-tier flags do not rewrite the Python graph; they ride to Rust in
-        # the serialized `opt` object, keyed by the Rust `OptConfig` field names.
+        passes = [name for name in LOGICAL_PASS_NAMES if flags.enabled(name)]
+        table = self._slot_table()
+        named = {node_id: node_id for node_id in self._nodes}
+        nodes: list[list[Any]] = []
+        for node_id, node in self._nodes.items():
+            if node.column is not None:
+                reads: int | str = table.index(node.column)
+            else:
+                assert node.input is not None  # a node without a column reads one
+                reads = node.input
+            # As written: Rust binds each `this` where the plan decides it.
+            nodes.append(
+                [node_id, node.pipeline._to_node_dict(table.index, named, reads, False)]
+            )
+        written = {"nodes": nodes, "outputs": self._output_node_ids()}
+        self._physical = json.loads(_optimize_nodes(json.dumps(written), passes))
+        # Engine-tier flags do not rewrite the graph; they ride to Rust in the
+        # serialized `opt` object, keyed by the Rust `OptConfig` field names.
         self._opt_config = flags.engine_opt()
         self._optimized = True
         return self
 
-    def _fingerprint(self) -> str:
-        """The graph's nodes as the wire would spell them: what a round of
-        the logical passes is checked against to see whether it changed
-        anything."""
-        table = self._slot_table()
-        wire = self._wire_ids()
-        return json.dumps(
-            [
-                [
-                    wire[node_id],
-                    [wire[d] for d in self._dependencies(node_id)],
-                    node.pipeline._to_spec_dict(table.index, wire),
-                ]
-                for node_id, node in self._nodes.items()
-            ],
-            sort_keys=True,
-        )
-
     def _dependencies(self, node_id: str) -> list[str]:
         """The nodes ``node_id`` depends on: its input, then each node its ops
-        read (``Plan.operands``, Rust's ``operands()``), by the id that now
-        computes it after CSE's renames."""
+        read (``Plan.operands``, Rust's ``operands()``)."""
         node = self._nodes[node_id]
         found = [] if node.input is None else [node.input]
         for read in node.pipeline._plan.operands():
-            dep = self._renamed.get(read, read)
-            if dep not in found:
-                found.append(dep)
+            if read not in found:
+                found.append(read)
         return found
 
     def _graph_policy(self, attr: str) -> str:
@@ -447,280 +402,6 @@ class PipelineGraph:
                 stack.extend(self._dependencies(node_id))
         self._nodes = {k: v for k, v in self._nodes.items() if k in reached}
 
-    # --- CSE Optimization ---
-
-    def _topological_ids(self) -> list[str]:
-        """Every node, each after the nodes it reads."""
-        order: list[str] = []
-        seen: set[str] = set()
-
-        def visit(node_id: str) -> None:
-            if node_id in seen:
-                return
-            seen.add(node_id)
-            for dependency in self._dependencies(node_id):
-                visit(dependency)
-            order.append(node_id)
-
-        for node_id in self._nodes:
-            visit(node_id)
-        return order
-
-    def _optimize_common_subexpressions(self) -> None:
-        """Compute every distinct value once, and give each linear run one node.
-
-        **Value numbering.** Every op of every node is an *atom*, named by
-        what it computes: the atom before it (the node's source, or the atom
-        its input node ends on) and the typed op, with its expression
-        parameters as graph inputs and the nodes it reads as their atoms. A
-        source atom is its column and source. Two atoms with one
-        name are one atom, so equal work is shared wherever it was written:
-        two decodes of a column, a prefix two of five pipelines have, ops
-        below a shared node, an op whose operands were built twice, and a node
-        with no ops (its input's atom).
-
-        **Chain fusion.** The atoms the outputs need form a DAG. An atom ends a
-        node where it must be addressable — an output, an operand some op
-        reads by id — or where it is not read by exactly one atom; each run
-        between such ends becomes one node, its ops replanned in order from
-        the state entering the run. So a linear chain written as several
-        nodes runs as one, and only a fork keeps a value apart.
-
-        Build-time ids of replaced nodes keep resolving (``_renamed``): a
-        plan's operands name nodes by build-time id, and the wire names each
-        by the node that now computes it.
-
-        Rust decides (``graph::share``); :meth:`_rebuild` plans the answer.
-        """
-        runs = _CSE_DECISIONS[_CSE_DECISION](self)
-        self._rebuild(runs)
-
-    def _shared_runs(self) -> list[dict[str, Any]]:
-        """The pass's decision, from Rust (``graph::share``): each node of the
-        shared graph as the written ops it is made of. The nodes cross under
-        their build-time ids, a replaced one as the node that now computes it."""
-        from polars_cv._lib import _share_graph
-
-        table = self._slot_table()
-        named = {node_id: node_id for node_id in self._nodes} | self._renamed
-        nodes: list[list[Any]] = []
-        for node_id, node in self._nodes.items():
-            if node.column is not None:
-                reads: int | str = table.index(node.column)
-            else:
-                assert node.input is not None  # a node without a column reads one
-                reads = node.input
-            nodes.append(
-                [node_id, node.pipeline._to_node_dict(table.index, named, reads)]
-            )
-        written = {"nodes": nodes, "outputs": self._output_node_ids()}
-        return json.loads(_share_graph(json.dumps(written)))
-
-    # TODO(cse wire v3): delete with `_CSE_DECISION`; kept for one differential
-    # run against `_shared_runs` (`tests/test_cse_corpus.py`).
-    def _shared_runs_python(self) -> list[dict[str, Any]]:
-        """The decision as Python made it before Rust did: the same runs, by
-        the ops' wire spelling."""
-        table = self._slot_table()
-        mark = "\x00atom:"  # an operand's atom on the wire; no field holds NUL
-
-        index: dict[str, int] = {}
-        prev: list[int | None] = []  # the atom each atom follows
-        origin: list[tuple[str, int]] = []  # (node, op position); -1 for a source
-        reads: list[list[int]] = []  # the atoms each op reads by id
-        final: dict[str, int] = {}  # each node's last atom
-
-        def intern(
-            key: Any, after: int | None, at: tuple[str, int], read: list[int]
-        ) -> int:
-            name = json.dumps(key, sort_keys=True)
-            if name not in index:
-                index[name] = len(prev)
-                prev.append(after)
-                origin.append(at)
-                reads.append(read)
-            return index[name]
-
-        def operands(value: Any) -> list[int]:
-            if isinstance(value, str) and value.startswith(mark):
-                return [int(value[len(mark) :])]
-            if isinstance(value, dict):
-                return [a for v in value.values() for a in operands(v)]
-            if isinstance(value, list):
-                return [a for v in value for a in operands(v)]
-            return []
-
-        old_order = list(self._nodes)
-        source_atom: dict[str, int] = {}  # each root node's source atom
-        for node_id in self._topological_ids():
-            node = self._nodes[node_id]
-            named = {n: f"{mark}{a}" for n, a in final.items()}
-            # Plans name the nodes they read by build-time id, including ids
-            # an earlier round replaced.
-            named |= {o: named[n] for o, n in self._renamed.items() if n in named}
-            spec = node.pipeline._to_spec_dict(table.index, named)
-            if node.column is not None:
-                key = ["source", table.index(node.column), spec["source"]]
-                atom = intern(key, None, (node_id, -1), [])
-                source_atom[node_id] = atom
-            else:
-                assert node.input is not None  # a node without a column reads one
-                atom = final[node.input]
-            for position, op in enumerate(spec["ops"]):
-                atom = intern([atom, op], atom, (node_id, position), operands(op))
-            final[node_id] = atom
-
-        # The atoms the outputs need, and which of them must end a node.
-        outputs = {final[n] for n in self._output_node_ids()}
-        needed: set[int] = set()
-        stack = list(outputs)
-        while stack:
-            atom = stack.pop()
-            if atom not in needed:
-                needed.add(atom)
-                stack.extend(reads[atom])
-                before = prev[atom]
-                if before is not None:
-                    stack.append(before)
-        readers: dict[int, list[int]] = {}
-        for atom in sorted(needed):
-            before = prev[atom]
-            if before is not None:
-                readers.setdefault(before, []).append(atom)
-        operand_atoms = {r for atom in needed for r in reads[atom]}
-
-        def ends_a_node(atom: int) -> bool:
-            return (
-                atom in outputs
-                or atom in operand_atoms
-                or len(readers.get(atom, [])) != 1
-            )
-
-        # Each run, after the runs it reads (its input, its ops' operands).
-        run_of: dict[int, list[int]] = {}  # last atom -> run
-        for atom in sorted(needed):
-            before = prev[atom]
-            if before is None or ends_a_node(before):
-                run = [atom]
-                while not ends_a_node(run[-1]):
-                    run.append(readers[run[-1]][0])
-                run_of[run[-1]] = run
-        runs: list[list[int]] = []
-        placed: set[int] = set()
-
-        def place(last: int) -> None:
-            if last in placed or last not in run_of:
-                return
-            placed.add(last)
-            run = run_of[last]
-            before = prev[run[0]]
-            for dep in ([] if before is None else [before]) + [
-                r for atom in run for r in reads[atom]
-            ]:
-                place(dep)
-            runs.append(run)
-
-        for last in run_of:
-            place(last)
-
-        roots_in_order = [source_atom[n] for n in old_order if n in source_atom]
-        root_rank = {a: i for i, a in enumerate(dict.fromkeys(roots_in_order))}
-        slot = {run[-1]: i for i, run in enumerate(runs)}
-        answer: list[dict[str, Any]] = []
-        for run in runs:
-            before = prev[run[0]]
-            entering = None
-            if before is not None:
-                node_id, position = origin[before]
-                entering = [node_id, position + 1]
-            answer.append(
-                {
-                    "first": origin[run[0]][0],
-                    "input": None if before is None else slot[before],
-                    "entering": entering,
-                    "ops": [list(origin[a]) for a in run if origin[a][1] >= 0],
-                    "computes": [n for n in old_order if final[n] == run[-1]],
-                    "rank": root_rank.get(run[0], len(root_rank)),
-                }
-            )
-        return answer
-
-    def _rebuild(self, runs: list[dict[str, Any]]) -> None:
-        """Replace the nodes with one per run, its ops replanned in order
-        from the state entering the run."""
-        from polars_cv._lib import Plan
-
-        old = self._nodes
-        policies = {attr: self._graph_policy(attr) for attr in _POLICIES}
-        ids: list[str] = []  # each run's node
-        ranks: dict[str, int] = {}
-        nodes: dict[str, GraphNode] = {}
-        for i, run in enumerate(runs):
-            first_node = run["first"]
-            # Derived through `_clone` (the one copy, so every setting carries
-            # over), then given its own plan, expressions and node reads.
-            pipeline = old[first_node].pipeline._clone()
-            pipeline._exprs, pipeline._node_refs = [], []
-            for attr, policy in policies.items():
-                setattr(pipeline, attr, policy)
-            template = old[first_node].pipeline
-            source_json = template._plan.source_json()
-            input_node: str | None = None
-            column = None
-            if run["input"] is None and source_json is not None:
-                source = _rewired(json.loads(source_json), template, pipeline)
-                pipeline._plan = Plan().with_source(json.dumps(source))
-                column = old[first_node].column
-            elif run["input"] is not None:
-                at_node, boundary = run["entering"]
-                entering = old[at_node].pipeline._plan.state_at(boundary)
-                pipeline._plan = Plan.continuing(entering)
-                input_node = ids[run["input"]]
-            else:
-                msg = "a root node's pipeline has no source; start it with `.source()`"
-                raise ValueError(msg)
-            for node_id, position in run["ops"]:
-                src = old[node_id].pipeline
-                op = _rewired(json.loads(src._plan.ops_json()[position]), src, pipeline)
-                pipeline._plan = pipeline._plan.push(json.dumps(op), src._refs())
-                for ref in src._node_refs:
-                    pipeline._read_node(ref)
-            # A node computing what one written node did keeps its id.
-            same = run["computes"]
-            node_id = same[0] if same else f"_cse_{i}"
-            aliases = [old[n].alias for n in same if old[n].alias]
-            nodes[node_id] = GraphNode(
-                node_id=node_id,
-                pipeline=pipeline,
-                column=column,
-                input=input_node,
-                alias=aliases[0] if aliases else None,
-            )
-            ids.append(node_id)
-            ranks[node_id] = run["rank"]
-
-        # Root nodes first, in their columns' original order: the first column
-        # is the plugin's first input, which names the output. (The wire is
-        # not read in order; Rust orders nodes by their dependencies.)
-        nodes = dict(sorted(nodes.items(), key=lambda item: ranks[item[0]]))
-        renamed = {n: ids[i] for i, run in enumerate(runs) for n in run["computes"]}
-        self._renamed = {
-            k: renamed.get(v, v) for k, v in self._renamed.items()
-        } | renamed
-        self._nodes = nodes
-        self._alias_to_node = {
-            alias: renamed[n]
-            for alias, n in self._alias_to_node.items()
-            if n in renamed
-        }
-        if self._output is not None:
-            self._output.node_id = renamed[self._output.node_id]
-        if self._multi_output is not None:
-            self._multi_output.outputs = {
-                alias: (renamed[n], fmt, params)
-                for alias, (n, fmt, params) in self._multi_output.outputs.items()
-            }
-
     def to_expr(self) -> pl.Expr:
         """
         Convert the graph to a Polars expression.
@@ -757,15 +438,10 @@ class PipelineGraph:
                 "`graph.optimize(flags).to_expr()` for the low-level path."
             )
 
-        # One positional table for the plugin's inputs: root columns first,
-        # then every expression parameter. Serialization reads the same table,
-        # so positions and arguments cannot disagree.
-        table = self._slot_table()
-
         # Unified graph execution handles both single and multi-output
         return _plugin.call(
             "vb_graph",
-            args=table.columns,
+            args=self._inputs(),
             kwargs={"graph_json": self._to_json()},
         )
 
@@ -773,8 +449,9 @@ class PipelineGraph:
         """The plugin's inputs, in order: each distinct root column, then each
         distinct expression parameter (identity by ``Expr.meta.eq``).
 
-        Derived from the nodes on demand, so it always describes the current
-        graph (CSE rewrites nodes) and every reader gets the same positions.
+        Derived from the nodes as written, so every reader gets the same
+        positions. The plugin is given the ones the optimized graph still
+        reads (:meth:`_inputs`).
         """
         table = SlotTable()
         for node in self._nodes.values():
@@ -784,6 +461,16 @@ class PipelineGraph:
             for expr in node.pipeline._get_expr_columns():
                 table.add(expr)
         return table
+
+    def _inputs(self) -> list[pl.Expr]:
+        """The plugin's inputs, in order. Unoptimized, that is the whole slot
+        table; optimized, the ones Rust says the physical graph reads, in the
+        positions its JSON names: one authority for both, so positions and
+        arguments cannot disagree."""
+        columns = self._slot_table().columns
+        if self._physical is None:
+            return columns
+        return [columns[i] for i in self._physical["inputs"]]
 
     def _output_spec(
         self, node_id: str, fmt: str | None, params: dict[str, Any]
@@ -828,7 +515,7 @@ class PipelineGraph:
 
     def _input_names(self) -> list[str]:
         """Each plugin input's expression, as the description names it."""
-        return [str(expr) for expr in self._slot_table().columns]
+        return [str(expr) for expr in self._inputs()]
 
     def _wire_ids(self) -> dict[str, str]:
         """Each node's id on the wire, keyed by its build-time id.
@@ -840,29 +527,39 @@ class PipelineGraph:
         (it compares their kwargs) and the compiled-graph cache reuse one
         entry.
         """
-        wire = {node_id: f"n{i}" for i, node_id in enumerate(self._nodes)}
-        for old, now in self._renamed.items():
-            wire.setdefault(old, wire[now])
-        return wire
+        return {node_id: f"n{i}" for i, node_id in enumerate(self._nodes)}
 
-    def _to_dict(self) -> dict[str, Any]:
-        if self._output is None and self._multi_output is None:
-            raise ValueError("No output set")
+    def _physical_nodes(self) -> dict[str, Any]:
+        """The nodes the plugin runs, by wire id: Rust's once optimized, the
+        nodes as written before."""
+        if self._physical is not None:
+            return self._physical["nodes"]
+        return self._written_nodes(self._wire_ids())
 
-        wire = self._wire_ids()
-
-        # Build nodes dict
+    def _written_nodes(self, wire: dict[str, str]) -> dict[str, Any]:
+        """The nodes as written, on the wire (an unoptimized graph's)."""
         table = self._slot_table()
-        nodes_dict: dict[str, Any] = {}
+        nodes: dict[str, Any] = {}
         for node_id, node in self._nodes.items():
             if node.column is not None:
                 reads: int | str = table.index(node.column)
             else:
                 assert node.input is not None  # a node without a column reads one
                 reads = wire[node.input]
-            nodes_dict[wire[node_id]] = node.pipeline._to_node_dict(
-                table.index, wire, reads
-            )
+            nodes[wire[node_id]] = node.pipeline._to_node_dict(table.index, wire, reads)
+        return nodes
+
+    def _to_dict(self) -> dict[str, Any]:
+        if self._output is None and self._multi_output is None:
+            raise ValueError("No output set")
+
+        if self._physical is not None:
+            # Optimized: the nodes are Rust's, and each output reads the node
+            # Rust says now computes it.
+            wire = dict(zip(self._output_node_ids(), self._physical["outputs"]))
+        else:
+            wire = self._wire_ids()
+        nodes_dict = self._physical_nodes()
 
         # Build unified outputs dict (always use "outputs" format)
         outputs_spec: dict[str, Any] = {}
@@ -963,39 +660,3 @@ class PipelineGraph:
         from polars_cv._lib import describe_graph
 
         return draw(json.loads(describe_graph(self._to_json(), self._input_names())))
-
-
-#: Each graph-scope pass :mod:`polars_cv._graph_passes` declares, by name: its
-#: implementation. A declared pass with no implementation (or one implemented
-#: but undeclared) refuses the import, so ``OptFlags`` never offers a pass
-#: ``optimize`` cannot run.
-#: Which decision CSE takes: Rust's, or Python's (kept until the corpus has
-#: run against both; see `_shared_runs_python`).
-_CSE_DECISION = "rust"
-_CSE_DECISIONS: dict[str, Callable[[PipelineGraph], list[dict[str, Any]]]] = {
-    "rust": PipelineGraph._shared_runs,
-    "python": PipelineGraph._shared_runs_python,
-}
-
-_GRAPH_PASS_IMPLS: dict[str, Callable[[PipelineGraph], None]] = {
-    "common_subexpression_elimination": PipelineGraph._optimize_common_subexpressions,
-}
-if set(_GRAPH_PASS_IMPLS) != {name for name, _, _ in GRAPH_PASSES}:
-    msg = (
-        "graph-scope passes declared in polars_cv._graph_passes "
-        f"{sorted(name for name, _, _ in GRAPH_PASSES)} do not match the ones "
-        f"PipelineGraph implements {sorted(_GRAPH_PASS_IMPLS)}"
-    )
-    raise ImportError(msg)
-
-
-def _rewired(value: Any, src: "Pipeline", dst: "Pipeline") -> Any:
-    """A wire value of ``src``'s with each ``{"$slot": i}`` renumbered into
-    ``dst``'s expression table (adding the expression there)."""
-    if isinstance(value, dict):
-        if value.keys() == {"$slot"}:
-            return dst._slot(src._exprs[value["$slot"]])
-        return {k: _rewired(v, src, dst) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_rewired(v, src, dst) for v in value]
-    return value

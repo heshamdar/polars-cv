@@ -1,10 +1,11 @@
-//! The logical optimisation passes that rewrite one node's op list.
+//! The logical optimisation passes, and the ones that rewrite one node's op
+//! list.
 //!
-//! Each returns the node's new op order as indices into the old list (a
+//! Each node pass returns the node's new op order as indices into the old list (a
 //! subset for a deletion, a permutation for a reorder), or `None` when nothing
-//! changes. `Plan::run_pass` applies it by planning the kept ops again from
-//! the node's first entering state, so a pass decides *what*
-//! the ops become and never maintains per-position state itself.
+//! changes. `graph::optimize` applies it and plans the kept ops again, so a
+//! pass decides *what* the ops become and never maintains per-position state
+//! itself.
 //!
 //! The decisions read only the op contracts (`GraphStep`) and the per-boundary
 //! states the planner recorded; there is no op name in here.
@@ -14,19 +15,21 @@ use view_buffer::{IdentityRule, SpatialDependency};
 
 use crate::plan::State;
 
-/// Every node-scope logical optimisation pass, by the name `OptFlags` knows
-/// it by. The graph-scope pass (common-subexpression elimination) is not one:
-/// it reads the expressions' identities, which only the Python graph holds, so
-/// Python declares and runs it (`polars_cv/_graph_passes.py`).
+/// Every logical optimisation pass, by the name `OptFlags` knows it by, in
+/// the order a round applies them ([`crate::graph::optimize`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogicalPass {
-    /// Delete ops that provably change nothing.
+    /// Compute each distinct value once, and fuse each linear run of ops
+    /// into one node. Graph scope: [`crate::graph::share`].
+    CommonSubexpressionElimination,
+    /// Delete ops that provably change nothing. Node scope.
     IdentityElimination,
-    /// Hoist a crop earlier past the pointwise ops before it.
+    /// Hoist a crop earlier past the pointwise ops before it. Node scope.
     SpatialWindowPushdown,
 }
 
 view_buffer::naming::named_variants!(LogicalPass: "A logical optimisation pass (``OptFlags`` field names)." {
+    "common_subexpression_elimination" => CommonSubexpressionElimination,
     "identity_elimination" => IdentityElimination,
     "spatial_window_pushdown" => SpatialWindowPushdown,
 });
@@ -35,6 +38,9 @@ impl LogicalPass {
     /// One line on what the pass does (the catalogue's `summary`).
     pub fn summary(self) -> &'static str {
         match self {
+            LogicalPass::CommonSubexpressionElimination => {
+                "Compute each distinct value once — the same op on the same inputs, however the pipelines were written — and fuse each linear run of ops no other node reads into one node."
+            }
             LogicalPass::IdentityElimination => {
                 "Delete no-op operations — a zero pad, a same-dtype cast, a full-frame crop — that preserve their input byte for byte."
             }
@@ -49,8 +55,8 @@ impl LogicalPass {
 #[derive(serde::Serialize)]
 struct PassDesc {
     name: &'static str,
-    /// `logical` (rewrites one node's ops before serialization, through
-    /// `Plan::run_pass`) or `engine` (a per-row lowering in view-buffer,
+    /// `logical` (rewrites the graph before it is compiled,
+    /// `graph::optimize`) or `engine` (a per-row lowering in view-buffer,
     /// toggled through `OptConfig`).
     tier: &'static str,
     summary: &'static str,
@@ -58,8 +64,7 @@ struct PassDesc {
 
 /// Every optimisation pass, in the order they apply: the logical ones
 /// (`LogicalPass`), then the engine's (`view_buffer::ENGINE_PASSES`). The
-/// Python `OptFlags` and `OPTIMIZATION_PASSES` are generated from it, after
-/// the graph-scope passes Python declares (`polars_cv/_graph_passes.py`).
+/// Python `OptFlags` and `OPTIMIZATION_PASSES` are generated from it.
 pub fn pass_catalog_json() -> String {
     let logical = LogicalPass::NAMED.iter().map(|(name, pass)| PassDesc {
         name,
@@ -103,6 +108,9 @@ pub(crate) fn run(pass: LogicalPass, node: &Node<'_>) -> Result<Option<Vec<usize
         ));
     }
     let order = match pass {
+        LogicalPass::CommonSubexpressionElimination => {
+            return Err("common-subexpression elimination rewrites the graph, not one node".into())
+        }
         LogicalPass::IdentityElimination => eliminate_identities(node)?,
         LogicalPass::SpatialWindowPushdown => hoist_spatial_windows(node)?,
     };

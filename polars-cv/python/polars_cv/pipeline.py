@@ -1212,20 +1212,6 @@ class Pipeline(_OpsMixin):
 
     # --- Node-scope optimisation passes ---
 
-    def _run_node_pass(self, name: str) -> None:
-        """Apply the node-scope logical pass ``name`` to this pipeline, in place.
-
-        The pass is Rust (``Plan.run_pass``, ``src/passes.rs``): it reads the
-        ops and the state at every op boundary and answers with a new plan —
-        a subset of the ops for identity elimination, a permutation for the
-        spatial-window pushdown, every state planned again — or ``None`` when
-        nothing changes. An ``assert_shape`` is an op like any other: never an
-        identity, and never crossed by a crop.
-        """
-        planned = self._plan.run_pass(name)
-        if planned is not None:
-            self._plan = planned
-
     def _to_spec_dict(self, slot_of: "SlotOf", node_of: "dict[str, str]") -> dict:
         """
         Convert pipeline to specification dictionary (without sink).
@@ -1271,9 +1257,7 @@ class Pipeline(_OpsMixin):
             reads: Plugin input position (a root) or wire node id.
         """
         return json.loads(
-            self._plan.to_node(
-                [slot_of(e) for e in self._exprs], node_of, reads, bind
-            )
+            self._plan.to_node([slot_of(e) for e in self._exprs], node_of, reads, bind)
         )
 
     # --- Serialization ---

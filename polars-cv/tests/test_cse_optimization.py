@@ -16,7 +16,6 @@ import pytest
 from PIL import Image
 
 from polars_cv import Pipeline, numpy_from_struct
-from tests._plan_view import ops_of
 from tests.conftest import plugin_required
 
 if TYPE_CHECKING:
@@ -62,10 +61,12 @@ def _shared_prefix(a: Pipeline, b: Pipeline) -> int:
     graph.set_multi_output({"a": "tensor", "b": "tensor"})
     graph.optimize(OptFlags.parse("common_subexpression_elimination"))
 
+    wire = graph._to_dict()
+    nodes = wire["nodes"]
+
     def chain(alias: str) -> list[str]:
-        node_id = graph._alias_to_node[alias]
-        ids = [node_id]
-        while (before := graph._nodes[ids[-1]].input) is not None:
+        ids = [wire["outputs"][alias]["node"]]
+        while (before := nodes[ids[-1]]["input"].get("node")) is not None:
             ids.append(before)
         return ids[::-1]
 
@@ -73,7 +74,7 @@ def _shared_prefix(a: Pipeline, b: Pipeline) -> int:
     for x, y in zip(chain("a"), chain("b"), strict=False):
         if x != y:
             break
-        shared += len(ops_of(graph._nodes[x].pipeline))
+        shared += len(nodes[x]["ops"])
     return shared
 
 

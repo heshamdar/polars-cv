@@ -782,16 +782,13 @@ impl Plan {
         Ok(self)
     }
 
+    #[cfg(test)]
     fn states(&self) -> Vec<State> {
         self.ops
             .iter()
             .map(|p| p.entering.clone())
             .chain(std::iter::once(self.state.clone()))
             .collect()
-    }
-
-    fn typed_ops(&self) -> Vec<crate::catalog::TypedOp> {
-        self.ops.iter().map(|p| p.op.clone()).collect()
     }
 
     /// The state at op boundary `position`: entering that op, or the final
@@ -959,7 +956,7 @@ pub(crate) enum Reads {
 }
 
 /// `value` with every `{"$slot": i}` replaced by `{"$slot": map[i]}`.
-fn remap_slots(value: &mut serde_json::Value, map: &[usize]) -> Result<(), String> {
+pub(crate) fn remap_slots(value: &mut serde_json::Value, map: &[usize]) -> Result<(), String> {
     use crate::catalog::param::SLOT_KEY;
     use serde_json::Value;
     match value {
@@ -1066,32 +1063,6 @@ impl Plan {
     #[pyo3(signature = (positions, start=None))]
     fn select(&self, positions: Vec<usize>, start: Option<usize>) -> PyResult<Plan> {
         self.selected(&positions, start).map_err(py_value_error)
-    }
-
-    /// The node-scope pass `pass_name` applied: the new plan, or `None` when
-    /// it changes nothing.
-    fn run_pass(&self, pass_name: &str) -> PyResult<Option<Plan>> {
-        use crate::passes::{run, LogicalPass, Node};
-        let pass = view_buffer::naming::lookup(LogicalPass::NAMED, pass_name)
-            .ok_or_else(|| py_value_error(format!("unknown pass {pass_name:?}")))?;
-        let (ops, states) = (self.typed_ops(), self.states());
-        let order = run(
-            pass,
-            &Node {
-                ops: &ops,
-                states: &states,
-            },
-        )
-        .map_err(py_value_error)?;
-        order
-            .map(|order| {
-                let ops = order
-                    .iter()
-                    .map(|&i| (self.ops[i].op.clone(), self.ops[i].refs.clone()));
-                Plan::replanned(self.source.clone(), self.start.clone(), ops)
-            })
-            .transpose()
-            .map_err(py_value_error)
     }
 
     /// The state at op boundary `position`: entering that op, or the final

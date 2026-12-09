@@ -19,7 +19,7 @@ from PIL import Image
 
 from polars_cv import OptFlags, Pipeline, numpy_from_struct, this
 from polars_cv._optimize import PASS_NAMES
-from tests._plan_view import op_names, ops_of
+from tests._plan_view import graph_ops
 from tests.conftest import plugin_required
 
 
@@ -176,7 +176,7 @@ def _total_ops(graph) -> int:  # type: ignore[no-untyped-def]
     than the same graph with CSE off. This is the 'the pass actually fired'
     signal for the CSE tests.
     """
-    return sum(len(ops_of(n.pipeline)) for n in graph._nodes.values())
+    return sum(len(ops) for ops in graph_ops(graph))
 
 
 def _run_multi(
@@ -399,8 +399,8 @@ class TestSpatialPushdownEquivalence:
                 .cv.pipe(pipe)
                 .graph("tensor", opt_flags=OptFlags(spatial_window_pushdown=flag))
             )
-            (node,) = graph._nodes.values()
-            return op_names(node.pipeline)
+            (node_ops,) = graph_ops(graph)
+            return node_ops
 
         assert ops(True) == ["crop", "grayscale"]
         assert ops(False) == ["grayscale", "crop"]

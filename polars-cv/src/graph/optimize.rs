@@ -17,15 +17,6 @@ use crate::plan::{Refs, State};
 
 const MAX_ROUNDS: usize = 16;
 
-/// Which logical passes run.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Passes {
-    /// Common-subexpression elimination.
-    pub(crate) share: bool,
-    /// The node-scope passes, in the order they apply.
-    pub(crate) node: Vec<LogicalPass>,
-}
-
 /// A graph's nodes, in order, and the node each output reads.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Nodes {
@@ -36,19 +27,20 @@ pub(crate) struct Nodes {
 /// `written` with `passes` applied: an equivalent graph, every output in its
 /// written position, and every op [`bound`](crate::plan::bound) over the
 /// state it enters.
-pub(crate) fn optimize(written: Nodes, passes: &Passes) -> Result<Nodes, String> {
+pub(crate) fn optimize(written: Nodes, passes: &[LogicalPass]) -> Result<Nodes, String> {
     let mut graph = without_unread(written)?;
     for _ in 0..MAX_ROUNDS {
         // As printed: a NaN parameter is unequal to itself.
         let before = format!("{graph:?}");
-        if passes.share {
-            // Compared as the rules read them, each `this` the plan decides
-            // a literal; rebuilt from the ops as written.
-            let runs = share(&bound(&graph)?, &graph.outputs)?;
-            graph = rebuilt(&graph, &runs)?;
-        }
-        for &pass in &passes.node {
-            run_node_pass(&mut graph, pass)?;
+        for &pass in passes {
+            if pass == LogicalPass::CommonSubexpressionElimination {
+                // Compared as the rules read them, each `this` the plan
+                // decides a literal; rebuilt from the ops as written.
+                let runs = share(&bound(&graph)?, &graph.outputs)?;
+                graph = rebuilt(&graph, &runs)?;
+            } else {
+                run_node_pass(&mut graph, pass)?;
+            }
         }
         if format!("{graph:?}") == before {
             return Ok(Nodes {
@@ -239,6 +231,113 @@ fn planned(graph: &Nodes) -> Result<Vec<Vec<State>>, String> {
     Ok(states.into_iter().flatten().collect())
 }
 
+/// An optimized graph as the plugin is given it: nodes named by position
+/// (`n0`, `n1`, ...), and the plugin inputs renumbered to the ones it still
+/// reads.
+///
+/// Ids and input positions carry nothing from how the graph was built or
+/// what the passes removed, so the same pipeline built twice is the same
+/// JSON: what polars' own CSE compares, and the compiled-graph cache's key.
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct Physical {
+    /// Each node on the wire (`{"input": ..., "ops": [...]}`), by id.
+    nodes: serde_json::Map<String, serde_json::Value>,
+    /// The node each written output reads, in the outputs' order.
+    outputs: Vec<String>,
+    /// The written input each plugin input is: every decoded column, in
+    /// node order, then every expression parameter, in the order the ops
+    /// name them.
+    inputs: Vec<usize>,
+}
+
+impl Physical {
+    pub(crate) fn of(graph: &Nodes) -> Result<Physical, String> {
+        let wire_id: HashMap<&str, String> = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| (id.as_str(), format!("n{i}")))
+            .collect();
+        let named = |id: &str| {
+            wire_id
+                .get(id)
+                .cloned()
+                .ok_or_else(|| format!("node '{id}' is not in the graph"))
+        };
+        let mut nodes: Vec<GraphNode> = Vec::with_capacity(graph.nodes.len());
+        let mut inputs: Vec<usize> = Vec::new();
+        for (_, node) in &graph.nodes {
+            let mut node = node.clone();
+            match &mut node.input {
+                NodeInput::Decode { column, .. } => {
+                    if !inputs.contains(column) {
+                        inputs.push(*column);
+                    }
+                }
+                NodeInput::Node(up) => *up = named(up)?,
+            }
+            for op in &mut node.ops {
+                for operand in op.operands_mut() {
+                    operand.0 = named(&operand.0)?;
+                }
+            }
+            nodes.push(node);
+        }
+        let mut wire: Vec<serde_json::Value> = nodes
+            .iter()
+            .map(|node| {
+                let ops: Vec<_> = node.ops.iter().map(crate::plan::wire).collect();
+                serde_json::json!({"input": crate::plan::wire(&node.input), "ops": ops})
+            })
+            .collect();
+        for node in &wire {
+            slots_of(node, &mut inputs);
+        }
+        let width = inputs.iter().max().map_or(0, |max| max + 1);
+        let mut position = vec![usize::MAX; width];
+        for (now, &written) in inputs.iter().enumerate() {
+            position[written] = now;
+        }
+        for (value, node) in wire.iter_mut().zip(&nodes) {
+            crate::plan::remap_slots(value, &position)?;
+            if let NodeInput::Decode { column, .. } = &node.input {
+                value["input"]["decode"]["column"] = position[*column].into();
+            }
+        }
+        Ok(Physical {
+            nodes: wire
+                .into_iter()
+                .enumerate()
+                .map(|(i, node)| (format!("n{i}"), node))
+                .collect(),
+            outputs: graph
+                .outputs
+                .iter()
+                .map(|id| named(id))
+                .collect::<Result<_, _>>()?,
+            inputs,
+        })
+    }
+}
+
+/// Every slot `value` names, added to `found` in the order met.
+fn slots_of(value: &serde_json::Value, found: &mut Vec<usize>) {
+    use crate::catalog::param::SLOT_KEY;
+    use serde_json::Value;
+    match value {
+        Value::Object(obj) if obj.len() == 1 && obj.contains_key(SLOT_KEY) => {
+            if let Some(slot) = obj[SLOT_KEY].as_u64().and_then(|i| usize::try_from(i).ok()) {
+                if !found.contains(&slot) {
+                    found.push(slot);
+                }
+            }
+        }
+        Value::Object(obj) => obj.values().for_each(|v| slots_of(v, found)),
+        Value::Array(items) => items.iter().for_each(|v| slots_of(v, found)),
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,7 +345,7 @@ mod tests {
 
     const DECODE: &str = r#"{"decode": {"column": 0, "source": {"format": "image_bytes"}}}"#;
 
-    fn optimized(nodes: &str, outputs: &str, passes: &Passes) -> Result<Nodes, String> {
+    fn optimized(nodes: &str, outputs: &str, passes: &[LogicalPass]) -> Result<Nodes, String> {
         let written: Written =
             crate::wire::from_str(&format!(r#"{{"nodes": {nodes}, "outputs": {outputs}}}"#))
                 .unwrap();
@@ -259,11 +358,8 @@ mod tests {
         )
     }
 
-    fn all() -> Passes {
-        Passes {
-            share: true,
-            node: LogicalPass::NAMED.iter().map(|(_, pass)| *pass).collect(),
-        }
+    fn all() -> Vec<LogicalPass> {
+        LogicalPass::NAMED.iter().map(|(_, pass)| *pass).collect()
     }
 
     fn names(node: &GraphNode) -> Vec<&'static str> {
@@ -296,7 +392,7 @@ mod tests {
         let got = optimized(
             &format!(r#"[["a", {node}], ["b", {node}], ["c", {node}]]"#),
             r#"["a", "b"]"#,
-            &Passes::default(),
+            &[],
         )
         .unwrap();
         let ids: Vec<&str> = got.nodes.iter().map(|(id, _)| id.as_str()).collect();
