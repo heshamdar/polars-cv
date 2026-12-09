@@ -523,6 +523,8 @@ fn run_token_command(argv: &[String], timeout: Duration) -> Result<String, Strin
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| "failed to run: an empty argument vector".to_string())?;
+    // The one child process (clippy.toml).
+    #[allow(clippy::disallowed_methods)]
     let mut child = std::process::Command::new(program)
         .args(args)
         .stdin(Stdio::null())

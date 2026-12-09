@@ -710,6 +710,8 @@ pub fn local_file_path(path: &str) -> Result<PathBuf, CloudError> {
 /// (`/dev/zero` never ends, a pipe nobody writes to never starts), so those
 /// are refused instead.
 pub(crate) fn open_regular_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    // The one open, behind `fetch::LocalFile::open`.
+    #[allow(clippy::disallowed_methods)]
     let file = std::fs::File::open(path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::new(
@@ -751,6 +753,8 @@ const HTTP_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60
 const MAX_REDIRECTS: usize = 10;
 
 /// The HTTP client, failing a read that stalls for `idle`.
+// The one client (clippy.toml).
+#[allow(clippy::disallowed_methods)]
 fn build_http_client(idle: std::time::Duration) -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(concat!("polars-cv/", env!("CARGO_PKG_VERSION")))

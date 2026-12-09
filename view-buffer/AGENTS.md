@@ -189,7 +189,10 @@ packed into its scratch by the same unit copies (the binary ops, whose two
 operands have one shape: nothing broadcasts). Do not write
 another index odometer over strides; a kernel that cannot read a view in place
 packs it with `to_contiguous()` (or a row of it, as convolve2d's ring does)
-and runs its dense path.
+and runs its dense path. `core::strided` and `core::map` are `pub(in
+crate::core)`, and `kernels` is declared inside `core` (`core/mod.rs`, the
+files stay in `src/kernels/`), so a traversal named from `ops/`, `geometry/`
+or `execution/` does not compile.
 
 Per-value compute ops (the scalar family, scale, relu, clamp, invert, gamma,
 contrast, normalize, fused chains) run only through `kernels::elementwise::apply`:

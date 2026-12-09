@@ -5,8 +5,7 @@
 
 use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{DType, PlannedDType};
-use crate::core::map::map_new;
-use crate::kernels::mask::{expand, InvertMask};
+use crate::kernels::mask::{expand, invert as inverted};
 use crate::ops::binary::BinaryOp;
 
 /// Whether [`apply_mask`] can combine a buffer of `buffer_shape` with a mask of
@@ -89,11 +88,10 @@ pub fn apply_mask(buffer: &ViewBuffer, mask: &ViewBuffer, invert: bool) -> ViewB
             expand::<u8>(&mask.cast_to(DType::U8), (h, w, c), invert)
         }
     } else if invert {
-        // Written once, straight from the mask where it lies.
         if is_float {
-            map_new::<f32, f32, _>(&mask.cast_to(DType::F32), &InvertMask)
+            inverted::<f32>(&mask.cast_to(DType::F32))
         } else {
-            map_new::<u8, u8, _>(&mask.cast_to(DType::U8), &InvertMask)
+            inverted::<u8>(&mask.cast_to(DType::U8))
         }
     } else {
         mask.clone()
