@@ -5,11 +5,10 @@
 
 use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule};
-use crate::kernels::reduction::{pool_blocks, reduce_by};
+use crate::kernels::reduction::{pool_blocks, reduce_by, reduce_masked_along};
 use crate::ops::shape_rule::OpShape;
 use crate::ops::spatial_rule::SpatialDependency;
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
-use crate::ops::util::{maximum, minimum};
 use crate::ops::validation::ValidationError;
 use crate::ops::Domain;
 
@@ -105,83 +104,6 @@ pub enum Reduction {
     Percentile(Percent),
 }
 
-impl Reduction {
-    /// `values` reduced (reordered in place). Over no values: NaN, except a
-    /// sum and a count (0).
-    pub fn of(self, values: &mut [f64]) -> f64 {
-        let n = values.len();
-        let stat = match self {
-            Reduction::Percentile(p) => return percentile_of(values, p.q()),
-            Reduction::Named(stat) => stat,
-        };
-        match stat {
-            Statistic::Count => return n as f64,
-            // Not `sum()` of nothing, which is -0 (`f64`'s `Sum` identity).
-            Statistic::Sum if n == 0 => return 0.0,
-            Statistic::Sum => return values.iter().sum(),
-            _ if n == 0 => return f64::NAN,
-            Statistic::Mean
-            | Statistic::Min
-            | Statistic::Max
-            | Statistic::Std
-            | Statistic::SampleStd
-            | Statistic::Median => {}
-        }
-        match stat {
-            Statistic::Mean => values.iter().sum::<f64>() / n as f64,
-            Statistic::Min => values.iter().copied().fold(values[0], minimum),
-            Statistic::Max => values.iter().copied().fold(values[0], maximum),
-            Statistic::Std | Statistic::SampleStd => {
-                let ddof = usize::from(stat == Statistic::SampleStd);
-                if n <= ddof {
-                    return f64::NAN;
-                }
-                let mean = values.iter().sum::<f64>() / n as f64;
-                let squares = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>();
-                (squares / (n - ddof) as f64).sqrt()
-            }
-            Statistic::Median => percentile_of(values, 50.0),
-            Statistic::Count | Statistic::Sum => unreachable!("answered above"),
-        }
-    }
-
-    /// The reduction `s` spells: a [`Statistic`]'s name, or `"pNN"`.
-    pub fn parse(s: &str) -> Result<Self, String> {
-        if let Some(stat) = crate::naming::lookup(Statistic::NAMED, s) {
-            return Ok(Reduction::Named(stat));
-        }
-        // A percentile's digits only: no sign, exponent, space or bare dot,
-        // which `f64::from_str` would otherwise take.
-        let digits = s.strip_prefix('p').filter(|q| {
-            let mut parts = q.split('.');
-            let whole = parts.next().unwrap_or("");
-            let frac = parts.next();
-            parts.next().is_none()
-                && !whole.is_empty()
-                && whole.bytes().all(|b| b.is_ascii_digit())
-                && frac.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
-        });
-        if let Some(q) = digits.and_then(|q| q.parse::<f64>().ok()) {
-            return Percent::new(q)
-                .map(Reduction::Percentile)
-                .map_err(|e| format!("reduction '{s}': {e}"));
-        }
-        Err(format!(
-            "unknown reduction '{s}', expected one of {:?} or a percentile \
-             spelled \"pNN\" (\"p90\", \"p62.5\")",
-            crate::naming::names(Statistic::NAMED)
-        ))
-    }
-
-    /// Its spelling: the statistic's name, or `"p62.5"`.
-    pub fn spelling(self) -> std::borrow::Cow<'static, str> {
-        match self {
-            Reduction::Named(stat) => stat.spelling().into(),
-            Reduction::Percentile(p) => format!("p{}", p.q()).into(),
-        }
-    }
-}
-
 impl crate::naming::WireScalar for Reduction {
     const KIND: crate::naming::WireKind = crate::naming::WireKind::Name;
     const PY_TYPE: &'static str = "str";
@@ -198,31 +120,6 @@ impl crate::naming::WireScalar for Reduction {
     /// The named ones; a percentile is spelled `"pNN"` beside them.
     fn spellings() -> Vec<&'static str> {
         crate::naming::names(Statistic::NAMED)
-    }
-}
-
-/// The `q`-th percentile of `values` (reordered in place) by NumPy's default
-/// linear interpolation; NaN if any value is NaN or there are none. The one
-/// interpolation every [`Reduction`] reads.
-pub fn percentile_of(values: &mut [f64], q: f64) -> f64 {
-    if values.is_empty() || q.is_nan() || values.iter().any(|v| v.is_nan()) {
-        return f64::NAN;
-    }
-    let n = values.len();
-    debug_assert!(
-        (0.0..=100.0).contains(&q),
-        "a percentile's q is checked where it is given, got {q}"
-    );
-    let pos = q / 100.0 * (n - 1) as f64;
-    let lo = pos.floor() as usize;
-    let frac = pos - lo as f64;
-    // Selection, not a sort: the `lo`-th value in order, then the least of
-    // those after it is the next (O(n), where a sort is O(n log n) — per
-    // window in `rank_filter`).
-    let (_, &mut low, above) = values.select_nth_unstable_by(lo, f64::total_cmp);
-    match above.iter().copied().min_by(f64::total_cmp) {
-        Some(hi) => low * (1.0 - frac) + hi * frac,
-        None => low,
     }
 }
 
@@ -305,37 +202,7 @@ pub fn reduce_masked(
         .execute(&masked_select(buffer, mask));
         return Masked::Scalar(value.to_contiguous().as_slice::<f64>()[0]);
     };
-    let shape = buffer.shape();
-    let (h, w) = (shape[0], shape[1]);
-    let c = shape.get(2).copied().unwrap_or(1);
-    let values = buffer.cast_to(DType::F64).to_contiguous();
-    let values = values.as_slice::<f64>();
-    let mask = mask.cast_to(DType::F64).to_contiguous();
-    let keep = mask.as_slice::<f64>();
-    let at = |y: usize, x: usize, ch: usize| values[(y * w + x) * c + ch];
-    let set = |y: usize, x: usize| keep[y * w + x] > 0.0;
-    let mut selected = Vec::new();
-    // Axis 0 runs down each column, axis 1 along each row.
-    let (lines, len) = if axis == 0 { (w, h) } else { (h, w) };
-    let mut out = Vec::with_capacity(lines * c);
-    for line in 0..lines {
-        for ch in 0..c {
-            selected.clear();
-            for i in 0..len {
-                let (y, x) = if axis == 0 { (i, line) } else { (line, i) };
-                if set(y, x) {
-                    selected.push(at(y, x, ch));
-                }
-            }
-            out.push(reduction.of(&mut selected));
-        }
-    }
-    let out_shape = if shape.len() == 3 {
-        vec![lines, c]
-    } else {
-        vec![lines]
-    };
-    Masked::Along(ViewBuffer::from_vec_with_shape(out, out_shape))
+    Masked::Along(reduce_masked_along(buffer, mask, reduction, axis))
 }
 
 /// `buffer`'s values where `mask` is set (`> 0`), as a 1-D buffer of its
@@ -982,7 +849,7 @@ mod small_fix_tests {
                         Some(&hi) => sorted[lo] * (1.0 - frac) + hi * frac,
                         None => sorted[lo],
                     };
-                    let got = percentile_of(&mut values.clone(), q);
+                    let got = crate::kernels::reduction::percentile_of(&mut values.clone(), q);
                     assert_eq!(got.to_bits(), want.to_bits(), "n={n} q={q}");
                 }
             }

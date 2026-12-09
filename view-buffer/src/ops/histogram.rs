@@ -4,10 +4,7 @@
 //! quantizing arrays into discrete bins.
 
 use crate::core::buffer::ViewBuffer;
-use crate::core::convert::CastFrom;
-use crate::core::cut::{AgainstCut, Cut};
-use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule, ViewType};
-use crate::kernels::histogram::Binner;
+use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule};
 use crate::ops::shape_rule::{OpShape, Sym};
 use crate::ops::spatial_rule::SpatialDependency;
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
@@ -147,7 +144,7 @@ impl FieldType for Bins<Wire> {
 
 /// `range`'s one rule: finite ends, the first not past the second. The
 /// message names no op; `check` and the executor each name it once.
-fn check_range(min: f64, max: f64) -> Result<(), String> {
+pub(crate) fn check_range(min: f64, max: f64) -> Result<(), String> {
     if !(min.is_finite() && max.is_finite()) {
         return Err(format!("range [{min}, {max}] is not finite"));
     }
@@ -246,7 +243,7 @@ impl HistogramOp {
     }
 
     /// The explicit edges, when the bins are given that way.
-    fn explicit_edges(&self) -> Option<Vec<f64>> {
+    pub(crate) fn explicit_edges(&self) -> Option<Vec<f64>> {
         match &self.bins {
             Bins::Edges(edges) => Some(edges.iter().map(|b| b.0).collect()),
             Bins::Count(_) => None,
@@ -254,7 +251,7 @@ impl HistogramOp {
     }
 
     /// The equal-width bin count (edges: one fewer than their number).
-    fn bin_count(&self) -> usize {
+    pub(crate) fn bin_count(&self) -> usize {
         match self.num_bins() {
             Sym::Known(n) => n,
             Sym::PerRow => unreachable!("an executed op's values are known"),
@@ -262,7 +259,7 @@ impl HistogramOp {
     }
 
     /// The `(min, max)` range, when given.
-    fn value_range(&self) -> Option<(f64, f64)> {
+    pub(crate) fn value_range(&self) -> Option<(f64, f64)> {
         self.range.map(|[min, max]| (min, max))
     }
 
@@ -274,168 +271,12 @@ impl HistogramOp {
     /// outside the range or the edges, or NaN — is not counted, and its
     /// quantized index is one past the last bin; infinite outer edges are
     /// open bounds that keep every value. A pixel is compared with an edge
-    /// exactly ([`Cut`]). A range that is not finite — supplied, or
+    /// exactly (`core::cut::Cut`). A range that is not finite — supplied, or
     /// auto-detected over NaN or infinity — is an error, there being no
     /// equal-width bins to make.
     pub fn execute(&self, buffer: &ViewBuffer) -> Result<ViewBuffer, String> {
         let contig = buffer.to_contiguous();
         crate::core::dtype::with_dtype!(buffer.dtype(), T => self.execute_typed::<T>(&contig))
-    }
-
-    /// The equal-width edges over `[lo, hi]`, the last exactly `hi` (as
-    /// `np.linspace`), so the top of the range is not lost to rounding.
-    fn uniform_edges(&self, lo: f64, hi: f64) -> Vec<f64> {
-        let bins = self.bin_count();
-        let width = (hi - lo) / bins as f64;
-        let mut e: Vec<f64> = (0..bins).map(|i| lo + i as f64 * width).collect();
-        e.push(hi);
-        e
-    }
-
-    /// The edges: given, or equal-width over the given or detected range.
-    fn edges_for<T>(&self, data: &[T]) -> Result<Vec<f64>, String>
-    where
-        T: AgainstCut + PartialOrd,
-        f64: CastFrom<T>,
-    {
-        if let Some(e) = self.explicit_edges() {
-            return Ok(e);
-        }
-        let to_f64 = f64::cast_from;
-        let (lo, hi) = match self.value_range() {
-            // `check` refused a bad range already; an engine caller that
-            // skipped it meets the same rule here.
-            Some((min, max)) => {
-                check_range(min, max)?;
-                (min, max)
-            }
-            None => {
-                // The extremes as elements, so the edges can contain them
-                // exactly; a NaN anywhere makes the range NaN.
-                let mut it = data.iter().copied();
-                let Some(first) = it.next() else {
-                    return Ok(self.uniform_edges(-0.5, 0.5));
-                };
-                let (mut min, mut max) = (first, first);
-                let mut nan = first.is_nan();
-                for x in it {
-                    nan |= x.is_nan();
-                    if x < min {
-                        min = x;
-                    }
-                    if x > max {
-                        max = x;
-                    }
-                }
-                let (mut lo, mut hi) = (to_f64(min), to_f64(max));
-                if nan || !(lo.is_finite() && hi.is_finite()) {
-                    let (lo, hi) = if nan { (f64::NAN, f64::NAN) } else { (lo, hi) };
-                    return Err(format!(
-                        "autodetected range of [{lo}, {hi}] is not finite; \
-                         pass `range=` or explicit bin edges"
-                    ));
-                }
-                // An extreme f64 rounded past widens outward until it is
-                // inside, so a detected range drops nothing.
-                while !min.reaches(&Cut::of(lo)) {
-                    lo = lo.next_down();
-                }
-                while max.above(&Cut::of(hi)) {
-                    hi = hi.next_up();
-                }
-                (lo, hi)
-            }
-        };
-        // A zero-width range widens by 0.5 each way, as numpy's.
-        if hi - lo == 0.0 {
-            return Ok(self.uniform_edges(lo - 0.5, hi + 0.5));
-        }
-        Ok(self.uniform_edges(lo, hi))
-    }
-
-    fn execute_typed<T>(&self, buffer: &ViewBuffer) -> Result<ViewBuffer, String>
-    where
-        T: Copy + AgainstCut + PartialOrd + ViewType + 'static,
-        f64: CastFrom<T>,
-    {
-        let data = buffer.as_slice::<T>();
-        let shape = buffer.shape();
-        let edges = self.edges_for(data)?;
-
-        let num_bins = edges.len().saturating_sub(1);
-        if num_bins == 0 {
-            // Edge case: no bins
-            return Ok(match self.output {
-                HistogramOutput::Counts => {
-                    ViewBuffer::from_vec_with_shape(Vec::<u64>::new(), vec![0])
-                }
-                HistogramOutput::Normalized => {
-                    ViewBuffer::from_vec_with_shape(Vec::<f64>::new(), vec![0])
-                }
-                HistogramOutput::Quantized => {
-                    ViewBuffer::from_vec_with_shape(vec![0u32; data.len()], shape.to_vec())
-                }
-                HistogramOutput::Edges => {
-                    let len = edges.len();
-                    ViewBuffer::from_vec_with_shape(edges, vec![len])
-                }
-                HistogramOutput::Buckets => {
-                    ViewBuffer::from_vec_with_shape(Vec::<f64>::new(), vec![0, 4])
-                }
-            });
-        }
-
-        let mut counts = vec![0u64; num_bins];
-        let mut quantized = if self.output == HistogramOutput::Quantized {
-            Some(Vec::with_capacity(data.len()))
-        } else {
-            None
-        };
-        let bin = Binner::new(&edges, self.closed, self.explicit_edges().is_none());
-        for &x in data {
-            let b = bin.of(x);
-            if let Some(b) = b {
-                counts[b] += 1;
-            }
-            if let Some(ref mut q) = quantized {
-                // In no bin: one past the last, as `np.digitize` puts it.
-                q.push(b.unwrap_or(num_bins) as u32);
-            }
-        }
-
-        // What was counted: NaN is in no bin, so the shares sum to 1 over the rest.
-        let total = counts.iter().sum::<u64>() as f64;
-        Ok(match self.output {
-            HistogramOutput::Counts => ViewBuffer::from_vec_with_shape(counts, vec![num_bins]),
-            HistogramOutput::Normalized => {
-                let normalized: Vec<f64> = counts
-                    .iter()
-                    .map(|&c| if total > 0.0 { c as f64 / total } else { 0.0 })
-                    .collect();
-                ViewBuffer::from_vec_with_shape(normalized, vec![num_bins])
-            }
-            HistogramOutput::Quantized => {
-                ViewBuffer::from_vec_with_shape(quantized.unwrap(), shape.to_vec())
-            }
-            HistogramOutput::Edges => {
-                let len = edges.len();
-                ViewBuffer::from_vec_with_shape(edges, vec![len])
-            }
-            HistogramOutput::Buckets => {
-                let mut buckets = Vec::with_capacity(num_bins * 4);
-                for i in 0..num_bins {
-                    buckets.push(edges[i]);
-                    buckets.push(edges[i + 1]);
-                    buckets.push(counts[i] as f64);
-                    buckets.push(if total > 0.0 {
-                        counts[i] as f64 / total
-                    } else {
-                        0.0
-                    });
-                }
-                ViewBuffer::from_vec_with_shape(buckets, vec![num_bins, 4])
-            }
-        })
     }
 }
 
