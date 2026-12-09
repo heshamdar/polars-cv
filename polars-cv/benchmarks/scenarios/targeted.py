@@ -9,7 +9,9 @@ Each case here times one of them directly, eager.
 Case names are grouped by prefix so a selector can take a subsystem at once
 (``targeted:geom_*``): ``codec_`` (decode/encode), ``sink_`` (tensor sinks),
 ``blob_`` (the blob source), ``geom_`` (geometry accessors), ``split_`` (how
-calls spread over the plugin's pool across engines and morsel shapes).
+calls spread over the plugin's pool across engines and morsel shapes),
+``plan_`` (pipelines whose cost the logical passes decide: a window taken
+after a filter, which the neighbourhood pushdown runs on the window alone).
 
 The ``split_`` cases only measure something with more than one thread, so
 they declare it (``Case.min_threads``): a selection that includes them needs a
@@ -194,6 +196,27 @@ def _scaled_decode(divisor: int) -> Callable[[_Inputs], Callable[[], Any]]:
     return build
 
 
+def _window_after(
+    filtered: Callable[[Pipeline], Pipeline],
+) -> Callable[[_Inputs], Callable[[], Any]]:
+    """Filter the PNG frame, then keep a window an eighth of each side at its
+    centre: what a region-of-interest pipeline does, and what
+    ``neighborhood_window_pushdown`` turns into filtering the window."""
+
+    def build(i: _Inputs) -> Callable[[], Any]:
+        height, width = max(1, i.height // 8), max(1, i.width // 8)
+        pipe = filtered(Pipeline().source("image_bytes", dtype="u8")).crop(
+            top=(i.height - height) // 2,
+            left=(i.width - width) // 2,
+            height=height,
+            width=width,
+        )
+        expr = pl.col("img").cv.pipe(pipe).sink("tensor")
+        return lambda: i.png.select(expr)
+
+    return build
+
+
 def _array(
     pipe: Callable[[], Pipeline], shape: Callable[[_Inputs], list[int]]
 ) -> Callable[[_Inputs], Callable[[], Any]]:
@@ -294,6 +317,12 @@ CASES: tuple[Case, ...] = (
         "blob_f32_scale_to_numpy",
         "image",
         _pipe("blobs", lambda: Pipeline().source("blob").scale(2.0), "tensor"),
+    ),
+    Case("plan_crop_after_blur", "image", _window_after(lambda p: p.blur(2.0))),
+    Case(
+        "plan_crop_after_morphology",
+        "image",
+        _window_after(lambda p: p.grayscale().threshold(128).erode(ksize=5)),
     ),
     Case("split_streaming_then_eager", "image", _streaming_then_eager, min_threads=2),
     Case(

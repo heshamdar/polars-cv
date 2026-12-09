@@ -209,6 +209,30 @@ def _a_default_written_out() -> Built:
     return a.merge_pipe(b), _tensors("a", "b")
 
 
+def _a_window_after_a_filter() -> Built:
+    # The filter runs on the window, grown by its reach.
+    return _decode().blur(1.0).crop(top=8, left=9, height=6, width=7), "tensor"
+
+
+def _a_window_after_two_filters() -> Built:
+    gray = U8.grayscale().blur(1.0).erode(ksize=3)
+    return _img().pipe(gray.crop(top=0, left=10, height=5, width=8)), "tensor"
+
+
+def _two_windows_after_a_shared_filter() -> Built:
+    # The filter is one value with two readers: it stays whole and shared.
+    blurred = _decode().blur(1.0)
+    a = blurred.crop(top=2, left=2, height=6, width=6).alias("a")
+    b = blurred.crop(top=12, left=14, height=6, width=6).alias("b")
+    return a.merge_pipe(b), _tensors("a", "b")
+
+
+def _a_filter_between_two_windows() -> Built:
+    # A filter that already reads a window is left as written.
+    pipe = U8.crop(top=2, left=2, height=20, width=20).blur(1.0)
+    return _img().pipe(pipe.crop(top=4, left=4, height=6, width=6)), "tensor"
+
+
 def _branching_and_rejoining() -> Built:
     base = U8.resize_max(16)
     bright = _img().pipe(base.grayscale().channel_select(0).threshold(pl.col("t")))
@@ -286,6 +310,10 @@ CASES: "dict[str, Callable[[], Built]]" = {
     "a_difference_either_way": _a_difference_either_way,
     "a_size_from_this_and_its_literal": _a_size_from_this_and_its_literal,
     "a_default_written_out": _a_default_written_out,
+    "a_window_after_a_filter": _a_window_after_a_filter,
+    "a_window_after_two_filters": _a_window_after_two_filters,
+    "two_windows_after_a_shared_filter": _two_windows_after_a_shared_filter,
+    "a_filter_between_two_windows": _a_filter_between_two_windows,
     "branching_and_rejoining": _branching_and_rejoining,
     "three_outputs_of_one_preprocess": _three_outputs_of_one_preprocess,
     "tree/both": _tree(("both",)),

@@ -88,7 +88,7 @@ RULES: tuple[tuple[str, str], ...] = (
     ("polars-cv/src/lib.rs", _OPS),
     ("polars-cv/src/naming.rs", _OPS),
     ("polars-cv/src/params.rs", _OPS),
-    ("polars-cv/src/passes.rs", _OPS),
+    ("polars-cv/src/passes.rs", f"{_OPS},targeted:plan_*"),
     ("polars-cv/src/plan.rs", _OPS),
     ("polars-cv/src/catalog/**", _OPS),
     ("polars-cv/src/graph/**", _OPS),
@@ -97,6 +97,8 @@ RULES: tuple[tuple[str, str], ...] = (
         f"{_OPS},zero_copy,targeted:sink_*,targeted:codec_*",
     ),
     ("polars-cv/src/graph/sink_kind.rs", f"{_OPS},zero_copy,targeted:sink_*"),
+    ("polars-cv/src/graph/optimize.rs", f"{_OPS},targeted:plan_*"),
+    ("polars-cv/src/graph/share.rs", f"{_OPS},targeted:plan_*"),
     (
         "polars-cv/src/graph/decode.rs",
         f"{_OPS},zero_copy,targeted:codec_*,targeted:blob_*",

@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from tests._cse_corpus import CASES, outputs, work
+from tests._plan_view import graph_ops
 from tests.conftest import plugin_required
 from tests.test_golden_corpus import _row_mismatch
 
@@ -62,6 +63,26 @@ def test_work_written_differently_is_shared_only_where_proven(case_id: str) -> N
     case = _fixture()["cases"][case_id]
     saved = case["as_written"]["ops"] - case["work"]["ops"]
     assert (saved > 0) == WRITTEN_DIFFERENTLY[case_id], case
+
+
+#: Where a window follows a filter: the ops each node runs with every pass on.
+#: The recorded counts cannot say whether a filter reads the whole image, so
+#: the op order is pinned here.
+WINDOWS_AFTER_FILTERS = {
+    "a_window_after_a_filter": [["crop_clip", "blur", "crop"]],
+    "a_window_after_two_filters": [
+        ["crop_clip", "grayscale", "blur", "crop_clip", "erode", "crop"]
+    ],
+    # Shared, so not windowed: one whole blur, then each crop.
+    "two_windows_after_a_shared_filter": [["blur"], ["crop"], ["crop"]],
+    "a_filter_between_two_windows": [["crop", "blur", "crop"]],
+}
+
+
+@pytest.mark.parametrize("case_id", sorted(WINDOWS_AFTER_FILTERS))
+def test_a_filter_reads_a_window_where_it_has_one_reader(case_id: str) -> None:
+    expr, fmt = CASES[case_id]()
+    assert graph_ops(expr.graph(fmt, opt_flags=True)) == WINDOWS_AFTER_FILTERS[case_id]
 
 
 @pytest.mark.parametrize("case_id", sorted(CASES))
