@@ -208,7 +208,7 @@ fn commuting(graph: &Nodes, states: &[Vec<State>]) -> Result<Vec<Vec<bool>>, Str
         .collect()
 }
 
-/// Apply `pass` to every node: its kept ops, in the order the pass gives.
+/// Apply `pass` to every node: the ops the pass answers with.
 fn run_node_pass(graph: &mut Nodes, pass: LogicalPass) -> Result<(), String> {
     let states = planned(graph)?;
     for ((_, node), states) in graph.nodes.iter_mut().zip(&states) {
@@ -216,8 +216,8 @@ fn run_node_pass(graph: &mut Nodes, pass: LogicalPass) -> Result<(), String> {
             ops: &node.ops,
             states,
         };
-        if let Some(order) = crate::passes::run(pass, &view)? {
-            node.ops = order.iter().map(|&i| node.ops[i].clone()).collect();
+        if let Some(ops) = crate::passes::rewritten(pass, &view)? {
+            node.ops = ops;
         }
     }
     Ok(())

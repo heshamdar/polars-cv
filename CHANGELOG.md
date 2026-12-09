@@ -45,6 +45,12 @@ is in the git history of this file.
   path is compared with it.
 - A local path that is not a regular file (a device, a FIFO, a directory) is
   an error rather than read.
+- A crop after a blur, erode, dilate, rank filter or convolution with literal
+  parameters runs the filter on the cropped window, grown by the filter's
+  reach, not on the whole image. `OptFlags(neighborhood_window_pushdown=False)`
+  turns it off.
+- For such a pipeline the `tensor` sink's uncompacted `data` is the smaller
+  buffer the filter now produces. The array it holds is unchanged.
 - `a.bitwise_and(b)` and `b.bitwise_and(a)` in one graph are computed once,
   as are `add`, `multiply`, `blend`, `maximum` and `minimum` over a known
   integer dtype.

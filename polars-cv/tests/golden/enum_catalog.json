@@ -220,7 +220,8 @@
     "variants": [
       "common_subexpression_elimination",
       "identity_elimination",
-      "spatial_window_pushdown"
+      "spatial_window_pushdown",
+      "neighborhood_window_pushdown"
     ]
   },
   {

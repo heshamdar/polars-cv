@@ -102,6 +102,7 @@ has no usable header. The rest of each header (in the file) says more.
 - [`sink_kind.rs`](polars-cv/src/graph/sink_kind.rs): What a `(domain, sink format)` pair produces — decided once.
 - [`step.rs`](polars-cv/src/graph/step.rs): `GraphStep` — the executor's operation vocabulary, and the typed op.
 - [`types.rs`](polars-cv/src/graph/types.rs): Core types for the unified pipeline graph.
+- [`window_parity.rs`](polars-cv/src/graph/window_parity.rs): A window taken before a filter gives the bytes the window took after it: the neighbourhood pushdown's exactness, held for every op it applies to.
 
 ### `polars-cv/src/graph/compiled/`
 

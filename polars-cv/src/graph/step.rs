@@ -291,6 +291,21 @@ impl<M: Mode> GraphStep<M> {
     }
 }
 
+impl GraphStep<view_buffer::mode::Wire> {
+    /// This step as a window taken through an op reading `radius` pixels
+    /// around each one: the window before that op and the window after it
+    /// (`ViewOp::dilated`). `None` for a step that is not such a window.
+    pub fn dilated_window(&self, radius: usize) -> Option<(Self, Self)> {
+        let GraphStep::Buffer(ViewDto::View(window)) = self else {
+            return None;
+        };
+        let wrap = |op| GraphStep::Buffer(ViewDto::View(op));
+        window
+            .dilated(radius)
+            .map(|(before, after)| (wrap(before), wrap(after)))
+    }
+}
+
 /// A step's contract: an engine op's [`Op`] impl, or a graph op's own rules.
 enum Rules<'a, M: Mode> {
     Engine(&'a dyn Op),

@@ -26,12 +26,16 @@ pub enum LogicalPass {
     IdentityElimination,
     /// Hoist a crop earlier past the pointwise ops before it. Node scope.
     SpatialWindowPushdown,
+    /// Take a crop before the filter it follows, grown by the filter's
+    /// reach. Node scope.
+    NeighborhoodWindowPushdown,
 }
 
 view_buffer::naming::named_variants!(LogicalPass: "A logical optimisation pass (``OptFlags`` field names)." {
     "common_subexpression_elimination" => CommonSubexpressionElimination,
     "identity_elimination" => IdentityElimination,
     "spatial_window_pushdown" => SpatialWindowPushdown,
+    "neighborhood_window_pushdown" => NeighborhoodWindowPushdown,
 });
 
 impl LogicalPass {
@@ -46,6 +50,9 @@ impl LogicalPass {
             }
             LogicalPass::SpatialWindowPushdown => {
                 "Hoist a spatial window (a crop/ROI) earlier past ops it commutes with, so upstream ops process fewer pixels."
+            }
+            LogicalPass::NeighborhoodWindowPushdown => {
+                "Take a crop before the filter it follows (a blur, a morphology, a convolution), grown by the filter's reach, so the filter runs on the window instead of the whole image."
             }
         }
     }
@@ -97,7 +104,24 @@ pub(crate) struct Node<'a> {
     pub states: &'a [State],
 }
 
-/// Run a node-scope pass.
+/// A node's ops after a node-scope pass, or `None` when nothing changes.
+pub(crate) fn rewritten(
+    pass: LogicalPass,
+    node: &Node<'_>,
+) -> Result<Option<Vec<crate::catalog::TypedOp>>, String> {
+    match pass {
+        LogicalPass::CommonSubexpressionElimination => {
+            Err("common-subexpression elimination rewrites the graph, not one node".into())
+        }
+        LogicalPass::IdentityElimination | LogicalPass::SpatialWindowPushdown => {
+            Ok(run(pass, node)?.map(|order| order.iter().map(|&i| node.ops[i].clone()).collect()))
+        }
+        LogicalPass::NeighborhoodWindowPushdown => Ok(widen_windows(node)),
+    }
+}
+
+/// Run a node-scope pass that keeps or reorders the ops it is given: the new
+/// order, as indices into the old.
 pub(crate) fn run(pass: LogicalPass, node: &Node<'_>) -> Result<Option<Vec<usize>>, String> {
     if node.states.len() != node.ops.len() + 1 {
         return Err(format!(
@@ -108,8 +132,8 @@ pub(crate) fn run(pass: LogicalPass, node: &Node<'_>) -> Result<Option<Vec<usize
         ));
     }
     let order = match pass {
-        LogicalPass::CommonSubexpressionElimination => {
-            return Err("common-subexpression elimination rewrites the graph, not one node".into())
+        LogicalPass::CommonSubexpressionElimination | LogicalPass::NeighborhoodWindowPushdown => {
+            return Err(format!("{pass:?} is not a reordering of one node's ops"))
         }
         LogicalPass::IdentityElimination => eliminate_identities(node)?,
         LogicalPass::SpatialWindowPushdown => hoist_spatial_windows(node)?,
@@ -149,6 +173,14 @@ fn is_identity(node: &Node<'_>, i: usize) -> Result<bool, String> {
     })
 }
 
+/// Whether a spatial window may move from after `step` to before it as it
+/// stands: `step` reads each pixel alone, and nothing but its input.
+fn crosses_pointwise(step: &crate::catalog::TypedOp) -> bool {
+    !step.reads_other_nodes()
+        && !step.reads_shape()
+        && step.spatial_dependency() == SpatialDependency::Pointwise
+}
+
 /// Each crop hoisted to the front of the pointwise run before it.
 ///
 /// The run stops at the first op the window may not cross (its spatial rule
@@ -162,11 +194,7 @@ fn is_identity(node: &Node<'_>, i: usize) -> Result<bool, String> {
 /// tail of the order built so far.
 fn hoist_spatial_windows(node: &Node<'_>) -> Result<Vec<usize>, String> {
     let steps = node.ops;
-    let crossable = |step: &crate::catalog::TypedOp| {
-        !step.reads_other_nodes()
-            && !step.reads_shape()
-            && step.spatial_dependency() == SpatialDependency::Pointwise
-    };
+    let crossable = crosses_pointwise;
     let mut order: Vec<usize> = Vec::with_capacity(steps.len());
     for (i, step) in steps.iter().enumerate() {
         if !step.is_spatial_window() || step.reads_shape() {
@@ -180,6 +208,63 @@ fn hoist_spatial_windows(node: &Node<'_>) -> Result<Vec<usize>, String> {
         order.insert(j, i);
     }
     Ok(order)
+}
+
+/// Each window that follows a neighbourhood op taken before it instead,
+/// grown by the op's radius: `[op, window]` becomes `[grown window, op,
+/// window in the grown one]` (`ViewOp::dilated`), so the op reads the pixels
+/// the window needs and no others.
+///
+/// The op must say how far it reads, as a literal
+/// (`SpatialDependency::Neighborhood`), keep its input's shape, and read
+/// nothing else (another node, or its own input's shape through `this`,
+/// which the window would shrink).
+///
+/// An op that already reads a window is left: one directly before it, or
+/// before the pointwise ops leading up to it, which is where
+/// [`hoist_spatial_windows`] moves the window this pass puts there. That is
+/// the form this pass leaves, so it is what stops it applying twice; it also
+/// leaves a filter between two windows the user wrote.
+fn widen_windows(node: &Node<'_>) -> Option<Vec<crate::catalog::TypedOp>> {
+    use view_buffer::ops::{OpShape, Sym};
+    let reach = |step: &crate::catalog::TypedOp| match step.spatial_dependency() {
+        SpatialDependency::Neighborhood(support)
+            if !step.reads_other_nodes()
+                && !step.reads_shape()
+                && step.shape() == OpShape::Preserve =>
+        {
+            match support.radius {
+                Sym::Known(radius) => Some(radius),
+                Sym::PerRow => None,
+            }
+        }
+        _ => None,
+    };
+    let mut ops: Vec<crate::catalog::TypedOp> = Vec::with_capacity(node.ops.len() + 2);
+    let mut changed = false;
+    for step in node.ops {
+        let windowed = match ops.split_last() {
+            Some((_, before)) => before
+                .iter()
+                .rev()
+                .find(|op| !crosses_pointwise(op))
+                .is_some_and(|op| op.is_spatial_window()),
+            None => false,
+        };
+        let grown = match ops.last().and_then(reach) {
+            Some(radius) if !windowed => step.dilated_window(radius),
+            _ => None,
+        };
+        match grown {
+            Some((before, after)) => {
+                let op = ops.pop().expect("an op precedes the window");
+                ops.extend([before, op, after]);
+                changed = true;
+            }
+            None => ops.push(step.clone()),
+        }
+    }
+    changed.then_some(ops)
 }
 
 #[cfg(test)]
@@ -251,6 +336,122 @@ mod tests {
         let order = run(LogicalPass::SpatialWindowPushdown, &node(&o, &s)).unwrap();
         // blur is a neighbourhood op: the crop stops after it.
         assert_eq!(order, Some(vec![0, 3, 1, 2]));
+    }
+
+    /// The ops a node becomes under the neighbourhood pushdown, on the wire.
+    fn widened(values: &[serde_json::Value]) -> Option<Vec<serde_json::Value>> {
+        let o = ops(values);
+        let s = vec![image(40, 50); o.len() + 1];
+        rewritten(LogicalPass::NeighborhoodWindowPushdown, &node(&o, &s))
+            .unwrap()
+            .map(|ops| ops.iter().map(crate::plan::wire).collect())
+    }
+
+    #[test]
+    fn a_crop_is_taken_before_a_filter_grown_by_its_reach() {
+        // blur(1.0) reads ceil(3 sigma) = 3 pixels out.
+        let got = widened(&[
+            json!({"op": "blur", "sigma": 1.0}),
+            json!({"op": "crop", "top": 10, "left": 2, "height": 4, "width": 6}),
+        ])
+        .unwrap();
+        assert_eq!(
+            got,
+            [
+                // Grown by 3 on every side; the left edge clips at the image's.
+                json!({"op": "crop_clip", "top": 7, "left": -1, "height": 10, "width": 12}),
+                json!({"op": "blur", "sigma": 1.0}),
+                // Where the window lies in what was kept: 3 rows down, and 2
+                // columns in (the grown window starts at column 0, not -1).
+                json!({"op": "crop", "top": 3, "left": 2, "height": 4, "width": 6}),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_pushdown_leaves_what_it_made_and_what_it_cannot_prove() {
+        let crop = json!({"op": "crop", "top": 10, "left": 2, "height": 4, "width": 6});
+        // Its own result: the filter already reads a window.
+        let once = widened(&[json!({"op": "blur", "sigma": 1.0}), crop.clone()]).unwrap();
+        assert_eq!(widened(&once), None);
+        for kept in [
+            // A reach known only per row.
+            vec![json!({"op": "blur", "sigma": {"$slot": 0}}), crop.clone()],
+            // An op with no bounded reach.
+            vec![
+                json!({"op": "canny", "low_threshold": 50.0, "high_threshold": 150.0}),
+                crop.clone(),
+            ],
+            // A window placed per row.
+            vec![
+                json!({"op": "blur", "sigma": 1.0}),
+                json!({"op": "crop", "top": {"$slot": 0}, "left": 0, "height": 4, "width": 6}),
+            ],
+            // A padded crop fills outside the image, which the filter would
+            // read as data.
+            vec![
+                json!({"op": "blur", "sigma": 1.0}),
+                json!({"op": "crop_pad", "top": -2, "left": 0, "height": 4, "width": 6, "value": 0.0}),
+            ],
+        ] {
+            assert_eq!(widened(&kept), None, "{kept:?}");
+        }
+    }
+
+    /// The window this pass puts before a filter is hoisted further by the
+    /// pointwise pushdown; the filter still counts as reading a window, or
+    /// the two passes would feed each other for ever.
+    #[test]
+    fn the_two_pushdowns_settle_together() {
+        let mut o = ops(&[
+            json!({"op": "grayscale"}),
+            json!({"op": "blur", "sigma": 1.0}),
+            json!({"op": "crop", "top": 10, "left": 10, "height": 4, "width": 6}),
+        ]);
+        let mut rounds = 0;
+        loop {
+            let before = o.clone();
+            for pass in [
+                LogicalPass::SpatialWindowPushdown,
+                LogicalPass::NeighborhoodWindowPushdown,
+            ] {
+                let s = vec![image(40, 50); o.len() + 1];
+                if let Some(next) = rewritten(pass, &node(&o, &s)).unwrap() {
+                    o = next;
+                }
+            }
+            if o == before {
+                break;
+            }
+            rounds += 1;
+            assert!(rounds < 5, "still changing: {o:?}");
+        }
+        let names: Vec<&str> = o.iter().map(crate::catalog::TypedOp::name).collect();
+        assert_eq!(names, ["crop_clip", "grayscale", "blur", "crop"]);
+    }
+
+    #[test]
+    fn a_window_crosses_each_filter_of_a_chain_in_turn() {
+        let mut o = ops(&[
+            json!({"op": "blur", "sigma": 1.0}),
+            json!({"op": "erode", "ksize": 3, "iterations": 2, "footprint": "square"}),
+            json!({"op": "crop", "top": 10, "left": 10, "height": 4, "width": 6}),
+        ]);
+        // Each application moves the window past one more filter.
+        for _ in 0..4 {
+            let s = vec![image(40, 50); o.len() + 1];
+            match rewritten(LogicalPass::NeighborhoodWindowPushdown, &node(&o, &s)).unwrap() {
+                Some(next) => o = next,
+                None => break,
+            }
+        }
+        let names: Vec<&str> = o.iter().map(crate::catalog::TypedOp::name).collect();
+        assert_eq!(names, ["crop_clip", "blur", "crop_clip", "erode", "crop"]);
+        // The first window reaches blur's 3 and erode's 2 further out.
+        assert_eq!(
+            crate::plan::wire(&o[0]),
+            json!({"op": "crop_clip", "top": 5, "left": 5, "height": 14, "width": 16})
+        );
     }
 
     #[test]

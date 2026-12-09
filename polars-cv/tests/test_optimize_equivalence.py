@@ -70,6 +70,20 @@ def _sink_output(
     return df.select(out=expr)["out"].to_list()
 
 
+def _array_output(df: pl.DataFrame, pipe: Pipeline, flags: OptFlags) -> list:
+    """A pipeline's output as each row's array: dtype, shape and exactly its
+    elements (``compact=True``).
+
+    The uncompacted tensor struct is the row's *storage*: the whole buffer it
+    is a view into, with the strides and offset that read it out. A pass that
+    makes an op produce a smaller buffer (a window taken before a filter)
+    leaves the array as it was and its storage smaller, so such a pass is held
+    to the array.
+    """
+    expr = pl.col("image").cv.pipe(pipe).sink("tensor", compact=True, opt_flags=flags)
+    return df.select(out=expr)["out"].to_list()
+
+
 def _src() -> Pipeline:
     return Pipeline().source("image_bytes")
 
@@ -361,6 +375,110 @@ _POINTWISE_CROP_CASES: list[tuple[str, object]] = [
 ]
 
 
+# Chains where the neighbourhood pushdown fires: a window after one or more
+# filters, in the interior, on an edge, in a corner, clipped, and behind
+# pointwise ops the grown window then also crosses. (The exactness of each
+# filter is swept op by op in Rust, `graph/window_parity.rs`; these hold the
+# whole pipeline, decode to sink, under every flag subset.)
+_FILTER_CROP_CASES: list[tuple[str, object]] = [
+    ("blur", lambda p: p.blur(1.5).crop(top=20, left=18, height=16, width=16)),
+    ("blur_corner", lambda p: p.blur(2.0).crop(top=0, left=0, height=9, width=7)),
+    ("blur_far_edge", lambda p: p.blur(2.0).crop(top=80, left=85, height=16, width=11)),
+    (
+        "blur_clipped",
+        lambda p: p.blur(1.0).crop_clip(top=-4, left=90, height=20, width=20),
+    ),
+    ("blur_to_end", lambda p: p.blur(1.0).crop(top=70, left=5)),
+    (
+        "erode_then_blur",
+        lambda p: (
+            p.grayscale()
+            .threshold(128)
+            .erode(ksize=5)
+            .blur(1.0)
+            .crop(top=22, left=22, height=12, width=12)
+        ),
+    ),
+    (
+        "pointwise_between",
+        lambda p: (
+            p.blur(1.0)
+            .cast("f32")
+            .scale(0.5)
+            .grayscale()
+            .dilate(ksize=3)
+            .invert()
+            .crop(top=30, left=4, height=10, width=10)
+        ),
+    ),
+    (
+        "sobel",
+        lambda p: (
+            p.grayscale().sobel(axis="x").crop(top=20, left=20, height=8, width=8)
+        ),
+    ),
+    (
+        "median",
+        lambda p: p.rank_filter(height=5, width=5).crop(
+            top=0, left=40, height=8, width=8
+        ),
+    ),
+    (
+        "user_window_first",
+        lambda p: (
+            p.crop(top=8, left=8, height=64, width=64)
+            .blur(1.0)
+            .crop(top=4, left=4, height=8, width=8)
+        ),
+    ),
+]
+
+
+@plugin_required
+class TestNeighborhoodPushdownEquivalence:
+    """Taking a window before a filter, grown by its reach, changes no byte."""
+
+    @pytest.mark.parametrize(
+        ("case_id", "build"),
+        _FILTER_CROP_CASES,
+        ids=[c[0] for c in _FILTER_CROP_CASES],
+    )
+    def test_identical_across_all_flag_subsets(
+        self, sample_df: pl.DataFrame, case_id: str, build: object
+    ) -> None:
+        pipe = build(_src())  # type: ignore[operator]
+        outputs = [_array_output(sample_df, pipe, f) for f in _all_flag_subsets()]
+        assert outputs[0] and outputs[0][0] is not None, (
+            f"{case_id}: produced an empty/null output"
+        )
+        for other in outputs[1:]:
+            assert other == outputs[0], f"{case_id}: output changed under a flag subset"
+
+    @pytest.mark.parametrize(
+        ("case_id", "build"),
+        [c for c in _FILTER_CROP_CASES if c[0] != "user_window_first"],
+        ids=[c[0] for c in _FILTER_CROP_CASES if c[0] != "user_window_first"],
+    )
+    def test_pass_fires(self, case_id: str, build: object) -> None:
+        pipe = build(_src())  # type: ignore[operator]
+
+        def ops(flag: bool) -> list[str]:
+            flags = OptFlags(neighborhood_window_pushdown=flag)
+            graph = pl.col("image").cv.pipe(pipe).graph("tensor", opt_flags=flags)
+            (node_ops,) = graph_ops(graph)
+            return node_ops
+
+        assert ops(True)[0] == "crop_clip", f"{case_id}: the window stayed behind"
+        assert "crop_clip" not in ops(False) or case_id == "blur_clipped"
+
+    def test_a_filter_already_reading_a_window_is_left(self) -> None:
+        # The form the pass leaves is the form it does not touch.
+        (_, build) = next(c for c in _FILTER_CROP_CASES if c[0] == "user_window_first")
+        pipe = build(_src())  # type: ignore[operator]
+        graph = pl.col("image").cv.pipe(pipe).graph("tensor")
+        assert graph_ops(graph) == [["crop", "blur", "crop"]]
+
+
 @plugin_required
 class TestSpatialPushdownEquivalence:
     """Hoisting a crop past a Pointwise run is byte-exact — and actually fires.
@@ -552,6 +670,12 @@ _PER_OPT_CASES: list[tuple[str, object, str]] = [
         "spatial_window_pushdown",
         lambda p: p.grayscale().crop(top=1, left=1, height=16, width=16),
         "tensor",
+    ),
+    (
+        "neighborhood_window_pushdown",
+        lambda p: p.blur(1.5).crop(top=20, left=18, height=16, width=16),
+        # Not "tensor": its struct is the row's storage (see `_array_output`).
+        "png",
     ),
     ("cast_chain_collapse", lambda p: p.cast("u16").cast("f32"), "tensor"),
     ("cast_identity", lambda p: p.cast("u8"), "tensor"),

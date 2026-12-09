@@ -342,6 +342,7 @@ class LogicalPass(str, Enum):
     COMMON_SUBEXPRESSION_ELIMINATION = "common_subexpression_elimination"
     IDENTITY_ELIMINATION = "identity_elimination"
     SPATIAL_WINDOW_PUSHDOWN = "spatial_window_pushdown"
+    NEIGHBORHOOD_WINDOW_PUSHDOWN = "neighborhood_window_pushdown"
 
 
 class NormalizeMethod(str, Enum):
@@ -672,6 +673,11 @@ PASS_CATALOG: tuple[tuple[str, str, str], ...] = (
         "Hoist a spatial window (a crop/ROI) earlier past ops it commutes with, so upstream ops process fewer pixels.",
     ),
     (
+        "neighborhood_window_pushdown",
+        "logical",
+        "Take a crop before the filter it follows (a blur, a morphology, a convolution), grown by the filter's reach, so the filter runs on the window instead of the whole image.",
+    ),
+    (
         "cast_chain_collapse",
         "engine",
         "Drop a redundant intermediate cast from a cast chain when the intermediate dtype losslessly holds the input and dropping it keeps the final cast's conversion (a narrowing intermediate quantizes, and a float between an integer input and an integer target saturates, so both are kept).",
@@ -706,6 +712,7 @@ class _OptFlagFields:
     common_subexpression_elimination: bool = True
     identity_elimination: bool = True
     spatial_window_pushdown: bool = True
+    neighborhood_window_pushdown: bool = True
     cast_chain_collapse: bool = True
     cast_identity: bool = True
     view_flip_involution: bool = True

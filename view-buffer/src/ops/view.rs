@@ -214,6 +214,123 @@ impl ViewOp {
     }
 }
 
+impl ViewOp<crate::mode::Wire> {
+    /// This window taken through an op that reads `radius` pixels around
+    /// each one ([`SpatialDependency::Neighborhood`](crate::ops::SpatialDependency)):
+    /// the window to take *before* that op, this one grown by `radius` on
+    /// every side and clipped to the input, and the window to take after it,
+    /// this one in the grown window's coordinates. So
+    /// `window(op(x)) == after(op(before(x)))`, and the op reads only what
+    /// the window needs.
+    ///
+    /// The image's own edges stay edges: where the grown window is clipped,
+    /// the op meets the same border it met in the whole image. A window the
+    /// input does not hold is refused as before, by `after`.
+    ///
+    /// `None` unless this is a window on the H/W plane with every parameter
+    /// a literal, of a size the grown window can spell.
+    pub fn dilated(&self, radius: usize) -> Option<(Self, Self)> {
+        use crate::mode::Param;
+        fn lit<T: Copy>(p: &Param<T>) -> Option<T> {
+            match p {
+                Param::Lit(v) => Some(*v),
+                Param::Slot(_) | Param::This(_) => None,
+            }
+        }
+        // `None` (to the end) stays to the end; `Some` must be a literal.
+        fn extent(p: &Option<Param<u32>>) -> Option<Option<i64>> {
+            match p {
+                None => Some(None),
+                Some(p) => lit(p).map(|v| Some(i64::from(v))),
+            }
+        }
+        // One axis: (origin, extent) before, and (origin, extent) after.
+        type Axis = ((i64, Option<u32>), (i64, Option<u32>));
+        let axis = |origin: i64, len: Option<i64>, clipped: bool| -> Option<Axis> {
+            let r = i64::try_from(radius).ok()?;
+            let grown = origin.checked_sub(r)?;
+            let before = match len {
+                None => None,
+                Some(len) => Some(u32::try_from(len.checked_add(r.checked_mul(2)?)?).ok()?),
+            };
+            // Where the window starts inside the grown one, once both are
+            // clipped at the input's first row or column.
+            let start = origin.max(0) - grown.max(0);
+            let after = match len {
+                None => None,
+                // A clipped window keeps what lies at or past the edge; one
+                // wholly before it holds nothing, and is left to refuse as
+                // it stands.
+                Some(len) if clipped => Some(
+                    u32::try_from(origin.checked_add(len)? - origin.max(0))
+                        .ok()
+                        .filter(|&n| n > 0)?,
+                ),
+                Some(len) => Some(u32::try_from(len).ok().filter(|&n| n > 0)?),
+            };
+            Some(((grown, before), (start, after)))
+        };
+        let param = |v: Option<u32>| v.map(Param::Lit);
+        let (top, left, height, width, clipped) = match self {
+            ViewOp::Crop {
+                top,
+                left,
+                height,
+                width,
+            } => (
+                i64::from(lit(top)?),
+                i64::from(lit(left)?),
+                extent(height)?,
+                extent(width)?,
+                false,
+            ),
+            ViewOp::CropClip {
+                top,
+                left,
+                height,
+                width,
+            } => (lit(top)?, lit(left)?, extent(height)?, extent(width)?, true),
+            // A padded crop fills outside the input, which the op would then
+            // read as data; the rest are not windows.
+            ViewOp::CropPad { .. }
+            | ViewOp::Transpose { .. }
+            | ViewOp::Reshape { .. }
+            | ViewOp::Flip { .. }
+            | ViewOp::ChannelSelect { .. }
+            | ViewOp::Squeeze { .. }
+            | ViewOp::ExpandDims { .. }
+            | ViewOp::Slice { .. }
+            | ViewOp::Rotate90
+            | ViewOp::Rotate180
+            | ViewOp::Rotate270 => return None,
+        };
+        let ((t0, h0), (t1, h1)) = axis(top, height, clipped)?;
+        let ((l0, w0), (l1, w1)) = axis(left, width, clipped)?;
+        let before = ViewOp::CropClip {
+            top: Param::Lit(t0),
+            left: Param::Lit(l0),
+            height: param(h0),
+            width: param(w0),
+        };
+        let after = if clipped {
+            ViewOp::CropClip {
+                top: Param::Lit(t1),
+                left: Param::Lit(l1),
+                height: param(h1),
+                width: param(w1),
+            }
+        } else {
+            ViewOp::Crop {
+                top: Param::Lit(u32::try_from(t1).ok()?),
+                left: Param::Lit(u32::try_from(l1).ok()?),
+                height: param(h1),
+                width: param(w1),
+            }
+        };
+        Some((before, after))
+    }
+}
+
 impl<M: Mode> ViewOp<M> {
     /// Refuse a parameter combination no row can execute. A view op's
     /// parameters are independent (a permutation is checked against the

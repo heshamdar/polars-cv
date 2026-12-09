@@ -419,8 +419,9 @@ class TestSpatialWindowPushdown:
             "crop",
         ]
 
-    def test_neighborhood_op_is_a_barrier(self) -> None:
-        # blur is Neighborhood: a crop may not cross it in this phase.
+    def test_neighborhood_op_is_a_barrier_to_a_bare_crop(self) -> None:
+        # blur is Neighborhood: a crop does not cross it as it stands. (The
+        # neighbourhood pushdown crosses it with a grown window instead.)
         pipe = (
             Pipeline()
             .source("image_bytes")
@@ -429,8 +430,29 @@ class TestSpatialWindowPushdown:
             .crop(top=0, left=0, height=8, width=8)
         )
         graph = _graph_of(pipe)
-        graph.optimize(OptFlags.all())
+        graph.optimize(OptFlags.parse("all,-neighborhood_window_pushdown"))
         assert _node_ops(graph) == ["grayscale", "blur", "crop"]
+
+    def test_a_crop_is_taken_before_a_filter_as_a_grown_window(self) -> None:
+        pipe = (
+            Pipeline()
+            .source("image_bytes")
+            .grayscale()
+            .blur(1.0)
+            .crop(top=10, left=10, height=8, width=8)
+        )
+        graph = _graph_of(pipe)
+        graph.optimize(OptFlags.all())
+        # The grown window is a window like any other, so it also moves ahead
+        # of the pointwise op before the blur.
+        assert _node_ops(graph) == ["crop_clip", "grayscale", "blur", "crop"]
+        (node,) = graph._physical_nodes().values()
+        grown, _, _, inner = node["ops"]
+        # blur(1.0) reads 3 pixels out.
+        assert (grown["top"], grown["left"]) == (7, 7)
+        assert (grown["height"], grown["width"]) == (14, 14)
+        assert (inner["top"], inner["left"]) == (3, 3)
+        assert (inner["height"], inner["width"]) == (8, 8)
 
     def test_geometric_op_is_a_barrier(self) -> None:
         # resize is Geometric: a crop may not cross it in this phase.
