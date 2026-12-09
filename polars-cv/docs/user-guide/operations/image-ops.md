@@ -328,10 +328,19 @@ Pipeline().source("image_bytes").adjust_gamma(gamma=2.0)   # darker
 
 ### Brightness
 
-Scale pixel values with clamping.
+Scale pixel values, clamped to `[0, 255]`.
 
 ```python
 Pipeline().source("image_bytes").adjust_brightness(factor=1.3)
+```
+
+The clamp is to `[0, 255]` whatever the pixel dtype, so `adjust_brightness` is
+for 8-bit images: a 16-bit image is cut off at 255 and a float image in
+`[0, 1]` is left unclamped. For those, write the pair it stands for with the
+range you mean:
+
+```python
+Pipeline().source("image_bytes", dtype="u16").scale(1.3).clamp(0, 65535)
 ```
 
 ### Invert

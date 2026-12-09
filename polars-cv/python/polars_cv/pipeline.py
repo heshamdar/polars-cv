@@ -742,6 +742,11 @@ class Pipeline(_OpsMixin):
 
         Convenience method equivalent to ``.scale(factor).clamp(min_val=0, max_val=255)``.
 
+        The clamp is to [0, 255] whatever the pixel dtype, so this is for 8-bit
+        images: a 16-bit image is cut off at 255 and a float image in [0, 1] is
+        left unclamped. For those, write the pair with the range you mean, e.g.
+        ``.scale(factor).clamp(min_val=0, max_val=65535)``.
+
         Args:
             factor: Brightness factor. 1.0 = no change, >1 = brighter, <1 = darker.
             preserve_dtype: If True, cast the result back to the dtype the
