@@ -24,7 +24,7 @@ use crate::contour_accessor;
 use crate::namespaces::accessor::Form;
 use crate::namespaces::arity::{elementwise_field, Arity, ContourOutput};
 use crate::namespaces::columns::{BBoxColumn, ContourColumn, PointColumn};
-use crate::namespaces::fns::{BBoxFn, ContourFn};
+use crate::namespaces::fns::ContourFn;
 use crate::namespaces::params::{check_range, parsed_as_another, GeomKwargs, GeomParams};
 use view_buffer::mode::Wire;
 
@@ -69,7 +69,7 @@ pub fn contour_to_anyvalue(contour: &view_buffer::geometry::contour::Contour) ->
                 &point_schema,
                 false,
             )
-            .unwrap_or_else(|_| Series::new_empty(PlSmallStr::from_static("hole"), &point_schema));
+            .expect("a hole's points build a point-struct Series");
             AnyValue::List(hole_series)
         })
         .collect();
@@ -82,7 +82,7 @@ pub fn contour_to_anyvalue(contour: &view_buffer::geometry::contour::Contour) ->
         &point_schema,
         false,
     )
-    .unwrap_or_else(|_| Series::new_empty(PlSmallStr::from_static("exterior"), &point_schema));
+    .expect("the exterior's points build a point-struct Series");
 
     // Build the holes series (list of lists)
     let hole_list_schema = DataType::List(Box::new(point_schema.clone()));
@@ -92,7 +92,7 @@ pub fn contour_to_anyvalue(contour: &view_buffer::geometry::contour::Contour) ->
         &hole_list_schema,
         false,
     )
-    .unwrap_or_else(|_| Series::new_empty(PlSmallStr::from_static("holes"), &hole_list_schema));
+    .expect("the holes build a list-of-points Series");
 
     // Create the outer contour struct. The field layout is declared once in
     // `namespaces::schema::contour_fields`; this reads it rather than re-spelling it.
@@ -140,7 +140,7 @@ fn build_pairwise_matrix_series(
     Series::from_any_values_and_dtype(name, &rows, &dtype, true)
 }
 
-fn pairwise_iou_output_type(input_fields: &[Field]) -> PolarsResult<Field> {
+pub(super) fn pairwise_iou_output_type(input_fields: &[Field]) -> PolarsResult<Field> {
     let name = input_fields
         .first()
         .map(|f| f.name().clone())
@@ -180,7 +180,7 @@ fn correspondence_fields() -> Vec<Field> {
     ]
 }
 
-fn correspondence_output_type(input_fields: &[Field]) -> PolarsResult<Field> {
+pub(super) fn correspondence_output_type(input_fields: &[Field]) -> PolarsResult<Field> {
     let name = input_fields
         .first()
         .map(|f| f.name().clone())
@@ -293,7 +293,7 @@ fn parse_order_list(value: &AnyValue, n_left: usize) -> PolarsResult<Vec<usize>>
 /// is shared. The two functions this replaced were near-verbatim duplicates.
 type Sides<T> = (Option<Vec<Option<T>>>, Option<Vec<Option<T>>>);
 
-fn correspond_rows<T>(
+pub(super) fn correspond_rows<T>(
     inputs: &[Series],
     params: &GeomParams,
     (threshold, order): (&Param<f64>, &Option<ColumnRef>),
@@ -353,7 +353,7 @@ fn correspond_rows<T>(
 /// Drive one pairwise-IoU entry point over its rows: the contour and bbox
 /// forms differ only in how a row's two sides are read and how the matrix is
 /// built.
-fn pairwise_rows<T>(
+pub(super) fn pairwise_rows<T>(
     inputs: &[Series],
     params: &GeomParams,
     sides: impl Fn(usize) -> PolarsResult<Sides<T>> + Sync,
@@ -981,59 +981,6 @@ contour_accessor! {
         let direction = params.value(direction, row)?;
         Ok(transforms::ensure_winding(contour, direction))
     }
-}
-
-// ============================================================================
-// BBox Matching Plugin Functions
-// ============================================================================
-
-/// Pairwise IoU matrix between two sets of bounding boxes.
-#[polars_expr(output_type_func=pairwise_iou_output_type)]
-fn bbox_pairwise_iou(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
-    const NAME: &str = "bbox_pairwise_iou";
-    let (op, params) = GeomParams::parse::<BBoxFn<Wire>>(inputs, kwargs, NAME)?;
-    let BBoxFn::PairwiseIou { other } = &op else {
-        return Err(parsed_as_another(NAME));
-    };
-    let (preds, gts) = (
-        BBoxColumn::new(&inputs[0]),
-        BBoxColumn::new(params.column(other)),
-    );
-    pairwise_rows(
-        inputs,
-        &params,
-        |i| Ok((preds.row(i)?, gts.row(i)?)),
-        pairwise::bbox_iou_matrix,
-    )
-}
-
-/// One-to-one correspondence between two bbox sets by overlap.
-///
-/// The bbox half of [`contour_correspond`], sharing its driver so the two
-/// cannot disagree about the rule, the threshold, the order or the output.
-#[polars_expr(output_type_func=correspondence_output_type)]
-fn bbox_correspond(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
-    const NAME: &str = "bbox_correspond";
-    let (op, params) = GeomParams::parse::<BBoxFn<Wire>>(inputs, kwargs, NAME)?;
-    let BBoxFn::Correspond {
-        other,
-        threshold,
-        order,
-    } = &op
-    else {
-        return Err(parsed_as_another(NAME));
-    };
-    let (left, right) = (
-        BBoxColumn::new(&inputs[0]),
-        BBoxColumn::new(params.column(other)),
-    );
-    correspond_rows(
-        inputs,
-        &params,
-        (threshold, order),
-        |i| Ok((left.row(i)?, right.row(i)?)),
-        |_, _, l, r| Ok(pairwise::bbox_iou_matrix(l, r)),
-    )
 }
 
 #[cfg(test)]

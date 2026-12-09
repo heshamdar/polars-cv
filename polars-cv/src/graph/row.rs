@@ -239,20 +239,14 @@ pub(crate) fn run_step(
                     &image, &mask,
                 )))
             }
-            Role::NormalizePercentileMasked {
-                low,
-                high,
-                out_dtype,
-                ..
-            } => {
+            Role::NormalizePercentileMasked { low, high, .. } => {
                 let [image, mask] = exactly(name, buffers()?)?;
+                // The dtype the planner planned: the op's own rule, which
+                // holds the default for an absent `out_dtype`.
+                let out_dtype = graph.output_dtype_rule().resolve(image.dtype());
                 Ok(NodeOutput::from_buffer(
                     view_buffer::ops::normalize_percentile_masked(
-                        &image,
-                        &mask,
-                        *low,
-                        *high,
-                        out_dtype.unwrap_or(view_buffer::DType::F32),
+                        &image, &mask, *low, *high, out_dtype,
                     ),
                 ))
             }

@@ -159,8 +159,8 @@ pub fn build_numpy_series(
     // Build all five columns
     let data_col = build_data_column(&encoded)?;
     let dtype_col = build_dtype_column(&encoded);
-    let shape_col = build_shape_column(&encoded)?;
-    let strides_col = build_strides_column(&encoded)?;
+    let shape_col = build_shape_column(&encoded);
+    let strides_col = build_strides_column(&encoded);
     let offset_col = build_offset_column(&encoded);
 
     // A null row is a null *struct*, like every other sink's null row, so
@@ -458,73 +458,37 @@ fn build_dtype_column(rows: &[Option<NumpyRowOutput>]) -> Series {
 }
 
 /// Build the 'shape' column (List[UInt64]) from encoded rows.
-fn build_shape_column(rows: &[Option<NumpyRowOutput>]) -> PolarsResult<Series> {
-    let values: Vec<Option<Series>> = rows
-        .iter()
-        .map(|opt| {
-            opt.as_ref().map(|r| {
-                let dims: Vec<u64> = r.shape.clone();
-                Series::new(PlSmallStr::from_static(""), dims)
-            })
-        })
-        .collect();
-
-    // Build list column from the series values
+fn build_shape_column(rows: &[Option<NumpyRowOutput>]) -> Series {
     let mut builder = ListPrimitiveChunkedBuilder::<UInt64Type>::new(
         PlSmallStr::from_static("shape"),
         rows.len(),
         8, // Initial capacity per list
         DataType::UInt64,
     );
-
-    for opt_series in values {
-        match opt_series {
-            Some(s) => {
-                let ca = s.u64()?;
-                builder.append_slice(ca.cont_slice().unwrap_or(&[]));
-            }
-            None => {
-                builder.append_null();
-            }
+    for row in rows {
+        match row {
+            Some(r) => builder.append_slice(&r.shape),
+            None => builder.append_null(),
         }
     }
-
-    Ok(builder.finish().into_series())
+    builder.finish().into_series()
 }
 
 /// Build the 'strides' column (List[Int64]) from encoded rows.
-fn build_strides_column(rows: &[Option<NumpyRowOutput>]) -> PolarsResult<Series> {
-    let values: Vec<Option<Series>> = rows
-        .iter()
-        .map(|opt| {
-            opt.as_ref().map(|r| {
-                let strides: Vec<i64> = r.strides.clone();
-                Series::new(PlSmallStr::from_static(""), strides)
-            })
-        })
-        .collect();
-
-    // Build list column from the series values
+fn build_strides_column(rows: &[Option<NumpyRowOutput>]) -> Series {
     let mut builder = ListPrimitiveChunkedBuilder::<Int64Type>::new(
         PlSmallStr::from_static("strides"),
         rows.len(),
         8, // Initial capacity per list
         DataType::Int64,
     );
-
-    for opt_series in values {
-        match opt_series {
-            Some(s) => {
-                let ca = s.i64()?;
-                builder.append_slice(ca.cont_slice().unwrap_or(&[]));
-            }
-            None => {
-                builder.append_null();
-            }
+    for row in rows {
+        match row {
+            Some(r) => builder.append_slice(&r.strides),
+            None => builder.append_null(),
         }
     }
-
-    Ok(builder.finish().into_series())
+    builder.finish().into_series()
 }
 
 /// Build the 'offset' column (UInt64) from encoded rows.
