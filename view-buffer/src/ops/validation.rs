@@ -62,7 +62,67 @@ pub fn validate_concrete(
         .iter()
         .map(|&d| PlannedDType::Known(d))
         .collect();
-    op.validate(&shapes, &dtypes)
+    op.validate(&shapes, &dtypes)?;
+    check_output_size(op, input_shapes, input_dtypes)
+}
+
+/// Refuse an op whose output, over these known inputs, is larger than any of
+/// them *and* over the allocation budget a decode is held to
+/// ([`ImageAdapter::decode_budget`](crate::interop::image::ImageAdapter::decode_budget)).
+///
+/// An op sized by a parameter (`resize`, `pad`, `warp_affine`, a resize by a
+/// per-row scale) allocates what it is told, and a failed allocation aborts
+/// the process: no row policy sees it. The output's shape is the op's own
+/// [`OpShape`](crate::ops::shape_rule::OpShape) on the row's sizes, so this
+/// is checked before any kernel runs, in checked arithmetic.
+///
+/// An output with no more elements than an input is never refused: a cast of
+/// a large buffer the caller already holds is not this check's business.
+/// Nor is a shape that is not knowable before execution.
+pub fn check_output_size(
+    op: &dyn crate::ops::traits::Op,
+    input_shapes: &[&[usize]],
+    input_dtypes: &[DType],
+) -> Result<(), ValidationError> {
+    let shapes: Vec<Vec<Dim>> = input_shapes.iter().map(|s| known_dims(s)).collect();
+    let shapes: Vec<&[Dim]> = shapes.iter().map(Vec::as_slice).collect();
+    let Some(out) = op.shape().dims(&shapes) else {
+        return Ok(());
+    };
+    let Some(out): Option<Vec<usize>> = out.iter().map(|d| d.known()).collect() else {
+        return Ok(());
+    };
+    let elements = |shape: &[usize]| {
+        shape
+            .iter()
+            .try_fold(1u64, |acc, &n| acc.checked_mul(n as u64))
+    };
+    let largest_input = input_shapes
+        .iter()
+        .map(|s| elements(s).unwrap_or(u64::MAX))
+        .max()
+        .unwrap_or(0);
+    let elem = input_dtypes
+        .first()
+        .map_or(1, |&d| op.resolve_output_dtype(d).size_of() as u64);
+    let out_elements = elements(&out);
+    if out_elements.is_some_and(|n| n <= largest_input) {
+        return Ok(());
+    }
+    let bytes = out_elements.and_then(|n| n.checked_mul(elem));
+    let budget = crate::interop::image::ImageAdapter::decode_budget();
+    match (bytes, budget) {
+        (Some(bytes), Some(max)) if bytes > max => Err(ValidationError::Generic {
+            message: format!(
+                "the output would be {out:?}, {bytes} bytes: over the {max}-byte budget an op \
+                 may grow its input to"
+            ),
+        }),
+        (None, _) => Err(ValidationError::Generic {
+            message: format!("the output would be {out:?}: too large to address"),
+        }),
+        (Some(_), _) => Ok(()),
+    }
 }
 
 // --- Shape Predicates ---

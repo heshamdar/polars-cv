@@ -313,6 +313,19 @@ declare its dtype rule would silently inherit `PreserveInput` and publish a
 schema execution cannot produce. The root `CLAUDE.md` names the five the
 planner's schema fold reads; the rule covers every required method.
 
+### Output-size budget
+
+`validation::validate_concrete` — the executor's call before an op runs on a
+row, behind `ViewExpr::try_apply_op` — runs `Op::validate` and then
+`validation::check_output_size`: the op's `OpShape` evaluated on the row's
+sizes, in checked arithmetic. An output with more elements than every input
+and more bytes than `ImageAdapter::decode_budget()` (`image`'s default
+`Limits`, the budget a decode is held to) is a `ValidationError`, because a
+failed allocation aborts the process and no row policy sees it. An output no
+larger than an input is never refused. A step the plugin runs outside
+`try_apply_op` (a graph op) is covered only if its own `validate_concrete`
+calls `check_output_size`. Guard: `tests/it/validation.rs::output_size_budget`.
+
 ## Alpha Channel Support
 
 Alpha channels are **always preserved** during image decoding. `from_dynamic_image()` produces:

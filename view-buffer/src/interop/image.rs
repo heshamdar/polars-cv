@@ -461,9 +461,15 @@ impl ImageAdapter {
     /// the full decode runs and reports that error, as it would without the
     /// shortcut.
     pub fn within_decode_budget(bytes: u64) -> bool {
-        image::Limits::default()
-            .max_alloc
-            .is_none_or(|max| bytes <= max)
+        Self::decode_budget().is_none_or(|max| bytes <= max)
+    }
+
+    /// The allocation budget itself, in bytes: `image`'s default `Limits`.
+    /// The one number a decode and an op that grows its input
+    /// ([`check_output_size`](crate::ops::validation::check_output_size))
+    /// are both held to.
+    pub fn decode_budget() -> Option<u64> {
+        image::Limits::default().max_alloc
     }
 
     /// The first `rows` rows of a PNG, as [`decode`](Self::decode) would
