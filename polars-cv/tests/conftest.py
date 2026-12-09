@@ -41,6 +41,25 @@ import polars_cv  # noqa: E402, F401
 _ENGINE_AFFINITY = os.environ.setdefault("POLARS_ENGINE_AFFINITY", "streaming")
 pl.Config.set_engine_affinity(_ENGINE_AFFINITY)  # type: ignore[arg-type]
 
+# No git a test starts reads the developer's or the machine's configuration:
+# the tests that build a throwaway repository commit in it, and a global
+# `commit.gpgsign=true` (or a hook path, a template directory, an alias) made
+# those commits fail or behave differently from one machine to the next. Set
+# for the whole process, so every subprocess inherits it, xdist workers
+# included; a repository's own `.git/config` is still read, which is all the
+# scans of this checkout (`git ls-files`, `git rev-parse`) need. This is the
+# one place the suite configures git: a test passes no `-c` identity of its
+# own (`test_git_reads_no_user_or_system_configuration`).
+GIT_ISOLATION = {
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "polars-cv tests",
+    "GIT_AUTHOR_EMAIL": "tests@polars-cv.invalid",
+    "GIT_COMMITTER_NAME": "polars-cv tests",
+    "GIT_COMMITTER_EMAIL": "tests@polars-cv.invalid",
+}
+os.environ.update(GIT_ISOLATION)
+
 if TYPE_CHECKING:
     pass
 

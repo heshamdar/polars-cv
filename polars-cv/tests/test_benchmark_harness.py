@@ -198,14 +198,13 @@ def test_every_rule_selector_resolves() -> None:
 
 def test_changed_files_include_uncommitted_work(tmp_path: Path) -> None:
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
-    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
     (tmp_path / "a.rs").write_text("")
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
-    subprocess.run([*git, "commit", "-qm", "a"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-qm", "a"], cwd=tmp_path, check=True)
     (tmp_path / "b.rs").write_text("")  # untracked
     (tmp_path / "a.rs").write_text("x")  # modified
     subprocess.run(["git", "add", "b.rs"], cwd=tmp_path, check=True)
-    subprocess.run([*git, "commit", "-qm", "b"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-qm", "b"], cwd=tmp_path, check=True)
     (tmp_path / "c.rs").write_text("")
     assert relevance.changed_files("HEAD~1", cwd=tmp_path) == ["a.rs", "b.rs", "c.rs"]
 
@@ -336,9 +335,8 @@ def test_the_relevance_cli_prints_a_reusable_selection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
-    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
     subprocess.run(
-        [*git, "commit", "-q", "--allow-empty", "-m", "a"], cwd=tmp_path, check=True
+        ["git", "commit", "-q", "--allow-empty", "-m", "a"], cwd=tmp_path, check=True
     )
     (tmp_path / "polars-cv" / "src" / "namespaces").mkdir(parents=True)
     (tmp_path / "polars-cv" / "src" / "namespaces" / "contour.rs").write_text("")
@@ -351,14 +349,13 @@ def test_the_relevance_cli_prints_a_reusable_selection(
 def test_a_deleted_or_renamed_file_is_not_a_changed_file(tmp_path: Path) -> None:
     # Its old path needs no rule: what replaced it (or its callers) is in the diff.
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
-    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
     (tmp_path / "old.rs").write_text("fn a() {}\n" * 20)
     (tmp_path / "gone.rs").write_text("")
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
-    subprocess.run([*git, "commit", "-qm", "a"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-qm", "a"], cwd=tmp_path, check=True)
     subprocess.run(["git", "mv", "old.rs", "new.rs"], cwd=tmp_path, check=True)
     subprocess.run(["git", "rm", "-q", "gone.rs"], cwd=tmp_path, check=True)
-    subprocess.run([*git, "commit", "-qm", "b"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-qm", "b"], cwd=tmp_path, check=True)
     assert relevance.changed_files("HEAD~1", cwd=tmp_path) == ["new.rs"]
 
 
