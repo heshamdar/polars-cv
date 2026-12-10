@@ -15,7 +15,7 @@ use view_buffer::{ViewBuffer, ViewDto, ViewExpr};
 use crate::formats::source::Source;
 use crate::params::ParamCtx;
 
-use crate::graph::row::{run_step, RowOutputs};
+use crate::graph::row::{run_step, RowOutputs, RowShared};
 use crate::graph::step::GraphStep;
 
 use crate::graph::decode::{decode_source_row, RowFetch};
@@ -495,6 +495,13 @@ impl CompiledGraph {
                         }
                     }
                 }
+                // A step with a null operand ends the node for this row when
+                // it is reached, after the steps before it have run. What
+                // follows never runs, so it is not resolved either: a `this`
+                // there would ask for the shape of an output that is null.
+                if node_outputs.operands(&step.operands).is_none() {
+                    break;
+                }
                 if let Some(c) = carried.as_mut() {
                     let resolved = dto_scratch.last().expect("the step was pushed above");
                     *c = c.after(resolved, node_outputs, &step.operands);
@@ -551,8 +558,10 @@ impl CompiledGraph {
                             &operands,
                             ctx,
                             row_idx,
-                            node_outputs.regions(),
-                            sum,
+                            RowShared {
+                                regions: node_outputs.regions(),
+                                sum,
+                            },
                         )?;
                     }
                 }

@@ -146,11 +146,18 @@ impl RowOutputs {
     }
 }
 
+/// What a step may share with the row's other steps.
+pub(crate) struct RowShared<'r> {
+    /// The row's contour regions ([`RowOutputs::regions`]).
+    pub(crate) regions: &'r RegionCache,
+    /// The step's input added up ([`RowOutputs::sum`]), when that input is
+    /// a node's output unchanged; `None` after any other step.
+    pub(crate) sum: Option<&'r SharedSum>,
+}
+
 /// Run one non-fusable step over its input and its gathered operands.
 ///
 /// `name` is the op's wire name, which prefixes every error the step raises.
-/// `sum` is the input's ([`RowOutputs::sum`]) when the input is a node's
-/// output unchanged, `None` after any other step.
 /// Fusable buffer ops (`GraphStep::Buffer`) never reach here: the executor
 /// accumulates them into one fused segment.
 pub(crate) fn run_step(
@@ -160,9 +167,9 @@ pub(crate) fn run_step(
     operands: &[&NodeOutput],
     ctx: &ParamCtx<'_>,
     row_idx: usize,
-    regions: &RegionCache,
-    sum: Option<&SharedSum>,
+    shared: RowShared<'_>,
 ) -> Result<NodeOutput, String> {
+    let RowShared { regions, sum } = shared;
     let named = |e: String| format!("{name}: {e}");
     let buffers = || step_buffers(step, name, &input, operands);
     match step {

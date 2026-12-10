@@ -74,13 +74,16 @@ struct Atom {
     reads: Vec<usize>,
 }
 
-/// Whether two values are one. A NaN parameter is unequal to itself, which
-/// would leave an op holding one unshared; such a value compares by how it
-/// prints, where NaN is NaN.
+/// Whether two values are one: equal, and printed alike. `==` alone is
+/// wrong both ways for a float parameter. A NaN is unequal to itself, which
+/// would leave an op holding one unshared, so a value unequal to itself
+/// compares by how it prints, where NaN is NaN. And `-0.0 == 0.0`, though an
+/// op given one writes a different sign bit than given the other; they
+/// print differently.
 fn same(a: &Value, b: &Value) -> bool {
     #[allow(clippy::eq_op)]
     let reflexive = a == a;
-    a == b || (!reflexive && format!("{a:?}") == format!("{b:?}"))
+    (a == b || !reflexive) && format!("{a:?}") == format!("{b:?}")
 }
 
 /// The runs of `nodes` (in their written order) that `outputs` need, each

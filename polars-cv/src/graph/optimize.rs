@@ -5,8 +5,10 @@
 //! The passes feed each other: a node pass can make two nodes equal (a no-op
 //! removed, a crop moved) that sharing then merges, and fusion gives the node
 //! passes longer runs to work on. Each pass only removes or moves ops, or
-//! merges nodes, so that is a few rounds; a graph still changing after
-//! [`MAX_ROUNDS`] is a pass that does not settle, and is refused.
+//! merges nodes, so that is a few rounds, more for a longer graph (a window
+//! moved past a filter and then past the pointwise ops before it takes a
+//! round for each such group); a graph still changing after [`max_rounds`]
+//! is a pass that does not settle, and is refused.
 
 use std::collections::{HashMap, HashSet};
 
@@ -15,7 +17,14 @@ use super::types::{GraphNode, NodeInput};
 use crate::passes::LogicalPass;
 use crate::plan::{Refs, State};
 
-const MAX_ROUNDS: usize = 16;
+/// The rounds `graph` may take: a few, and two for each op it holds.
+fn max_rounds(graph: &Nodes) -> usize {
+    16 + 2 * graph
+        .nodes
+        .iter()
+        .map(|(_, node)| node.ops.len())
+        .sum::<usize>()
+}
 
 /// A graph's nodes, in order, and the node each output reads.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,7 +38,8 @@ pub(crate) struct Nodes {
 /// state it enters.
 pub(crate) fn optimize(written: Nodes, passes: &[LogicalPass]) -> Result<Nodes, String> {
     let mut graph = without_unread(written)?;
-    for _ in 0..MAX_ROUNDS {
+    let rounds = max_rounds(&graph);
+    for _ in 0..rounds {
         // As printed: a NaN parameter is unequal to itself.
         let before = format!("{graph:?}");
         for &pass in passes {
@@ -54,7 +64,7 @@ pub(crate) fn optimize(written: Nodes, passes: &[LogicalPass]) -> Result<Nodes, 
         }
     }
     Err(format!(
-        "the logical passes did not settle in {MAX_ROUNDS} rounds"
+        "the logical passes did not settle in {rounds} rounds"
     ))
 }
 
@@ -97,11 +107,22 @@ fn rebuilt(graph: &Nodes, runs: &[Run]) -> Result<Nodes, String> {
         .iter()
         .map(|(id, node)| (id.as_str(), node))
         .collect();
-    // A run computing what a written node did keeps that node's id.
+    // A run computing what a written node did keeps that node's id; any
+    // other takes one no run holds (an earlier round's `_cse_` id is a
+    // written node's by now).
+    let kept: HashSet<&str> = runs
+        .iter()
+        .filter_map(|run| run.computes.first().map(String::as_str))
+        .collect();
+    let mut fresh = (0..)
+        .map(|i| format!("_cse_{i}"))
+        .filter(|id| !kept.contains(id.as_str()));
     let ids: Vec<String> = runs
         .iter()
-        .enumerate()
-        .map(|(i, run)| run.computes.first().cloned().unwrap_or(format!("_cse_{i}")))
+        .map(|run| match run.computes.first() {
+            Some(id) => id.clone(),
+            None => fresh.next().expect("the ids do not run out"),
+        })
         .collect();
     if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
         return Err("two shared nodes took one id".into());
@@ -166,7 +187,8 @@ fn bound(graph: &Nodes, states: &[Vec<State>]) -> Result<Vec<(String, GraphNode)
 
 /// For each op of each node: whether it is a binary op that commutes over
 /// the dtypes the plan gives its input and its operand
-/// (`BinaryOp::commutative`).
+/// (`BinaryOp::commutative`), the two being of one domain: the result takes
+/// its input's, so a vector and a buffer exchanged are two different values.
 fn commuting(graph: &Nodes, states: &[Vec<State>]) -> Result<Vec<Vec<bool>>, String> {
     use crate::catalog::graph::Role;
     use crate::graph::step::GraphStep;
@@ -201,7 +223,7 @@ fn commuting(graph: &Nodes, states: &[Vec<State>]) -> Result<Vec<Vec<bool>>, Str
                         .and_then(|&n| states[n].last())
                         .ok_or_else(|| format!("node '{}' is not in the graph", other.0))?;
                     let common = known(entering).zip(known(other)).map(|(l, r)| l.promote(r));
-                    Ok(kind.commutative(common))
+                    Ok(entering.domain == other.domain && kind.commutative(common))
                 })
                 .collect()
         })
@@ -211,8 +233,10 @@ fn commuting(graph: &Nodes, states: &[Vec<State>]) -> Result<Vec<Vec<bool>>, Str
 /// Apply `pass` to every node: the ops the pass answers with.
 fn run_node_pass(graph: &mut Nodes, pass: LogicalPass) -> Result<(), String> {
     let states = planned(graph)?;
-    for ((_, node), states) in graph.nodes.iter_mut().zip(&states) {
+    let upstream = upstream_ops(graph);
+    for (((_, node), states), upstream) in graph.nodes.iter_mut().zip(&states).zip(&upstream) {
         let view = crate::passes::Node {
+            upstream,
             ops: &node.ops,
             states,
         };
@@ -221,6 +245,37 @@ fn run_node_pass(graph: &mut Nodes, pass: LogicalPass) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// For each node, the ops its input has been through before it, in order:
+/// those of every node on the way from its root (`passes::Node::upstream`).
+fn upstream_ops(graph: &Nodes) -> Vec<Vec<crate::catalog::TypedOp>> {
+    let index: HashMap<&str, &GraphNode> = graph
+        .nodes
+        .iter()
+        .map(|(id, node)| (id.as_str(), node))
+        .collect();
+    graph
+        .nodes
+        .iter()
+        .map(|(_, node)| {
+            let mut chain: Vec<&GraphNode> = Vec::new();
+            let mut input = &node.input;
+            // `planned` has refused a cycle; the length bounds the walk anyway.
+            while let (NodeInput::Node(id), true) = (input, chain.len() < graph.nodes.len()) {
+                let Some(above) = index.get(id.as_str()) else {
+                    break;
+                };
+                chain.push(above);
+                input = &above.input;
+            }
+            chain
+                .iter()
+                .rev()
+                .flat_map(|above| above.ops.iter().cloned())
+                .collect()
+        })
+        .collect()
 }
 
 /// Each node's boundary states (entering each op, then the final one), as

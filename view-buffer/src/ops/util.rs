@@ -33,7 +33,7 @@ pub(crate) fn extreme<T: PartialOrd + Copy + Default>(values: &[T], want: Orderi
     // One copy of the loop per direction, each with its comparison fixed.
     match want {
         Ordering::Less => extreme_by(values, |x, than| x < than),
-        _ => extreme_by(values, |x, than| x > than),
+        Ordering::Equal | Ordering::Greater => extreme_by(values, |x, than| x > than),
     }
 }
 
@@ -138,15 +138,21 @@ mod extreme_tests {
             for want in [Ordering::Less, Ordering::Greater] {
                 let fold64 = match want {
                     Ordering::Less => wide.iter().copied().fold(wide[0], minimum),
-                    _ => wide.iter().copied().fold(wide[0], maximum),
+                    Ordering::Equal | Ordering::Greater => {
+                        wide.iter().copied().fold(wide[0], maximum)
+                    }
                 };
                 let fold32 = match want {
                     Ordering::Less => narrow.iter().copied().fold(narrow[0], minimum),
-                    _ => narrow.iter().copied().fold(narrow[0], maximum),
+                    Ordering::Equal | Ordering::Greater => {
+                        narrow.iter().copied().fold(narrow[0], maximum)
+                    }
                 };
                 let fold16 = match want {
                     Ordering::Less => ints.iter().copied().fold(ints[0], minimum),
-                    _ => ints.iter().copied().fold(ints[0], maximum),
+                    Ordering::Equal | Ordering::Greater => {
+                        ints.iter().copied().fold(ints[0], maximum)
+                    }
                 };
                 assert_eq!(extreme(&wide, want).to_bits(), fold64.to_bits(), "{wide:?}");
                 assert_eq!(
@@ -189,7 +195,9 @@ mod extreme_tests {
                     .collect();
                 let fold = match want {
                     Ordering::Less => values.iter().copied().fold(values[0], minimum),
-                    _ => values.iter().copied().fold(values[0], maximum),
+                    Ordering::Equal | Ordering::Greater => {
+                        values.iter().copied().fold(values[0], maximum)
+                    }
                 };
                 assert_eq!(
                     extreme(&values, want).to_bits(),

@@ -99,6 +99,10 @@ pub(crate) fn pass_catalog() -> String {
 
 /// One node's ops and what the planner knows about them.
 pub(crate) struct Node<'a> {
+    /// The ops its input has already been through, in order: those of the
+    /// node it reads, after that node's own. A pass that asks what an op
+    /// already reads does not stop at the node's edge, which sharing moves.
+    pub upstream: &'a [crate::catalog::TypedOp],
     pub ops: &'a [crate::catalog::TypedOp],
     /// `ops.len() + 1` states: entering each op, then the final one.
     pub states: &'a [State],
@@ -223,10 +227,26 @@ fn hoist_spatial_windows(node: &Node<'_>) -> Result<Vec<usize>, String> {
 /// A grown window that would keep everything an earlier window already let
 /// through is not taken: the earlier one directly before the op, or before
 /// the pointwise ops leading up to it, which is where
-/// [`hoist_spatial_windows`] moves the window this pass puts there. That is
-/// what this pass's own result looks like, so it is what stops it applying
-/// twice; a filter between two windows the user wrote is still narrowed.
+/// [`hoist_spatial_windows`] moves the window this pass puts there, in this
+/// node or the ones its input came through (sharing puts a prefix two
+/// branches have in common in a node of its own). That is what this pass's
+/// own result looks like, so it is what stops it applying twice; a filter
+/// between two windows the user wrote is still narrowed.
+///
+/// Applied until the node stops changing, so a window crosses a whole run
+/// of filters in one pass: each application moves it past one.
 fn widen_windows(node: &Node<'_>) -> Option<Vec<crate::catalog::TypedOp>> {
+    let mut ops = widen_windows_once(node.upstream, node.ops)?;
+    while let Some(again) = widen_windows_once(node.upstream, &ops) {
+        ops = again;
+    }
+    Some(ops)
+}
+
+fn widen_windows_once(
+    upstream: &[crate::catalog::TypedOp],
+    written: &[crate::catalog::TypedOp],
+) -> Option<Vec<crate::catalog::TypedOp>> {
     use view_buffer::ops::{OpShape, Sym};
     let reach = |step: &crate::catalog::TypedOp| match step.spatial_dependency() {
         SpatialDependency::Neighborhood(support)
@@ -241,13 +261,14 @@ fn widen_windows(node: &Node<'_>) -> Option<Vec<crate::catalog::TypedOp>> {
         }
         _ => None,
     };
-    let mut ops: Vec<crate::catalog::TypedOp> = Vec::with_capacity(node.ops.len() + 2);
+    let mut ops: Vec<crate::catalog::TypedOp> = Vec::with_capacity(written.len() + 2);
     let mut changed = false;
-    for step in node.ops {
+    for step in written {
         // The window the op already reads, if it reads one.
         let earlier = ops.split_last().and_then(|(_, before)| {
-            before
+            upstream
                 .iter()
+                .chain(before)
                 .rev()
                 .find(|op| !crosses_pointwise(op))
                 .filter(|op| op.is_spatial_window())
@@ -290,7 +311,11 @@ mod tests {
     }
 
     fn node<'a>(ops: &'a [crate::catalog::TypedOp], states: &'a [State]) -> Node<'a> {
-        Node { ops, states }
+        Node {
+            upstream: &[],
+            ops,
+            states,
+        }
     }
 
     const CROP: fn() -> serde_json::Value =

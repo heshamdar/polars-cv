@@ -187,6 +187,13 @@ class PipelineGraph:
         # (``graph::optimize::Physical``) to the nodes as written.
         self._physical: dict[str, Any] | None = None
 
+    def _changed(self) -> None:
+        """Forget what ``optimize()`` answered: it was for the nodes, aliases
+        and outputs as they stood, and ``to_expr()`` refuses until it has run
+        on them as they are now."""
+        self._optimized = False
+        self._physical = None
+
     def add_node(
         self,
         node_id: str,
@@ -209,6 +216,7 @@ class PipelineGraph:
         Raises:
             ValueError: If the node reads both a column and a node, or neither.
         """
+        self._changed()
         self._nodes[node_id] = GraphNode(
             node_id=node_id,
             pipeline=pipeline,
@@ -233,6 +241,7 @@ class PipelineGraph:
                 "one output. Give each branch its own alias."
             )
             raise ValueError(msg)
+        self._changed()
         self._alias_to_node[alias] = node_id
 
     def set_output(self, node_id_or_alias: str, sink: "str | Sink | None") -> None:
@@ -254,6 +263,7 @@ class PipelineGraph:
             raise ValueError(f"Node or alias '{node_id_or_alias}' not found in graph")
 
         sink = as_sink(sink, {})
+        self._changed()
         self._output = GraphOutput(
             node_id=node_id,
             format=None if sink is None else sink.format,
@@ -295,6 +305,7 @@ class PipelineGraph:
             node_id = self._alias_to_node[alias]
             multi.outputs[alias] = (node_id, fmt, own)
 
+        self._changed()
         self._multi_output = multi
         self._output = None
 

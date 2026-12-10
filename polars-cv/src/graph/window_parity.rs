@@ -150,6 +150,7 @@ fn pushed_all(ops: &[TypedOp]) -> Option<Vec<TypedOp>> {
     );
     let states = vec![state; ops.len() + 1];
     let node = Node {
+        upstream: &[],
         ops,
         states: &states,
     };

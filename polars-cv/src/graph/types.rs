@@ -505,7 +505,11 @@ impl UnifiedGraph {
             order.push(node_id.to_string());
             Ok(())
         }
-        for spec in self.outputs.values() {
+        // By alias: `outputs` is a hash map, and the order nodes run in (which
+        // of two failing branches a row reports) is not left to its seed.
+        let mut outputs: Vec<(&String, &OutputRequest)> = self.outputs.iter().collect();
+        outputs.sort_by_key(|(alias, _)| *alias);
+        for (_, spec) in outputs {
             dfs(
                 &spec.node,
                 &self.nodes,
@@ -827,6 +831,37 @@ mod parse_tests {
         assert!(graph.outputs.contains_key("original"));
         assert!(graph.outputs.contains_key("processed"));
     }
+    /// The order nodes run in is the graph's, not the seed of the map its
+    /// outputs are kept in.
+    #[test]
+    fn the_order_nodes_run_in_is_the_same_every_time() {
+        let nodes: Vec<String> = (0..12)
+            .map(|i| {
+                format!(
+                    r#""n{i}": {{"input": {{"decode": {{"column": 0, "source": {{"format": "blob"}}}}}},
+                              "ops": [{{"op": "flip", "axes": [{}]}}]}}"#,
+                    i % 2
+                )
+            })
+            .collect();
+        let outputs: Vec<String> = (0..12)
+            .map(|i| format!(r#""o{i}": {{"node": "n{i}", "sink": {{"format": "blob"}}}}"#))
+            .collect();
+        let json = format!(
+            r#"{{"version": 2, "nodes": {{{}}}, "outputs": {{{}}}}}"#,
+            nodes.join(", "),
+            outputs.join(", ")
+        );
+        let order = |_| {
+            UnifiedGraph::from_json(&json)
+                .unwrap()
+                .topological_order()
+                .to_vec()
+        };
+        let first = order(0);
+        assert!((1..20).map(order).all(|again| again == first));
+    }
+
     #[test]
     fn test_unified_topological_order() {
         let json = r#"{

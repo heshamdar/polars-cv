@@ -172,7 +172,7 @@ class DecodeFromPlan(str, Enum):
     """Whether an image source's decode may be shaped by the steps that follow it.
 
     - OFF: the full decode, exactly (the default).
-    - APPROXIMATE: a JPEG decodes at a reduced IDCT scale before a leading ``resize``, or as luma only before a leading ``grayscale`` (close to, not identical with, the full decode); a PNG decodes only down to the last row a leading ``crop`` or ``crop_clip`` reads, or the lowest of them when several branches share the decode (exact, but damage below it is never read).
+    - APPROXIMATE: a JPEG decodes at a reduced IDCT scale before a leading ``resize``, or as luma only before a leading ``grayscale`` (close to, not identical with, the full decode); a PNG decodes only down to the last row a leading ``crop`` or ``crop_clip`` reads, or the lowest of them when several branches share the decode (exact, but damage below it is never read). Which step leads a decode can depend on the logical passes (a no-op removed, a window moved), so with this setting a JPEG's pixels may differ between ``OptFlags`` settings.
     """
 
     OFF = "off"
