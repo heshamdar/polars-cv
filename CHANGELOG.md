@@ -66,6 +66,10 @@ is in the git history of this file.
 
 ### Fixed
 
+- A row with a null operand of a binary op (`a.multiply(b)`) is null when a
+  later step in the chain reads `this`; it raised "'this' needs the shape".
+- A multi-output graph sharing a flip or similar under a removed no-op no
+  longer fails to build with `KeyError: '_cse_2'`.
 - `source(decode_max_size=)` no longer decodes a JPEG whose scaled decode
   would exceed the image decode memory limit: such a file is decoded in full,
   or refused with the limit's error.
