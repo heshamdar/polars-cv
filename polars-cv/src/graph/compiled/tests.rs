@@ -1514,8 +1514,97 @@ fn decode_hints_follow_the_leading_static_steps() {
                 ..Default::default()
             },
         ),
+        // A clipped window: its last row, and one column past its left edge
+        // (an image narrower than that has nothing inside the window).
+        (
+            APPROX,
+            r#"[{"op": "crop_clip", "top": -2, "left": 3, "height": 6, "width": 4}]"#.to_string(),
+            DecodeHint {
+                rows_needed: Some(4),
+                cols_needed: 4,
+                ..Default::default()
+            },
+        ),
+        (
+            APPROX,
+            r#"[{"op": "crop_clip", "top": 1, "left": -3, "height": 6, "width": 9}]"#.to_string(),
+            hint(Some(7), None, false),
+        ),
+        // Wholly above or left of the origin, or empty: refused whatever the
+        // image, so the refusal is the full decode's.
+        (
+            APPROX,
+            r#"[{"op": "crop_clip", "top": -6, "left": 0, "height": 6, "width": 4}]"#.to_string(),
+            hint(None, None, false),
+        ),
+        (
+            APPROX,
+            r#"[{"op": "crop_clip", "top": 0, "left": -4, "height": 6, "width": 4}]"#.to_string(),
+            hint(None, None, false),
+        ),
+        (
+            APPROX,
+            r#"[{"op": "crop_clip", "top": 0, "left": 0, "height": 6, "width": 0}]"#.to_string(),
+            hint(None, None, false),
+        ),
+        // No height: to the last row.
+        (
+            APPROX,
+            r#"[{"op": "crop_clip", "top": 1, "left": 0, "width": 4}]"#.to_string(),
+            hint(None, None, false),
+        ),
     ];
     for (source, ops, want) in cases {
         assert_eq!(hint_for(source, &ops), want, "{source} {ops}");
     }
+}
+
+/// A root with no step of its own, read by `readers` (each a node's ops,
+/// JSON) and, with `output`, by a sink too: the hint compiled for it.
+fn shared_hint(readers: &[&str], output: bool) -> crate::execute::DecodeHint {
+    let nodes: String = readers
+        .iter()
+        .enumerate()
+        .map(|(i, ops)| format!(r#", "r{i}": {{"input": {{"node": "n0"}}, "ops": {ops}}}"#))
+        .collect();
+    let mut outputs: Vec<String> = (0..readers.len())
+        .map(|i| format!(r#""o{i}": {{"node": "r{i}", "sink": {{"format": "blob"}}}}"#))
+        .collect();
+    if output {
+        outputs.push(r#""whole": {"node": "n0", "sink": {"format": "blob"}}"#.to_string());
+    }
+    let graph = format!(
+        r#"{{
+            "version": 2,
+            "nodes": {{"n0": {{"input": {{"decode": {{"column": 0, "source":
+                {{"format": "image_bytes", "decode_from_plan": "approximate"}}}}}}, "ops": []}}{nodes}}},
+            "outputs": {{{}}}
+        }}"#,
+        outputs.join(", ")
+    );
+    let compiled = CompiledGraph::compile_json(&graph).expect("graph must compile");
+    let root = compiled.node_index["n0"];
+    compiled.plan[root].input.decode().expect("a root").hint
+}
+
+#[test]
+fn a_shared_decode_takes_the_widest_window_of_its_readers() {
+    use crate::execute::DecodeHint;
+    const TOP: &str = r#"[{"op": "crop", "top": 2, "left": 0, "height": 5, "width": 4}]"#;
+    const LOWER: &str = r#"[{"op": "crop_clip", "top": 6, "left": 8, "height": 3, "width": 2}]"#;
+    const BLUR: &str = r#"[{"op": "blur", "sigma": 1.0}]"#;
+    let need = |rows, cols_needed| DecodeHint {
+        rows_needed: Some(rows),
+        cols_needed,
+        ..Default::default()
+    };
+    assert_eq!(shared_hint(&[TOP, LOWER], false), need(9, 9));
+    assert_eq!(shared_hint(&[LOWER, TOP, TOP], false), need(9, 9));
+    // A reader of the whole image, as a node or as an output.
+    assert_eq!(shared_hint(&[TOP, BLUR], false), DecodeHint::default());
+    assert_eq!(shared_hint(&[TOP, LOWER], true), DecodeHint::default());
+    // Read as an operand as well: `maximum` reads all of it.
+    let operand = r#"[{"op": "crop", "top": 0, "left": 0, "height": 5, "width": 4},
+                      {"op": "resize_like", "like": "n0", "filter": "nearest"}]"#;
+    assert_eq!(shared_hint(&[TOP, operand], false), DecodeHint::default());
 }

@@ -4,6 +4,11 @@ decodes a PNG only down to the crop's last row (the compiled graph's
 result must equal slicing the full decode, for every PNG mode: those the
 partial decoder takes (8/16-bit gray, gray+alpha, RGB, RGBA) and those it
 declines (palette, transparency key), which decode in full.
+
+A leading ``crop_clip`` gives its rows too, a window behind a filter gives
+the rows the filter reaches (``neighborhood_window_pushdown`` puts a
+``crop_clip`` first), and several windows sharing one decode give the lowest
+of theirs.
 """
 
 from __future__ import annotations
@@ -142,3 +147,155 @@ def test_damage_below_the_crop_fails_unless_the_decode_may_skip_it() -> None:
     off = Pipeline().source("image_bytes").crop(top=0, height=5)
     assert "decode" in _error(cut, off).lower()
     np.testing.assert_array_equal(_cropped(cut, top=0, height=5), full[:5])
+
+
+# --- A clipped window, a window behind a filter, and windows sharing a decode
+#
+# Each is compared with the full decode ("off"): the same array, or the same
+# refusal. A PNG cut off below the rows a window needs is what shows the
+# shortened decode ran at all: the full decode fails on it.
+
+OFF = Pipeline().source("image_bytes")
+
+
+def _outcome(data: bytes, expr: pl.Expr) -> list[np.ndarray] | str:
+    """Every output's array, or the error the query raises."""
+    try:
+        out = pl.DataFrame({"img": [data]}).select(out=expr)["out"]
+    except pl.exceptions.ComputeError as error:
+        return str(error)
+    row = out[0]
+    if out.dtype == pl.Struct and "data" not in row:
+        return [numpy_from_struct(field) for field in row.values()]
+    return [numpy_from_struct(row)]
+
+
+def _same(got: list[np.ndarray] | str, want: list[np.ndarray] | str) -> None:
+    if isinstance(want, str) or isinstance(got, str):
+        assert got == want
+        return
+    assert len(got) == len(want)
+    for g, w in zip(got, want):
+        assert g.dtype == w.dtype
+        np.testing.assert_array_equal(g, w)
+
+
+def _window(h: int, w: int) -> tuple[str, dict[str, int]]:
+    """A random ``crop`` or ``crop_clip`` window, some reaching past an edge
+    or lying wholly outside a ``h`` x ``w`` image."""
+    if RNG.integers(0, 2):
+        top, left = int(RNG.integers(0, h)), int(RNG.integers(0, w))
+        size = {
+            "height": int(RNG.integers(1, h + 3)),
+            "width": int(RNG.integers(1, w + 3)),
+        }
+        return "crop", {"top": top, "left": left, **size}
+    top, left = int(RNG.integers(-h, h + 3)), int(RNG.integers(-w, w + 3))
+    size = {"height": int(RNG.integers(0, h + 3)), "width": int(RNG.integers(0, w + 3))}
+    return "crop_clip", {"top": top, "left": left, **size}
+
+
+def _windowed(source: Pipeline, op: str, window: dict[str, int]) -> Pipeline:
+    return getattr(source, op)(**window)
+
+
+@pytest.mark.parametrize("mode", ["L", "RGB", "I;16"])
+@pytest.mark.parametrize("seed", range(40))
+def test_a_leading_window_is_the_full_decodes(mode: str, seed: int) -> None:
+    h, w = int(RNG.integers(2, 40)), int(RNG.integers(1, 40))
+    data, _ = _png(mode, h, w)
+    op, window = _window(h, w)
+    got, want = (
+        _outcome(
+            data,
+            pl.col("img")
+            .cv.pipe(_windowed(s, op, window))
+            .sink("tensor", compact=True),
+        )
+        for s in (APPROX, OFF)
+    )
+    _same(got, want)
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_windows_sharing_a_decode_are_the_full_decodes(seed: int) -> None:
+    h, w = int(RNG.integers(2, 40)), int(RNG.integers(1, 40))
+    data, _ = _png("RGB", h, w)
+    windows = [_window(h, w) for _ in range(int(RNG.integers(2, 5)))]
+
+    def graph(source: Pipeline) -> pl.Expr:
+        branches = [
+            pl.col("img").cv.pipe(_windowed(source, op, window)).alias(f"w{i}")
+            for i, (op, window) in enumerate(windows)
+        ]
+        return (
+            branches[0]
+            .merge_pipe(*branches[1:])
+            .sink(
+                dict.fromkeys((f"w{i}" for i in range(len(windows))), "tensor"),
+                compact=True,
+            )
+        )
+
+    got, want = _outcome(data, graph(APPROX)), _outcome(data, graph(OFF))
+    if isinstance(want, str):
+        # Which refused window a graph reports is not fixed between two
+        # graphs; that each names the image's own shape is.
+        assert isinstance(got, str)
+        assert f"[{h}, {w}, 3]" in got and f"[{h}, {w}, 3]" in want
+    else:
+        _same(got, want)
+
+
+def _cut() -> tuple[bytes, np.ndarray]:
+    """A PNG cut off halfway (its first rows are sound), and its full pixels."""
+    data, full = _png("RGB", 400, 300)
+    return data[: len(data) // 2], full
+
+
+def test_a_clipped_window_reads_only_its_rows() -> None:
+    cut, full = _cut()
+    window = {"top": -3, "left": -2, "height": 9, "width": 40}
+    assert "decode" in _error(cut, OFF.crop_clip(**window)).lower()
+    got = _outcome(
+        cut, pl.col("img").cv.pipe(APPROX.crop_clip(**window)).sink("tensor")
+    )
+    _same(got, [full[:6, :38]])
+
+
+def test_a_window_behind_a_filter_reads_only_the_rows_the_filter_reaches() -> None:
+    cut, _ = _cut()
+    sound, _ = _png("RGB", 400, 300)
+    blurred = lambda source: (  # noqa: E731
+        pl.col("img")
+        .cv.pipe(source.blur(1.0).crop(top=0, left=10, height=5, width=20))
+        .sink("tensor", compact=True)
+    )
+    assert "decode" in _error(cut, OFF.blur(1.0).crop(top=0, height=5)).lower()
+    assert isinstance(_outcome(cut, blurred(APPROX)), list)
+    _same(_outcome(sound, blurred(APPROX)), _outcome(sound, blurred(OFF)))
+
+
+def test_windows_sharing_a_decode_read_only_the_widest() -> None:
+    cut, full = _cut()
+
+    def graph(*readers: Pipeline) -> pl.Expr:
+        branches = [
+            pl.col("img").cv.pipe(reader).alias(f"w{i}")
+            for i, reader in enumerate(readers)
+        ]
+        return (
+            branches[0]
+            .merge_pipe(*branches[1:])
+            .sink(
+                dict.fromkeys((f"w{i}" for i in range(len(readers))), "tensor"),
+                compact=True,
+            )
+        )
+
+    a = APPROX.crop(top=0, left=0, height=5, width=20)
+    b = APPROX.crop_clip(top=3, left=100, height=6, width=400)
+    _same(_outcome(cut, graph(a, b)), [full[:5, :20], full[3:9, 100:]])
+    # A reader of the whole image keeps the full decode, which fails here.
+    for whole in (APPROX, APPROX.flip_h()):
+        assert "decode" in str(_outcome(cut, graph(a, b, whole))).lower()

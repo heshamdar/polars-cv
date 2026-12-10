@@ -97,6 +97,7 @@ RULES: tuple[tuple[str, str], ...] = (
         f"{_OPS},zero_copy,targeted:sink_*,targeted:codec_*",
     ),
     ("polars-cv/src/graph/sink_kind.rs", f"{_OPS},zero_copy,targeted:sink_*"),
+    ("polars-cv/src/graph/compiled/**", f"{_OPS},targeted:plan_*"),
     ("polars-cv/src/graph/optimize.rs", f"{_OPS},targeted:plan_*"),
     ("polars-cv/src/graph/share.rs", f"{_OPS},targeted:plan_*"),
     (

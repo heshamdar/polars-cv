@@ -51,6 +51,9 @@ is in the git history of this file.
   turns it off.
 - For such a pipeline the `tensor` sink's uncompacted `data` is the smaller
   buffer the filter now produces. The array it holds is unchanged.
+- Under `decode_from_plan="approximate"` a PNG also stops at the last row a
+  leading `crop_clip` reads, and at the lowest window when several crops
+  share one decode; they used to decode in full.
 - `a.bitwise_and(b)` and `b.bitwise_and(a)` in one graph are computed once,
   as are `add`, `multiply`, `blend`, `maximum` and `minimum` over a known
   integer dtype.

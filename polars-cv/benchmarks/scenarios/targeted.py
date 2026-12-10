@@ -11,7 +11,8 @@ Case names are grouped by prefix so a selector can take a subsystem at once
 ``blob_`` (the blob source), ``geom_`` (geometry accessors), ``split_`` (how
 calls spread over the plugin's pool across engines and morsel shapes),
 ``plan_`` (pipelines whose cost the logical passes decide: a window taken
-after a filter, which the neighbourhood pushdown runs on the window alone).
+after a filter, which the neighbourhood pushdown runs on the window alone,
+and windows sharing a decode that stops at the lowest of them).
 
 The ``split_`` cases only measure something with more than one thread, so
 they declare it (``Case.min_threads``): a selection that includes them needs a
@@ -217,6 +218,24 @@ def _window_after(
     return build
 
 
+def _windows_of_one_decode(i: _Inputs) -> Callable[[], Any]:
+    """Two windows in the top eighth of the PNG frame, from a source that
+    lets its decode follow the plan: the shared decode stops at the lower
+    window's last row."""
+    height, width = max(1, i.height // 8), max(1, i.width // 8)
+    source = Pipeline().source(
+        "image_bytes", dtype="u8", decode_from_plan="approximate"
+    )
+    branches = [
+        pl.col("img")
+        .cv.pipe(source.crop(top=0, left=left, height=height, width=width))
+        .alias(name)
+        for name, left in (("a", 0), ("b", i.width - width))
+    ]
+    expr = branches[0].merge_pipe(branches[1]).sink({"a": "tensor", "b": "tensor"})
+    return lambda: i.png.select(expr)
+
+
 def _array(
     pipe: Callable[[], Pipeline], shape: Callable[[_Inputs], list[int]]
 ) -> Callable[[_Inputs], Callable[[], Any]]:
@@ -324,6 +343,7 @@ CASES: tuple[Case, ...] = (
         "image",
         _window_after(lambda p: p.grayscale().threshold(128).erode(ksize=5)),
     ),
+    Case("plan_windows_of_one_decode", "image", _windows_of_one_decode),
     Case("split_streaming_then_eager", "image", _streaming_then_eager, min_threads=2),
     Case(
         "split_streaming_uneven_row_groups", "image", _uneven_row_groups, min_threads=2
