@@ -57,6 +57,9 @@ is in the git history of this file.
 - An intermediate result several branches read is freed after the last of
   them, not at the end of the row, and that branch may write it in place:
   less memory per row for graphs with many shared intermediates.
+- `statistics()` adds a buffer's values up once for `sum`, `mean`, `std` and
+  `sample_std`, and `min`/`max` of a float buffer are several times faster.
+  Results are unchanged.
 - `a.bitwise_and(b)` and `b.bitwise_and(a)` in one graph are computed once,
   as are `add`, `multiply`, `blend`, `maximum` and `minimum` over a known
   integer dtype.

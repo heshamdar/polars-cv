@@ -372,9 +372,26 @@ impl<M: Mode> ReductionOp<M> {
     }
 }
 
+/// One buffer's values added up, kept between its reductions
+/// ([`ReductionOp::execute_sharing`]): empty until the first reduction that
+/// needs the sum has computed it.
+pub type SharedSum = std::cell::Cell<Option<f64>>;
+
 impl ReductionOp {
     /// Execute the reduction on a buffer.
     pub fn execute(&self, buffer: &ViewBuffer) -> ViewBuffer {
+        self.run(buffer, None)
+    }
+
+    /// [`execute`](Self::execute), for a caller reducing one buffer several
+    /// ways: `sum` is that buffer's, empty before its first reduction and
+    /// passed to each. A whole-buffer sum, mean or standard deviation adds
+    /// the values up once between them; the results are those of `execute`.
+    pub fn execute_sharing(&self, buffer: &ViewBuffer, sum: &SharedSum) -> ViewBuffer {
+        self.run(buffer, Some(sum))
+    }
+
+    fn run(&self, buffer: &ViewBuffer, sum: Option<&SharedSum>) -> ViewBuffer {
         let contig = buffer.to_contiguous();
 
         if let ReductionOp::Blocks {
@@ -387,7 +404,7 @@ impl ReductionOp {
         }
 
         if let ReductionOp::By { reduction, axis } = self {
-            return reduce_by(&contig, *reduction, *axis);
+            return reduce_by(&contig, *reduction, *axis, sum);
         }
 
         match self {

@@ -25,6 +25,7 @@ use std::sync::Arc;
 use crate::graph::node_output::NodeOutput;
 use smallvec::SmallVec;
 use view_buffer::geometry::label::{label_plane, reduce_regions, region_pixels, LabelRegionMode};
+use view_buffer::ops::reduction::SharedSum;
 use view_buffer::ops::Domain;
 use view_buffer::ViewBuffer;
 
@@ -42,6 +43,9 @@ pub(crate) type Operands<'o> = SmallVec<[&'o NodeOutput; 4]>;
 pub(crate) struct RowOutputs {
     outputs: Vec<Option<NodeOutput>>,
     regions: RegionCache,
+    /// Each node's output added up, for the reductions that read it
+    /// directly ([`RowOutputs::sum`]).
+    sums: Vec<SharedSum>,
 }
 
 /// One row's contour regions, rasterised once for every `label_reduce` that
@@ -82,6 +86,7 @@ impl RowOutputs {
         RowOutputs {
             outputs: vec![None; nodes],
             regions: RegionCache::default(),
+            sums: (0..nodes).map(|_| SharedSum::default()).collect(),
         }
     }
 
@@ -89,6 +94,15 @@ impl RowOutputs {
     pub(crate) fn clear(&mut self) {
         self.outputs.iter_mut().for_each(|o| *o = None);
         self.regions.clear();
+        self.sums.iter().for_each(|sum| sum.set(None));
+    }
+
+    /// Node `node`'s output added up this row, shared by the nodes whose
+    /// first step reduces it (`statistics` runs one per statistic): only a
+    /// step that reads that output itself, before any other step, may be
+    /// given it.
+    pub(crate) fn sum(&self, node: usize) -> &SharedSum {
+        &self.sums[node]
     }
 
     /// This row's contour regions, shared by the steps that score over them.
@@ -135,6 +149,8 @@ impl RowOutputs {
 /// Run one non-fusable step over its input and its gathered operands.
 ///
 /// `name` is the op's wire name, which prefixes every error the step raises.
+/// `sum` is the input's ([`RowOutputs::sum`]) when the input is a node's
+/// output unchanged, `None` after any other step.
 /// Fusable buffer ops (`GraphStep::Buffer`) never reach here: the executor
 /// accumulates them into one fused segment.
 pub(crate) fn run_step(
@@ -145,6 +161,7 @@ pub(crate) fn run_step(
     ctx: &ParamCtx<'_>,
     row_idx: usize,
     regions: &RegionCache,
+    sum: Option<&SharedSum>,
 ) -> Result<NodeOutput, String> {
     let named = |e: String| format!("{name}: {e}");
     let buffers = || step_buffers(step, name, &input, operands);
@@ -172,7 +189,12 @@ pub(crate) fn run_step(
         }
         GraphStep::Reduction(op) => {
             let [buf] = exactly(name, buffers()?)?;
-            let result = op.execute(&buf);
+            // `sum` is this buffer's when the step reads a node's output
+            // as it stands; the engine decides which reductions use it.
+            let result = match sum {
+                Some(sum) => op.execute_sharing(&buf, sum),
+                None => op.execute(&buf),
+            };
             // The op's declared output domain (the same authority the
             // planner reads) decides scalar vs buffer — not the result's
             // shape, which is also [1] for an axis reduction of a 1-D buffer.

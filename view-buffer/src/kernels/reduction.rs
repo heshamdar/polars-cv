@@ -4,8 +4,8 @@
 use crate::core::buffer::ViewBuffer;
 use crate::core::convert::CastFrom;
 use crate::core::dtype::{DType, ViewType};
-use crate::ops::reduction::{Percent, Reduction, ReductionOp, Statistic};
-use crate::ops::util::{displaces, maximum, minimum};
+use crate::ops::reduction::{Percent, Reduction, ReductionOp, SharedSum, Statistic};
+use crate::ops::util::{displaces, extreme};
 use std::cmp::Ordering::{Greater, Less};
 
 impl ReductionOp {
@@ -204,7 +204,17 @@ where
 /// `reduce(reduction, axis)`: the one implementation of each statistic over
 /// a whole buffer or along an axis, in f64. A count is the line length, and
 /// lines of no values reduce to what [`Reduction::of`] gives over none.
-pub(crate) fn reduce_by(buf: &ViewBuffer, reduction: Reduction, axis: Option<u32>) -> ViewBuffer {
+///
+/// `sum` is the whole buffer's [`total`], for a caller reducing one buffer
+/// several ways ([`SharedSum`]): read by a whole-buffer sum, mean or
+/// standard deviation, and computed by the first of them. A reduction along
+/// an axis has a sum per line and reads none of it.
+pub(crate) fn reduce_by(
+    buf: &ViewBuffer,
+    reduction: Reduction,
+    axis: Option<u32>,
+    sum: Option<&SharedSum>,
+) -> ViewBuffer {
     let shape = buf.shape();
     let line = axis.map_or(shape.iter().product(), |a| shape[a as usize]);
     let count = reduction == Reduction::Named(Statistic::Count);
@@ -229,18 +239,18 @@ pub(crate) fn reduce_by(buf: &ViewBuffer, reduction: Reduction, axis: Option<u32
         };
     }
     crate::core::dtype::with_dtype!(buf.dtype(), T => match axis {
-        None => ViewBuffer::from_scalar(line_stat::<T>(buf.as_slice::<T>(), reduction)),
+        None => ViewBuffer::from_scalar(line_stat::<T>(buf.as_slice::<T>(), reduction, sum)),
         Some(a) => reduce_axis_to_f64::<T, _>(buf, a as usize, |values: &[T]| {
-            line_stat::<T>(values, reduction)
+            line_stat::<T>(values, reduction, None)
         }),
     })
 }
 
 /// `reduction` of a non-empty line of `T` values, in f64. A min or max is
-/// taken in `T` (by [`maximum`]/[`minimum`]'s NaN rule), then widened.
-fn line_stat<T>(values: &[T], reduction: Reduction) -> f64
+/// taken in `T` (by [`extreme`], the NaN rule's fold), then widened.
+fn line_stat<T>(values: &[T], reduction: Reduction, sum: Option<&SharedSum>) -> f64
 where
-    T: Copy + PartialOrd,
+    T: Copy + PartialOrd + Default,
     f64: CastFrom<T>,
 {
     let wide = f64::cast_from;
@@ -249,12 +259,12 @@ where
         Reduction::Named(stat) => stat,
     };
     match stat {
-        Statistic::Sum => sum_f64(values),
-        Statistic::Mean => mean_f64(values),
-        Statistic::Min => wide(values.iter().copied().fold(values[0], minimum)),
-        Statistic::Max => wide(values.iter().copied().fold(values[0], maximum)),
-        Statistic::Std => std_f64(values, 0),
-        Statistic::SampleStd => std_f64(values, 1),
+        Statistic::Sum => sum_f64(values, sum),
+        Statistic::Mean => mean_f64(values, sum),
+        Statistic::Min => wide(extreme(values, Less)),
+        Statistic::Max => wide(extreme(values, Greater)),
+        Statistic::Std => std_f64(values, 0, sum),
+        Statistic::SampleStd => std_f64(values, 1, sum),
         Statistic::Median => percentile_line(values, Percent::MEDIAN),
         Statistic::Count => values.len() as f64,
     }
@@ -269,18 +279,34 @@ where
     percentile_of(&mut wide, q.q())
 }
 
-/// The f64 mean of `values`.
-fn mean_f64<T: Copy>(values: &[T]) -> f64
+/// The values added up in order, in f64: the one addition a sum, a mean and
+/// a standard deviation each start from, so a `sum` kept from one of them is
+/// the number the others would have computed.
+fn total<T: Copy>(values: &[T], sum: Option<&SharedSum>) -> f64
 where
     f64: CastFrom<T>,
 {
-    let sum: f64 = values.iter().map(|&x| f64::cast_from(x)).sum();
-    sum / values.len() as f64
+    if let Some(known) = sum.and_then(SharedSum::get) {
+        return known;
+    }
+    let added: f64 = values.iter().map(|&x| f64::cast_from(x)).sum();
+    if let Some(sum) = sum {
+        sum.set(Some(added));
+    }
+    added
+}
+
+/// The f64 mean of `values`.
+fn mean_f64<T: Copy>(values: &[T], sum: Option<&SharedSum>) -> f64
+where
+    f64: CastFrom<T>,
+{
+    total(values, sum) / values.len() as f64
 }
 
 /// The standard deviation of `values` with `ddof` delta degrees of freedom:
 /// NaN when there are no more than `ddof` values.
-fn std_f64<T: Copy>(values: &[T], ddof: u8) -> f64
+fn std_f64<T: Copy>(values: &[T], ddof: u8, sum: Option<&SharedSum>) -> f64
 where
     f64: CastFrom<T>,
 {
@@ -289,7 +315,7 @@ where
     if denominator <= 0.0 {
         return f64::NAN;
     }
-    let mean = mean_f64(values);
+    let mean = mean_f64(values, sum);
     let variance: f64 = values
         .iter()
         .map(|&x| {
@@ -303,11 +329,11 @@ where
 
 /// The f64 sum of `values`: the one sum `reduce("sum")` reads, whole or
 /// along an axis. A sum of nothing is +0, not `f64`'s `Sum` identity, -0.
-fn sum_f64<T: Copy>(values: &[T]) -> f64
+fn sum_f64<T: Copy>(values: &[T], sum: Option<&SharedSum>) -> f64
 where
     f64: CastFrom<T>,
 {
-    0.0 + values.iter().map(|&x| f64::cast_from(x)).sum::<f64>()
+    0.0 + total(values, sum)
 }
 
 /// `[H, W(, C)]` pooled in `bh` x `bw` blocks (partial at the far edges),
@@ -368,8 +394,8 @@ impl Reduction {
         }
         match stat {
             Statistic::Mean => values.iter().sum::<f64>() / n as f64,
-            Statistic::Min => values.iter().copied().fold(values[0], minimum),
-            Statistic::Max => values.iter().copied().fold(values[0], maximum),
+            Statistic::Min => extreme(values, Less),
+            Statistic::Max => extreme(values, Greater),
             Statistic::Std | Statistic::SampleStd => {
                 let ddof = usize::from(stat == Statistic::SampleStd);
                 if n <= ddof {
@@ -505,6 +531,67 @@ mod tests {
             .collect()
     }
 
+    /// A sum kept between one buffer's reductions changes none of them,
+    /// whichever runs first, and is read (a planted sum shows in the
+    /// results that start from it, and in no other).
+    #[test]
+    fn a_shared_sum_gives_each_reduction_its_own_result() {
+        let all = [
+            "sum",
+            "mean",
+            "std",
+            "sample_std",
+            "min",
+            "max",
+            "median",
+            "count",
+            "p30",
+        ];
+        let mut data = values(331);
+        data[17] = 0.1;
+        data[200] = 1e17;
+        let op = |name: &str, axis| ReductionOp::By {
+            reduction: Reduction::parse(name).unwrap(),
+            axis,
+        };
+        for dtype in [DType::U8, DType::I16, DType::F32, DType::F64] {
+            let buf = ViewBuffer::from_vec_with_shape(data.clone(), vec![331]).cast(dtype);
+            let alone = |name: &str| op(name, None).execute(&buf).scalar_f64().unwrap().to_bits();
+            for first in 0..all.len() {
+                let sum = SharedSum::default();
+                for name in all.iter().cycle().skip(first).take(all.len()) {
+                    let shared = op(name, None).execute_sharing(&buf, &sum);
+                    assert_eq!(
+                        shared.scalar_f64().unwrap().to_bits(),
+                        alone(name),
+                        "{name} {dtype:?}"
+                    );
+                }
+                assert!(sum.get().is_some());
+            }
+            for name in all {
+                let planted = SharedSum::new(Some(12345.0));
+                let got = op(name, None)
+                    .execute_sharing(&buf, &planted)
+                    .scalar_f64()
+                    .unwrap();
+                let starts_from_it = ["sum", "mean", "std", "sample_std"].contains(&name);
+                assert_eq!(
+                    got.to_bits() != alone(name),
+                    starts_from_it,
+                    "{name} {dtype:?}"
+                );
+                // Along an axis each line has its own sum.
+                let lines = op(name, Some(0)).execute_sharing(&buf, &planted);
+                assert_eq!(
+                    lines.scalar_f64().unwrap().to_bits(),
+                    alone(name),
+                    "{name} along an axis"
+                );
+            }
+        }
+    }
+
     /// Every line of `buf` along `axis`, in the row-major order of the other
     /// axes: each packed element scattered to its line by index arithmetic.
     fn reference_lines<T: ViewType>(buf: &ViewBuffer, axis: usize) -> Vec<Vec<T>> {
@@ -588,10 +675,10 @@ mod tests {
                             });
                             assert_eq!(seen, lines.len());
                             for reduction in reductions {
-                                let got = reduce_by(&view, reduction, Some(axis as u32));
+                                let got = reduce_by(&view, reduction, Some(axis as u32), None);
                                 let want: Vec<u64> = lines
                                     .iter()
-                                    .map(|l| line_stat::<T>(l, reduction).to_bits())
+                                    .map(|l| line_stat::<T>(l, reduction, None).to_bits())
                                     .collect();
                                 let got: Vec<u64> =
                                     got.as_slice::<f64>().iter().map(|v| v.to_bits()).collect();

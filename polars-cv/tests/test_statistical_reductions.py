@@ -478,3 +478,48 @@ def test_each_statistic_computes_its_own_reduction(encode_png: "Callable") -> No
             f"'{stat}' produced {produced[stat]}, expected {want} — "
             f"the '{stat}' reduction is computing a different statistic"
         )
+
+
+# ---------------------------------------------------------------------------
+# Statistics of one buffer share its sum: each is still its own reduction
+# ---------------------------------------------------------------------------
+
+
+@plugin_required
+@pytest.mark.parametrize("dtype", ["u8", "f32", "f64"])
+@pytest.mark.parametrize("masked", [False, True])
+def test_statistics_together_are_each_statistic_alone(
+    encode_png: "Callable", dtype: str, masked: bool
+) -> None:
+    """``sum``, ``mean`` and the standard deviations of one buffer add its
+    values up once between them. Asked for together, in any order, each is
+    bit for bit the statistic asked for alone; so is a reduction that reads
+    the buffer after another step, which has a sum of its own."""
+    rng = np.random.default_rng(7)
+    images = [rng.integers(0, 256, (23, 31, 3), dtype=np.uint8) for _ in range(3)]
+    df = pl.DataFrame({"image": [encode_png(image) for image in images]})
+    base = pl.col("image").cv.pipe(
+        Pipeline().source("image_bytes", dtype="u8").cast(dtype).scale(1 / 3)
+    )
+    mask = base.pipe(Pipeline().grayscale().threshold(40)) if masked else None
+    names = ["std", "sum", "sample_std", "mean", "min", "max", "median", "count"]
+
+    def alone(expr: pl.Expr) -> list[float]:
+        return df.select(out=expr)["out"].to_list()
+
+    scaled = base.pipe(Pipeline().scale(2.0).reduce("sum")).alias("scaled_sum")
+    for order in (names, names[::-1]):
+        whole = base.pipe(Pipeline().reduce("mean")).alias("whole_mean")
+        together = base.statistics(order, mask=mask).merge_pipe(scaled, whole)
+        got = df.select(out=together.sink())["out"].struct.unnest()
+        for name in order:
+            values = base if mask is None else base.masked_select(mask)
+            want = alone(values.pipe(Pipeline().reduce(name)).sink())
+            assert got[name].to_numpy().tobytes() == np.array(want).tobytes(), name
+        want = alone(base.pipe(Pipeline().scale(2.0).reduce("sum")).sink())
+        assert got["scaled_sum"].to_list() == want
+        assert got["scaled_sum"].to_list() != got["sum"].to_list()
+        # Under a mask the statistics read the selected values and this
+        # reads the whole buffer: two buffers, two sums.
+        want = alone(base.pipe(Pipeline().reduce("mean")).sink())
+        assert got["whole_mean"].to_list() == want

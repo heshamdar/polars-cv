@@ -536,6 +536,14 @@ impl CompiledGraph {
                         let Some(operands) = node_outputs.operands(&compiled.operands) else {
                             continue 'nodes;
                         };
+                        // The node's first step reads its input as the
+                        // upstream node left it.
+                        let sum = match np.input {
+                            PlannedInput::Node { upstream, .. } if step_idx == 0 => {
+                                Some(node_outputs.sum(upstream))
+                            }
+                            _ => None,
+                        };
                         current_output = run_step(
                             step,
                             compiled.name,
@@ -544,6 +552,7 @@ impl CompiledGraph {
                             ctx,
                             row_idx,
                             node_outputs.regions(),
+                            sum,
                         )?;
                     }
                 }
