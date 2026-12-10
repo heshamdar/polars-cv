@@ -76,7 +76,13 @@ Execution is split into a cacheable **compile** phase and a per-call phase
 2. Per call: build `ParamCtx` (typed accessors over the input series) and
    `resolved_output_specs` (per-call `"auto"` dtype/ndim resolution from the
    input column type — shared with plan-time `unified_output_dtype`).
-3. Per-row: decode sources → apply operations (ViewExpr chain) → encode outputs
+3. Per-row: decode sources → apply operations (ViewExpr chain) → encode outputs.
+   Nodes run in the order `UnifiedGraph::scheduled` gives: dependencies first,
+   a node nothing reads before one that leaves a buffer for others, then the
+   branch already under way. A node's output goes to its last reader as its
+   own (`PlannedInput::Node { take }`, `NodePlan::release`, from
+   `last_readers`): written in place when nothing else holds its storage, and
+   freed with that reader's work. A graph output is held to the row's end.
 4. Collect row results into the appropriate Polars Series type
 
 **Cache-safety invariant:** `CompiledGraph` must contain nothing derived from

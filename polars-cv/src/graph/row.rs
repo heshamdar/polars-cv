@@ -97,8 +97,8 @@ impl RowOutputs {
     }
 
     /// The input of a node that reads node `upstream`: moved out when the
-    /// reader is its only one (its buffer may then be written in place),
-    /// shared otherwise.
+    /// reader is the last to read it (its buffer may then be written in
+    /// place), shared otherwise.
     pub(crate) fn input(&mut self, upstream: usize, take: bool) -> Option<NodeOutput> {
         if take {
             self.outputs[upstream].take()
@@ -114,6 +114,11 @@ impl RowOutputs {
             .iter()
             .map(|&i| self.outputs[i].as_ref())
             .collect()
+    }
+
+    /// Drop node `node`'s output: its last reader has run.
+    pub(crate) fn release(&mut self, node: usize) {
+        self.outputs[node] = None;
     }
 
     /// Node `node`'s output this row.

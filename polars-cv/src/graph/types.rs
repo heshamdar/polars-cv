@@ -514,7 +514,71 @@ impl UnifiedGraph {
                 &mut order,
             )?;
         }
-        Ok(order)
+        Ok(self.scheduled(order))
+    }
+
+    /// `reachable` (dependencies first) in the order its nodes run: still
+    /// dependencies first, chosen so a buffer's readers run soon after it
+    /// and it can be freed ([`last_readers`](crate::graph::compiled)), not
+    /// in the order the outputs happen to be named.
+    ///
+    /// Of the nodes whose dependencies have run, the next is a node nothing
+    /// reads (it only consumes) before one that leaves a buffer for others;
+    /// then the one whose dependency ran most recently, so one branch is
+    /// finished before the next is started and a root is decoded when
+    /// something is waiting for it; then the earlier in `reachable`.
+    fn scheduled(&self, reachable: Vec<String>) -> Vec<String> {
+        let count = reachable.len();
+        let position: HashMap<&str, usize> = reachable
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.as_str(), i))
+            .collect();
+        let reads: Vec<Vec<usize>> = reachable
+            .iter()
+            .map(|id| {
+                let mut reads: Vec<usize> = self
+                    .nodes
+                    .get(id)
+                    .into_iter()
+                    .flat_map(GraphNode::dependencies)
+                    .filter_map(|d| position.get(d).copied())
+                    .collect();
+                reads.sort_unstable();
+                reads.dedup();
+                reads
+            })
+            .collect();
+        let mut readers = vec![0usize; count];
+        for &read in reads.iter().flatten() {
+            readers[read] += 1;
+        }
+        let mut waiting: Vec<usize> = reads.iter().map(Vec::len).collect();
+        let mut ran_at: Vec<Option<usize>> = vec![None; count];
+        let mut ready: Vec<usize> = (0..count).filter(|&i| waiting[i] == 0).collect();
+        let mut order: Vec<usize> = Vec::with_capacity(count);
+        while let Some(next) = ready.iter().copied().min_by_key(|&i| {
+            let latest = reads[i].iter().filter_map(|&d| ran_at[d]).max();
+            (readers[i] != 0, std::cmp::Reverse(latest), i)
+        }) {
+            ready.retain(|&i| i != next);
+            ran_at[next] = Some(order.len());
+            order.push(next);
+            for (reader, read) in reads.iter().enumerate() {
+                if read.contains(&next) {
+                    waiting[reader] -= 1;
+                    if waiting[reader] == 0 {
+                        ready.push(reader);
+                    }
+                }
+            }
+        }
+        drop(position);
+        let mut ids: Vec<Option<String>> = reachable.into_iter().map(Some).collect();
+        order
+            .into_iter()
+            .map(|i| ids[i].take().expect("each node runs once"))
+            .collect()
     }
 }
 /// Output value from encoding - can be binary, contour struct, scalar, or array.

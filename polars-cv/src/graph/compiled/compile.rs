@@ -58,6 +58,10 @@ pub(super) struct NodePlan {
     /// A step reads its input's shape through `this`, so each row carries the
     /// shape through the steps as they resolve ([`Carried`]).
     pub(super) reads_shape: bool,
+    /// The nodes this one reads as operands and is the last to read
+    /// ([`last_readers`]): their outputs are dropped once it has run, not
+    /// held to the end of the row.
+    pub(super) release: SmallVec<[usize; 2]>,
 }
 
 /// A node's input ([`NodeInput`]), prepared for the row loop.
@@ -65,9 +69,11 @@ pub(super) enum PlannedInput {
     /// A root, decoding a plugin input (boxed: a source's settings are large
     /// beside a node reference).
     Decode(Box<PlannedDecode>),
-    /// Reads the node at `plan` position `upstream`. `take`: this node is its
-    /// only reader ([`node_readers`]), so it moves the output out instead of
-    /// sharing it.
+    /// Reads the node at `plan` position `upstream`. `take`: this node is the
+    /// last to read it ([`last_readers`]) and reads it nowhere else, so it
+    /// moves the output out instead of sharing it: the buffer is then freed
+    /// with this node's work, and written in place when nothing else holds
+    /// its storage.
     Node { upstream: usize, take: bool },
 }
 
@@ -285,6 +291,7 @@ impl CompiledGraph {
             .map(|(i, id)| (id.clone(), i))
             .collect();
         let readers = node_readers(&graph, &order, &node_index);
+        let last = last_readers(&graph, &order, &node_index);
         let mut plan: Vec<NodePlan> = Vec::with_capacity(order.len());
         for node_id in &order {
             let node = &graph.nodes[node_id];
@@ -321,17 +328,34 @@ impl CompiledGraph {
                 }
                 NodeInput::Node(up) => {
                     let upstream = node_index[up];
+                    let reads = node.dependencies().filter(|d| *d == up.as_str()).count();
                     PlannedInput::Node {
                         upstream,
-                        take: readers[upstream] == 1,
+                        take: last[upstream] == Some(plan.len()) && reads == 1,
                     }
                 }
             };
+            let taken = match input {
+                PlannedInput::Node {
+                    upstream,
+                    take: true,
+                } => Some(upstream),
+                _ => None,
+            };
+            let mut release: SmallVec<[usize; 2]> = SmallVec::new();
+            for dependency in node.dependencies() {
+                let read = node_index[dependency];
+                if last[read] == Some(plan.len()) && Some(read) != taken && !release.contains(&read)
+                {
+                    release.push(read);
+                }
+            }
             plan.push(NodePlan {
                 id: node_id.clone(),
                 input,
                 steps,
                 reads_shape: node.ops.iter().any(TypedOp::reads_shape),
+                release,
             });
         }
 
@@ -649,6 +673,28 @@ pub(super) fn peel_nesting(dt: &DataType) -> (DataType, Vec<Option<usize>>) {
 /// consume: nothing reads it afterwards, so its buffer can be moved rather
 /// than shared. Anything else keeps it shared, so an unrecognised reader can
 /// only cost a copy, never corrupt a value another reader sees.
+/// For each node, the `plan` position of the last node to read it, as its
+/// input or an operand; `None` for a graph output, which is read when the
+/// row's outputs are encoded, after every node has run.
+pub(super) fn last_readers(
+    graph: &UnifiedGraph,
+    order: &[String],
+    node_index: &HashMap<String, usize>,
+) -> Vec<Option<usize>> {
+    let mut last = vec![None; order.len()];
+    for (position, node_id) in order.iter().enumerate() {
+        for dependency in graph.nodes[node_id].dependencies() {
+            last[node_index[dependency]] = Some(position);
+        }
+    }
+    for spec in graph.outputs.values() {
+        if let Some(&i) = node_index.get(spec.node.as_str()) {
+            last[i] = None;
+        }
+    }
+    last
+}
+
 pub(super) fn node_readers(
     graph: &UnifiedGraph,
     order: &[String],

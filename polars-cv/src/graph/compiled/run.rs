@@ -550,6 +550,9 @@ impl CompiledGraph {
             }
             current_output = flush_buffer_ops(current_output, &mut pending_buffer_ops)?;
             node_outputs.set(idx, current_output);
+            for &read in &np.release {
+                node_outputs.release(read);
+            }
         }
         Ok(())
     }

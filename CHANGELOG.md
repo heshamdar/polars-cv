@@ -54,6 +54,9 @@ is in the git history of this file.
 - Under `decode_from_plan="approximate"` a PNG also stops at the last row a
   leading `crop_clip` reads, and at the lowest window when several crops
   share one decode; they used to decode in full.
+- An intermediate result several branches read is freed after the last of
+  them, not at the end of the row, and that branch may write it in place:
+  less memory per row for graphs with many shared intermediates.
 - `a.bitwise_and(b)` and `b.bitwise_and(a)` in one graph are computed once,
   as are `add`, `multiply`, `blend`, `maximum` and `minimum` over a known
   integer dtype.

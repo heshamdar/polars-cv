@@ -1053,6 +1053,115 @@ fn scalar_ops_run_in_place_on_an_owned_buffer() {
     );
 }
 
+/// A buffer several nodes read goes to the last of them as its own: that
+/// reader writes it in place unless another output still views its storage,
+/// and it is freed with that reader's work, not at the end of the row. The
+/// order siblings run in is not fixed, so each claim holds for either.
+#[test]
+fn the_last_reader_of_a_shared_buffer_owns_it() {
+    let elems = 32 * 24 * 3;
+    let values: Vec<u8> = (0..elems).map(|i| (i % 200) as u8).collect();
+    let blob = ViewBuffer::from_vec_with_shape(values.clone(), vec![32, 24, 3]).to_blob();
+    let input = Series::new("b".into(), std::slice::from_ref(&blob));
+    let times = |k: f32| -> Vec<f32> { values.iter().map(|&v| v as f32 * k).collect() };
+    const CAST: &str = r#""n0": {"input": {"decode": {"column": 0, "source": {"format": "blob", "dtype": "u8"}}},
+                                "ops": [{"op": "cast", "dtype": "f32"}]}"#;
+
+    // Two readers scale n0: the first copies it, the last writes it.
+    let two = format!(
+        r#"{{"version": 2,
+            "nodes": {{{CAST},
+                "n1": {{"input": {{"node": "n0"}}, "ops": [{{"op": "scale", "factor": 2.0}}]}},
+                "n2": {{"input": {{"node": "n0"}}, "ops": [{{"op": "scale", "factor": 3.0}}]}}}},
+            "outputs": {{"a": {{"node": "n1", "sink": {{"format": "tensor"}}}},
+                         "b": {{"node": "n2", "sink": {{"format": "tensor"}}}}}}}}"#
+    );
+    let (out, copies) = f32_copies_in_call(&two, &input, elems);
+    assert_eq!(f32_values(&out, Some("a")), times(2.0));
+    assert_eq!(f32_values(&out, Some("b")), times(3.0));
+    assert_eq!(
+        copies, 2,
+        "the last reader copied a buffer nothing else reads"
+    );
+
+    // One reader's output is a view of n0's storage: the other may not
+    // write that storage, whichever of them runs last.
+    let viewed = format!(
+        r#"{{"version": 2,
+            "nodes": {{{CAST},
+                "n1": {{"input": {{"node": "n0"}}, "ops": [{{"op": "flip", "axes": [0]}}]}},
+                "n2": {{"input": {{"node": "n0"}}, "ops": [{{"op": "scale", "factor": 2.0}}]}}}},
+            "outputs": {{"a": {{"node": "n1", "sink": {{"format": "tensor"}}}},
+                         "b": {{"node": "n2", "sink": {{"format": "tensor"}}}}}}}}"#
+    );
+    let (out, copies) = f32_copies_in_call(&viewed, &input, elems);
+    assert_eq!(
+        f32_values(&out, Some("a")),
+        times(1.0),
+        "a view's storage was overwritten"
+    );
+    assert_eq!(f32_values(&out, Some("b")), times(2.0));
+    assert_eq!(copies, 2);
+
+    // A chain of buffers, each read by a statistic and by the next link:
+    // never more than two alive, however long the chain.
+    let links = 6;
+    let mut nodes = vec![CAST.to_string()];
+    let mut outputs = Vec::new();
+    for i in 0..links {
+        nodes.push(format!(
+            r#""s{i}": {{"input": {{"node": "n{i}"}}, "ops": [{{"op": "reduce", "reduction": "mean"}}]}}"#
+        ));
+        nodes.push(format!(
+            r#""n{}": {{"input": {{"node": "n{i}"}}, "ops": [{{"op": "scale", "factor": 2.0}}]}}"#,
+            i + 1
+        ));
+        outputs.push(format!(r#""s{i}": {{"node": "s{i}"}}"#));
+    }
+    outputs.push(format!(
+        r#""end": {{"node": "n{links}", "sink": {{"format": "tensor"}}}}"#
+    ));
+    let chain = format!(
+        r#"{{"version": 2, "nodes": {{{}}}, "outputs": {{{}}}}}"#,
+        nodes.join(", "),
+        outputs.join(", ")
+    );
+    let compiled = CompiledGraph::compile_json(&chain).unwrap();
+    let (out, peak) = crate::test_alloc::peak_large_allocations(elems * 4, || {
+        compiled
+            .execute_without_credentials(std::slice::from_ref(&input))
+            .unwrap()
+    });
+    assert_eq!(f32_values(&out, Some("end")), times(64.0));
+    assert!(
+        peak <= 2,
+        "{peak} of the chain's buffers were alive at once"
+    );
+
+    // An operand is dropped by its last reader too.
+    let operand = format!(
+        r#"{{"version": 2,
+            "nodes": {{{CAST},
+                "n1": {{"input": {{"decode": {{"column": 0, "source": {{"format": "blob", "dtype": "u8"}}}}}},
+                        "ops": [{{"op": "cast", "dtype": "f32"}}, {{"op": "add", "other": "n0"}}]}},
+                "n2": {{"input": {{"node": "n1"}}, "ops": [{{"op": "add", "other": "n1"}}]}}}},
+            "outputs": {{"a": {{"node": "n2", "sink": {{"format": "tensor"}}}}}}}}"#
+    );
+    let compiled = CompiledGraph::compile_json(&operand).unwrap();
+    let at = |id: &str| compiled.node_index[id];
+    assert_eq!(compiled.node_plan("n1").release.as_slice(), [at("n0")]);
+    // Read as input and as operand: shared for the step, then dropped.
+    assert!(matches!(
+        compiled.node_plan("n2").input,
+        PlannedInput::Node { take: false, .. }
+    ));
+    assert_eq!(compiled.node_plan("n2").release.as_slice(), [at("n1")]);
+    let out = compiled
+        .execute_without_credentials(std::slice::from_ref(&input))
+        .unwrap();
+    assert_eq!(f32_values(&out, Some("a")), times(4.0));
+}
+
 /// One call spreads its rows over the plugin's thread pool, so a
 /// single-chunk frame on the in-memory engine is not single-threaded,
 /// and the rows still come back in order.
