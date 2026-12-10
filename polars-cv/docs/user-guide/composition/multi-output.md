@@ -136,7 +136,11 @@ order, each op with the dtype and shape the planner gives its result, the
 fused segments (`|`) and the outputs with their Polars dtypes.
 `explain(format, optimized=False)` prints it as written, and
 `expr.show_graph(format)` draws it (with `polars-cv[viz]`). Every output is
-byte for byte the same either way.
+the same array either way, value for value. Two things are outside that: the
+`tensor` sink's uncompacted `data` is the buffer a row is a view into, which
+can be a smaller buffer when a crop runs before a filter (`compact=True`
+gives the array alone), and a source with `decode_from_plan="approximate"`
+is approximate by its own contract.
 
 ### Across expressions
 
@@ -153,9 +157,45 @@ def thumb() -> pl.Expr:
 df.lazy().with_columns(a=thumb(), missing=thumb().is_null())  # one decode per row
 ```
 
-Polars merges calls whose pipeline *and* sink are equal. To read several
-outputs of one pipeline, use a multi-output sink (above), which shares
-everything but the encode.
+Polars merges calls whose pipeline *and* sink are equal, and nothing less:
+each remaining `.sink()` is one plugin call, and a call shares nothing with
+another. Two columns built from the same pipeline with different sinks, or
+from pipelines that only start alike, each decode the image and repeat the
+common steps:
+
+```python
+img = pl.col("image").cv.pipe(Pipeline().source("image_bytes"))
+gray = img.grayscale()
+
+# Two calls: the image is decoded and converted to gray twice per row.
+df.with_columns(
+    thumb=gray.resize(height=64, width=64).sink("png"),
+    level=gray.reduce("mean").sink(),
+)
+```
+
+To share work between outputs, make them one call: alias each branch, merge
+them and sink once. Everything the branches have in common then runs once per
+row, and each output is a field of the result:
+
+```python
+thumb = gray.resize(height=64, width=64).alias("thumb")
+level = gray.reduce("mean").alias("level")
+
+# One call: one decode and one grayscale per row feed both.
+out = df.with_columns(
+    out=thumb.merge_pipe(level).sink({"thumb": "png", "level": None})
+).unnest("out")
+```
+
+This is the only way work is shared across outputs. There is no cache
+between calls, so what decides the cost is how many `.sink()`s a query has,
+not how many times a helper is called inside one of them.
+
+Sharing compares what each step is given, the source's settings included.
+Branches meant to share a decode should start from one `source(...)`: two
+sources of one column that differ in `dtype` or `channels` are two decodes,
+since each asks for different pixels.
 
 ## Merge Patterns
 
@@ -248,7 +288,7 @@ result = df.with_columns(
 
 | Approach | Execution Passes | Memory |
 |----------|-----------------|--------|
-| Separate `.cv.pipe()` calls | N (one per output) | N buffers |
+| A `.sink()` per output | N (one per output) | N buffers |
 | Multi-output with `.sink({...})` | 1 | Shared buffers |
 
 ## Best Practices
