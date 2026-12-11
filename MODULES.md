@@ -110,7 +110,7 @@ has no usable header. The rest of each header (in the file) says more.
 - [`compile.rs`](polars-cv/src/graph/compiled/compile.rs): Compiling a graph: parse, bind every parameter to its slot, plan the outputs, and resolve every all-literal op once.
 - [`credentials.rs`](polars-cv/src/graph/compiled/credentials.rs): Credentials kept out of the compiled-graph cache: every `cloud_options` value is lifted out of a graph before it is cached or compiled, and handed to the call that brought it.
 - [`mod.rs`](polars-cv/src/graph/compiled/mod.rs): Compiled, cacheable form of a pipeline graph.
-- [`run.rs`](polars-cv/src/graph/compiled/run.rs): Running a compiled graph over one call's columns: the row loop, each node's steps (fused engine segments and their per-layout plan cache), and the shape a node's buffer carries between steps (`Carried`).
+- [`run.rs`](polars-cv/src/graph/compiled/run.rs): Running a compiled graph over one call's columns: the row loop, each node's steps (fused engine segments and their per-layout plan cache).
 - [`tests.rs`](polars-cv/src/graph/compiled/tests.rs): End-to-end tests of compiling, caching and running graphs.
 
 ### `polars-cv/src/namespaces/`

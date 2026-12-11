@@ -1,6 +1,5 @@
 //! Running a compiled graph over one call's columns: the row loop, each
-//! node's steps (fused engine segments and their per-layout plan cache), and
-//! the shape a node's buffer carries between steps (`Carried`).
+//! node's steps (fused engine segments and their per-layout plan cache).
 
 use polars::prelude::*;
 use std::borrow::Cow;
@@ -507,55 +506,6 @@ impl CompiledGraph {
         let Some(input) = node_input else {
             return Ok(());
         };
-        // Static ops are borrowed from the compiled graph; dynamic ops are
-        // re-resolved for this row through typed slot reads. The scratch
-        // Vec is reused so steady-state rows allocate nothing here.
-        dto_scratch.clear();
-        // The shape each step reads, for a node whose `this` parameters
-        // read it: the input's, then each resolved step's output over it
-        // (`None` once it is not known before the step runs).
-        let mut carried = np.reads_shape.then(|| Carried::of(&input));
-        // A step that cannot be resolved ends the node for this row, but
-        // only once the steps before it have run: one of them may fail,
-        // and that failure is the row's, as it is when the steps are
-        // separate nodes.
-        let mut unresolved = None;
-        for step in &np.steps {
-            match &step.resolver {
-                OpResolver::Static(resolved) => dto_scratch.push(Cow::Borrowed(resolved)),
-                OpResolver::Dynamic(spec) => {
-                    ctx.clear_null();
-                    let shape = carried.as_ref().and_then(|c| c.shape.as_deref());
-                    match spec.resolve_on(row_idx, ctx, shape) {
-                        Ok(resolved) => dto_scratch.push(Cow::Owned(resolved)),
-                        // Under `on_null_param="null"` a null parameter is
-                        // not a failure — this node just has no output for
-                        // this row.
-                        Err(_) if ctx.took_null() => {
-                            unresolved = Some(None);
-                            break;
-                        }
-                        // The op named once (`ResolveError::named`).
-                        Err(e) => {
-                            unresolved =
-                                Some(Some(format!("Op resolution error: {}", e.named(step.name))));
-                            break;
-                        }
-                    }
-                }
-            }
-            // A step with a null operand ends the node for this row when
-            // it is reached, after the steps before it have run. What
-            // follows never runs, so it is not resolved either: a `this`
-            // there would ask for the shape of an output that is null.
-            if node_outputs.operands(&step.operands).is_none() {
-                break;
-            }
-            if let Some(c) = carried.as_mut() {
-                let resolved = dto_scratch.last().expect("the step was pushed above");
-                *c = c.after(resolved, node_outputs, &step.operands);
-            }
-        }
         let mut current_output = input;
         // Engine-tier optimization toggles for this graph (Tier-2).
         // `OptConfig` is `Copy`, so the closure captures a value and does
@@ -577,48 +527,107 @@ impl CompiledGraph {
                 }
                 Ok(output)
             };
-        let mut pending_buffer_ops = PendingSegment::default();
-        for (step_idx, (resolved, compiled)) in dto_scratch.iter().zip(&np.steps).enumerate() {
-            match resolved.as_ref() {
-                // Fusable single-buffer engine ops accumulate and run as
-                // one ViewExpr chain at the next flush.
-                GraphStep::Buffer(dto) => {
-                    let is_static = matches!(resolved, Cow::Borrowed(_));
-                    pending_buffer_ops.push(step_idx, dto, is_static);
-                }
-                step => {
-                    current_output = flush_buffer_ops(current_output, &mut pending_buffer_ops)?;
-                    let Some(operands) = node_outputs.operands(&compiled.operands) else {
-                        return Ok(());
-                    };
-                    // The node's first step reads its input as the
-                    // upstream node left it.
-                    let sum = match np.input {
-                        PlannedInput::Node { upstream, .. } if step_idx == 0 => {
-                            Some(node_outputs.sum(upstream))
+        // The steps run in order, a stretch at a time: buffer ops up to the
+        // next step that is not one, which run as one fused segment, then
+        // that step. A stretch is resolved, then run, before anything after
+        // it is looked at, so the node gives what its steps would give as
+        // separate nodes: a step that fails does so before a later step's
+        // null parameter or null operand ends the row, and a `this`
+        // parameter reads the shape the step is really given.
+        let mut next = 0;
+        while next < np.steps.len() {
+            let first = next;
+            // Static ops are borrowed from the compiled graph; dynamic ops
+            // are re-resolved for this row through typed slot reads. The
+            // scratch Vec is reused so steady-state rows allocate nothing.
+            dto_scratch.clear();
+            // What ends the node at the step after this stretch: a null
+            // per-row parameter (`None`, under `on_null_param="null"`: the
+            // node has no output for this row) or the step's refusal.
+            let mut ends: Option<Option<String>> = None;
+            while next < np.steps.len() {
+                let step = &np.steps[next];
+                let resolved = match &step.resolver {
+                    OpResolver::Static(resolved) => Cow::Borrowed(resolved),
+                    OpResolver::Dynamic(spec) => {
+                        // `this` is the shape of what the step is given,
+                        // which exists once the stretch before it has run.
+                        if step.reads_shape && next > first {
+                            break;
                         }
-                        _ => None,
-                    };
-                    current_output = run_step(
-                        step,
-                        compiled.name,
-                        current_output,
-                        &operands,
-                        ctx,
-                        row_idx,
-                        RowShared {
-                            regions: node_outputs.regions(),
-                            sum,
-                        },
-                    )?;
+                        let shape = current_output.as_buffer().map(|b| b.shape());
+                        ctx.clear_null();
+                        match spec.resolve_on(row_idx, ctx, shape) {
+                            Ok(resolved) => Cow::Owned(resolved),
+                            Err(_) if ctx.took_null() => {
+                                ends = Some(None);
+                                break;
+                            }
+                            // The op named once (`ResolveError::named`).
+                            Err(e) => {
+                                ends = Some(Some(format!(
+                                    "Op resolution error: {}",
+                                    e.named(step.name)
+                                )));
+                                break;
+                            }
+                        }
+                    }
+                };
+                let fuses = matches!(resolved.as_ref(), GraphStep::Buffer(_));
+                dto_scratch.push(resolved);
+                next += 1;
+                if !fuses {
+                    break;
                 }
             }
-        }
-        current_output = flush_buffer_ops(current_output, &mut pending_buffer_ops)?;
-        match unresolved {
-            Some(Some(error)) => return Err(error),
-            Some(None) => return Ok(()),
-            None => {}
+            let mut pending_buffer_ops = PendingSegment::default();
+            for (offset, resolved) in dto_scratch.iter().enumerate() {
+                let step_idx = first + offset;
+                let compiled = &np.steps[step_idx];
+                match resolved.as_ref() {
+                    // Fusable single-buffer engine ops accumulate and run as
+                    // one ViewExpr chain at the flush.
+                    GraphStep::Buffer(dto) => {
+                        let is_static = matches!(resolved, Cow::Borrowed(_));
+                        pending_buffer_ops.push(step_idx, dto, is_static);
+                    }
+                    step => {
+                        current_output = flush_buffer_ops(current_output, &mut pending_buffer_ops)?;
+                        // A null operand: the node has no output for this
+                        // row.
+                        let Some(operands) = node_outputs.operands(&compiled.operands) else {
+                            return Ok(());
+                        };
+                        // The node's first step reads its input as the
+                        // upstream node left it.
+                        let sum = match np.input {
+                            PlannedInput::Node { upstream, .. } if step_idx == 0 => {
+                                Some(node_outputs.sum(upstream))
+                            }
+                            _ => None,
+                        };
+                        current_output = run_step(
+                            step,
+                            compiled.name,
+                            current_output,
+                            &operands,
+                            ctx,
+                            row_idx,
+                            RowShared {
+                                regions: node_outputs.regions(),
+                                sum,
+                            },
+                        )?;
+                    }
+                }
+            }
+            current_output = flush_buffer_ops(current_output, &mut pending_buffer_ops)?;
+            match ends {
+                Some(Some(error)) => return Err(error),
+                Some(None) => return Ok(()),
+                None => {}
+            }
         }
         node_outputs.set(idx, current_output);
         for &read in &np.release {
@@ -890,64 +899,6 @@ pub(super) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         s.clone()
     } else {
         "unknown panic".to_string()
-    }
-}
-
-/// What a node's next step is given, as its `this` parameters read it: the
-/// domain, and for a buffer its shape when known before the step runs.
-pub(super) struct Carried {
-    pub(super) domain: Domain,
-    pub(super) shape: Option<Vec<usize>>,
-}
-
-impl Carried {
-    /// The node's input.
-    pub(super) fn of(input: &NodeOutput) -> Self {
-        Carried {
-            domain: input.domain(),
-            shape: input.as_buffer().map(|b| b.shape().to_vec()),
-        }
-    }
-
-    /// What `step` outputs, by its domain rule and its shape rule over its
-    /// input and the buffers of the nodes it reads. An input that is not a
-    /// buffer has no sizes to give (`rasterize` takes its own, or its
-    /// operand's); a size the rule cannot state from known ones, or a buffer
-    /// input of unknown size, leaves the shape unknown.
-    pub(super) fn after(&self, step: &GraphStep, outputs: &RowOutputs, operands: &[usize]) -> Self {
-        let domain = step.output_domain(self.domain);
-        let unknown = Carried {
-            domain,
-            shape: None,
-        };
-        if domain != Domain::Buffer {
-            return unknown;
-        }
-        let input: Vec<view_buffer::ops::Dim> = match (self.domain, &self.shape) {
-            (Domain::Buffer, Some(shape)) => shape
-                .iter()
-                .map(|&n| view_buffer::ops::Dim::Known(n))
-                .collect(),
-            (Domain::Buffer, None) => return unknown,
-            _ => Vec::new(),
-        };
-        let mut shapes: Vec<Vec<view_buffer::ops::Dim>> = vec![input];
-        let Some(read) = outputs.operands(operands) else {
-            return unknown;
-        };
-        for operand in read {
-            let Some(buffer) = operand.as_buffer() else {
-                return unknown;
-            };
-            shapes.push(view_buffer::ops::shape_rule::known_dims(buffer.shape()));
-        }
-        let refs: Vec<&[view_buffer::ops::Dim]> = shapes.iter().map(Vec::as_slice).collect();
-        let shape = step
-            .shape()
-            .dims(&refs)
-            .and_then(|dims| dims.iter().map(|d| d.known()).collect::<Option<Vec<_>>>())
-            .filter(|dims| !dims.is_empty());
-        Carried { domain, shape }
     }
 }
 

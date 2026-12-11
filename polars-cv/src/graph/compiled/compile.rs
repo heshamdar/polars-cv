@@ -46,6 +46,9 @@ pub(super) struct CompiledStep {
     /// [`GraphStep::operands`] order: the one list a step's other-node reads
     /// come from ([`RowOutputs::operands`]), so ids are never hashed per row.
     pub(super) operands: SmallVec<[usize; 2]>,
+    /// A parameter reads the shape of the step's input through `this`: the
+    /// step is resolved once what comes before it in the node has run.
+    pub(super) reads_shape: bool,
 }
 
 /// One executed node, prepared at compile time.
@@ -55,9 +58,6 @@ pub(super) struct NodePlan {
     pub(super) input: PlannedInput,
     /// The node's ops, compiled.
     pub(super) steps: Vec<CompiledStep>,
-    /// A step reads its input's shape through `this`, so each row carries the
-    /// shape through the steps as they resolve ([`Carried`]).
-    pub(super) reads_shape: bool,
     /// The nodes this one reads as operands and is the last to read
     /// ([`last_readers`]): their outputs are dropped once it has run, not
     /// held to the end of the row.
@@ -314,6 +314,7 @@ impl CompiledGraph {
                     resolver,
                     name: spec.name(),
                     operands,
+                    reads_shape: spec.reads_shape(),
                 });
             }
             let input = match &node.input {
@@ -354,7 +355,6 @@ impl CompiledGraph {
                 id: node_id.clone(),
                 input,
                 steps,
-                reads_shape: node.ops.iter().any(TypedOp::reads_shape),
                 release,
             });
         }
