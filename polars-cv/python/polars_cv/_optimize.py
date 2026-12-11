@@ -92,6 +92,11 @@ class OptFlags(_OptFlagFields):
     directly (``OptFlags(scalar_fusion=False)``), with the :meth:`all`/:meth:`none`
     shorthands, or from the environment via :meth:`from_env`. Defaults are
     all-on, matching the always-on behaviour that predated the explicit phase.
+
+    What the passes keep: every output's array, which rows are null and
+    which rows fail. What a failing row says is not kept: a step that was
+    moved or merged fails on the same rows, but the message may name another
+    of the row's failing steps, or the shape the step met where it now runs.
     """
 
     @classmethod

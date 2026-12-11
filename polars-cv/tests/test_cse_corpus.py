@@ -47,14 +47,10 @@ def test_the_corpus_records_sharing() -> None:
 #: Graphs written two ways that are one value, and near misses that are not:
 #: named here so a re-recorded fixture cannot move one across silently.
 WRITTEN_DIFFERENTLY = {
-    "masks_combined_either_way": True,
-    "an_integer_sum_either_way": True,
     "a_size_from_this_and_its_literal": True,
     "a_default_written_out": True,
-    # Not proven equal bit for bit, so never merged.
-    "a_float_sum_either_way": False,
-    "a_sum_of_unknown_dtype_either_way": False,
-    "a_difference_either_way": False,
+    # The same op on the same inputs in another order is another value.
+    "masks_combined_either_way": False,
 }
 
 

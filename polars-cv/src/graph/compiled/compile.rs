@@ -62,10 +62,6 @@ pub(super) struct NodePlan {
     /// ([`last_readers`]): their outputs are dropped once it has run, not
     /// held to the end of the row.
     pub(super) release: SmallVec<[usize; 2]>,
-    /// Where the node stands in the walk from the outputs
-    /// ([`UnifiedGraph::walk_positions`]): of a row's failures the first in
-    /// the walk is the one reported.
-    pub(super) walk: usize,
 }
 
 /// A node's input ([`NodeInput`]), prepared for the row loop.
@@ -297,7 +293,7 @@ impl CompiledGraph {
         let readers = node_readers(&graph, &order, &node_index);
         let last = last_readers(&graph, &order, &node_index);
         let mut plan: Vec<NodePlan> = Vec::with_capacity(order.len());
-        for (node_id, &walk) in order.iter().zip(graph.walk_positions()) {
+        for node_id in &order {
             let node = &graph.nodes[node_id];
             let mut steps: Vec<CompiledStep> = Vec::with_capacity(node.ops.len());
             for spec in &node.ops {
@@ -360,7 +356,6 @@ impl CompiledGraph {
                 steps,
                 reads_shape: node.ops.iter().any(TypedOp::reads_shape),
                 release,
-                walk,
             });
         }
 

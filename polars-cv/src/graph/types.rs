@@ -364,11 +364,6 @@ pub struct UnifiedGraph {
     /// Not serialized - computed on load.
     #[serde(skip)]
     cached_order: Vec<String>,
-    /// Where each node of `cached_order` stands in the walk from the outputs
-    /// (by alias, dependencies first): the order a row's failures are
-    /// reported in, which is the graph's and not the schedule's.
-    #[serde(skip)]
-    cached_walk: Vec<usize>,
 }
 
 /// The field `on_error="null_with_message"` adds to the result: each failing
@@ -402,8 +397,7 @@ impl UnifiedGraph {
         let mut graph: Self = crate::wire::from_str(json)
             .map_err(|e| polars_err!(ComputeError : "Failed to parse pipeline graph: {}", e))?;
         graph.check_references()?;
-        (graph.cached_walk, graph.cached_order) =
-            graph.compute_topological_order()?.into_iter().unzip();
+        graph.cached_order = graph.compute_topological_order()?;
         Ok(graph)
     }
 
@@ -481,16 +475,9 @@ impl UnifiedGraph {
     pub(crate) fn topological_order(&self) -> &[String] {
         &self.cached_order
     }
-
-    /// For each node of [`topological_order`](Self::topological_order), its
-    /// place in the walk from the outputs. Of a row's failures, the one
-    /// reported is the first in the walk, whatever order the nodes ran in.
-    pub(crate) fn walk_positions(&self) -> &[usize] {
-        &self.cached_walk
-    }
     /// Compute nodes in topological order (dependencies first).
     /// Includes all nodes reachable from any output.
-    fn compute_topological_order(&self) -> PolarsResult<Vec<(usize, String)>> {
+    fn compute_topological_order(&self) -> PolarsResult<Vec<String>> {
         let mut visited: HashSet<String> = HashSet::new();
         let mut in_stack: HashSet<String> = HashSet::new();
         let mut order: Vec<String> = Vec::new();
@@ -518,9 +505,8 @@ impl UnifiedGraph {
             order.push(node_id.to_string());
             Ok(())
         }
-        // By alias: `outputs` is a hash map, and neither the order nodes run
-        // in nor which of two failing branches a row reports
-        // (`walk_positions`) is left to its seed.
+        // By alias: `outputs` is a hash map, and the order nodes run in (which
+        // of two failing branches a row reports) is not left to its seed.
         let mut outputs: Vec<(&String, &OutputRequest)> = self.outputs.iter().collect();
         outputs.sort_by_key(|(alias, _)| *alias);
         for (_, spec) in outputs {
@@ -544,9 +530,8 @@ impl UnifiedGraph {
     /// reads (it only consumes) before one that leaves a buffer for others;
     /// then the one whose dependency ran most recently, so one branch is
     /// finished before the next is started and a root is decoded when
-    /// something is waiting for it; then the earlier in `reachable`. Each
-    /// node comes with its position in `reachable`.
-    fn scheduled(&self, reachable: Vec<String>) -> Vec<(usize, String)> {
+    /// something is waiting for it; then the earlier in `reachable`.
+    fn scheduled(&self, reachable: Vec<String>) -> Vec<String> {
         let count = reachable.len();
         let position: HashMap<&str, usize> = reachable
             .iter()
@@ -596,7 +581,7 @@ impl UnifiedGraph {
         let mut ids: Vec<Option<String>> = reachable.into_iter().map(Some).collect();
         order
             .into_iter()
-            .map(|i| (i, ids[i].take().expect("each node runs once")))
+            .map(|i| ids[i].take().expect("each node runs once"))
             .collect()
     }
 }

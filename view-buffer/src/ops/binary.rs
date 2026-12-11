@@ -151,30 +151,6 @@ impl BinaryOp {
     pub fn output_dtype(&self, left: DType, right: DType) -> DType {
         self.output_dtype_rule().resolve(left.promote(right))
     }
-
-    /// Whether `a op b` and `b op a` are one buffer, bit for bit, for
-    /// operands whose common dtype ([`DType::promote`]) is `common` (`None`
-    /// where the plan does not know it). What lets a planner treat the two
-    /// spellings as one value; `false` wherever it is not proven.
-    #[deny(clippy::wildcard_enum_match_arm)]
-    pub fn commutative(&self, common: Option<DType>) -> bool {
-        let integer = common.is_some_and(|d| DTypeCategory::Integer.accepts(d));
-        match self {
-            // Integer-only by contract (`validate`), and symmetric in every
-            // bit.
-            BinaryOp::BitwiseAnd | BinaryOp::BitwiseOr | BinaryOp::BitwiseXor => true,
-            // Symmetric in an integer dtype (saturating, exact). Not in a
-            // float one: `maximum`/`minimum` answer their first operand for
-            // `+0`/`-0` and for two NaNs, and the arithmetic keeps the first
-            // NaN's payload.
-            BinaryOp::Add
-            | BinaryOp::Multiply
-            | BinaryOp::Blend
-            | BinaryOp::Maximum
-            | BinaryOp::Minimum => integer,
-            BinaryOp::Subtract | BinaryOp::Divide => false,
-        }
-    }
 }
 
 #[deny(clippy::wildcard_enum_match_arm)]
@@ -346,102 +322,6 @@ pub fn elementwise_dims(a: &[Dim], b: &[Dim]) -> Option<Vec<Dim>> {
 mod tests {
     use super::*;
 
-    const EVERY: [BinaryOp; 10] = [
-        BinaryOp::Add,
-        BinaryOp::Subtract,
-        BinaryOp::Multiply,
-        BinaryOp::Blend,
-        BinaryOp::Divide,
-        BinaryOp::Maximum,
-        BinaryOp::Minimum,
-        BinaryOp::BitwiseAnd,
-        BinaryOp::BitwiseOr,
-        BinaryOp::BitwiseXor,
-    ];
-
-    /// Every pair of `values`, as two buffers of one shape.
-    fn pairs<T: crate::core::dtype::ViewType + Copy>(values: &[T]) -> (ViewBuffer, ViewBuffer) {
-        let n = values.len();
-        let a: Vec<T> = values.iter().flat_map(|&x| vec![x; n]).collect();
-        let b: Vec<T> = (0..n).flat_map(|_| values.iter().copied()).collect();
-        (
-            ViewBuffer::from_vec_with_shape(a, vec![n * n]),
-            ViewBuffer::from_vec_with_shape(b, vec![n * n]),
-        )
-    }
-
-    fn bytes(buf: &ViewBuffer) -> Vec<u8> {
-        buf.to_blob()
-    }
-
-    /// Where an op says it is commutative, swapping its operands changes no
-    /// bit, over every pair of each dtype's edge values (mixed dtypes too).
-    #[test]
-    fn a_commutative_op_is_the_same_bits_either_way() {
-        let nan = |payload: u32| f32::from_bits(0x7fc0_0000 | payload);
-        let operands = [
-            pairs::<u8>(&[0, 1, 2, 127, 128, 254, 255]),
-            pairs::<i8>(&[-128, -127, -1, 0, 1, 2, 127]),
-            pairs::<u16>(&[0, 1, 255, 256, 32768, 65534, 65535]),
-            pairs::<i32>(&[i32::MIN, -46341, -1, 0, 1, 46341, i32::MAX]),
-            pairs::<u64>(&[0, 1, 2, 1 << 32, u64::MAX - 1, u64::MAX, 3]),
-            pairs::<f32>(&[0.0, -0.0, 1.0, f32::INFINITY, nan(1), nan(2), -1.0]),
-        ];
-        let mut checked = 0;
-        for op in EVERY {
-            for (a, _) in &operands {
-                for (_, b) in &operands {
-                    if a.shape() != b.shape() {
-                        continue;
-                    }
-                    let common = a.dtype().promote(b.dtype());
-                    if !op.accepted_input_dtypes().accepts(common) || !op.commutative(Some(common))
-                    {
-                        continue;
-                    }
-                    assert_eq!(
-                        bytes(&op.execute(a, b)),
-                        bytes(&op.execute(b, a)),
-                        "{op:?} over {:?} and {:?}",
-                        a.dtype(),
-                        b.dtype()
-                    );
-                    checked += 1;
-                }
-            }
-        }
-        assert!(checked >= 8 * 5, "{checked} cases compared");
-    }
-
-    /// Each op that says it is not commutative has a witness: operands whose
-    /// order changes a bit. An op wrongly marked commutative would merge
-    /// these.
-    #[test]
-    fn an_op_that_is_not_commutative_has_a_witness() {
-        let ints = pairs::<u8>(&[0, 1, 2, 127, 128, 254, 255]);
-        let nan = |payload: u32| f32::from_bits(0x7fc0_0000 | payload);
-        let floats = pairs::<f32>(&[0.0, -0.0, 1.0, f32::INFINITY, nan(1), nan(2)]);
-        for op in EVERY {
-            for (a, b) in [&ints, &floats] {
-                let common = a.dtype().promote(b.dtype());
-                let bitwise = DTypeCategory::Integer == op.accepted_input_dtypes();
-                if op.commutative(Some(common)) || (bitwise && common == DType::F32) {
-                    continue;
-                }
-                assert_ne!(
-                    bytes(&op.execute(a, b)),
-                    bytes(&op.execute(b, a)),
-                    "{op:?} over {common:?} is symmetric on these operands: is it \
-                     commutative after all?"
-                );
-            }
-            assert!(!op.commutative(None) || op.commutative(Some(DType::F64)));
-        }
-    }
-
-    /// An operand read through any layout gives the value at the same
-    /// position as its packed copy: across `zip_with`'s blocks (every case
-    /// spans several), in a dtype other than the one computed in.
     #[test]
     fn a_strided_operand_reads_as_its_packed_copy() {
         let a = ViewBuffer::from_vec_with_shape(

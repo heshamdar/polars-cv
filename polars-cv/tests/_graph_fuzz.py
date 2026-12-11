@@ -6,7 +6,7 @@ grown one op at a time into a DAG (each new value reads a random earlier one,
 so prefixes are shared, branch and rejoin), with one to four of the values as
 outputs. The ops are chosen to give every logical pass something to do:
 windows after pointwise ops and after filters, redundant and no-op steps,
-equal work written twice or with operands exchanged, per-row parameters and
+equal work written twice, per-row parameters and
 ``this``. Beside those, :data:`MORE_STEPS` draws thinly from the rest of the
 catalogue (borders, global ops a window must not cross, geometry, channels),
 each alone and before a window.

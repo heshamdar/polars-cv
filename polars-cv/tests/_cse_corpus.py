@@ -174,26 +174,9 @@ def _either_way(op: str, pipe: Pipeline) -> Built:
 
 
 def _masks_combined_either_way() -> Built:
-    # A bitwise op takes integers only, so it commutes whatever the dtype.
+    # Two values: an op is shared with the same op on the same inputs in the
+    # same order, and no other.
     return _either_way("bitwise_and", U8.grayscale().threshold(100))
-
-
-def _an_integer_sum_either_way() -> Built:
-    return _either_way("add", U8.grayscale())
-
-
-def _a_float_sum_either_way() -> Built:
-    # Not shared: two NaNs add to the first one's payload.
-    return _either_way("add", U8.grayscale().cast("f32"))
-
-
-def _a_sum_of_unknown_dtype_either_way() -> Built:
-    # Not shared: the decode may be float, and nothing says it is not.
-    return _either_way("add", Pipeline().source("image_bytes").grayscale())
-
-
-def _a_difference_either_way() -> Built:
-    return _either_way("subtract", U8.grayscale())
 
 
 def _a_size_from_this_and_its_literal() -> Built:
@@ -310,10 +293,6 @@ CASES: "dict[str, Callable[[], Built]]" = {
     "equal_after_identity_elimination": _equal_after_identity_elimination,
     "equal_after_crop_pushdown": _equal_after_crop_pushdown,
     "masks_combined_either_way": _masks_combined_either_way,
-    "an_integer_sum_either_way": _an_integer_sum_either_way,
-    "a_float_sum_either_way": _a_float_sum_either_way,
-    "a_sum_of_unknown_dtype_either_way": _a_sum_of_unknown_dtype_either_way,
-    "a_difference_either_way": _a_difference_either_way,
     "a_size_from_this_and_its_literal": _a_size_from_this_and_its_literal,
     "a_default_written_out": _a_default_written_out,
     "a_window_after_a_filter": _a_window_after_a_filter,

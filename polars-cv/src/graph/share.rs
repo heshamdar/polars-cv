@@ -53,15 +53,21 @@ pub(crate) struct Run {
     pub(crate) rank: usize,
 }
 
-/// What an atom computes, as compared.
-#[derive(Debug, PartialEq)]
-enum Value {
-    Decode {
-        column: usize,
-        source: Source,
-    },
-    /// The op, with each node it reads named by its atom.
-    Op(TypedOp),
+/// What an atom computes, as compared: its text on the wire
+/// ([`crate::plan::wire`]), which is what the compiled-graph cache keys a
+/// graph on, so two ops are one value here exactly when they are one there.
+/// A float parameter is its digits (`-0.0` is not `0.0`, and a NaN is the
+/// text every NaN has), and a map is written in key order.
+type Value = String;
+
+/// A decode of plugin input `column` through `source`.
+fn decode_value(column: usize, source: &Source) -> Value {
+    serde_json::json!({"decode": column, "source": crate::plan::wire(source)}).to_string()
+}
+
+/// An op, with each node it reads named by its atom.
+fn op_value(op: &TypedOp) -> Value {
+    crate::plan::wire(op).to_string()
 }
 
 struct Atom {
@@ -74,32 +80,9 @@ struct Atom {
     reads: Vec<usize>,
 }
 
-/// Whether two values are one: equal, and printed alike. `==` alone is
-/// wrong both ways for a float parameter. A NaN is unequal to itself, which
-/// would leave an op holding one unshared, so a value unequal to itself
-/// compares by how it prints, where NaN is NaN. And `-0.0 == 0.0`, though an
-/// op given one writes a different sign bit than given the other; they
-/// print differently. A decode has no float parameter and holds a map
-/// (`cloud_options`), which prints in an order of its own, so decodes
-/// compare by `==` alone.
-fn same(a: &Value, b: &Value) -> bool {
-    if let (Value::Decode { .. }, Value::Decode { .. }) = (a, b) {
-        return a == b;
-    }
-    #[allow(clippy::eq_op)]
-    let reflexive = a == a;
-    (a == b || !reflexive) && format!("{a:?}") == format!("{b:?}")
-}
-
 /// The runs of `nodes` (in their written order) that `outputs` need, each
-/// after the runs it reads. `commutes(node, position)` says whether that op
-/// and the one with its input and its operand exchanged are one value
-/// (`BinaryOp::commutative`).
-pub(crate) fn share(
-    nodes: &[(String, GraphNode)],
-    outputs: &[String],
-    commutes: &dyn Fn(usize, usize) -> bool,
-) -> Result<Vec<Run>, String> {
+/// after the runs it reads.
+pub(crate) fn share(nodes: &[(String, GraphNode)], outputs: &[String]) -> Result<Vec<Run>, String> {
     let index: HashMap<&str, usize> = nodes
         .iter()
         .enumerate()
@@ -123,17 +106,10 @@ pub(crate) fn share(
         value: &Value,
     ) -> Option<usize> {
         let after = following.get(&prev)?;
-        after
-            .iter()
-            .copied()
-            .find(|&a| same(&atoms[a].value, value))
+        after.iter().copied().find(|&a| atoms[a].value == *value)
     }
-    let mut intern = |atom: Atom, exchanged: Option<(usize, Value)>| -> usize {
-        let found = find(&atoms, &following, atom.prev, &atom.value).or_else(|| {
-            let (prev, value) = exchanged.as_ref()?;
-            find(&atoms, &following, Some(*prev), value)
-        });
-        if let Some(same) = found {
+    let mut intern = |atom: Atom| -> usize {
+        if let Some(same) = find(&atoms, &following, atom.prev, &atom.value) {
             return same;
         }
         following.entry(atom.prev).or_default().push(atoms.len());
@@ -150,19 +126,13 @@ pub(crate) fn share(
         };
         let mut atom = match &node.input {
             NodeInput::Decode { column, source } => {
-                let value = Value::Decode {
-                    column: *column,
-                    source: source.clone(),
-                };
-                let atom = intern(
-                    Atom {
-                        prev: None,
-                        value,
-                        origin: (n, None),
-                        reads: Vec::new(),
-                    },
-                    None,
-                );
+                let value = decode_value(*column, source);
+                let atom = intern(Atom {
+                    prev: None,
+                    value,
+                    origin: (n, None),
+                    reads: Vec::new(),
+                });
                 decode[n] = Some(atom);
                 atom
             }
@@ -176,27 +146,12 @@ pub(crate) fn share(
                 operand.0 = format!("@{read}");
                 reads.push(read);
             }
-            // The same op read the other way round: its operand as its
-            // input, its input as its operand.
-            let exchanged = match reads[..] {
-                [operand] if commutes(n, position) => {
-                    let mut other = op.clone();
-                    for read in other.operands_mut() {
-                        read.0 = format!("@{atom}");
-                    }
-                    Some((operand, Value::Op(other)))
-                }
-                _ => None,
-            };
-            atom = intern(
-                Atom {
-                    prev: Some(atom),
-                    value: Value::Op(op),
-                    origin: (n, Some(position)),
-                    reads,
-                },
-                exchanged,
-            );
+            atom = intern(Atom {
+                prev: Some(atom),
+                value: op_value(&op),
+                origin: (n, Some(position)),
+                reads,
+            });
         }
         last[n] = Some(atom);
     }
@@ -357,7 +312,7 @@ mod tests {
         let written: Written =
             crate::wire::from_str(&format!(r#"{{"nodes": {nodes}, "outputs": {outputs}}}"#))
                 .unwrap();
-        share(&written.nodes, &written.outputs, &|_, _| false).unwrap()
+        share(&written.nodes, &written.outputs).unwrap()
     }
 
     const DECODE: &str = r#"{"decode": {"column": 0, "source": {"format": "image_bytes"}}}"#;
@@ -429,36 +384,32 @@ mod tests {
         assert_eq!(got[1].computes, ["x", "y"]);
     }
 
-    /// `a op b` and `b op a` are one value where the op commutes, and two
-    /// where it does not; the one written first is the one kept.
+    /// What tells two parameters apart is on the wire: the sign of a zero
+    /// is, the order a map's keys were given in is not, and a NaN is one
+    /// value however it was made.
     #[test]
-    fn exchanged_operands_are_one_value_where_the_op_commutes() {
-        let root = |column: usize| {
-            format!(
-                r#"{{"input": {{"decode": {{"column": {column}, "source": {{"format": "image_bytes"}}}}}}, "ops": []}}"#
-            )
+    fn a_value_is_its_text_on_the_wire() {
+        let op = |json: &str| op_value(&crate::wire::from_str::<TypedOp>(json).unwrap());
+        let pad = |value: &str| {
+            op(&format!(
+                r#"{{"op": "pad", "top": 1, "bottom": 0, "left": 0, "right": 0, "value": {value}, "mode": "constant"}}"#
+            ))
         };
-        let and = |input: &str, other: &str| {
-            format!(
-                r#"{{"input": {{"node": "{input}"}}, "ops": [{{"op": "bitwise_and", "other": "{other}"}}]}}"#
-            )
+        assert_ne!(pad("0.0"), pad("-0.0"));
+        assert_eq!(pad("0.0"), pad("0.0"));
+        assert_eq!(pad(r#""nan""#), pad(r#""nan""#));
+        assert_ne!(pad(r#""nan""#), pad("0.0"));
+        let source = |options: &str| {
+            let source: Source = crate::wire::from_str(&format!(
+                r#"{{"format": "file_path", "cloud_options": {{{options}}}}}"#
+            ))
+            .unwrap();
+            decode_value(0, &source)
         };
-        let written: Written = crate::wire::from_str(&format!(
-            r#"{{"nodes": [["a", {}], ["b", {}], ["x", {}], ["y", {}]], "outputs": ["x", "y"]}}"#,
-            root(0),
-            root(1),
-            and("a", "b"),
-            and("b", "a")
-        ))
-        .unwrap();
-        let shared =
-            |commutes: bool| share(&written.nodes, &written.outputs, &|_, _| commutes).unwrap();
-        let one = shared(true);
-        // `a`'s decode has one reader now, so it runs with the op.
-        assert_eq!(one.len(), 2);
-        assert_eq!(one[1].computes, ["x", "y"]);
-        assert_eq!(one[1].ops, [("x".to_string(), 0)]);
-        assert_eq!(shared(false).len(), 4);
+        let keys = ["aws_a", "aws_b", "aws_c", "aws_d", "aws_e"].map(|k| format!(r#""{k}": "x""#));
+        let reversed: Vec<String> = keys.iter().rev().cloned().collect();
+        assert_eq!(source(&keys.join(", ")), source(&reversed.join(", ")));
+        assert_ne!(source(&keys.join(", ")), source(&keys[1..].join(", ")));
     }
 
     #[test]
@@ -468,7 +419,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            share(&written.nodes, &written.outputs, &|_, _| false).unwrap_err(),
+            share(&written.nodes, &written.outputs).unwrap_err(),
             "node 'zz' is not in the graph"
         );
     }

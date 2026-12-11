@@ -432,18 +432,12 @@ impl CompiledGraph {
         dto_scratch: &mut Vec<Cow<'g, GraphStep>>,
         plan_cache: &PlanCache,
     ) -> Result<(), String> {
-        // Of a row's failures the one reported is the first in the walk from
-        // the outputs, not the first to run: the order nodes run in is the
-        // schedule's, and it changes with what the optimiser merged. After a
-        // failure only the nodes ahead of it in the walk still run. A node
-        // that reads the failed one has no input and is skipped, as for a
-        // null.
-        let mut failed: Option<(usize, String)> = None;
+        // A row that fails reports the first node to fail in the order they
+        // run. Which that is among several follows the schedule, and so what
+        // the optimiser merged: the row fails either way, and only that is
+        // the same optimised and as written.
         for (idx, np) in self.plan.iter().enumerate() {
-            if failed.as_ref().is_some_and(|(walk, _)| np.walk > *walk) {
-                continue;
-            }
-            if let Err(error) = self.run_node(
+            self.run_node(
                 idx,
                 np,
                 state,
@@ -452,11 +446,9 @@ impl CompiledGraph {
                 node_outputs,
                 dto_scratch,
                 plan_cache,
-            ) {
-                failed = Some((np.walk, error));
-            }
+            )?;
         }
-        failed.map_or(Ok(()), |(_, error)| Err(error))
+        Ok(())
     }
 
     /// Run node `idx` for one row, leaving its output in `node_outputs`, or

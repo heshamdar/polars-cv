@@ -45,6 +45,8 @@ is in the git history of this file.
   path is compared with it.
 - A local path that is not a regular file (a device, a FIFO, a directory) is
   an error rather than read.
+- With the default `OptFlags` a failing row's message may differ from the
+  one `OptFlags.none()` gives; the same rows fail (see `OptFlags`).
 - A crop after a blur, erode, dilate, rank filter or convolution with literal
   parameters runs the filter on the cropped window, grown by the filter's
   reach, not on the whole image. `OptFlags(neighborhood_window_pushdown=False)`
@@ -70,14 +72,12 @@ is in the git history of this file.
   later step in the chain reads `this`; it raised "'this' needs the shape".
 - A multi-output graph sharing a flip or similar under a removed no-op no
   longer fails to build with `KeyError: '_cse_2'`.
-- A row whose step fails before a later step's null or refused per-row
-  parameter reports that failure; under `on_null_param("null")` it was null.
+- A row whose step fails before a later step's null per-row parameter
+  fails; under `on_null_param("null")` it was null.
 - `apply_lut(table).crop(...)` raises when a value outside the crop is past
   the table, as `apply_lut` alone does; the crop ran first and hid it.
 - A crop after a step with a null per-row parameter no longer runs first:
   the row is null (or raises for the parameter), not refused by the crop.
-- A row in which two branches fail reports the same one, and names its
-  columns in the same order, whatever `OptFlags` is set.
 - `source(decode_max_size=)` no longer decodes a JPEG whose scaled decode
   would exceed the image decode memory limit: such a file is decoded in full,
   or refused with the limit's error.

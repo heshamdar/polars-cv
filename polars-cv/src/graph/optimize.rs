@@ -47,10 +47,7 @@ pub(crate) fn optimize(written: Nodes, passes: &[LogicalPass]) -> Result<Nodes, 
                 // Compared as the rules read them, each `this` the plan
                 // decides a literal; rebuilt from the ops as written.
                 let states = planned(&graph)?;
-                let commutes = commuting(&graph, &states)?;
-                let runs = share(&bound(&graph, &states)?, &graph.outputs, &|n, i| {
-                    commutes[n][i]
-                })?;
+                let runs = share(&bound(&graph, &states)?, &graph.outputs)?;
                 graph = rebuilt(&graph, &runs)?;
             } else {
                 run_node_pass(&mut graph, pass)?;
@@ -181,51 +178,6 @@ fn bound(graph: &Nodes, states: &[Vec<State>]) -> Result<Vec<(String, GraphNode)
                 .map_err(|e| format!("node '{id}': {e}"))?;
             let input = node.input.clone();
             Ok((id.clone(), GraphNode { input, ops }))
-        })
-        .collect()
-}
-
-/// For each op of each node: whether it is a binary op that commutes over
-/// the dtypes the plan gives its input and its operand
-/// (`BinaryOp::commutative`), the two being of one domain: the result takes
-/// its input's, so a vector and a buffer exchanged are two different values.
-fn commuting(graph: &Nodes, states: &[Vec<State>]) -> Result<Vec<Vec<bool>>, String> {
-    use crate::catalog::graph::Role;
-    use crate::graph::step::GraphStep;
-    use view_buffer::PlannedDType;
-    let index: HashMap<&str, usize> = graph
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, (id, _))| (id.as_str(), i))
-        .collect();
-    let known = |state: &State| match state.dtype {
-        PlannedDType::Known(dtype) => Some(dtype),
-        PlannedDType::SomeFloat | PlannedDType::Unknown => None,
-    };
-    graph
-        .nodes
-        .iter()
-        .zip(states)
-        .map(|((_, node), boundaries)| {
-            node.ops
-                .iter()
-                .zip(boundaries)
-                .map(|(op, entering)| {
-                    let GraphStep::Graph(op) = op else {
-                        return Ok(false);
-                    };
-                    let Role::Binary(kind, other) = op.role() else {
-                        return Ok(false);
-                    };
-                    let other = index
-                        .get(other.0.as_str())
-                        .and_then(|&n| states[n].last())
-                        .ok_or_else(|| format!("node '{}' is not in the graph", other.0))?;
-                    let common = known(entering).zip(known(other)).map(|(l, r)| l.promote(r));
-                    Ok(entering.domain == other.domain && kind.commutative(common))
-                })
-                .collect()
         })
         .collect()
 }
