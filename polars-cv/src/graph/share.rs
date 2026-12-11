@@ -79,8 +79,13 @@ struct Atom {
 /// would leave an op holding one unshared, so a value unequal to itself
 /// compares by how it prints, where NaN is NaN. And `-0.0 == 0.0`, though an
 /// op given one writes a different sign bit than given the other; they
-/// print differently.
+/// print differently. A decode has no float parameter and holds a map
+/// (`cloud_options`), which prints in an order of its own, so decodes
+/// compare by `==` alone.
 fn same(a: &Value, b: &Value) -> bool {
+    if let (Value::Decode { .. }, Value::Decode { .. }) = (a, b) {
+        return a == b;
+    }
     #[allow(clippy::eq_op)]
     let reflexive = a == a;
     (a == b || !reflexive) && format!("{a:?}") == format!("{b:?}")

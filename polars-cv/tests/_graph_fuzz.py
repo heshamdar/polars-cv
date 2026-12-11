@@ -36,20 +36,45 @@ from tests.conftest import make_image_png
 H, W = 40, 36
 
 
-def frame() -> pl.DataFrame:
+#: What a failing or null row does, for :func:`build`: nothing set, then each
+#: setting a graph can carry.
+POLICIES: "list[dict[str, str]]" = [
+    {},
+    {"on_error": "null_with_message"},
+    {"on_error": "null", "on_null_param": "null"},
+    {"on_null_param": "null"},
+]
+
+
+def frame(rough: bool = False) -> pl.DataFrame:
+    """The rows every graph runs on. ``rough``: rows the graphs are not built
+    for, so that steps fail and parameters are null on some rows and not on
+    others: two smaller images (a window inside the others lies outside
+    them, and a binary op's operands differ in shape) and a null in two
+    parameter columns."""
+    sizes = [(H, W)] * 5
+    if rough:
+        sizes[2], sizes[4] = (24, 20), (12, 12)
     images: list[bytes | None] = [
-        make_image_png(H, W, 3, seed=s) for s in (11, 12, 13, 14, 15)
+        make_image_png(h, w, 3, seed=s)
+        for (h, w), s in zip(sizes, (11, 12, 13, 14, 15), strict=True)
     ]
     other = images[::-1]
     images[1], other[3] = None, None
+    gain: list[float | None] = [0.5, 1.0, 1.75, 1.25, 0.8]
+    off: list[int | None] = [1, 2, 3, 0, 2]
+    if rough:
+        # On rows with a smaller image, so a null parameter also meets a
+        # step before it that failed.
+        gain[2], off[4] = None, None
     return pl.DataFrame(
         {
             "image": images,
             "other": other,
-            "gain": pl.Series([0.5, 1.0, 1.75, 1.25, 0.8], dtype=pl.Float64),
+            "gain": pl.Series(gain, dtype=pl.Float64),
             "level": pl.Series([40, 128, 220, 90, 10], dtype=pl.UInt8),
             "mirror": pl.Series([True, False, True, False, True]),
-            "off": pl.Series([1, 2, 3, 0, 2], dtype=pl.Int64),
+            "off": pl.Series(off, dtype=pl.Int64),
             "angle": pl.Series([0.0, 10.0, 33.0, 90.0, 180.0]),
         }
     )
@@ -416,22 +441,27 @@ def _binary(rng: random.Random, values: "list[Value]") -> "Value | None":
     return replace(a, expr=getattr(left.expr, name)(right.expr))
 
 
-def _roots(rng: random.Random) -> "list[Value]":
+def _roots(rng: random.Random, policy: "dict[str, str]") -> "list[Value]":
     roots = []
     for column in rng.choice([["image"], ["image", "other"], ["image", "image"]]):
         declared = rng.random() < 0.7
         source = Pipeline().source(
             "image_bytes", **({"dtype": "u8"} if declared else {})
         )
+        for setting, value in policy.items():
+            source = getattr(source, setting)(value)
         roots.append(Value(pl.col(column).cv.pipe(source), H, W, 3, "u8"))
     return roots
 
 
-def build(seed: int) -> "tuple[LazyPipelineExpr, dict[str, Sink], list[str]]":
+def build(
+    seed: int, policy: "dict[str, str] | None" = None
+) -> "tuple[LazyPipelineExpr, dict[str, Sink], list[str]]":
     """The graph of ``seed``: the expression to sink, its sinks by output
-    name, and the steps taken (for a failure's message)."""
+    name, and the steps taken (for a failure's message). ``policy`` (one of
+    :data:`POLICIES`) is set on every source and changes nothing else."""
     rng = random.Random(seed)
-    values = _roots(rng)
+    values = _roots(rng, policy or {})
     steps, weights = zip(*STEPS, strict=True)
     trace: list[str] = []
     for _ in range(rng.randint(3, 12)):

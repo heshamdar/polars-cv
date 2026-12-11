@@ -178,10 +178,13 @@ fn is_identity(node: &Node<'_>, i: usize) -> Result<bool, String> {
 }
 
 /// Whether a spatial window may move from after `step` to before it as it
-/// stands: `step` reads each pixel alone, and nothing but its input.
+/// stands: `step` reads each pixel alone, and nothing but its input. No
+/// per-row parameter either: a null one ends the row there, before the
+/// window is reached, and a window moved ahead of it could refuse the row
+/// instead.
 fn crosses_pointwise(step: &crate::catalog::TypedOp) -> bool {
     !step.reads_other_nodes()
-        && !step.reads_shape()
+        && step.is_static()
         && step.spatial_dependency() == SpatialDependency::Pointwise
 }
 
@@ -189,11 +192,14 @@ fn crosses_pointwise(step: &crate::catalog::TypedOp) -> bool {
 ///
 /// The run stops at the first op the window may not cross (its spatial rule
 /// is not `Pointwise`, it reads another node's buffer, which the window
-/// would leave full-size, or it reads its own input's shape through `this`,
-/// which the window would shrink); an `assert_shape` is not `Pointwise`, so a
-/// crop never moves across a declaration. A crop that reads `this` stays
-/// where it is: an earlier position is another input shape (a pointwise op
-/// may still change the channel count). Two crops never contend — a crop is
+/// would leave full-size, or it has a per-row parameter: its own input's
+/// shape through `this`, which the window would shrink, or a column, whose
+/// null ends the row where the op stands); an `assert_shape` is not
+/// `Pointwise`, so a crop never moves across a declaration. A crop with a
+/// per-row parameter stays where it is: through `this`, an earlier position
+/// is another input shape (a pointwise op may still change the channel
+/// count), and a column's null would end the row before the ops the crop
+/// was moved ahead of. Two crops never contend — a crop is
 /// itself not `Pointwise` — so, left to right, a crop's run is always the
 /// tail of the order built so far.
 fn hoist_spatial_windows(node: &Node<'_>) -> Result<Vec<usize>, String> {
@@ -201,7 +207,7 @@ fn hoist_spatial_windows(node: &Node<'_>) -> Result<Vec<usize>, String> {
     let crossable = crosses_pointwise;
     let mut order: Vec<usize> = Vec::with_capacity(steps.len());
     for (i, step) in steps.iter().enumerate() {
-        if !step.is_spatial_window() || step.reads_shape() {
+        if !step.is_spatial_window() || !step.is_static() {
             order.push(i);
             continue;
         }
@@ -222,7 +228,8 @@ fn hoist_spatial_windows(node: &Node<'_>) -> Result<Vec<usize>, String> {
 /// The op must say how far it reads, as a literal
 /// (`SpatialDependency::Neighborhood`), keep its input's shape, and read
 /// nothing else (another node, or its own input's shape through `this`,
-/// which the window would shrink).
+/// which the window would shrink). Neither the op nor the window has a
+/// per-row parameter, for the reason [`crosses_pointwise`] gives.
 ///
 /// A grown window that would keep everything an earlier window already let
 /// through is not taken: the earlier one directly before the op, or before
@@ -251,7 +258,7 @@ fn widen_windows_once(
     let reach = |step: &crate::catalog::TypedOp| match step.spatial_dependency() {
         SpatialDependency::Neighborhood(support)
             if !step.reads_other_nodes()
-                && !step.reads_shape()
+                && step.is_static()
                 && step.shape() == OpShape::Preserve =>
         {
             match support.radius {
@@ -276,6 +283,7 @@ fn widen_windows_once(
         let grown = ops
             .last()
             .and_then(reach)
+            .filter(|_| step.is_static())
             .and_then(|radius| step.dilated_window(radius))
             .filter(|(before, _)| !earlier.is_some_and(|earlier| before.keeps_all_of(earlier)));
         match grown {

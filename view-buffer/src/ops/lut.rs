@@ -189,8 +189,15 @@ impl<M: Mode> Op for LutOp<M> {
     }
 
     fn spatial_dependency(&self) -> SpatialDependency {
-        // Each output element reads the value at its own position.
-        SpatialDependency::Pointwise
+        // Each output element reads the value at its own position, but the
+        // op refuses a buffer holding a value past the table, wherever it
+        // is. Run on a window of its input it would not see that value, so
+        // it is pointwise only when no u8 or u16 value is past the table.
+        if self.table.len() > usize::from(u16::MAX) {
+            SpatialDependency::Pointwise
+        } else {
+            SpatialDependency::Global
+        }
     }
 
     fn infer_strides(&self, _shape: &[usize], _strides: &[isize]) -> Option<Vec<isize>> {

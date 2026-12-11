@@ -62,9 +62,18 @@ impl CompiledGraph {
     /// The name a result is given afterwards (`.alias(...)`, a `select`
     /// keyword) is applied outside the plugin and is not known here.
     fn described(&self, inputs: &[Series]) -> String {
+        // In the order the columns were bound, which is the order they were
+        // written in; the plan's order is the optimiser's.
+        let mut read: Vec<usize> = self
+            .plan
+            .iter()
+            .filter_map(|np| np.input.decode())
+            .map(|decode| decode.column)
+            .collect();
+        read.sort_unstable();
         let mut columns: Vec<String> = Vec::new();
-        for column in self.plan.iter().filter_map(|np| np.input.decode()) {
-            let name = format!("'{}'", inputs[column.column].name());
+        for column in read {
+            let name = format!("'{}'", inputs[column].name());
             if !columns.contains(&name) {
                 columns.push(name);
             }
@@ -423,99 +432,146 @@ impl CompiledGraph {
         dto_scratch: &mut Vec<Cow<'g, GraphStep>>,
         plan_cache: &PlanCache,
     ) -> Result<(), String> {
-        let inputs = state.inputs;
-        // Labelled so a null per-row parameter or a null operand can skip
-        // straight to the next node: leaving this node without an output is
-        // exactly how a null *input* already propagates.
-        'nodes: for (idx, np) in self.plan.iter().enumerate() {
-            let node_input: Option<NodeOutput> = match &np.input {
-                PlannedInput::Decode(decode) => {
-                    let PlannedDecode {
-                        column,
-                        source,
-                        source_null,
-                        hint,
-                        ..
-                    } = decode.as_ref();
-                    // An `"auto"` source reads as the concrete source it was
-                    // routed to once per batch (`route_auto_sources`).
-                    let decode_result = match state.routed_sources[idx].as_ref() {
-                        Some(Ok(routed)) => Ok(routed),
-                        Some(Err(e)) => Err(e.clone()),
-                        None => Ok(source),
-                    }
-                    .and_then(|source| {
-                        // Bounds are validated once per call in `execute()`.
-                        decode_source_row(
-                            &np.id,
-                            source,
-                            &inputs[*column],
-                            row_idx,
-                            RowFetch {
-                                fetcher: state.fetchers[idx].as_ref(),
-                            },
-                            hint,
-                        )
-                    });
-                    match decode_result {
-                        Ok(output) => output,
-                        Err(_e) if *source_null => None,
-                        Err(e) => return Err(e),
-                    }
-                }
-                PlannedInput::Node { upstream, take } => node_outputs.input(*upstream, *take),
-            };
-            let Some(input) = node_input else {
+        // Of a row's failures the one reported is the first in the walk from
+        // the outputs, not the first to run: the order nodes run in is the
+        // schedule's, and it changes with what the optimiser merged. After a
+        // failure only the nodes ahead of it in the walk still run. A node
+        // that reads the failed one has no input and is skipped, as for a
+        // null.
+        let mut failed: Option<(usize, String)> = None;
+        for (idx, np) in self.plan.iter().enumerate() {
+            if failed.as_ref().is_some_and(|(walk, _)| np.walk > *walk) {
                 continue;
-            };
-            // Static ops are borrowed from the compiled graph; dynamic ops are
-            // re-resolved for this row through typed slot reads. The scratch
-            // Vec is reused so steady-state rows allocate nothing here.
-            dto_scratch.clear();
-            // The shape each step reads, for a node whose `this` parameters
-            // read it: the input's, then each resolved step's output over it
-            // (`None` once it is not known before the step runs).
-            let mut carried = np.reads_shape.then(|| Carried::of(&input));
-            for step in &np.steps {
-                match &step.resolver {
-                    OpResolver::Static(resolved) => dto_scratch.push(Cow::Borrowed(resolved)),
-                    OpResolver::Dynamic(spec) => {
-                        ctx.clear_null();
-                        let shape = carried.as_ref().and_then(|c| c.shape.as_deref());
-                        match spec.resolve_on(row_idx, ctx, shape) {
-                            Ok(resolved) => dto_scratch.push(Cow::Owned(resolved)),
-                            // Under `on_null_param="null"` a null parameter is
-                            // not a failure — this node just has no output for
-                            // this row.
-                            Err(_) if ctx.took_null() => continue 'nodes,
-                            // The op named once (`ResolveError::named`).
-                            Err(e) => {
-                                return Err(format!("Op resolution error: {}", e.named(step.name)))
-                            }
+            }
+            if let Err(error) = self.run_node(
+                idx,
+                np,
+                state,
+                ctx,
+                row_idx,
+                node_outputs,
+                dto_scratch,
+                plan_cache,
+            ) {
+                failed = Some((np.walk, error));
+            }
+        }
+        failed.map_or(Ok(()), |(_, error)| Err(error))
+    }
+
+    /// Run node `idx` for one row, leaving its output in `node_outputs`, or
+    /// none: a null input, a null per-row parameter or a null operand leaves
+    /// the node without an output, which is how a null propagates.
+    #[allow(clippy::too_many_arguments)]
+    fn run_node<'g>(
+        &'g self,
+        idx: usize,
+        np: &'g NodePlan,
+        state: &ExecState<'_>,
+        ctx: &ParamCtx<'_>,
+        row_idx: usize,
+        node_outputs: &mut RowOutputs,
+        dto_scratch: &mut Vec<Cow<'g, GraphStep>>,
+        plan_cache: &PlanCache,
+    ) -> Result<(), String> {
+        let inputs = state.inputs;
+        let node_input: Option<NodeOutput> = match &np.input {
+            PlannedInput::Decode(decode) => {
+                let PlannedDecode {
+                    column,
+                    source,
+                    source_null,
+                    hint,
+                    ..
+                } = decode.as_ref();
+                // An `"auto"` source reads as the concrete source it was
+                // routed to once per batch (`route_auto_sources`).
+                let decode_result = match state.routed_sources[idx].as_ref() {
+                    Some(Ok(routed)) => Ok(routed),
+                    Some(Err(e)) => Err(e.clone()),
+                    None => Ok(source),
+                }
+                .and_then(|source| {
+                    // Bounds are validated once per call in `execute()`.
+                    decode_source_row(
+                        &np.id,
+                        source,
+                        &inputs[*column],
+                        row_idx,
+                        RowFetch {
+                            fetcher: state.fetchers[idx].as_ref(),
+                        },
+                        hint,
+                    )
+                });
+                match decode_result {
+                    Ok(output) => output,
+                    Err(_e) if *source_null => None,
+                    Err(e) => return Err(e),
+                }
+            }
+            PlannedInput::Node { upstream, take } => node_outputs.input(*upstream, *take),
+        };
+        let Some(input) = node_input else {
+            return Ok(());
+        };
+        // Static ops are borrowed from the compiled graph; dynamic ops are
+        // re-resolved for this row through typed slot reads. The scratch
+        // Vec is reused so steady-state rows allocate nothing here.
+        dto_scratch.clear();
+        // The shape each step reads, for a node whose `this` parameters
+        // read it: the input's, then each resolved step's output over it
+        // (`None` once it is not known before the step runs).
+        let mut carried = np.reads_shape.then(|| Carried::of(&input));
+        // A step that cannot be resolved ends the node for this row, but
+        // only once the steps before it have run: one of them may fail,
+        // and that failure is the row's, as it is when the steps are
+        // separate nodes.
+        let mut unresolved = None;
+        for step in &np.steps {
+            match &step.resolver {
+                OpResolver::Static(resolved) => dto_scratch.push(Cow::Borrowed(resolved)),
+                OpResolver::Dynamic(spec) => {
+                    ctx.clear_null();
+                    let shape = carried.as_ref().and_then(|c| c.shape.as_deref());
+                    match spec.resolve_on(row_idx, ctx, shape) {
+                        Ok(resolved) => dto_scratch.push(Cow::Owned(resolved)),
+                        // Under `on_null_param="null"` a null parameter is
+                        // not a failure — this node just has no output for
+                        // this row.
+                        Err(_) if ctx.took_null() => {
+                            unresolved = Some(None);
+                            break;
+                        }
+                        // The op named once (`ResolveError::named`).
+                        Err(e) => {
+                            unresolved =
+                                Some(Some(format!("Op resolution error: {}", e.named(step.name))));
+                            break;
                         }
                     }
                 }
-                // A step with a null operand ends the node for this row when
-                // it is reached, after the steps before it have run. What
-                // follows never runs, so it is not resolved either: a `this`
-                // there would ask for the shape of an output that is null.
-                if node_outputs.operands(&step.operands).is_none() {
-                    break;
-                }
-                if let Some(c) = carried.as_mut() {
-                    let resolved = dto_scratch.last().expect("the step was pushed above");
-                    *c = c.after(resolved, node_outputs, &step.operands);
-                }
             }
-            let mut current_output = input;
-            // Engine-tier optimization toggles for this graph (Tier-2).
-            // `OptConfig` is `Copy`, so the closure captures a value and does
-            // not borrow `self`.
-            let opt_cfg = self.graph.opt;
-            let node_cache = &plan_cache.slots[idx];
-            let flush_buffer_ops = |output: NodeOutput,
-                                    pending: &mut PendingSegment<'_>|
-             -> Result<NodeOutput, String> {
+            // A step with a null operand ends the node for this row when
+            // it is reached, after the steps before it have run. What
+            // follows never runs, so it is not resolved either: a `this`
+            // there would ask for the shape of an output that is null.
+            if node_outputs.operands(&step.operands).is_none() {
+                break;
+            }
+            if let Some(c) = carried.as_mut() {
+                let resolved = dto_scratch.last().expect("the step was pushed above");
+                *c = c.after(resolved, node_outputs, &step.operands);
+            }
+        }
+        let mut current_output = input;
+        // Engine-tier optimization toggles for this graph (Tier-2).
+        // `OptConfig` is `Copy`, so the closure captures a value and does
+        // not borrow `self`.
+        let opt_cfg = self.graph.opt;
+        let node_cache = &plan_cache.slots[idx];
+        let flush_buffer_ops =
+            |output: NodeOutput, pending: &mut PendingSegment<'_>| -> Result<NodeOutput, String> {
                 let slot = match pending.start {
                     Some(start) if pending.cacheable => Some(&node_cache[start]),
                     _ => None,
@@ -529,48 +585,52 @@ impl CompiledGraph {
                 }
                 Ok(output)
             };
-            let mut pending_buffer_ops = PendingSegment::default();
-            for (step_idx, (resolved, compiled)) in dto_scratch.iter().zip(&np.steps).enumerate() {
-                match resolved.as_ref() {
-                    // Fusable single-buffer engine ops accumulate and run as
-                    // one ViewExpr chain at the next flush.
-                    GraphStep::Buffer(dto) => {
-                        let is_static = matches!(resolved, Cow::Borrowed(_));
-                        pending_buffer_ops.push(step_idx, dto, is_static);
-                    }
-                    step => {
-                        current_output = flush_buffer_ops(current_output, &mut pending_buffer_ops)?;
-                        let Some(operands) = node_outputs.operands(&compiled.operands) else {
-                            continue 'nodes;
-                        };
-                        // The node's first step reads its input as the
-                        // upstream node left it.
-                        let sum = match np.input {
-                            PlannedInput::Node { upstream, .. } if step_idx == 0 => {
-                                Some(node_outputs.sum(upstream))
-                            }
-                            _ => None,
-                        };
-                        current_output = run_step(
-                            step,
-                            compiled.name,
-                            current_output,
-                            &operands,
-                            ctx,
-                            row_idx,
-                            RowShared {
-                                regions: node_outputs.regions(),
-                                sum,
-                            },
-                        )?;
-                    }
+        let mut pending_buffer_ops = PendingSegment::default();
+        for (step_idx, (resolved, compiled)) in dto_scratch.iter().zip(&np.steps).enumerate() {
+            match resolved.as_ref() {
+                // Fusable single-buffer engine ops accumulate and run as
+                // one ViewExpr chain at the next flush.
+                GraphStep::Buffer(dto) => {
+                    let is_static = matches!(resolved, Cow::Borrowed(_));
+                    pending_buffer_ops.push(step_idx, dto, is_static);
+                }
+                step => {
+                    current_output = flush_buffer_ops(current_output, &mut pending_buffer_ops)?;
+                    let Some(operands) = node_outputs.operands(&compiled.operands) else {
+                        return Ok(());
+                    };
+                    // The node's first step reads its input as the
+                    // upstream node left it.
+                    let sum = match np.input {
+                        PlannedInput::Node { upstream, .. } if step_idx == 0 => {
+                            Some(node_outputs.sum(upstream))
+                        }
+                        _ => None,
+                    };
+                    current_output = run_step(
+                        step,
+                        compiled.name,
+                        current_output,
+                        &operands,
+                        ctx,
+                        row_idx,
+                        RowShared {
+                            regions: node_outputs.regions(),
+                            sum,
+                        },
+                    )?;
                 }
             }
-            current_output = flush_buffer_ops(current_output, &mut pending_buffer_ops)?;
-            node_outputs.set(idx, current_output);
-            for &read in &np.release {
-                node_outputs.release(read);
-            }
+        }
+        current_output = flush_buffer_ops(current_output, &mut pending_buffer_ops)?;
+        match unresolved {
+            Some(Some(error)) => return Err(error),
+            Some(None) => return Ok(()),
+            None => {}
+        }
+        node_outputs.set(idx, current_output);
+        for &read in &np.release {
+            node_outputs.release(read);
         }
         Ok(())
     }

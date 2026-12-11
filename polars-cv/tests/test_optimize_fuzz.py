@@ -19,7 +19,7 @@ import pytest
 
 from polars_cv import OptFlags
 from polars_cv._optimize import LOGICAL_PASS_NAMES, PASS_NAMES
-from tests._graph_fuzz import build, frame
+from tests._graph_fuzz import POLICIES, build, frame
 from tests._plan_view import graph_ops
 from tests.conftest import plugin_required
 
@@ -27,17 +27,29 @@ FAST_SEEDS = range(60)
 SLOW_SEEDS = range(60, 3060)
 
 
-def _run(seed: int, flags: OptFlags) -> "list | str":
-    """The graph's outputs per row, or the error's first line."""
-    expr, sinks, _ = build(seed)
+def _run(seed: int, flags: OptFlags, rough: bool = False) -> "list | str":
+    """The graph's outputs per row, or what refused it. ``rough``: on rows
+    where steps fail and parameters are null, under one of the policies for
+    such rows (by seed)."""
+    policy = POLICIES[seed % len(POLICIES)] if rough else None
+    expr, sinks, _ = build(seed, policy)
     try:
-        out = frame().lazy().select(o=expr.sink(sinks, opt_flags=flags)).collect()
+        rows = frame(rough).lazy().select(o=expr.sink(sinks, opt_flags=flags))
+        out = rows.collect()
     except (pl.exceptions.PolarsError, ValueError, TypeError) as error:
+        # Not the message: batches run side by side, so which failing row is
+        # the one reported is not fixed even for one graph.
         return f"refused: {type(error).__name__}"
     column = out["o"]
-    if isinstance(column.dtype, pl.Struct):
-        return column.struct.unnest().to_dicts()
-    return column.to_list()
+    if not isinstance(column.dtype, pl.Struct):
+        return column.to_list()
+    rows = column.struct.unnest().to_dicts()
+    for row in rows:
+        # Which rows failed, not the words: a window taken ahead of other
+        # steps fails on the same rows but names the shape it met there.
+        if "_error" in row:
+            row["_error"] = row["_error"] is not None
+    return rows
 
 
 def _some_passes(seed: int) -> OptFlags:
@@ -47,10 +59,12 @@ def _some_passes(seed: int) -> OptFlags:
 
 def _check(seed: int) -> str:
     """Compare one seed's graph across flag settings; how it went."""
-    written = _run(seed, OptFlags.none())
-    for label, flags in [("all", OptFlags.all()), ("some", _some_passes(seed))]:
-        got = _run(seed, flags)
-        if got != written:
+    for rough in (True, False):
+        written = _run(seed, OptFlags.none(), rough)
+        for label, flags in [("all", OptFlags.all()), ("some", _some_passes(seed))]:
+            got = _run(seed, flags, rough)
+            if got == written:
+                continue
             _, _, trace = build(seed)
             kind = (
                 "refusal"
@@ -58,8 +72,9 @@ def _check(seed: int) -> str:
                 else "arrays"
             )
             pytest.fail(
-                f"seed {seed}: different {kind} with {label} passes ({flags})\n"
-                f"steps: {trace}"
+                f"seed {seed}{' on rough rows' if rough else ''}: different "
+                f"{kind} with {label} passes ({flags})\nsteps: {trace}\n"
+                f"as written: {str(written)[:600]}\noptimized:  {str(got)[:600]}"
             )
     return "refused" if isinstance(written, str) else "ran"
 

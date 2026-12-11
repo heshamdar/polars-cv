@@ -186,6 +186,9 @@ class PipelineGraph:
         # The graph the plugin runs, from ``optimize()``: Rust's answer
         # (``graph::optimize::Physical``) to the nodes as written.
         self._physical: dict[str, Any] | None = None
+        # Every node as written, while ``optimize()`` has narrowed ``_nodes``
+        # to the ones the outputs read; ``_changed`` puts them back.
+        self._written: dict[str, GraphNode] | None = None
 
     def _changed(self) -> None:
         """Forget what ``optimize()`` answered: it was for the nodes, aliases
@@ -193,6 +196,10 @@ class PipelineGraph:
         on them as they are now."""
         self._optimized = False
         self._physical = None
+        self._opt_config = {}
+        if self._written is not None:
+            self._nodes = self._written
+            self._written = None
 
     def add_node(
         self,
@@ -257,7 +264,7 @@ class PipelineGraph:
         # Resolve alias to node_id if needed
         if node_id_or_alias in self._alias_to_node:
             node_id = self._alias_to_node[node_id_or_alias]
-        elif node_id_or_alias in self._nodes:
+        elif node_id_or_alias in (self._written or self._nodes):
             node_id = node_id_or_alias
         else:
             raise ValueError(f"Node or alias '{node_id_or_alias}' not found in graph")
@@ -411,7 +418,9 @@ class PipelineGraph:
             if node_id not in reached:
                 reached.add(node_id)
                 stack.extend(self._dependencies(node_id))
-        self._nodes = {k: v for k, v in self._nodes.items() if k in reached}
+        if len(reached) < len(self._nodes):
+            self._written = self._nodes
+            self._nodes = {k: v for k, v in self._nodes.items() if k in reached}
 
     def to_expr(self) -> pl.Expr:
         """
