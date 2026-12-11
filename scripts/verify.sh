@@ -20,8 +20,8 @@
 # check. Run it before a release and after changing the engine.
 #
 # Miri and fuzz are most of it (2026-12-11, 14 cores: 1,042 s and 88 s of a
-# 1,390 s run, and fuzz 1,200 s when it rebuilds), and both test view-buffer
-# alone. So two things keep them from being paid for on every run:
+# 1,390 s run, and fuzz 1,200 s when it rebuilt; now about 300 s and, on a
+# rebuild, about 240 s), and both test view-buffer alone. So two things keep them from being paid for on every run:
 #
 #   - They start first and run beside everything else, each with its own
 #     log and exit code, and are collected at the end.
