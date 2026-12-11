@@ -522,6 +522,10 @@ jobs:
           workspaces: ". -> target"
           key: miri
 
+      # `scripts/miri.sh` runs the tests under nextest, several at a time.
+      - name: Install cargo-nextest
+        run: cargo install cargo-nextest --version 0.9.152 --locked
+
       - name: Miri
         run: scripts/miri.sh
 

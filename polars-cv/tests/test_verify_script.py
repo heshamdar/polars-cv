@@ -241,8 +241,9 @@ def _verify_script_checks(script: str) -> str:
 
     A whole-file substring search is satisfied by a *comment* naming the check
     — so commenting out a `run_check` line, while leaving any mention of it,
-    was undetectable. Checks are declared one way, `run_check "<label>" <cmd>`,
-    so read those lines and nothing else.
+    was undetectable. Checks are declared one way, `run_check "<label>" <cmd>`
+    (or `start_check <name> "<label>" <cmd>` for one that runs beside the
+    others), so read those lines and nothing else.
     """
     kept: list[str] = []
     continuation = False
@@ -251,7 +252,7 @@ def _verify_script_checks(script: str) -> str:
         if line.startswith("#"):
             continuation = False
             continue
-        if line.startswith("run_check") or continuation:
+        if line.startswith(("run_check", "start_check")) or continuation:
             kept.append(line)
             continuation = line.endswith("\\")
             continue

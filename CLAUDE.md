@@ -93,7 +93,9 @@ than open a side channel.
 - Run `scripts/verify.sh` from the repo root (add `--slow` for the slow lane,
   CI's weekly job: before a release and after engine changes). It runs every
   check CI runs on a push or PR, captures each exit code directly, and prints
-  one PASS/FAIL computed from those codes.
+  one PASS/FAIL computed from those codes. Under `--slow`, Miri and fuzz are
+  reported as `skip` when view-buffer is as it was when they last passed;
+  `--slow --rerun` runs them regardless.
 - Run ad-hoc cargo commands as `scripts/with-pyo3-env.sh cargo …` (or
   `source` it once per shell). A bare `cargo clippy`/`cargo test` lacks the PyO3
   environment `maturin develop` sets, so the two keep invalidating each other's

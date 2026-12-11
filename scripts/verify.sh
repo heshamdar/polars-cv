@@ -12,13 +12,25 @@
 # anything a human or an agent read off the screen.
 #
 # Usage:
-#   scripts/verify.sh            # what CI runs on every push and PR
-#   scripts/verify.sh --slow     # also the slow lane (CI's weekly job)
+#   scripts/verify.sh                  # what CI runs on every push and PR
+#   scripts/verify.sh --slow           # also the slow lane (CI's weekly job)
+#   scripts/verify.sh --slow --rerun   # ... with Miri and fuzz run regardless
 #
 # The slow lane is opt-in because it is CI's weekly search, not a per-change
-# check: it was ~65% of a full run (562 s of ~870 s on 4 cores, 2026-10-09),
-# bounded by one randomised 2,000-example parity search (449 s) that no
-# worker count splits. Run it before a release and after changing the engine.
+# check. Run it before a release and after changing the engine.
+#
+# Miri and fuzz are most of it (2026-12-11, 14 cores: 1,042 s and 88 s of a
+# 1,390 s run, and fuzz 1,200 s when it rebuilds), and both test view-buffer
+# alone. So two things keep them from being paid for on every run:
+#
+#   - They start first and run beside everything else, each with its own
+#     log and exit code, and are collected at the end.
+#   - Each is skipped when what it tests has not changed since it last
+#     passed here: view-buffer, the vendored crates, Cargo.lock, the nightly
+#     toolchain and its own script (a hash, kept under target/). A skip is
+#     its own line in the summary, `skip`, never `ok`, and the last line says
+#     how many there were. `--rerun` runs them regardless; use it for a
+#     release. CI's weekly jobs never skip (they call the scripts directly).
 #
 # Run from anywhere; paths are resolved relative to the repo root.
 
@@ -47,19 +59,27 @@ if ! source "$REPO_ROOT/scripts/with-pyo3-env.sh"; then
 fi
 
 SLOW=0
+RERUN=0
 for arg in "$@"; do
     case "$arg" in
         --slow) SLOW=1 ;;
+        --rerun) RERUN=1 ;;
         --fast)
             echo "verify.sh: --fast is gone; skipping the slow lane is now the default (add --slow to run it)" >&2
             exit 2 ;;
         *)
-            echo "verify.sh: unknown argument '$arg' (usage: scripts/verify.sh [--slow])" >&2
+            echo "verify.sh: unknown argument '$arg' (usage: scripts/verify.sh [--slow [--rerun]])" >&2
             exit 2 ;;
     esac
 done
 
+if [[ $RERUN -eq 1 && $SLOW -eq 0 ]]; then
+    echo "verify.sh: --rerun is about the slow lane's Miri and fuzz; add --slow" >&2
+    exit 2
+fi
+
 FAILED=0
+SKIPPED=0
 declare -a RESULTS
 
 run_check() {
@@ -83,7 +103,81 @@ run_check() {
     rm -f "$log"
 }
 
+# A check that runs beside the others: `start_check` launches it, and
+# `collect_check` waits for it and records it as `run_check` would. Unless
+# `--rerun`, it is skipped while the hash of what it tests (`engine_inputs`)
+# is the one it last passed with.
+STAMPS="$REPO_ROOT/target/verify-stamps"
+ENGINE_HASH=""
+declare -a BG_LABELS BG_NAMES BG_PIDS BG_LOGS BG_STARTS
+
+# What Miri and fuzz test: every file of view-buffer and the vendored crates
+# that git tracks or would track (so an uncommitted edit counts; not its
+# Markdown, which neither builds), the lock file, both scripts, and the
+# nightly compiler they run under.
+engine_inputs() {
+    {
+        git ls-files -co --exclude-standard -z -- \
+            view-buffer vendor Cargo.lock scripts/miri.sh scripts/fuzz.sh ':!*.md' \
+            | LC_ALL=C sort -z | xargs -0 shasum -a 256 2>&1
+        rustc +nightly --version 2>&1
+    } | shasum -a 256 | cut -d' ' -f1
+}
+
+start_check() {
+    local name="$1" label="$2"; shift 2
+    if [[ $RERUN -eq 0 && -f "$STAMPS/$name" && "$(cat "$STAMPS/$name")" == "$ENGINE_HASH" ]]; then
+        RESULTS+=("  skip  (unchanged)    -  $label: its inputs are as they last passed (--rerun to run it)")
+        SKIPPED=$((SKIPPED + 1))
+        return
+    fi
+    local log
+    log="$(mktemp)"
+    "$@" >"$log" 2>&1 &
+    BG_PIDS+=($!); BG_NAMES+=("$name"); BG_LABELS+=("$label"); BG_LOGS+=("$log"); BG_STARTS+=($SECONDS)
+}
+
+collect_checks() {
+    local i code took
+    # (bash 3.2, which macOS ships, treats an empty array as unset.)
+    [[ ${#BG_PIDS[@]} -eq 0 ]] && return
+    for i in "${!BG_PIDS[@]}"; do
+        wait "${BG_PIDS[$i]}"
+        code=$?
+        # From its start to when it was collected: an upper bound on its own
+        # time when it finished before the checks it ran beside.
+        took="$(printf '%4ds' $((SECONDS - BG_STARTS[$i])))"
+        if [[ $code -eq 0 ]]; then
+            RESULTS+=("  ok    (exit 0)   $took  ${BG_LABELS[$i]}")
+            mkdir -p "$STAMPS"
+            echo "$ENGINE_HASH" >"$STAMPS/${BG_NAMES[$i]}"
+        else
+            RESULTS+=("  FAIL  (exit $code)   $took  ${BG_LABELS[$i]}")
+            FAILED=1
+            echo "===== FAILED: ${BG_LABELS[$i]} (exit $code) ====="
+            tail -40 "${BG_LOGS[$i]}"
+            echo "===== end ${BG_LABELS[$i]} ====="
+        fi
+        rm -f "${BG_LOGS[$i]}"
+    done
+}
+
 echo "Verifying at $(git rev-parse --short HEAD 2>/dev/null || echo 'unknown') ..."
+
+if [[ $SLOW -eq 1 ]]; then
+    # CI's weekly `miri` and `fuzz` jobs, started now and collected after the
+    # other checks. Each builds under the nightly toolchain into a directory
+    # of its own (target/miri, view-buffer/fuzz/target), so neither waits on
+    # the builds below nor makes them wait. Both need a nightly toolchain
+    # (Miri also its `miri` component and cargo-nextest, fuzz also `cargo
+    # install cargo-fuzz`); a missing one FAILs here like any absent tool.
+    # Fuzz runs for 20 s a target here against CI's 300 s: it checks that the
+    # targets build and survive their seeds, a longer search is
+    # `scripts/fuzz.sh 600`.
+    ENGINE_HASH="$(engine_inputs)"
+    start_check miri "miri (view-buffer unsafe core)" scripts/miri.sh
+    start_check fuzz "fuzz (view-buffer parsers, 20 s each)" scripts/fuzz.sh 20
+fi
 
 run_check "cargo fmt --check"        cargo fmt --all -- --check
 run_check "cargo clippy -D warnings" cargo clippy --workspace --all-targets --all-features -- -D warnings
@@ -158,14 +252,6 @@ run_check "pytest (fast lane, in-memory)" \
 if [[ $SLOW -eq 1 ]]; then
     run_check "pytest (slow lane)" \
         uv run --no-sync --directory polars-cv pytest tests/ -q -n auto -m "slow and not network"
-
-    # CI's weekly `miri` and `fuzz` jobs. Both need a nightly toolchain (Miri
-    # also its `miri` component, fuzz also `cargo install cargo-fuzz`); a
-    # missing one FAILs here like any absent tool. Fuzz runs for 20 s a target
-    # here against CI's 300 s: it checks that the targets build and survive
-    # their seeds, a longer search is `scripts/fuzz.sh 600`.
-    run_check "miri (view-buffer unsafe core)" scripts/miri.sh
-    run_check "fuzz (view-buffer parsers, 20 s each)" scripts/fuzz.sh 20
 fi
 
 run_check "ruff check"  uvx ruff check polars-cv/python polars-cv/tests polars-cv/benchmarks
@@ -191,12 +277,17 @@ run_check "ty check" uvx ty@0.0.100 check --project polars-cv
 run_check "mkdocs build --strict" \
     uv run --no-sync --directory polars-cv mkdocs build --strict
 
+# Miri and fuzz, started at the top.
+collect_checks
+
 echo
 echo "Summary:"
 printf '%s\n' "${RESULTS[@]}"
 echo
 
-if [[ $FAILED -eq 0 ]]; then
+if [[ $FAILED -eq 0 && $SKIPPED -gt 0 ]]; then
+    echo "PASS ($SKIPPED skipped as unchanged; --rerun runs them)"
+elif [[ $FAILED -eq 0 ]]; then
     echo "PASS"
 else
     echo "FAIL — at least one check above exited non-zero"

@@ -90,38 +90,35 @@ fn elements_must_be_whole_and_aligned() {
     assert!(view(8, &[2, 2], &[1], 0, DType::U8).is_err());
 }
 
-/// Every small layout: accepted exactly when each index it can address is
-/// inside the data, by enumerating the indices.
-#[test]
-fn accepted_exactly_when_every_index_is_in_bounds() {
+/// Every small layout over `bytes` bytes of data: accepted exactly when each
+/// index it can address is inside the data, by enumerating the indices.
+fn accepted_exactly_when_every_index_is_in_bounds(bytes: usize) {
     let (mut accepted, mut refused) = (0, 0);
-    for bytes in 0..7usize {
-        for d0 in 0..4usize {
-            for d1 in 0..4usize {
-                for s0 in -4..5isize {
-                    for s1 in -4..5isize {
-                        for offset in 0..8usize {
-                            let mut inside = offset <= bytes;
-                            for i in 0..d0 as isize {
-                                for j in 0..d1 as isize {
-                                    let at = offset as isize + i * s0 + j * s1;
-                                    inside &= at >= 0 && (at as usize) < bytes;
-                                }
+    for d0 in 0..4usize {
+        for d1 in 0..4usize {
+            for s0 in -4..5isize {
+                for s1 in -4..5isize {
+                    for offset in 0..8usize {
+                        let mut inside = offset <= bytes;
+                        for i in 0..d0 as isize {
+                            for j in 0..d1 as isize {
+                                let at = offset as isize + i * s0 + j * s1;
+                                inside &= at >= 0 && (at as usize) < bytes;
                             }
-                            let got = view(bytes, &[d0, d1], &[s0, s1], offset, DType::U8);
-                            assert_eq!(
-                                got.is_ok(),
-                                inside,
-                                "bytes={bytes} shape=[{d0},{d1}] strides=[{s0},{s1}] offset={offset}"
-                            );
-                            if inside {
-                                accepted += 1;
-                                // Reading it touches only its own elements.
-                                let n = got.unwrap().to_contiguous().as_slice::<u8>().len();
-                                assert_eq!(n, d0 * d1);
-                            } else {
-                                refused += 1;
-                            }
+                        }
+                        let got = view(bytes, &[d0, d1], &[s0, s1], offset, DType::U8);
+                        assert_eq!(
+                            got.is_ok(),
+                            inside,
+                            "bytes={bytes} shape=[{d0},{d1}] strides=[{s0},{s1}] offset={offset}"
+                        );
+                        if inside {
+                            accepted += 1;
+                            // Reading it touches only its own elements.
+                            let n = got.unwrap().to_contiguous().as_slice::<u8>().len();
+                            assert_eq!(n, d0 * d1);
+                        } else {
+                            refused += 1;
                         }
                     }
                 }
@@ -129,9 +126,31 @@ fn accepted_exactly_when_every_index_is_in_bounds() {
         }
     }
     assert!(
-        accepted > 1000 && refused > 1000,
+        accepted >= 500 && refused >= 1000,
         "{accepted} accepted, {refused} refused"
     );
+}
+
+/// One test per data length, not one loop over them: under Miri the sweep
+/// is ten minutes on one core, and separate tests run side by side
+/// (`scripts/miri.sh`).
+macro_rules! every_index_in_bounds {
+    ($($name:ident: $bytes:literal),* $(,)?) => {$(
+        #[test]
+        fn $name() {
+            accepted_exactly_when_every_index_is_in_bounds($bytes);
+        }
+    )*};
+}
+
+every_index_in_bounds! {
+    every_index_is_in_bounds_of_0_bytes: 0,
+    every_index_is_in_bounds_of_1_byte: 1,
+    every_index_is_in_bounds_of_2_bytes: 2,
+    every_index_is_in_bounds_of_3_bytes: 3,
+    every_index_is_in_bounds_of_4_bytes: 4,
+    every_index_is_in_bounds_of_5_bytes: 5,
+    every_index_is_in_bounds_of_6_bytes: 6,
 }
 
 #[test]

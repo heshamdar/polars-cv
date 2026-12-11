@@ -55,7 +55,8 @@ uvx ruff format python tests benchmarks  # format
 
 # Every check CI runs on a push or PR, with one PASS/FAIL (from the repo root)
 ../scripts/verify.sh
-../scripts/verify.sh --slow              # plus the slow lane (before a release)
+../scripts/verify.sh --slow              # plus the slow lane (after engine changes)
+../scripts/verify.sh --slow --rerun      # ... skipping nothing (before a release)
 ```
 
 Run ad-hoc cargo commands through `scripts/with-pyo3-env.sh` (for example
@@ -173,8 +174,9 @@ summary.
    — the install is editable, so Python edits are live but the extension is not
    rebuilt until you run `maturin develop`, and the versions agree throughout a
    release cycle. See `polars_cv.build_info()`.
-2. Run `scripts/verify.sh --slow`: the release gate includes the slow lane,
-   which per-change runs skip.
+2. Run `scripts/verify.sh --slow --rerun`: the release gate includes the slow
+   lane, which per-change runs skip, and `--rerun` runs Miri and fuzz even
+   when view-buffer has not changed since they last passed.
 3. Roll the `CHANGELOG.md` `[Unreleased]` section into a dated entry for the new
    version, and leave a fresh empty `[Unreleased]` heading above it. If the
    release changes anything a user must check (a breaking change, a result

@@ -1028,7 +1028,14 @@ mod tests {
     /// are logical, across scratch refills.
     #[test]
     fn runs_cross_the_scratch_boundary_in_order() {
-        for (h, w, c) in [(3, 5000, 3), (2, 70, 64), (4000, 3, 1)] {
+        // Miri: each still more elements than one scratch holds (4096 of
+        // these), so a refill is crossed; the full sizes take it five minutes.
+        let sizes = if cfg!(miri) {
+            [(3, 500, 3), (2, 35, 64), (1500, 3, 1)]
+        } else {
+            [(3, 5000, 3), (2, 70, 64), (4000, 3, 1)]
+        };
+        for (h, w, c) in sizes {
             let buf = ViewBuffer::from_vec_with_shape(
                 (0..h * w * c).map(|i| i as u16).collect::<Vec<u16>>(),
                 vec![h, w, c],
