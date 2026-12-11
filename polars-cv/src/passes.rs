@@ -11,7 +11,7 @@
 //! states the planner recorded; there is no op name in here.
 
 use pyo3::prelude::*;
-use view_buffer::{IdentityRule, SpatialDependency};
+use view_buffer::IdentityRule;
 
 use crate::plan::State;
 
@@ -97,6 +97,74 @@ pub(crate) fn pass_catalog() -> String {
     pass_catalog_json()
 }
 
+/// Whether a rewrite keeps what a row gives: its array, or that it is null,
+/// or that it fails. Every pass asks here and nowhere else, so the
+/// conditions are written once; a pass that read an op's
+/// `spatial_dependency` or `identity_rule` for itself would be assembling
+/// them a second time.
+///
+/// Two conditions hold for every rewrite. The op has no per-row parameter
+/// ([`TypedOp::is_static`](crate::catalog::TypedOp::is_static)): a null one
+/// ends the row where the op stands, so the op can be neither removed nor
+/// passed. And what it may refuse survives the rewrite
+/// ([`Refusal`](view_buffer::ops::Refusal)).
+mod legal {
+    use crate::catalog::TypedOp;
+    use view_buffer::ops::{OpShape, Refusal, Sym};
+    use view_buffer::SpatialDependency;
+
+    /// What a spatial window does on meeting `step`, coming from after it.
+    #[derive(Debug, PartialEq)]
+    pub(super) enum Past {
+        /// It is taken before the step as it is: the step reads each pixel
+        /// alone.
+        Move,
+        /// It is taken before the step grown by this many pixels, and again
+        /// after it: the step reads that far around each pixel and keeps its
+        /// input's shape.
+        Dilate(usize),
+        /// It stays after the step.
+        Stop,
+    }
+
+    /// See [`Past`]. A window stays behind a step that reads another node
+    /// (which the window would leave full-size), has a per-row parameter
+    /// (its input's shape through `this`, which the window would shrink, or
+    /// a column, whose null ends the row there), or may refuse a row for
+    /// its size or its values, which the window would change.
+    pub(super) fn window_past(step: &TypedOp) -> Past {
+        if step.reads_other_nodes() || !step.is_static() || step.refusal() != Refusal::OnLayout {
+            return Past::Stop;
+        }
+        match step.spatial_dependency() {
+            SpatialDependency::Pointwise => Past::Move,
+            SpatialDependency::Neighborhood(support) if step.shape() == OpShape::Preserve => {
+                match support.radius {
+                    Sym::Known(radius) => Past::Dilate(radius),
+                    Sym::PerRow => Past::Stop,
+                }
+            }
+            SpatialDependency::Neighborhood(_)
+            | SpatialDependency::Global
+            | SpatialDependency::Geometric(_) => Past::Stop,
+        }
+    }
+
+    /// Whether `step` is a spatial window a pass may take earlier: one with
+    /// no per-row parameter. Through `this` an earlier position is another
+    /// input shape, and a column's null would end the row before the steps
+    /// the window was moved ahead of.
+    pub(super) fn movable_window(step: &TypedOp) -> bool {
+        step.is_spatial_window() && step.is_static()
+    }
+
+    /// Whether `op` may be removed where its identity rule holds: a null
+    /// per-row parameter would have ended the row at it.
+    pub(super) fn removable(op: &TypedOp) -> bool {
+        op.is_static()
+    }
+}
+
 /// One node's ops and what the planner knows about them.
 pub(crate) struct Node<'a> {
     /// The ops its input has already been through, in order: those of the
@@ -164,6 +232,9 @@ fn eliminate_identities(node: &Node<'_>) -> Result<Vec<usize>, String> {
 /// state entering it and the one it leaves. Any unknown keeps the op.
 fn is_identity(node: &Node<'_>, i: usize) -> Result<bool, String> {
     let op = &node.ops[i];
+    if !legal::removable(op) {
+        return Ok(false);
+    }
     let (entering, leaving) = (&node.states[i], &node.states[i + 1]);
     Ok(match op.identity_rule() {
         IdentityRule::Never => false,
@@ -175,17 +246,6 @@ fn is_identity(node: &Node<'_>, i: usize) -> Result<bool, String> {
             op.shape().preserves(input.as_deref())
         }
     })
-}
-
-/// Whether a spatial window may move from after `step` to before it as it
-/// stands: `step` reads each pixel alone, and nothing but its input. No
-/// per-row parameter either: a null one ends the row there, before the
-/// window is reached, and a window moved ahead of it could refuse the row
-/// instead.
-fn crosses_pointwise(step: &crate::catalog::TypedOp) -> bool {
-    !step.reads_other_nodes()
-        && step.is_static()
-        && step.spatial_dependency() == SpatialDependency::Pointwise
 }
 
 /// Each crop hoisted to the front of the pointwise run before it.
@@ -204,10 +264,10 @@ fn crosses_pointwise(step: &crate::catalog::TypedOp) -> bool {
 /// tail of the order built so far.
 fn hoist_spatial_windows(node: &Node<'_>) -> Result<Vec<usize>, String> {
     let steps = node.ops;
-    let crossable = crosses_pointwise;
+    let crossable = |step: &crate::catalog::TypedOp| legal::window_past(step) == legal::Past::Move;
     let mut order: Vec<usize> = Vec::with_capacity(steps.len());
     for (i, step) in steps.iter().enumerate() {
-        if !step.is_spatial_window() || !step.is_static() {
+        if !legal::movable_window(step) {
             order.push(i);
             continue;
         }
@@ -229,7 +289,7 @@ fn hoist_spatial_windows(node: &Node<'_>) -> Result<Vec<usize>, String> {
 /// (`SpatialDependency::Neighborhood`), keep its input's shape, and read
 /// nothing else (another node, or its own input's shape through `this`,
 /// which the window would shrink). Neither the op nor the window has a
-/// per-row parameter, for the reason [`crosses_pointwise`] gives.
+/// per-row parameter ([`legal`]).
 ///
 /// A grown window that would keep everything an earlier window already let
 /// through is not taken: the earlier one directly before the op, or before
@@ -254,19 +314,9 @@ fn widen_windows_once(
     upstream: &[crate::catalog::TypedOp],
     written: &[crate::catalog::TypedOp],
 ) -> Option<Vec<crate::catalog::TypedOp>> {
-    use view_buffer::ops::{OpShape, Sym};
-    let reach = |step: &crate::catalog::TypedOp| match step.spatial_dependency() {
-        SpatialDependency::Neighborhood(support)
-            if !step.reads_other_nodes()
-                && step.is_static()
-                && step.shape() == OpShape::Preserve =>
-        {
-            match support.radius {
-                Sym::Known(radius) => Some(radius),
-                Sym::PerRow => None,
-            }
-        }
-        _ => None,
+    let reach = |step: &crate::catalog::TypedOp| match legal::window_past(step) {
+        legal::Past::Dilate(radius) => Some(radius),
+        legal::Past::Move | legal::Past::Stop => None,
     };
     let mut ops: Vec<crate::catalog::TypedOp> = Vec::with_capacity(written.len() + 2);
     let mut changed = false;
@@ -277,13 +327,13 @@ fn widen_windows_once(
                 .iter()
                 .chain(before)
                 .rev()
-                .find(|op| !crosses_pointwise(op))
+                .find(|op| legal::window_past(op) != legal::Past::Move)
                 .filter(|op| op.is_spatial_window())
         });
         let grown = ops
             .last()
             .and_then(reach)
-            .filter(|_| step.is_static())
+            .filter(|_| legal::movable_window(step))
             .and_then(|radius| step.dilated_window(radius))
             .filter(|(before, _)| !earlier.is_some_and(|earlier| before.keeps_all_of(earlier)));
         match grown {
@@ -302,6 +352,7 @@ fn widen_windows_once(
 mod tests {
     use super::*;
     use serde_json::json;
+    use view_buffer::SpatialDependency;
 
     fn image(h: usize, w: usize) -> State {
         State::new(
@@ -563,11 +614,11 @@ mod tests {
         );
     }
 
-    /// A verdict resting on a parameter's literal value is not provable when
-    /// that parameter is per-row; a per-row parameter the verdict does not
-    /// read (a pad's fill behind zero amounts) leaves it provable.
+    /// An op with a per-row parameter is never removed, whether the verdict
+    /// reads that parameter or not (a pad's fill behind zero amounts): a
+    /// null in its column ends the row at the op.
     #[test]
-    fn only_a_per_row_deciding_param_keeps_an_identity() {
+    fn a_per_row_parameter_keeps_an_identity() {
         let pad = |top: serde_json::Value, value: serde_json::Value| json!({"op": "pad", "top": top, "bottom": 0, "left": 0, "right": 0, "value": value, "mode": "constant"});
         let s = [image(4, 5), image(4, 5)];
         let eliminated = |op: serde_json::Value| {
@@ -575,7 +626,8 @@ mod tests {
             run(LogicalPass::IdentityElimination, &node(&o, &s)).unwrap() == Some(vec![])
         };
         assert!(!eliminated(pad(json!({"$slot": 0}), json!(0.0))));
-        assert!(eliminated(pad(json!(0), json!({"$slot": 0}))));
+        assert!(!eliminated(pad(json!(0), json!({"$slot": 0}))));
+        assert!(eliminated(pad(json!(0), json!(0.0))));
         // A crop is a candidate only at a literal (0, 0) origin.
         let crop = |top: serde_json::Value, left: serde_json::Value| json!({"op": "crop", "top": top, "left": left, "height": 4, "width": 5});
         assert!(eliminated(crop(json!(0), json!(0))));

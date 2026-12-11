@@ -13,7 +13,7 @@ use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{with_dtype, DType, DTypeCategory, OutputDTypeRule};
 use crate::mode::{known, Exec, Mode};
 use crate::ops::shape_rule::OpShape;
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use crate::ops::validation::{require_single_channel, ValidationError};
 use crate::ops::Domain;
@@ -189,14 +189,17 @@ impl<M: Mode> Op for LutOp<M> {
     }
 
     fn spatial_dependency(&self) -> SpatialDependency {
-        // Each output element reads the value at its own position, but the
-        // op refuses a buffer holding a value past the table, wherever it
-        // is. Run on a window of its input it would not see that value, so
-        // it is pointwise only when no u8 or u16 value is past the table.
+        // Each output element reads the value at its own position.
+        SpatialDependency::Pointwise
+    }
+
+    fn refusal(&self) -> Refusal {
+        // A value past the table, wherever in the buffer it is; none can be
+        // when the table has a row for every u8 and u16 value.
         if self.table.len() > usize::from(u16::MAX) {
-            SpatialDependency::Pointwise
+            Refusal::OnLayout
         } else {
-            SpatialDependency::Global
+            Refusal::OnContent
         }
     }
 

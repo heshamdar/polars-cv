@@ -8,7 +8,7 @@ use polars_cv_macros::{Ops, Resolve};
 
 use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule};
 use crate::ops::shape_rule::{OpShape, Sym};
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use crate::ops::validation::ValidationError;
 use crate::ops::Domain;
@@ -623,6 +623,11 @@ impl<M: Mode> Op for GeometryOp<M> {
             | GeometryOp::Rasterize { .. }
             | GeometryOp::ExtractContours { .. } => SpatialDependency::Global,
         }
+    }
+
+    fn refusal(&self) -> Refusal {
+        // Nothing is claimed: no window moves across a geometry op.
+        Refusal::OnContent
     }
 
     fn infer_strides(

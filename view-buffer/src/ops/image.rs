@@ -11,7 +11,7 @@ use crate::kernels::{blur, canny, channel, distance, equalize, grid, morph, pixe
 use crate::mode::{known, size, Exec, Mode};
 use crate::ops::pad::{PadMode, PadPosition};
 use crate::ops::shape_rule::{OpShape, Sym};
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use polars_cv_macros::{Ops, Resolve};
 
@@ -798,6 +798,35 @@ impl<M: Mode> Op for ImageOp<M> {
             | ImageOpKind::Pad { .. }
             | ImageOpKind::PadToSize { .. }
             | ImageOpKind::Letterbox { .. } => SpatialDependency::geometric(),
+        }
+    }
+
+    fn refusal(&self) -> Refusal {
+        match &self.kind {
+            // Each takes any height and width (a filter fills the border in
+            // where it reaches past them) and any values.
+            ImageOpKind::Threshold { .. }
+            | ImageOpKind::Grayscale { .. }
+            | ImageOpKind::ChannelSwap { .. }
+            | ImageOpKind::Blur { .. }
+            | ImageOpKind::Erode { .. }
+            | ImageOpKind::Dilate { .. }
+            | ImageOpKind::RankFilter { .. }
+            | ImageOpKind::MorphGradient { .. } => Refusal::OnLayout,
+            // Nothing is claimed: no window moves across these.
+            ImageOpKind::Canny { .. }
+            | ImageOpKind::HistogramEqualize
+            | ImageOpKind::DistanceTransform { .. }
+            | ImageOpKind::CoordinateGrid { .. }
+            | ImageOpKind::Resize { .. }
+            | ImageOpKind::ResizeScale { .. }
+            | ImageOpKind::ResizeToHeight { .. }
+            | ImageOpKind::ResizeToWidth { .. }
+            | ImageOpKind::ResizeMax { .. }
+            | ImageOpKind::ResizeMin { .. }
+            | ImageOpKind::Pad { .. }
+            | ImageOpKind::PadToSize { .. }
+            | ImageOpKind::Letterbox { .. } => Refusal::OnContent,
         }
     }
 

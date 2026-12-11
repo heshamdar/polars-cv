@@ -8,7 +8,7 @@
 use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule};
 use crate::ops::shape_rule::OpShape;
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 
 use crate::kernels::color::{apply_color_convert_core, merge_alpha, rescale_alpha, split_alpha};
@@ -155,6 +155,11 @@ impl<M: Mode> Op for ColorConvertOp<M> {
         // Color-space conversion maps each pixel's channels independently of
         // any neighbor.
         SpatialDependency::Pointwise
+    }
+
+    fn refusal(&self) -> Refusal {
+        // A channel count or dtype it cannot convert; never a size or value.
+        Refusal::OnLayout
     }
 
     fn infer_strides(

@@ -81,6 +81,11 @@ impl<M: Mode> ViewDto<M> {
         self.as_op().spatial_dependency()
     }
 
+    /// What about its input can make this operation refuse a row.
+    pub fn refusal(&self) -> crate::ops::spatial_rule::Refusal {
+        self.as_op().refusal()
+    }
+
     /// Under what condition this operation is a removable no-op.
     pub fn identity_rule(&self) -> IdentityRule {
         self.as_op().identity_rule()

@@ -317,3 +317,92 @@ fn a_filter_between_two_windows_is_the_same_narrowed() {
         "only {refused_alike} windows refused both ways"
     );
 }
+
+/// A `dtype` image of `shape` holding `value` everywhere.
+fn filled(shape: [usize; 3], dtype: DType, value: f64) -> Series {
+    let n: usize = shape.iter().product();
+    let blob = ViewBuffer::from_vec_with_shape(vec![value; n], shape.to_vec())
+        .cast(dtype)
+        .to_blob();
+    Series::new("b".into(), std::slice::from_ref(&blob))
+}
+
+/// An op that declares it refuses a row on its layout alone
+/// (`Refusal::OnLayout`) is what a window may be taken ahead of, so the
+/// declaration is held here against the op itself: for one dtype and channel
+/// count, every size and every value either runs or is refused. A lookup
+/// table that refuses a value past its last row, declared `OnLayout`, fails
+/// on the first dtype.
+///
+/// Limits: the sizes and values are a fixed set (one pixel up to 37 by 41;
+/// the dtype's ends, zero, and for a float NaN and both infinities), not a
+/// search, and each op is its catalogue sample.
+#[test]
+fn an_op_that_refuses_on_layout_alone_takes_any_size_and_value() {
+    use view_buffer::ops::Refusal;
+    const SIZES: [[usize; 2]; 4] = [[37, 41], [6, 5], [1, 1], [2, 9]];
+    let values = |dtype: DType| -> Vec<f64> {
+        match dtype {
+            DType::U8 => vec![0.0, 1.0, 255.0],
+            DType::U16 => vec![0.0, 1.0, 65535.0],
+            DType::I16 => vec![-32768.0, -1.0, 0.0, 32767.0],
+            _ => vec![
+                0.0,
+                -0.0,
+                -1.5,
+                1e30,
+                -1e30,
+                f64::NAN,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ],
+        }
+    };
+    let (mut ops, mut ran) = (0usize, 0usize);
+    let mut problems: Vec<String> = Vec::new();
+    for op in TypedOp::samples()
+        .into_iter()
+        .filter(|s| s.input_domains().contains(&Domain::Buffer))
+        .filter(|s| s.refusal() == Refusal::OnLayout)
+    {
+        ops += 1;
+        for dtype in DTYPES {
+            for c in [3usize, 1] {
+                let mut outcomes: Vec<(String, bool)> = Vec::new();
+                for [h, w] in SIZES {
+                    let noise = image([h, w, c], dtype);
+                    let ok = run(std::slice::from_ref(&op), &noise, dtype).is_ok();
+                    outcomes.push((format!("{h}x{w} of noise"), ok));
+                    for value in values(dtype) {
+                        let input = filled([h, w, c], dtype, value);
+                        let ok = run(std::slice::from_ref(&op), &input, dtype).is_ok();
+                        outcomes.push((format!("{h}x{w} of {value}"), ok));
+                    }
+                }
+                let taken = outcomes.iter().filter(|(_, ok)| *ok).count();
+                ran += taken;
+                if taken != 0 && taken != outcomes.len() {
+                    let refused: Vec<&str> = outcomes
+                        .iter()
+                        .filter(|(_, ok)| !ok)
+                        .map(|(what, _)| what.as_str())
+                        .take(4)
+                        .collect();
+                    problems.push(format!(
+                        "{} on {} with {c} channel(s) takes {taken} of {} inputs and refuses {refused:?}",
+                        op.name(),
+                        dtype.short_name(),
+                        outcomes.len()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "ops declared Refusal::OnLayout that refuse a size or a value:\n{}",
+        problems.join("\n")
+    );
+    // A sweep that selected or ran nothing would hold nothing.
+    assert!(ops >= 30 && ran >= 2000, "{ops} ops, {ran} runs");
+}

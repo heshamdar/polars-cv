@@ -4,7 +4,7 @@
 
 use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule, PlannedDType};
 use crate::ops::shape_rule::{Dim, OpShape};
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::validation::ValidationError;
 
 /// What an operation needs from its input's memory layout.
@@ -154,6 +154,18 @@ pub trait Op {
     /// conservative, always-correct answer for any op whose dependence cannot be
     /// reasoned about is [`SpatialDependency::Global`] (it permits no reorder).
     fn spatial_dependency(&self) -> SpatialDependency;
+
+    /// Declares what about its input can make this op refuse a row whose
+    /// parameters it accepts: the plan-time authority, beside
+    /// [`spatial_dependency`](Op::spatial_dependency), for whether a spatial
+    /// window may be taken before the op instead of after it. See
+    /// [`Refusal`].
+    ///
+    /// Required (no default): an op that inherited `OnLayout` would let a
+    /// window hide the size or the value it refuses. The conservative,
+    /// always-correct answer is [`Refusal::OnContent`] (it permits no
+    /// reorder).
+    fn refusal(&self) -> Refusal;
 
     /// Declares under what condition this op is a no-op — the plan-time
     /// authority for whether an identity-elimination pass may delete it.

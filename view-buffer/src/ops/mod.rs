@@ -61,7 +61,7 @@ pub use reduction::{
 };
 pub use scalar::{FusedKernel, ScalarOp};
 pub use shape_rule::{Dim, OpShape, PlannedInput, Sym};
-pub use spatial_rule::{GeometricEffect, NeighborhoodSupport, SpatialDependency};
+pub use spatial_rule::{GeometricEffect, NeighborhoodSupport, Refusal, SpatialDependency};
 pub use traits::{IdentityRule, InputLayout, MemoryEffect, Op};
 pub use validation::ValidationError;
 pub use view::ViewOp;

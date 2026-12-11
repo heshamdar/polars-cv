@@ -268,3 +268,16 @@ def test_a_window_is_not_taken_ahead_of_a_step_a_null_parameter_ends(step: str) 
     )
     expr = _src(dtype="u8").pipe(before.on_null_param("null").crop(**OUTSIDE))
     assert _same_optimized(expr, TENSOR, _whole()) == [None, None, None]
+
+
+@pytest.mark.parametrize("policy", ["raise", "null"])
+def test_a_step_with_a_null_parameter_is_not_removed_as_a_no_op(policy: str) -> None:
+    """A pad of no pixels is a no-op, but its per-row fill value was null: the
+    row is null, or fails, at the pad. Identity elimination removed the pad
+    and the row returned its image."""
+    pad = Pipeline().pad(top=0, bottom=0, left=0, right=0, value=pl.col("none"))
+    expr = _src(dtype="u8").pipe(pad.on_null_param(policy))
+    if policy == "null":
+        assert _same_optimized(expr, TENSOR, _whole()) == [None, None, None]
+    else:
+        _same_failure(expr, TENSOR, _whole(), "has a null value")

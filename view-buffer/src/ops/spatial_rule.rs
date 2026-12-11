@@ -121,6 +121,26 @@ pub enum SpatialDependency {
     Geometric(GeometricEffect),
 }
 
+/// What about its input can make an op refuse a row, its parameters being
+/// ones it accepts.
+///
+/// A spatial window taken before an op instead of after it gives the op a
+/// smaller buffer holding fewer of the values. Whether the row then fails
+/// must not change, so a window moves only across an op that refuses on
+/// neither. [`SpatialDependency`] says which pixels an op reads; this says
+/// what it may refuse, which a pointwise op can do on a value (a table
+/// lookup past its table) as well as any other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// Only its layout: rank, channel count, dtype. A window keeps all
+    /// three, so the op refuses the window exactly when it refuses the
+    /// whole.
+    OnLayout,
+    /// Its height or width, or a value it holds, as well; or nothing is
+    /// claimed. The conservative answer: no window moves across the op.
+    OnContent,
+}
+
 impl SpatialDependency {
     /// A symmetric neighborhood dependency of the given radius — the common
     /// constructor for kernel ops (`radius = ksize / 2`).

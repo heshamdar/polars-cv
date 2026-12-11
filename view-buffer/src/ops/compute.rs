@@ -5,7 +5,7 @@ use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule};
 use crate::ops::affine::{AffineParams, InterpolationType};
 use crate::ops::scalar::{FusedKernel, ScalarOp};
 use crate::ops::shape_rule::{OpShape, Sym};
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use crate::ops::validation::ValidationError;
 
@@ -928,6 +928,47 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::SubtractConstant { .. }
             | ComputeOp::Fused(_)
             | ComputeOp::Scalar(_) => SpatialDependency::Pointwise,
+        }
+    }
+
+    fn refusal(&self) -> Refusal {
+        match self {
+            // Nothing is claimed: no window moves across these.
+            ComputeOp::Normalize { .. }
+            | ComputeOp::NormalizePercentile { .. }
+            | ComputeOp::AdjustContrast { .. }
+            | ComputeOp::Affine(_)
+            | ComputeOp::RotateAffine { .. }
+            | ComputeOp::WarpAffine { .. }
+            | ComputeOp::RotateAndScale { .. }
+            | ComputeOp::Rotate { .. } => Refusal::OnContent,
+            // Element by element, whatever the element: a dtype or channel
+            // count it does not take is all it refuses.
+            ComputeOp::Cast { .. }
+            | ComputeOp::Scale { .. }
+            | ComputeOp::Relu
+            | ComputeOp::NormalizePreset { .. }
+            | ComputeOp::NormalizeRange { .. }
+            | ComputeOp::Clamp { .. }
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
+            | ComputeOp::Invert
+            | ComputeOp::Neg
+            | ComputeOp::Abs
+            | ComputeOp::Sqrt
+            | ComputeOp::Square
+            | ComputeOp::Reciprocal
+            | ComputeOp::Sign
+            | ComputeOp::Floor
+            | ComputeOp::Ceil
+            | ComputeOp::Round
+            | ComputeOp::Trunc
+            | ComputeOp::ClampMin { .. }
+            | ComputeOp::ClampMax { .. }
+            | ComputeOp::AddConstant { .. }
+            | ComputeOp::SubtractConstant { .. }
+            | ComputeOp::Fused(_)
+            | ComputeOp::Scalar(_) => Refusal::OnLayout,
         }
     }
 

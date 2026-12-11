@@ -647,10 +647,10 @@ class TestIdentityElimination:
         assert _node_ops(g) == ["pad"]
 
     @plugin_required
-    def test_zero_pad_with_expression_fill_is_still_removed(self) -> None:
-        # Amounts are literally zero, so no pixels are added and the fill value
-        # is never used: an expression on the irrelevant `value` param does not
-        # stop the elimination.
+    def test_zero_pad_with_expression_fill_is_kept(self) -> None:
+        # The fill value writes no pixel, but a null in its column ends the
+        # row at the pad (or fails it), which the row would not do without
+        # the pad: a step with a per-row parameter is never removed.
         g = _graph_of(
             Pipeline()
             .source("image_bytes")
@@ -658,7 +658,7 @@ class TestIdentityElimination:
             .grayscale()
         )
         g.optimize(OptFlags.all())
-        assert _node_ops(g) == ["grayscale"]
+        assert _node_ops(g) == ["pad", "grayscale"]
 
     @plugin_required
     def test_redundant_cast_is_removed(self) -> None:

@@ -76,6 +76,8 @@ is in the git history of this file.
   fails; under `on_null_param("null")` it was null.
 - `apply_lut(table).crop(...)` raises when a value outside the crop is past
   the table, as `apply_lut` alone does; the crop ran first and hid it.
+- A `pad` of zero pixels whose fill value is a null per-row parameter nulls
+  or fails its row; the pad was removed and the row returned its image.
 - A crop after a step with a null per-row parameter no longer runs first:
   the row is null (or raises for the parameter), not refused by the crop.
 - `source(decode_max_size=)` no longer decodes a JPEG whose scaled decode

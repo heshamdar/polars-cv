@@ -7,7 +7,7 @@ use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule};
 use crate::kernels::reduction::{pool_blocks, reduce_by, reduce_masked_along};
 use crate::ops::shape_rule::OpShape;
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use crate::ops::validation::ValidationError;
 use crate::ops::Domain;
@@ -458,6 +458,11 @@ impl<M: Mode> Op for ReductionOp<M> {
             | ReductionOp::Blocks { .. }
             | ReductionOp::By { .. } => SpatialDependency::Global,
         }
+    }
+
+    fn refusal(&self) -> Refusal {
+        // Nothing is claimed: no window moves across a reduction.
+        Refusal::OnContent
     }
 
     fn infer_strides(

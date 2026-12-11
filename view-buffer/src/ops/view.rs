@@ -4,7 +4,7 @@ use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule};
 use crate::mode::{known, size, Exec, Mode};
 use crate::ops::shape_rule::{place_axis, resolve_axis, OpShape, Sym};
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use polars_cv_macros::{Ops, Resolve};
 
@@ -940,6 +940,27 @@ impl<M: Mode> Op for ViewOp<M> {
             | ViewOp::Rotate90
             | ViewOp::Rotate180
             | ViewOp::Rotate270 => SpatialDependency::geometric(),
+        }
+    }
+
+    fn refusal(&self) -> Refusal {
+        match self {
+            // A channel the input does not have: its layout.
+            ViewOp::ChannelSelect { .. } => Refusal::OnLayout,
+            // A window, an axis or an element count the input's sizes must
+            // allow.
+            ViewOp::Squeeze { .. }
+            | ViewOp::ExpandDims { .. }
+            | ViewOp::Transpose { .. }
+            | ViewOp::Reshape { .. }
+            | ViewOp::Flip { .. }
+            | ViewOp::Crop { .. }
+            | ViewOp::CropClip { .. }
+            | ViewOp::CropPad { .. }
+            | ViewOp::Slice { .. }
+            | ViewOp::Rotate90
+            | ViewOp::Rotate180
+            | ViewOp::Rotate270 => Refusal::OnContent,
         }
     }
 

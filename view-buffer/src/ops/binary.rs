@@ -22,7 +22,7 @@ use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{with_dtype, DType, DTypeCategory, OutputDTypeRule, PlannedDType};
 use crate::kernels::binary::divide;
 use crate::ops::shape_rule::{show_dims, Dim, OpShape};
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use crate::ops::validation::ValidationError;
 
@@ -206,6 +206,11 @@ impl Op for BinaryOp {
             | BinaryOp::BitwiseOr
             | BinaryOp::BitwiseXor => SpatialDependency::Pointwise,
         }
+    }
+
+    fn refusal(&self) -> Refusal {
+        // Its operands must be of one shape.
+        Refusal::OnContent
     }
 
     fn infer_strides(

@@ -7,7 +7,7 @@
 use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{with_dtype, DType, DTypeCategory, OutputDTypeRule};
 use crate::ops::shape_rule::OpShape;
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 
 use crate::kernels::filter::convolve_in;
@@ -123,6 +123,12 @@ impl<M: Mode> Op for ConvolveOp<M> {
         // A side×side kernel: output at (y, x) depends on input within
         // side / 2 pixels of (y, x).
         SpatialDependency::neighborhood(self.side() / 2)
+    }
+
+    fn refusal(&self) -> Refusal {
+        // Any height and width, the border filled in where the kernel
+        // reaches past them.
+        Refusal::OnLayout
     }
 
     fn infer_strides(

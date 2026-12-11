@@ -136,6 +136,15 @@ impl<M: Mode> GraphStep<M> {
         }
     }
 
+    /// What about its input can make this step refuse a row
+    /// ([`view_buffer::ops::Refusal`]).
+    pub fn refusal(&self) -> view_buffer::ops::Refusal {
+        match self.rules() {
+            Rules::Engine(op) => op.refusal(),
+            Rules::Graph(op) => op.refusal(),
+        }
+    }
+
     /// Under what condition this step is a removable no-op — the plan-time
     /// authority an identity-elimination pass reads.
     pub fn identity_rule(&self) -> IdentityRule {
