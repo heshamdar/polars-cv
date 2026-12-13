@@ -195,8 +195,10 @@ impl<M: Mode> Op for LutOp<M> {
 
     fn refusal(&self) -> Refusal {
         // A value past the table, wherever in the buffer it is; none can be
-        // when the table has a row for every u8 and u16 value.
-        if self.table.len() > usize::from(u16::MAX) {
+        // when the table has a row for every u8 and u16 value. A palette
+        // grows its input, which the output budget refuses by size
+        // (`check_output_size`).
+        if self.table.len() > usize::from(u16::MAX) && self.width() == 1 {
             Refusal::OnLayout
         } else {
             Refusal::OnContent

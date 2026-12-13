@@ -134,7 +134,10 @@ pub enum SpatialDependency {
 pub enum Refusal {
     /// Only its layout: rank, channel count, dtype. A window keeps all
     /// three, so the op refuses the window exactly when it refuses the
-    /// whole.
+    /// whole. Never an op whose output can hold more elements than its
+    /// input: the output budget
+    /// ([`check_output_size`](crate::ops::validation::check_output_size))
+    /// refuses that by size.
     OnLayout,
     /// Its height or width, or a value it holds, as well; or nothing is
     /// claimed. The conservative answer: no window moves across the op.

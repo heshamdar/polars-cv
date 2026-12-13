@@ -62,9 +62,6 @@ is in the git history of this file.
 - `statistics()` adds a buffer's values up once for `sum`, `mean`, `std` and
   `sample_std`, and `min`/`max` of a float buffer are several times faster.
   Results are unchanged.
-- `a.bitwise_and(b)` and `b.bitwise_and(a)` in one graph are computed once,
-  as are `add`, `multiply`, `blend`, `maximum` and `minimum` over a known
-  integer dtype.
 
 ### Fixed
 
@@ -80,6 +77,9 @@ is in the git history of this file.
   or fails its row; the pad was removed and the row returned its image.
 - A crop after a step with a null per-row parameter no longer runs first:
   the row is null (or raises for the parameter), not refused by the crop.
+- A crop after a gray-to-colour `convert_color` or a palette `apply_lut` no
+  longer runs first: an image the step refuses as over the output memory
+  limit is still refused.
 - `source(decode_max_size=)` no longer decodes a JPEG whose scaled decode
   would exceed the image decode memory limit: such a file is decoded in full,
   or refused with the limit's error.

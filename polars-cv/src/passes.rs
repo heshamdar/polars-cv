@@ -251,7 +251,8 @@ fn is_identity(node: &Node<'_>, i: usize) -> Result<bool, String> {
 /// Each crop hoisted to the front of the pointwise run before it.
 ///
 /// The run stops at the first op the window may not cross (its spatial rule
-/// is not `Pointwise`, it reads another node's buffer, which the window
+/// is not `Pointwise`, it may refuse a row for its size or its values
+/// (`Refusal::OnContent`), it reads another node's buffer, which the window
 /// would leave full-size, or it has a per-row parameter: its own input's
 /// shape through `this`, which the window would shrink, or a column, whose
 /// null ends the row where the op stands); an `assert_shape` is not

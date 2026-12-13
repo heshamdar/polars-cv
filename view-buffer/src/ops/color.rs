@@ -158,8 +158,14 @@ impl<M: Mode> Op for ColorConvertOp<M> {
     }
 
     fn refusal(&self) -> Refusal {
-        // A channel count or dtype it cannot convert; never a size or value.
-        Refusal::OnLayout
+        // A channel count or dtype it cannot convert; never a value. A
+        // conversion to more channels grows its input, which the output
+        // budget refuses by size (`check_output_size`).
+        if M::lit(&self.to_space).channels() > M::lit(&self.from_space).channels() {
+            Refusal::OnContent
+        } else {
+            Refusal::OnLayout
+        }
     }
 
     fn infer_strides(

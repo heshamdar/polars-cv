@@ -27,11 +27,24 @@ FAST_SEEDS = range(60)
 SLOW_SEEDS = range(60, 3060)
 
 
-def _run(seed: int, flags: OptFlags, rough: bool = False) -> "list | str":
-    """The graph's outputs per row, or what refused it. ``rough``: on rows
-    where steps fail and parameters are null, under one of the policies for
-    such rows (by seed)."""
-    policy = POLICIES[seed % len(POLICIES)] if rough else None
+def _policies(seed: int) -> "list[dict[str, str]]":
+    """The policies a seed's graph runs under on rough rows: one of
+    :data:`POLICIES`, and where that one raises on a failing row (so only
+    "it raised" can be compared), the same with failing rows kept, so which
+    rows fail is compared too."""
+    policy = POLICIES[seed % len(POLICIES)]
+    if "on_error" in policy:
+        return [policy]
+    return [policy, {**policy, "on_error": "null_with_message"}]
+
+
+def _run(
+    seed: int, flags: OptFlags, policy: "dict[str, str] | None" = None
+) -> "list | str":
+    """The graph's outputs per row, or what refused it. ``policy``: on rows
+    where steps fail and parameters are null, under this policy for such
+    rows."""
+    rough = policy is not None
     expr, sinks, _ = build(seed, policy)
     try:
         rows = frame(rough).lazy().select(o=expr.sink(sinks, opt_flags=flags))
@@ -59,10 +72,11 @@ def _some_passes(seed: int) -> OptFlags:
 
 def _check(seed: int) -> str:
     """Compare one seed's graph across flag settings; how it went."""
-    for rough in (True, False):
-        written = _run(seed, OptFlags.none(), rough)
+    for policy in [*_policies(seed), None]:
+        rough = policy is not None
+        written = _run(seed, OptFlags.none(), policy)
         for label, flags in [("all", OptFlags.all()), ("some", _some_passes(seed))]:
-            got = _run(seed, flags, rough)
+            got = _run(seed, flags, policy)
             if got == written:
                 continue
             _, _, trace = build(seed)
@@ -72,7 +86,7 @@ def _check(seed: int) -> str:
                 else "arrays"
             )
             pytest.fail(
-                f"seed {seed}{' on rough rows' if rough else ''}: different "
+                f"seed {seed}{f' on rough rows ({policy})' if rough else ''}: different "
                 f"{kind} with {label} passes ({flags})\nsteps: {trace}\n"
                 f"as written: {str(written)[:600]}\noptimized:  {str(got)[:600]}"
             )

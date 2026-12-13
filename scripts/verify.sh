@@ -110,17 +110,34 @@ run_check() {
 STAMPS="$REPO_ROOT/target/verify-stamps"
 ENGINE_HASH=""
 declare -a BG_LABELS BG_NAMES BG_PIDS BG_LOGS BG_STARTS
+# A run that is interrupted takes the checks it started with it, and what
+# they started: nothing is left of one that was collected.
+kill_tree() {
+    local child
+    for child in $(pgrep -P "$1"); do kill_tree "$child"; done
+    kill "$1" 2>/dev/null
+}
+stop_checks() {
+    local pid
+    [[ ${#BG_PIDS[@]} -eq 0 ]] && return
+    for pid in "${BG_PIDS[@]}"; do kill_tree "$pid"; done
+}
+trap stop_checks EXIT
+trap 'exit 130' INT TERM
 
-# What Miri and fuzz test: every file of view-buffer and the vendored crates
-# that git tracks or would track (so an uncommitted edit counts; not its
-# Markdown, which neither builds), the lock file, both scripts, and the
-# nightly compiler they run under.
+# What Miri and fuzz test: every file of view-buffer, the derive macros it
+# is built with and the vendored crates that git tracks or would track (so
+# an uncommitted edit counts; not its Markdown, which neither builds), the
+# workspace manifest, lock file and cargo config they build under, both
+# scripts, and the nightly compiler they run under.
 engine_inputs() {
     {
         git ls-files -co --exclude-standard -z -- \
-            view-buffer vendor Cargo.lock scripts/miri.sh scripts/fuzz.sh ':!*.md' \
+            view-buffer polars-cv-macros vendor Cargo.toml Cargo.lock .cargo \
+            rust-toolchain.toml scripts/miri.sh scripts/fuzz.sh ':!*.md' \
             | LC_ALL=C sort -z | xargs -0 shasum -a 256 2>&1
         rustc +nightly --version 2>&1
+        echo "MIRIFLAGS=${MIRIFLAGS-}"
     } | shasum -a 256 | cut -d' ' -f1
 }
 
@@ -160,6 +177,7 @@ collect_checks() {
         fi
         rm -f "${BG_LOGS[$i]}"
     done
+    BG_PIDS=()
 }
 
 echo "Verifying at $(git rev-parse --short HEAD 2>/dev/null || echo 'unknown') ..."

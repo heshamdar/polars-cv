@@ -39,7 +39,8 @@ The enforcement standard is stricter than "prefer the shared path":
   that does the whole thing.
 - **No defaulted contract methods on op traits.** `Op::shape`,
   `output_dtype_rule`,
-  `memory_effect`, `spatial_dependency` and `identity_rule` are required with
+  `memory_effect`, `spatial_dependency`, `refusal` and `identity_rule` are
+  required with
   no default so a new op cannot inherit a lie (a graph op's rules are
   exhaustive matches over its `Role`). Adding a default to any of them is a regression,
   however convenient.

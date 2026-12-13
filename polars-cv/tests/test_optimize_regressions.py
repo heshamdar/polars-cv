@@ -281,3 +281,16 @@ def test_a_step_with_a_null_parameter_is_not_removed_as_a_no_op(policy: str) -> 
         assert _same_optimized(expr, TENSOR, _whole()) == [None, None, None]
     else:
         _same_failure(expr, TENSOR, _whole(), "has a null value")
+
+
+def test_a_window_is_not_taken_ahead_of_a_step_that_grows_its_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A step whose output holds more elements than its input is refused
+    once that output is over the output budget. A window moved ahead of a
+    gray-to-RGB conversion gave it a smaller input, and the row ran."""
+    monkeypatch.setenv("POLARS_CV_MAX_OUTPUT_BYTES", "50000")
+    frame = pl.DataFrame({"image": [make_image_png(200, 200, 1, seed=1)]})
+    pipe = Pipeline().convert_color(from_space="gray", to_space="rgb")
+    expr = _src().pipe(pipe.crop(top=0, left=0, height=10, width=10))
+    _same_failure(expr, TENSOR, frame, "over the memory limit")

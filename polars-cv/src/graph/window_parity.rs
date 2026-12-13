@@ -406,3 +406,74 @@ fn an_op_that_refuses_on_layout_alone_takes_any_size_and_value() {
     // A sweep that selected or ran nothing would hold nothing.
     assert!(ops >= 30 && ran >= 2000, "{ops} ops, {ran} runs");
 }
+
+/// An op whose output can hold more elements than its input is refused by
+/// size once that output is over the output budget (`check_output_size`),
+/// so it may not declare `Refusal::OnLayout`: a window taken ahead of a
+/// gray-to-RGB conversion would let through a row the conversion refuses.
+///
+/// Limits: the catalogue samples, every colour conversion and one full
+/// palette table, on u8 over ranks 2 and 3 with up to four channels.
+#[test]
+fn an_op_that_refuses_on_layout_alone_never_grows_its_input() {
+    use view_buffer::ops::{ColorSpace, Refusal};
+    let op = |name: &str, fields: serde_json::Value| {
+        TypedOp::from_fields(name, fields).unwrap().unwrap()
+    };
+    let mut candidates: Vec<TypedOp> = TypedOp::samples()
+        .into_iter()
+        .filter(|s| s.input_domains().contains(&Domain::Buffer))
+        .collect();
+    for (from, _) in ColorSpace::NAMED {
+        for (to, _) in ColorSpace::NAMED {
+            let fields = serde_json::json!({"from_space": from, "to_space": to});
+            candidates.push(op("cvt_color", fields));
+        }
+    }
+    let palette = vec![[0.0, 1.0, 2.0]; usize::from(u16::MAX) + 1];
+    let fields = serde_json::json!({"table": palette, "out_dtype": "u8"});
+    candidates.push(op("apply_lut", fields));
+    let (mut held, mut growing) = (0usize, 0usize);
+    let mut problems: Vec<String> = Vec::new();
+    for op in &candidates {
+        for shape in [
+            vec![6, 5],
+            vec![6, 5, 1],
+            vec![6, 5, 2],
+            vec![6, 5, 3],
+            vec![6, 5, 4],
+        ] {
+            let given: usize = shape.iter().product();
+            let blob = ViewBuffer::from_vec_with_shape(vec![7u8; given], shape.clone()).to_blob();
+            let input = Series::new("b".into(), std::slice::from_ref(&blob));
+            let Ok(out) = run(std::slice::from_ref(op), &input, DType::U8) else {
+                continue;
+            };
+            let Ok(out) = ViewBuffer::from_blob(&out) else {
+                continue;
+            };
+            let grows = out.shape().iter().product::<usize>() > given;
+            growing += usize::from(grows);
+            if op.refusal() == Refusal::OnLayout {
+                held += 1;
+                if grows {
+                    problems.push(format!(
+                        "{} takes {shape:?} to {:?}",
+                        op.name(),
+                        out.shape()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "ops declared Refusal::OnLayout that grow their input:\n{}",
+        problems.join("\n")
+    );
+    // A sweep that held nothing, or met no growing op, would show nothing.
+    assert!(
+        held >= 100 && growing >= 10,
+        "{held} held, {growing} growing"
+    );
+}

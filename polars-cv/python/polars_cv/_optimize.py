@@ -97,6 +97,11 @@ class OptFlags(_OptFlagFields):
     which rows fail. What a failing row says is not kept: a step that was
     moved or merged fails on the same rows, but the message may name another
     of the row's failing steps, or the shape the step met where it now runs.
+
+    A source read with ``decode_from_plan="approximate"`` is the exception:
+    its decode skips what the node's leading steps discard, and a pass may
+    put a window there. A file damaged outside that window then decodes
+    where it failed as written.
     """
 
     @classmethod
