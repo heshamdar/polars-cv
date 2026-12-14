@@ -728,17 +728,19 @@ wheels = [
 
 [[package]]
 name = "polars-cv"
-version = "0.42.0"
+version = "0.43.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "polars" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/16/2b/49a7cedb68d3776830e017ac379f01f0edf9f376747f3a5a25df096011c2/polars_cv-0.42.0.tar.gz", hash = "sha256:132eca7c3fa140fce4fc81046b47a494fe9e61a5572ed07f01b674d133ce0d8c", size = 3559281, upload-time = "2026-11-16T05:19:11.278Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/40/89/7d8b728421d6641d072e7b9651138fc2faa4731930e7f07c1fc6ae28b21b/polars_cv-0.43.0.tar.gz", hash = "sha256:b3bab30e835f4fff742ac9734c6df089728655480b703c2250fb49b3b573dc70", size = 4325866, upload-time = "2026-12-08T12:35:59.564Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/60/d6/d102b3c0d0d389c21b216c4795097ba36cdd3519f48544492736d1300f8c/polars_cv-0.42.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:7d1aed7edf4ceb8f0f3465203afd99c00a1c3f9ad601aa8c4e56022be5ce0b77", size = 14497104, upload-time = "2026-11-16T05:19:02.126Z" },
-    { url = "https://files.pythonhosted.org/packages/98/15/186beefdeb3f871929eb663f982f0509519e71ab9abbd85287a71d6a1ca0/polars_cv-0.42.0-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:6f0dd74b7ef813d736f7acbbab57dcb828a6f5f0f7d56dcdd48d1ec92ff009af", size = 14019283, upload-time = "2026-11-16T05:19:05.305Z" },
-    { url = "https://files.pythonhosted.org/packages/50/ab/9d1d528a36bb4edcb1fa3ffdcd8c44b1135c00191e00e27fa1c8c6fe0d3e/polars_cv-0.42.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:aa033fe9efd5d341a74241caf58a818afd2f54e40b2280aa52e0322606a433e5", size = 19155641, upload-time = "2026-11-16T05:19:08.783Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/03/1181d9cecc9bc128bf3e03c0abd17296fbc1d23c622dfc61ff5a59a28ae9/polars_cv-0.43.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:0cddd78e595898e095f8d3ba2100a967065e39fdc3ff283bae202a0408b64f2e", size = 14783432, upload-time = "2026-12-08T12:35:47.256Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/a1/3d33a164250ade9f40d9e12655523ee50027fc9993dc86cb05530da9fd56/polars_cv-0.43.0-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:140192a5bb6faac11441ef5253625ffa1c2a1a2c324a386530ec6a06befac43f", size = 14320322, upload-time = "2026-12-08T12:35:49.531Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/ce/475f9f435eaa4178138c271d2dff760403ebe947fb95de2da5d556118dbb/polars_cv-0.43.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:e48847f4386a1bf74297fe1e287415192c4bb251efedc9a21afdefdf689b00c5", size = 19609824, upload-time = "2026-12-08T12:35:51.754Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/1a/1a520cacf75f004459ed975ea79bdf8da690a09463f27ac77cca424bcb21/polars_cv-0.43.0-cp311-abi3-win_amd64.whl", hash = "sha256:a9884895661d8b4f2493c6a0e83f2a45fddb237497c146acd4b15ebd02f47c60", size = 20749934, upload-time = "2026-12-08T12:35:54.85Z" },
+    { url = "https://files.pythonhosted.org/packages/cf/b1/158c1ba4e02a3c49487255e280b87acd46802b0683bcc18db9d6028d7533/polars_cv-0.43.0-cp311-abi3-win_arm64.whl", hash = "sha256:1754060cdb001062442cbede87bb873009af63317120f095f02653dcdea861ac", size = 15535257, upload-time = "2026-12-08T12:35:57.208Z" },
 ]
 
 [[package]]
@@ -775,7 +777,7 @@ requires-dist = [
     { name = "opencv-contrib-python-headless", specifier = ">=4.10" },
     { name = "pillow", specifier = ">=11" },
     { name = "polars", specifier = ">=2.0" },
-    { name = "polars-cv", specifier = "==0.42.0" },
+    { name = "polars-cv", specifier = "==0.43.0" },
     { name = "psutil", specifier = ">=6.0" },
     { name = "torch", specifier = ">=2.5" },
     { name = "torchvision", specifier = ">=0.20" },
