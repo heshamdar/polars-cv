@@ -91,9 +91,12 @@ class TestParallelRows:
 
         if pl.thread_pool_size() < 2:
             pytest.skip("the pool has a single thread")
+        # 256 rows, as in the switch test below: 64 finished on the calling
+        # thread before a helper joined on a loaded arm64 macOS runner, so the
+        # first assertion failed though the eager call did invite the pool.
         images = [
             make_test_png(96, 96, (i % 256, (3 * i) % 256, (7 * i) % 256))
-            for i in range(64)
+            for i in range(256)
         ]
         df = pl.DataFrame({"image": images})
         pipe = Pipeline().source("image_bytes").resize(height=64, width=64).blur(1.5)
