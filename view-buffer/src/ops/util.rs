@@ -44,8 +44,7 @@ fn extreme_by<T: PartialOrd + Copy + Default>(values: &[T], better: impl Fn(T, T
     let is_nan = |x: T| x != x;
     let mut best = [values[0]; LANES];
     let mut nan = false;
-    let chunks = values.chunks_exact(LANES);
-    let rest = chunks.remainder();
+    let (chunks, rest) = values.as_chunks::<LANES>();
     for chunk in chunks {
         for (best, &x) in best.iter_mut().zip(chunk) {
             nan |= is_nan(x);
