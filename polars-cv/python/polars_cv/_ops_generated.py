@@ -172,7 +172,7 @@ class DecodeFromPlan(str, Enum):
     """Whether an image source's decode may be shaped by the steps that follow it.
 
     - OFF: the full decode, exactly (the default).
-    - APPROXIMATE: a JPEG decodes at a reduced IDCT scale before a leading ``resize``, or as luma only before a leading ``grayscale`` (close to, not identical with, the full decode); a PNG decodes only down to a leading ``crop``'s last row (exact, but damage below it is never read).
+    - APPROXIMATE: a JPEG decodes at a reduced IDCT scale before a leading ``resize``, or as luma only before a leading ``grayscale`` (close to, not identical with, the full decode); a PNG decodes only down to the last row a leading ``crop`` or ``crop_clip`` reads, or the lowest of them when several branches share the decode (exact, but damage below it is never read). Which step leads a decode can depend on the logical passes (a no-op removed, a window moved), so with this setting a JPEG's pixels may differ between ``OptFlags`` settings.
     """
 
     OFF = "off"
@@ -339,8 +339,10 @@ class LineJoin(str, Enum):
 class LogicalPass(str, Enum):
     """A logical optimisation pass (``OptFlags`` field names)."""
 
+    COMMON_SUBEXPRESSION_ELIMINATION = "common_subexpression_elimination"
     IDENTITY_ELIMINATION = "identity_elimination"
     SPATIAL_WINDOW_PUSHDOWN = "spatial_window_pushdown"
+    NEIGHBORHOOD_WINDOW_PUSHDOWN = "neighborhood_window_pushdown"
 
 
 class NormalizeMethod(str, Enum):
@@ -542,6 +544,7 @@ TYPED_OPS: frozenset[str] = frozenset(
         "abs",
         "add",
         "add_constant",
+        "adjust_brightness",
         "adjust_contrast",
         "adjust_gamma",
         "apply_lut",
@@ -656,7 +659,7 @@ TYPED_OPS: frozenset[str] = frozenset(
 PASS_CATALOG: tuple[tuple[str, str, str], ...] = (
     (
         "common_subexpression_elimination",
-        "graph",
+        "logical",
         "Compute each distinct value once — the same op on the same inputs, however the pipelines were written — and fuse each linear run of ops no other node reads into one node.",
     ),
     (
@@ -668,6 +671,11 @@ PASS_CATALOG: tuple[tuple[str, str, str], ...] = (
         "spatial_window_pushdown",
         "logical",
         "Hoist a spatial window (a crop/ROI) earlier past ops it commutes with, so upstream ops process fewer pixels.",
+    ),
+    (
+        "neighborhood_window_pushdown",
+        "logical",
+        "Take a crop before the filter it follows (a blur, a morphology, a convolution), grown by the filter's reach, so the filter runs on the window instead of the whole image.",
     ),
     (
         "cast_chain_collapse",
@@ -704,6 +712,7 @@ class _OptFlagFields:
     common_subexpression_elimination: bool = True
     identity_elimination: bool = True
     spatial_window_pushdown: bool = True
+    neighborhood_window_pushdown: bool = True
     cast_chain_collapse: bool = True
     cast_identity: bool = True
     view_flip_involution: bool = True
@@ -717,6 +726,9 @@ OP_FIELDS: dict[str, dict[str, Any]] = {
     "add": {"other": {"kind": "node"}},
     "add_constant": {
         "value": {"kind": "scalar", "per_row": True, "py": "float", "this": True}
+    },
+    "adjust_brightness": {
+        "factor": {"kind": "scalar", "per_row": True, "py": "float", "this": True}
     },
     "adjust_contrast": {
         "factor": {"kind": "scalar", "per_row": True, "py": "float", "this": True}
@@ -1727,6 +1739,10 @@ OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
         {"input": "buffer", "output": "buffer"},
         {"input": "scalar", "output": "scalar"},
     ],
+    "adjust_brightness": [
+        {"input": "buffer", "output": "buffer"},
+        {"input": "scalar", "output": "scalar"},
+    ],
     "adjust_contrast": [{"input": "buffer", "output": "buffer"}],
     "adjust_gamma": [
         {"input": "buffer", "output": "buffer"},
@@ -2285,6 +2301,21 @@ class _OpsMixin:
             value: Constant addend (literal or per-row expression).
         """
         return self._append_typed("add_constant", {"value": value})
+
+    def _adjust_brightness(self, factor: FloatOrThisOrExpr) -> Pipeline:
+        """Scale values by `factor`, saturating at the dtype's own range:
+        `clamp(x * factor, 0, MAX)`, where `MAX` is an integer dtype's largest
+        value (255 for u8, 65535 for u16) and 1 for a float.
+
+        The public `Pipeline.adjust_brightness` is sugar over this op that
+        adds `preserve_dtype` (a trailing cast).
+
+        Domain: buffer → buffer, scalar → scalar
+
+        Args:
+            factor: Brightness factor. 1.0 = no change, >1 = brighter, <1 = darker.
+        """
+        return self._append_typed("adjust_brightness", {"factor": factor})
 
     def adjust_contrast(self, factor: FloatOrThisOrExpr) -> Pipeline:
         """Adjust image contrast: `(pixel - mean) * factor + mean`.

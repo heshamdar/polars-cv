@@ -1,5 +1,6 @@
 """
-Lazy pipeline expressions for composable vision operations.
+``LazyPipelineExpr``: pipelines composed lazily (``.pipe()``, ``.merge_pipe()``,
+the multi-operand ops) and run as one plugin call by ``.sink()``.
 
 This module provides the LazyPipelineExpr class which enables composable,
 lazy pipeline operations that are fused into a single plugin call when

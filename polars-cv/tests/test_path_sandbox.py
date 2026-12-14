@@ -22,7 +22,12 @@ test below.
 
 from __future__ import annotations
 
+import http.server
+import io
 import os
+import posixpath
+import threading
+import urllib.parse
 from pathlib import Path
 
 import numpy as np
@@ -275,6 +280,222 @@ def test_a_file_url_naming_a_host_is_refused(tree, surface, monkeypatch) -> None
     # The local forms still read, percent-encoding decoded.
     ok = f"file://{tree['image']}".replace("ok.png", "%6Fk.png")
     assert read([ok], allowed_roots=["."])[0] is not None
+
+
+def _png(value: int) -> bytes:
+    buf = io.BytesIO()
+    Image.fromarray(np.full((4, 4, 3), value, np.uint8)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@pytest.fixture(scope="module")
+def site():
+    """An HTTP server with a `/public` tree and everything else private.
+
+    It routes as servers do: on the path percent-decoded, `\\` taken for `/`,
+    and dot segments resolved. So a URL that merely *spells* `/public/...`
+    gets whatever it resolves to, which is what a sandbox has to judge.
+
+    - under `/public`: an image, except
+    - `/public/redirect?to=X`: a 302 to `X`;
+    - `/public/loop`: a 302 to itself;
+    - anything else: the secret image (also valid, so a leak decodes).
+
+    Yields the base URL (`http://127.0.0.1:<port>`), the same server by
+    another host name, and the list of request targets it has answered.
+    """
+    public, secret = _png(0), _png(255)
+    seen: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            seen.append(self.path)
+            raw, _, query = self.path.partition("?")
+            routed = posixpath.normpath(urllib.parse.unquote(raw).replace("\\", "/"))
+            to = None
+            if routed == "/public/redirect":
+                to = urllib.parse.parse_qs(query)["to"][0]
+            elif routed == "/public/loop":
+                to = "/public/loop"
+            if to is not None:
+                self.send_response(302)
+                self.send_header("Location", to)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = public if routed.startswith("/public/") else secret
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    yield f"http://127.0.0.1:{port}", f"http://localhost:{port}", seen
+    srv.shutdown()
+
+
+#: URL spellings that start with the allowed root's text, or name its host,
+#: and request something outside it. `{base}` is the allowed host, `{other}`
+#: the same server under another name.
+_HTTP_ESCAPES = [
+    # Dot segments URL parsing resolves, however they are spelled.
+    "{base}/public/../private/secret.png",
+    "{base}/public/%2e%2e/private/secret.png",
+    "{base}/public/%2E%2E/private/secret.png",
+    "{base}/public/.%2e/private/secret.png",
+    "{base}/public/%2e./private/secret.png",
+    "{base}/public/.\t./private/secret.png",
+    "{base}/public/..\\private/secret.png",
+    "{base}/public\\..\\private\\secret.png",
+    # Ones it does not, and a server that decodes before routing does.
+    "{base}/public/..%2fprivate/secret.png",
+    "{base}/public/%2e%2e%2fprivate%2fsecret.png",
+    "{base}/public/..%5cprivate/secret.png",
+    # Not the root's path or host.
+    "{base}/public-private/secret.png",
+    "{base}/publi",
+    "{base}@{other_host}/public/ok.png",
+    "{other}/public/ok.png",
+]
+
+#: Spellings of a location inside the root.
+_HTTP_INSIDE = [
+    "{base}/public/ok.png",
+    "{base}/public/deep/er/ok.png?size=2#frag",
+    "{base}/public/a%2Fb.png",
+    "{base_upper}/public/ok.png",
+]
+
+
+def _http_case(template: str, site) -> tuple[str, list[str]]:
+    base, other, _ = site
+    url = template.format(
+        base=base,
+        other=other,
+        other_host=other.removeprefix("http://"),
+        base_upper=base.replace("http://", "HTTP://"),
+    )
+    return url, [f"{base}/public"]
+
+
+@plugin_required
+@pytest.mark.parametrize("surface", sorted(_SURFACES))
+@pytest.mark.parametrize("template", _HTTP_ESCAPES)
+def test_an_http_url_that_resolves_outside_the_root_is_refused(
+    site, surface, template
+) -> None:
+    """An `http(s)://` path is judged as the URL that will be requested.
+
+    Compared as text, each of these is inside `<base>/public/`; requested,
+    each is somewhere else. A leak here is a non-null row: the server answers
+    every path with a valid image.
+    """
+    url, roots = _http_case(template, site)
+    assert _SURFACES[surface]([url], allowed_roots=roots)[0] is None, url
+
+
+@plugin_required
+@pytest.mark.parametrize("surface", sorted(_SURFACES))
+@pytest.mark.parametrize("template", _HTTP_INSIDE)
+def test_an_http_url_inside_the_root_reads_however_spelled(
+    site, surface, template
+) -> None:
+    """The URL comparison admits what is inside: it is not a stricter prefix."""
+    url, roots = _http_case(template, site)
+    assert _SURFACES[surface]([url], allowed_roots=roots)[0] is not None, url
+
+
+#: Where `/public/redirect` (inside the root) sends the read, and whether the
+#: read may follow. `{base}`/`{other}` as above; `{tag}` makes the target
+#: unique so the server's log can say whether it was ever requested.
+_REDIRECTS = [
+    ("/public/ok.png?{tag}", True),
+    ("{base}/public/ok.png?{tag}", True),
+    # Two hops, both inside.
+    ("/public/redirect?to=/public/ok.png%3F{tag}", True),
+    ("/private/secret.png?{tag}", False),
+    ("{base}/private/secret.png?{tag}", False),
+    ("/public/%2e%2e/private/secret.png?{tag}", False),
+    ("/public/..%2fprivate/secret.png?{tag}", False),
+    # Another host, though it serves the same path.
+    ("{other}/public/ok.png?{tag}", False),
+    ("//{other_host}/public/ok.png?{tag}", False),
+    # Not http at all.
+    ("file:///etc/passwd?{tag}", False),
+]
+
+
+@plugin_required
+@pytest.mark.parametrize("surface", sorted(_SURFACES))
+@pytest.mark.parametrize(("target", "followed"), _REDIRECTS)
+def test_a_redirect_is_followed_only_inside_the_roots(
+    site, surface, target, followed
+) -> None:
+    """A redirect is the server naming the next path, so the roots judge it.
+
+    An allowed host could otherwise send a read anywhere: another host, a
+    metadata endpoint, a part of itself the policy does not name. A refused
+    redirect is never requested, like a refused path.
+    """
+    base, other, seen = site
+    tag = f"case={surface.replace(' ', '-')}-{abs(hash(target))}"
+    to = target.format(
+        base=base, other=other, other_host=other.removeprefix("http://"), tag=tag
+    )
+    url = f"{base}/public/redirect?to={urllib.parse.quote(to, safe='')}"
+    out = _SURFACES[surface]([url], allowed_roots=[f"{base}/public"])
+    requested = any(tag in path and "redirect" not in path for path in seen)
+    if followed:
+        assert out[0] is not None, to
+        assert requested, "the redirect was not followed"
+    else:
+        assert out[0] is None, to
+        assert not requested, f"the refused redirect was requested: {seen}"
+
+
+@plugin_required
+@pytest.mark.parametrize("surface", sorted(_SURFACES))
+def test_the_star_opt_in_follows_redirects_and_a_loop_ends(site, surface) -> None:
+    """`["*"]` follows a redirect anywhere on http(s), as it reads anywhere;
+    a redirect loop is an error under any policy, not a read that never ends."""
+    base, other, _ = site
+    read = _SURFACES[surface]
+    to = urllib.parse.quote(f"{other}/private/secret.png", safe="")
+    assert read([f"{base}/public/redirect?to={to}"], allowed_roots=["*"])[0] is not None
+    assert read([f"{base}/public/loop"], allowed_roots=["*"])[0] is None
+    assert read([f"{base}/public/loop"], allowed_roots=[f"{base}/public"])[0] is None
+
+
+@plugin_required
+def test_a_refused_redirect_names_its_target_and_the_way_to_allow_it(site) -> None:
+    base, other, _ = site
+    target = f"{other}/public/ok.png"
+    url = f"{base}/public/redirect?to={urllib.parse.quote(target, safe='')}"
+    df = pl.DataFrame({"p": [url]})
+    with pytest.raises(pl.exceptions.ComputeError) as excinfo:
+        df.select(b=pl.col("p").cv.read_bytes(allowed_roots=[f"{base}/public"]))
+    message = str(excinfo.value)
+    assert "redirect" in message
+    assert target in message, "the refused location must be named"
+    assert "allowed_roots" in message
+
+
+@plugin_required
+@pytest.mark.parametrize("surface", sorted(_SURFACES))
+@pytest.mark.parametrize(
+    "root",
+    ["http://user@127.0.0.1/public", "http://127.0.0.1/public?x=1"],
+    ids=["credentials", "query"],
+)
+def test_an_http_root_that_is_not_a_location_is_refused(surface, root) -> None:
+    """A root with credentials or a query names no location to compare with."""
+    with pytest.raises(pl.exceptions.ComputeError, match="allowed_roots entry"):
+        _SURFACES[surface](["http://127.0.0.1/public/a.png"], allowed_roots=[root])
 
 
 @plugin_required

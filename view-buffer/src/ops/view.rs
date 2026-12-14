@@ -4,7 +4,7 @@ use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule};
 use crate::mode::{known, size, Exec, Mode};
 use crate::ops::shape_rule::{place_axis, resolve_axis, OpShape, Sym};
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use polars_cv_macros::{Ops, Resolve};
 
@@ -184,7 +184,17 @@ impl ViewOp {
                 width,
                 value,
             } => (*top, *left, Some(*height), Some(*width), Some(*value)),
-            _ => return None,
+            ViewOp::Crop { .. }
+            | ViewOp::Transpose { .. }
+            | ViewOp::Reshape { .. }
+            | ViewOp::Flip { .. }
+            | ViewOp::ChannelSelect { .. }
+            | ViewOp::Squeeze { .. }
+            | ViewOp::ExpandDims { .. }
+            | ViewOp::Slice { .. }
+            | ViewOp::Rotate90
+            | ViewOp::Rotate180
+            | ViewOp::Rotate270 => return None,
         };
         let (h, w) = (shape.first().copied()?, shape.get(1).copied()?);
         let at = |origin, extent: Option<u32>, dim| {
@@ -201,6 +211,198 @@ impl ViewOp {
             .map(|value| (pt, pb, pl, pr, value))
             .filter(|&(t, b, l, r, _)| t + b + l + r > 0);
         Some(Placement { start, end, pad })
+    }
+}
+
+impl ViewOp<crate::mode::Wire> {
+    /// This window taken through an op that reads `radius` pixels around
+    /// each one ([`SpatialDependency::Neighborhood`](crate::ops::SpatialDependency)):
+    /// the window to take *before* that op, this one grown by `radius` on
+    /// every side and clipped to the input, and the window to take after it,
+    /// this one in the grown window's coordinates. So
+    /// `window(op(x)) == after(op(before(x)))`, and the op reads only what
+    /// the window needs.
+    ///
+    /// The image's own edges stay edges: where the grown window is clipped,
+    /// the op meets the same border it met in the whole image. A window the
+    /// input does not hold is refused as before, by `after`.
+    ///
+    /// `None` unless this is a window on the H/W plane with every parameter
+    /// a literal, of a size the grown window can spell.
+    pub fn dilated(&self, radius: usize) -> Option<(Self, Self)> {
+        use crate::mode::Param;
+        fn lit<T: Copy>(p: &Param<T>) -> Option<T> {
+            match p {
+                Param::Lit(v) => Some(*v),
+                Param::Slot(_) | Param::This(_) => None,
+            }
+        }
+        // `None` (to the end) stays to the end; `Some` must be a literal.
+        fn extent(p: &Option<Param<u32>>) -> Option<Option<i64>> {
+            match p {
+                None => Some(None),
+                Some(p) => lit(p).map(|v| Some(i64::from(v))),
+            }
+        }
+        // One axis: (origin, extent) before, and (origin, extent) after.
+        type Axis = ((i64, Option<u32>), (i64, Option<u32>));
+        let axis = |origin: i64, len: Option<i64>, clipped: bool| -> Option<Axis> {
+            let r = i64::try_from(radius).ok()?;
+            let grown = origin.checked_sub(r)?;
+            let before = match len {
+                None => None,
+                Some(len) => Some(u32::try_from(len.checked_add(r.checked_mul(2)?)?).ok()?),
+            };
+            // Where the window starts inside the grown one, once both are
+            // clipped at the input's first row or column.
+            let start = origin.max(0) - grown.max(0);
+            let after = match len {
+                None => None,
+                // A clipped window keeps what lies at or past the edge; one
+                // wholly before it holds nothing, and is left to refuse as
+                // it stands.
+                Some(len) if clipped => Some(
+                    u32::try_from(origin.checked_add(len)? - origin.max(0))
+                        .ok()
+                        .filter(|&n| n > 0)?,
+                ),
+                Some(len) => Some(u32::try_from(len).ok().filter(|&n| n > 0)?),
+            };
+            Some(((grown, before), (start, after)))
+        };
+        let param = |v: Option<u32>| v.map(Param::Lit);
+        let (top, left, height, width, clipped) = match self {
+            ViewOp::Crop {
+                top,
+                left,
+                height,
+                width,
+            } => (
+                i64::from(lit(top)?),
+                i64::from(lit(left)?),
+                extent(height)?,
+                extent(width)?,
+                false,
+            ),
+            ViewOp::CropClip {
+                top,
+                left,
+                height,
+                width,
+            } => (lit(top)?, lit(left)?, extent(height)?, extent(width)?, true),
+            // A padded crop fills outside the input, which the op would then
+            // read as data; the rest are not windows.
+            ViewOp::CropPad { .. }
+            | ViewOp::Transpose { .. }
+            | ViewOp::Reshape { .. }
+            | ViewOp::Flip { .. }
+            | ViewOp::ChannelSelect { .. }
+            | ViewOp::Squeeze { .. }
+            | ViewOp::ExpandDims { .. }
+            | ViewOp::Slice { .. }
+            | ViewOp::Rotate90
+            | ViewOp::Rotate180
+            | ViewOp::Rotate270 => return None,
+        };
+        let ((t0, h0), (t1, h1)) = axis(top, height, clipped)?;
+        let ((l0, w0), (l1, w1)) = axis(left, width, clipped)?;
+        let before = ViewOp::CropClip {
+            top: Param::Lit(t0),
+            left: Param::Lit(l0),
+            height: param(h0),
+            width: param(w0),
+        };
+        let after = if clipped {
+            ViewOp::CropClip {
+                top: Param::Lit(t1),
+                left: Param::Lit(l1),
+                height: param(h1),
+                width: param(w1),
+            }
+        } else {
+            ViewOp::Crop {
+                top: Param::Lit(u32::try_from(t1).ok()?),
+                left: Param::Lit(u32::try_from(l1).ok()?),
+                height: param(h1),
+                width: param(w1),
+            }
+        };
+        Some((before, after))
+    }
+
+    /// Whether this window, taken right after `earlier` (another window),
+    /// provably keeps everything `earlier` let through: it starts at or
+    /// before the first row and column, and reaches at least as far as
+    /// `earlier` can be tall and wide. Taking it then changes nothing.
+    ///
+    /// `false` wherever that is not proven: a per-row parameter, an op that
+    /// is not a window, or an `earlier` that runs to the end of its input
+    /// while this one stops at a size.
+    pub fn keeps_all_of(&self, earlier: &Self) -> bool {
+        use crate::ops::shape_rule::Sym;
+        // (origin, extent) per axis, for a window on the H/W plane.
+        type Axes = [(Sym<i64>, Option<Sym<usize>>); 2];
+        fn window(op: &ViewOp<crate::mode::Wire>) -> Option<Axes> {
+            use crate::mode::{Mode, Wire};
+            let len = |p: &Option<crate::mode::Param<u32>>| {
+                p.as_ref().map(|p| Wire::sym(p).map(|n| n as usize))
+            };
+            match op {
+                ViewOp::Crop {
+                    top,
+                    left,
+                    height,
+                    width,
+                } => Some([
+                    (Wire::sym(top).map(i64::from), len(height)),
+                    (Wire::sym(left).map(i64::from), len(width)),
+                ]),
+                ViewOp::CropClip {
+                    top,
+                    left,
+                    height,
+                    width,
+                } => Some([(Wire::sym(top), len(height)), (Wire::sym(left), len(width))]),
+                ViewOp::CropPad { .. }
+                | ViewOp::Transpose { .. }
+                | ViewOp::Reshape { .. }
+                | ViewOp::Flip { .. }
+                | ViewOp::ChannelSelect { .. }
+                | ViewOp::Squeeze { .. }
+                | ViewOp::ExpandDims { .. }
+                | ViewOp::Slice { .. }
+                | ViewOp::Rotate90
+                | ViewOp::Rotate180
+                | ViewOp::Rotate270 => None,
+            }
+        }
+        let (Some(this), Some(earlier)) = (window(self), window(earlier)) else {
+            return false;
+        };
+        this.iter()
+            .zip(&earlier)
+            .all(|((origin, len), (from, kept))| {
+                let Sym::Known(origin) = *origin else {
+                    return false;
+                };
+                if origin > 0 {
+                    return false;
+                }
+                match (len, kept, from) {
+                    // To the end of whatever `earlier` kept.
+                    (None, _, _) => true,
+                    (Some(Sym::Known(len)), Some(Sym::Known(kept)), Sym::Known(from)) => {
+                        // The most `earlier` can keep: its extent, less what a
+                        // negative origin puts before the input.
+                        let (Ok(len), Ok(kept)) = (i64::try_from(*len), i64::try_from(*kept))
+                        else {
+                            return false;
+                        };
+                        origin + len >= kept + (*from).min(0)
+                    }
+                    (Some(_), _, _) => false,
+                }
+            })
     }
 }
 
@@ -276,7 +478,17 @@ impl<M: Mode> ViewOp<M> {
         match self {
             ViewOp::Squeeze { axis } => resolve_axis(M::lit(axis) as isize, rank),
             ViewOp::ExpandDims { axis } => resolve_axis(M::lit(axis) as isize, rank + 1),
-            _ => None,
+            ViewOp::Crop { .. }
+            | ViewOp::CropClip { .. }
+            | ViewOp::CropPad { .. }
+            | ViewOp::Transpose { .. }
+            | ViewOp::Reshape { .. }
+            | ViewOp::Flip { .. }
+            | ViewOp::ChannelSelect { .. }
+            | ViewOp::Slice { .. }
+            | ViewOp::Rotate90
+            | ViewOp::Rotate180
+            | ViewOp::Rotate270 => None,
         }
     }
 }
@@ -317,7 +529,17 @@ impl<M: Mode> ViewOp<M> {
                 start.iter().map(|&s| Sym::Known(s)).collect(),
                 end.iter().map(|&e| Sym::Known(e)).collect(),
             )),
-            _ => None,
+            ViewOp::CropClip { .. }
+            | ViewOp::CropPad { .. }
+            | ViewOp::Transpose { .. }
+            | ViewOp::Reshape { .. }
+            | ViewOp::Flip { .. }
+            | ViewOp::ChannelSelect { .. }
+            | ViewOp::Squeeze { .. }
+            | ViewOp::ExpandDims { .. }
+            | ViewOp::Rotate90
+            | ViewOp::Rotate180
+            | ViewOp::Rotate270 => None,
         }
     }
 
@@ -325,7 +547,17 @@ impl<M: Mode> ViewOp<M> {
     pub fn axes(&self) -> Vec<usize> {
         match self {
             ViewOp::Transpose { axes } | ViewOp::Flip { axes, .. } => axes_of::<M>(axes),
-            _ => Vec::new(),
+            ViewOp::Crop { .. }
+            | ViewOp::CropClip { .. }
+            | ViewOp::CropPad { .. }
+            | ViewOp::Reshape { .. }
+            | ViewOp::ChannelSelect { .. }
+            | ViewOp::Squeeze { .. }
+            | ViewOp::ExpandDims { .. }
+            | ViewOp::Slice { .. }
+            | ViewOp::Rotate90
+            | ViewOp::Rotate180
+            | ViewOp::Rotate270 => Vec::new(),
         }
     }
 }
@@ -708,6 +940,27 @@ impl<M: Mode> Op for ViewOp<M> {
             | ViewOp::Rotate90
             | ViewOp::Rotate180
             | ViewOp::Rotate270 => SpatialDependency::geometric(),
+        }
+    }
+
+    fn refusal(&self) -> Refusal {
+        match self {
+            // A channel the input does not have: its layout.
+            ViewOp::ChannelSelect { .. } => Refusal::OnLayout,
+            // A window, an axis or an element count the input's sizes must
+            // allow.
+            ViewOp::Squeeze { .. }
+            | ViewOp::ExpandDims { .. }
+            | ViewOp::Transpose { .. }
+            | ViewOp::Reshape { .. }
+            | ViewOp::Flip { .. }
+            | ViewOp::Crop { .. }
+            | ViewOp::CropClip { .. }
+            | ViewOp::CropPad { .. }
+            | ViewOp::Slice { .. }
+            | ViewOp::Rotate90
+            | ViewOp::Rotate180
+            | ViewOp::Rotate270 => Refusal::OnContent,
         }
     }
 

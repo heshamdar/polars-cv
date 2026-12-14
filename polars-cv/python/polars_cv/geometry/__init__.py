@@ -1,5 +1,6 @@
 """
-Geometry module for polars-cv.
+Geometry for polars-cv: the point, contour and bounding-box schemas and the
+`.point`/`.contour`/`.bbox` expression namespaces.
 
 This module provides geometric entity schemas (points, contours, bounding boxes)
 and operations for working with them in Polars DataFrames.

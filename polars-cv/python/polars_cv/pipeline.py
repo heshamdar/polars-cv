@@ -1,5 +1,9 @@
 """
-Pipeline builder for polars-cv.
+``Pipeline``, the immutable builder: it inherits the generated ops and
+``source()``, and its hand-written sugar declares the ops it lowers to (``_sugar``).
+
+The ops themselves are held by the Rust ``Plan``; every method returns a new
+``Pipeline``.
 
 This module provides the Pipeline class for building lazy image/array
 processing pipelines that can be applied to Polars DataFrame columns.
@@ -733,14 +737,26 @@ class Pipeline(_OpsMixin):
 
     # --- Intensity Adjustments ---
 
-    @_sugar("scale", "clamp", optional=("cast",))
+    @_sugar("adjust_brightness", optional=("cast",))
     def adjust_brightness(
         self, *, factor: FloatOrThisOrExpr, preserve_dtype: bool = False
     ) -> "Pipeline":
         """
-        Adjust image brightness by scaling pixel values.
+        Adjust image brightness: scale pixel values, saturating at the pixel
+        dtype's own range.
 
-        Convenience method equivalent to ``.scale(factor).clamp(min_val=0, max_val=255)``.
+        Computes ``clamp(pixel * factor, 0, MAX)``, where ``MAX`` is the largest
+        value of an integer dtype (255 for u8, 65535 for u16, 32767 for i16)
+        and 1.0 for a float image, whose values are in [0, 1]. The range is
+        read from the pixels' dtype when the row runs, so it is right for an
+        image source whose dtype is not declared.
+
+        A float is always read as [0, 1], as ``adjust_gamma`` and ``invert``
+        read one. That includes the f32 an earlier float-promoting op left
+        from an integer image (``adjust_contrast``, ``scale``, this op itself
+        without ``preserve_dtype``), which still holds 0..255 values and so
+        saturates at 1.0: brighten first, or keep the integer dtype with
+        ``preserve_dtype=True``.
 
         Args:
             factor: Brightness factor. 1.0 = no change, >1 = brighter, <1 = darker.
@@ -758,7 +774,7 @@ class Pipeline(_OpsMixin):
             ```
         """
         target = self._out_dtype_target("adjust_brightness", None, preserve_dtype)
-        new = self.scale(factor=factor).clamp(min_val=0.0, max_val=255.0)
+        new = self._adjust_brightness(factor)
         return self._apply_out_dtype(new, target)
 
     # --- Color Space Conversion ---
@@ -1005,14 +1021,17 @@ class Pipeline(_OpsMixin):
 
         # Resolve scale factors
         if scale is None and scale_x is None and scale_y is None:
-            msg = "Must specify 'scale' or 'scale_x'/'scale_y'"
+            msg = "resize_scale: must specify 'scale' or 'scale_x'/'scale_y'"
             raise ValueError(msg)
 
         actual_scale_x = scale_x if scale_x is not None else scale
         actual_scale_y = scale_y if scale_y is not None else scale
 
         if actual_scale_x is None or actual_scale_y is None:
-            msg = "Must specify both scale factors or use 'scale' for uniform scaling"
+            msg = (
+                "resize_scale: must specify both scale factors or use 'scale' "
+                "for uniform scaling"
+            )
             raise ValueError(msg)
 
         return self._resize_scale(
@@ -1118,15 +1137,15 @@ class Pipeline(_OpsMixin):
         has_shape = shape is not None
 
         if not has_explicit and not has_shape:
-            msg = "Must specify width/height or shape, not neither"
+            msg = "rasterize: must specify width/height or shape, not neither"
             raise ValueError(msg)
         if has_explicit and has_shape:
-            msg = "Specify width/height or shape, not both"
+            msg = "rasterize: specify width/height or shape, not both"
             raise ValueError(msg)
 
         if shape is None:
             if width is None or height is None:
-                msg = "Both 'width' and 'height' must be specified together"
+                msg = "rasterize: both 'width' and 'height' must be specified together"
                 raise ValueError(msg)
             # H/W come from `GeometryOp::Rasterize`'s `shape` and the
             # single-channel output from the op's `fixed:1` channel rule; none
@@ -1136,7 +1155,7 @@ class Pipeline(_OpsMixin):
             from polars_cv.lazy import LazyPipelineExpr
 
             if not isinstance(shape, LazyPipelineExpr):
-                msg = "'shape' must be a LazyPipelineExpr"
+                msg = "rasterize: 'shape' must be a LazyPipelineExpr"
                 raise TypeError(msg)
             # The canvas is the node's: `_encode_field` records it in
             # `_node_refs`, which plans the canvas from its state and makes it
@@ -1193,20 +1212,6 @@ class Pipeline(_OpsMixin):
 
     # --- Node-scope optimisation passes ---
 
-    def _run_node_pass(self, name: str) -> None:
-        """Apply the node-scope logical pass ``name`` to this pipeline, in place.
-
-        The pass is Rust (``Plan.run_pass``, ``src/passes.rs``): it reads the
-        ops and the state at every op boundary and answers with a new plan —
-        a subset of the ops for identity elimination, a permutation for the
-        spatial-window pushdown, every state planned again — or ``None`` when
-        nothing changes. An ``assert_shape`` is an op like any other: never an
-        identity, and never crossed by a crop.
-        """
-        planned = self._plan.run_pass(name)
-        if planned is not None:
-            self._plan = planned
-
     def _to_spec_dict(self, slot_of: "SlotOf", node_of: "dict[str, str]") -> dict:
         """
         Convert pipeline to specification dictionary (without sink).
@@ -1233,7 +1238,11 @@ class Pipeline(_OpsMixin):
         )
 
     def _to_node_dict(
-        self, slot_of: "SlotOf", node_of: "dict[str, str]", reads: "int | str"
+        self,
+        slot_of: "SlotOf",
+        node_of: "dict[str, str]",
+        reads: "int | str",
+        bind: bool = True,
     ) -> dict:
         """This pipeline as a graph node, ``{"input": ..., "ops": [...]}``.
 
@@ -1248,7 +1257,7 @@ class Pipeline(_OpsMixin):
             reads: Plugin input position (a root) or wire node id.
         """
         return json.loads(
-            self._plan.to_node([slot_of(e) for e in self._exprs], node_of, reads)
+            self._plan.to_node([slot_of(e) for e in self._exprs], node_of, reads, bind)
         )
 
     # --- Serialization ---

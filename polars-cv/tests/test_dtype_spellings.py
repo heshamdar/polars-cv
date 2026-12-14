@@ -150,14 +150,7 @@ def test_display_rejects_unknown_wire_codes() -> None:
 # fails on any unlisted partial rather than skipping it: every blind spot it has
 # had was something it chose to skip, so an unrecognised shape must be an
 # explicit, reviewable entry here rather than silence.
-ALLOWED_PARTIAL_VARIANT_MAPS = frozenset(
-    {
-        # Arrow FFI import supports a subset by design and rejects the rest
-        # with "Unsupported Arrow type" rather than guessing, so the missing
-        # arms are an honest refusal, not silent drift.
-        "view-buffer/src/interop/arrow_ffi.rs::from_arrow_ffi",
-    }
-)
+ALLOWED_PARTIAL_VARIANT_MAPS: frozenset[str] = frozenset()
 
 
 def test_no_second_dtype_spelling_table() -> None:

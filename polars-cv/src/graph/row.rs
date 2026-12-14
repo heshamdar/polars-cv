@@ -25,6 +25,7 @@ use std::sync::Arc;
 use crate::graph::node_output::NodeOutput;
 use smallvec::SmallVec;
 use view_buffer::geometry::label::{label_plane, reduce_regions, region_pixels, LabelRegionMode};
+use view_buffer::ops::reduction::SharedSum;
 use view_buffer::ops::Domain;
 use view_buffer::ViewBuffer;
 
@@ -42,6 +43,9 @@ pub(crate) type Operands<'o> = SmallVec<[&'o NodeOutput; 4]>;
 pub(crate) struct RowOutputs {
     outputs: Vec<Option<NodeOutput>>,
     regions: RegionCache,
+    /// Each node's output added up, for the reductions that read it
+    /// directly ([`RowOutputs::sum`]).
+    sums: Vec<SharedSum>,
 }
 
 /// One row's contour regions, rasterised once for every `label_reduce` that
@@ -82,6 +86,7 @@ impl RowOutputs {
         RowOutputs {
             outputs: vec![None; nodes],
             regions: RegionCache::default(),
+            sums: (0..nodes).map(|_| SharedSum::default()).collect(),
         }
     }
 
@@ -89,6 +94,15 @@ impl RowOutputs {
     pub(crate) fn clear(&mut self) {
         self.outputs.iter_mut().for_each(|o| *o = None);
         self.regions.clear();
+        self.sums.iter().for_each(|sum| sum.set(None));
+    }
+
+    /// Node `node`'s output added up this row, shared by the nodes whose
+    /// first step reduces it (`statistics` runs one per statistic): only a
+    /// step that reads that output itself, before any other step, may be
+    /// given it.
+    pub(crate) fn sum(&self, node: usize) -> &SharedSum {
+        &self.sums[node]
     }
 
     /// This row's contour regions, shared by the steps that score over them.
@@ -97,8 +111,8 @@ impl RowOutputs {
     }
 
     /// The input of a node that reads node `upstream`: moved out when the
-    /// reader is its only one (its buffer may then be written in place),
-    /// shared otherwise.
+    /// reader is the last to read it (its buffer may then be written in
+    /// place), shared otherwise.
     pub(crate) fn input(&mut self, upstream: usize, take: bool) -> Option<NodeOutput> {
         if take {
             self.outputs[upstream].take()
@@ -116,6 +130,11 @@ impl RowOutputs {
             .collect()
     }
 
+    /// Drop node `node`'s output: its last reader has run.
+    pub(crate) fn release(&mut self, node: usize) {
+        self.outputs[node] = None;
+    }
+
     /// Node `node`'s output this row.
     pub(crate) fn set(&mut self, node: usize, output: NodeOutput) {
         self.outputs[node] = Some(output);
@@ -125,6 +144,15 @@ impl RowOutputs {
     pub(crate) fn output(&self, node: usize) -> Option<&NodeOutput> {
         self.outputs[node].as_ref()
     }
+}
+
+/// What a step may share with the row's other steps.
+pub(crate) struct RowShared<'r> {
+    /// The row's contour regions ([`RowOutputs::regions`]).
+    pub(crate) regions: &'r RegionCache,
+    /// The step's input added up ([`RowOutputs::sum`]), when that input is
+    /// a node's output unchanged; `None` after any other step.
+    pub(crate) sum: Option<&'r SharedSum>,
 }
 
 /// Run one non-fusable step over its input and its gathered operands.
@@ -139,8 +167,9 @@ pub(crate) fn run_step(
     operands: &[&NodeOutput],
     ctx: &ParamCtx<'_>,
     row_idx: usize,
-    regions: &RegionCache,
+    shared: RowShared<'_>,
 ) -> Result<NodeOutput, String> {
+    let RowShared { regions, sum } = shared;
     let named = |e: String| format!("{name}: {e}");
     let buffers = || step_buffers(step, name, &input, operands);
     match step {
@@ -167,7 +196,12 @@ pub(crate) fn run_step(
         }
         GraphStep::Reduction(op) => {
             let [buf] = exactly(name, buffers()?)?;
-            let result = op.execute(&buf);
+            // `sum` is this buffer's when the step reads a node's output
+            // as it stands; the engine decides which reductions use it.
+            let result = match sum {
+                Some(sum) => op.execute_sharing(&buf, sum),
+                None => op.execute(&buf),
+            };
             // The op's declared output domain (the same authority the
             // planner reads) decides scalar vs buffer — not the result's
             // shape, which is also [1] for an axis reduction of a 1-D buffer.
@@ -239,20 +273,14 @@ pub(crate) fn run_step(
                     &image, &mask,
                 )))
             }
-            Role::NormalizePercentileMasked {
-                low,
-                high,
-                out_dtype,
-                ..
-            } => {
+            Role::NormalizePercentileMasked { low, high, .. } => {
                 let [image, mask] = exactly(name, buffers()?)?;
+                // The dtype the planner planned: the op's own rule, which
+                // holds the default for an absent `out_dtype`.
+                let out_dtype = graph.output_dtype_rule().resolve(image.dtype());
                 Ok(NodeOutput::from_buffer(
                     view_buffer::ops::normalize_percentile_masked(
-                        &image,
-                        &mask,
-                        *low,
-                        *high,
-                        out_dtype.unwrap_or(view_buffer::DType::F32),
+                        &image, &mask, *low, *high, out_dtype,
                     ),
                 ))
             }
@@ -362,6 +390,22 @@ pub(crate) fn run_step(
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
+                // The stack's shape with its count, which only the row knows
+                // (`step_buffers` held every size the rule knows to the budget).
+                let known = view_buffer::ops::shape_rule::known_dims(image.shape());
+                let stack: Vec<usize> = graph
+                    .shape()
+                    .dims(&[&known])
+                    .ok_or_else(|| named("internal: a stack of crops has no shape".into()))?
+                    .into_iter()
+                    .map(|d| d.known().unwrap_or(windows.len()))
+                    .collect();
+                view_buffer::ops::validation::check_output_shape(
+                    &stack,
+                    image.dtype(),
+                    image.shape().iter().product::<usize>() as u64,
+                )
+                .map_err(|e| named(e.to_string()))?;
                 view_buffer::ops::crop_resize_stack(&image, &windows, *height, *width, *filter)
                     .map(NodeOutput::from_buffer)
                     .map_err(named)

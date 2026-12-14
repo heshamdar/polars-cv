@@ -1,12 +1,10 @@
 //! Core contour types and basic operations.
 
 use geo::{BooleanOps, Distance, Euclidean};
-#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 /// A 2D point with f64 coordinates.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     /// X coordinate (horizontal position).
     pub x: f64,
@@ -47,8 +45,7 @@ impl From<(i32, i32)> for Point {
 }
 
 /// Winding direction of a contour.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Winding {
     /// Counter-clockwise (positive signed area in standard math coordinates).
     CounterClockwise,
@@ -146,8 +143,7 @@ impl Winding {
 }
 
 /// Axis-aligned bounding box.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct BoundingBox {
     /// X coordinate of top-left corner.
     pub x: f64,
@@ -382,8 +378,7 @@ impl BoundingBox {
 ///
 /// [`measures::contour_winding`]: super::measures::contour_winding
 /// [`transforms::ensure_winding`]: super::transforms::ensure_winding
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Contour {
     /// The exterior ring of the polygon.
     pub exterior: Vec<Point>,

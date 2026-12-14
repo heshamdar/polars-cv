@@ -1,5 +1,8 @@
 """
-Type definitions for polars-cv.
+Core type definitions: ``SlotTable`` (a graph's plugin inputs), ``CloudOptions``
+and the ``IntOrExpr``-style parameter aliases.
+
+The enums are generated into ``_ops_generated.py``.
 
 This module contains the core type definitions used throughout the package.
 """
@@ -415,6 +418,7 @@ def normalize_cloud_options(
 
     Raises:
         TypeError: If ``value`` is neither ``CloudOptions``, a dict, nor None.
+        ValueError: If ``anonymous`` is text other than ``"true"``/``"false"``.
     """
     if value is None:
         return None
@@ -432,9 +436,15 @@ def normalize_cloud_options(
             opts_dict[key] = item
         else:
             passthrough[key] = item
-    # Convert "anonymous" from string if present
-    if isinstance(opts_dict.get("anonymous"), str):
-        opts_dict["anonymous"] = opts_dict["anonymous"].lower() == "true"
+    # "anonymous" given as text is "true" or "false": any other spelling is
+    # refused, not read as False.
+    anonymous = opts_dict.get("anonymous")
+    if isinstance(anonymous, str):
+        spellings = {"true": True, "false": False}
+        if anonymous.lower() not in spellings:
+            msg = f"cloud option 'anonymous' must be a bool, got {anonymous!r}"
+            raise ValueError(msg)
+        opts_dict["anonymous"] = spellings[anonymous.lower()]
     if passthrough:
         merged = dict(opts_dict.get("storage_options") or {})
         merged.update(passthrough)

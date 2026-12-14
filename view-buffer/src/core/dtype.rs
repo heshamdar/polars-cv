@@ -1,11 +1,11 @@
-//! Data type definitions for view-buffer.
+//! `DType` and its single-authority tables: `dtype_table!` (every spelling of
+//! a dtype), `with_dtype!` (the exhaustive runtime dispatch to an element
+//! type) and the output-dtype rules (`OutputDTypeRule`, `PlannedDType`).
 
-#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 /// Supported data types for buffer elements.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DType {
     U8,
     I8,
@@ -173,8 +173,7 @@ pub(crate) use with_dtype;
 ///
 /// This enables operations to declare what types they can work with,
 /// allowing the execution layer to handle automatic casting.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum DTypeCategory {
     /// Accept all data types.
     #[default]
@@ -216,8 +215,7 @@ impl DTypeCategory {
 ///
 /// This separates the semantic behavior of an operation from its
 /// dtype mechanics, allowing for flexible and predictable pipelines.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum OutputDTypeRule {
     /// Output dtype matches input dtype.
     #[default]

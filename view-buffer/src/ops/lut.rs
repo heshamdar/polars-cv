@@ -13,7 +13,7 @@ use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{with_dtype, DType, DTypeCategory, OutputDTypeRule};
 use crate::mode::{known, Exec, Mode};
 use crate::ops::shape_rule::OpShape;
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use crate::ops::validation::{require_single_channel, ValidationError};
 use crate::ops::Domain;
@@ -158,17 +158,7 @@ impl LutOp {
         let flat: Vec<f64> = self.table.iter().flatten().copied().collect();
         with_dtype!(self.out_dtype, D => {
             let rows: Vec<D> = crate::core::convert::convert_slice(&flat);
-            let mut out: Vec<D> = Vec::with_capacity(shape.iter().product());
-            let mut read = |v: usize| out.extend_from_slice(&rows[v * k..(v + 1) * k]);
-            match buf.dtype() {
-                DType::U8 => crate::core::map::for_each_run::<u8>(buf, |run| {
-                    run.iter().for_each(|&v| read(usize::from(v)))
-                }),
-                _ => crate::core::map::for_each_run::<u16>(buf, |run| {
-                    run.iter().for_each(|&v| read(usize::from(v)))
-                }),
-            }
-            ViewBuffer::from_vec_with_shape(out, shape)
+            ViewBuffer::from_vec_with_shape(crate::kernels::lut::palette(buf, &rows, k), shape)
         })
     }
 }
@@ -201,6 +191,18 @@ impl<M: Mode> Op for LutOp<M> {
     fn spatial_dependency(&self) -> SpatialDependency {
         // Each output element reads the value at its own position.
         SpatialDependency::Pointwise
+    }
+
+    fn refusal(&self) -> Refusal {
+        // A value past the table, wherever in the buffer it is; none can be
+        // when the table has a row for every u8 and u16 value. A palette
+        // grows its input, which the output budget refuses by size
+        // (`check_output_size`).
+        if self.table.len() > usize::from(u16::MAX) && self.width() == 1 {
+            Refusal::OnLayout
+        } else {
+            Refusal::OnContent
+        }
     }
 
     fn infer_strides(&self, _shape: &[usize], _strides: &[isize]) -> Option<Vec<isize>> {

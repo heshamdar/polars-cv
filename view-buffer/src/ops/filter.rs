@@ -7,7 +7,7 @@
 use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{with_dtype, DType, DTypeCategory, OutputDTypeRule};
 use crate::ops::shape_rule::OpShape;
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 
 use crate::kernels::filter::convolve_in;
@@ -125,6 +125,12 @@ impl<M: Mode> Op for ConvolveOp<M> {
         SpatialDependency::neighborhood(self.side() / 2)
     }
 
+    fn refusal(&self) -> Refusal {
+        // Any height and width, the border filled in where the kernel
+        // reaches past them.
+        Refusal::OnLayout
+    }
+
     fn infer_strides(
         &self,
         _input_shape: &[usize],
@@ -172,9 +178,10 @@ impl<M: Mode> Op for ConvolveOp<M> {
 pub fn apply_convolve2d(buf: &ViewBuffer, op: &ConvolveOp) -> ViewBuffer {
     let out_dtype = op.output_dtype_rule().resolve(buf.dtype());
     let dtype = buf.dtype();
-    let out = with_dtype!(dtype, T => match dtype.accumulator() {
-        DType::F64 => convolve_in::<T, f64>(buf, op),
-        _ => convolve_in::<T, f32>(buf, op),
+    let out = with_dtype!(dtype, T => if dtype.accumulator() == DType::F64 {
+        convolve_in::<T, f64>(buf, op)
+    } else {
+        convolve_in::<T, f32>(buf, op)
     });
     if out.dtype() == out_dtype {
         out

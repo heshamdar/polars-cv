@@ -22,11 +22,10 @@ use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{with_dtype, DType, DTypeCategory, OutputDTypeRule, PlannedDType};
 use crate::kernels::binary::divide;
 use crate::ops::shape_rule::{show_dims, Dim, OpShape};
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use crate::ops::validation::ValidationError;
 
-#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 /// Binary operations between two arrays.
@@ -39,8 +38,7 @@ use serde::{Deserialize, Serialize};
 /// Operations have type-dependent semantics:
 /// - For `u8`/`u16`: Image-processing semantics (saturating, normalized)
 /// - For `f32`/`f64`: Standard numerical semantics
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum BinaryOp {
     /// Element-wise addition.
     ///
@@ -125,11 +123,19 @@ impl BinaryOp {
         // dtype the op computes in (`zip_with`): the promotion, or for true
         // division its float (`out_dtype`, the promotion's accumulator).
         match self {
-            BinaryOp::Divide => match out_dtype {
-                DType::F64 => divide::<f64>(a, b, output_shape),
-                _ => divide::<f32>(a, b, output_shape),
-            },
-            _ => with_dtype!(common, T => self.execute_typed::<T>(a, b, output_shape)),
+            BinaryOp::Divide if out_dtype == DType::F64 => divide::<f64>(a, b, output_shape),
+            BinaryOp::Divide => divide::<f32>(a, b, output_shape),
+            BinaryOp::Add
+            | BinaryOp::Subtract
+            | BinaryOp::Multiply
+            | BinaryOp::Blend
+            | BinaryOp::Maximum
+            | BinaryOp::Minimum
+            | BinaryOp::BitwiseAnd
+            | BinaryOp::BitwiseOr
+            | BinaryOp::BitwiseXor => {
+                with_dtype!(common, T => self.execute_typed::<T>(a, b, output_shape))
+            }
         }
     }
 
@@ -200,6 +206,11 @@ impl Op for BinaryOp {
             | BinaryOp::BitwiseOr
             | BinaryOp::BitwiseXor => SpatialDependency::Pointwise,
         }
+    }
+
+    fn refusal(&self) -> Refusal {
+        // Its operands must be of one shape.
+        Refusal::OnContent
     }
 
     fn infer_strides(
@@ -316,9 +327,6 @@ pub fn elementwise_dims(a: &[Dim], b: &[Dim]) -> Option<Vec<Dim>> {
 mod tests {
     use super::*;
 
-    /// An operand read through any layout gives the value at the same
-    /// position as its packed copy: across `zip_with`'s blocks (every case
-    /// spans several), in a dtype other than the one computed in.
     #[test]
     fn a_strided_operand_reads_as_its_packed_copy() {
         let a = ViewBuffer::from_vec_with_shape(

@@ -1,8 +1,8 @@
 {
- "generated": "2026-12-07",
- "commit": "2e06c7aa",
+ "generated": "2026-12-09",
+ "commit": "d8bf8c0b",
  "versions": {
-  "polars-cv": "0.42.0",
+  "polars-cv": "0.43.0",
   "polars": "2.2.0",
   "numpy": "2.5.3",
   "opencv-python": "5.1.0.95",
@@ -2002,6 +2002,30 @@
    "skipped": 0
   },
   {
+   "against": "Cross-check: `scale(f).clamp(0, 255)`, the pair it was before it was an op, on every u8 value",
+   "file": "tests/reference/test_phase1_ref.py",
+   "ops": [
+    "adjust_brightness"
+   ],
+   "tolerance": "exact",
+   "tests": 3,
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0
+  },
+  {
+   "against": "Definition: an f32 left by a promoting op is a float image, saturating at 1.0",
+   "file": "tests/reference/test_phase1_ref.py",
+   "ops": [
+    "adjust_brightness"
+   ],
+   "tolerance": "exact",
+   "tests": 1,
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0
+  },
+  {
    "against": "Definition: brightness factor 1.0 preserves values (u8 -> f32)",
    "file": "tests/reference/test_phase1_ref.py",
    "ops": [
@@ -2026,7 +2050,7 @@
    "skipped": 0
   },
   {
-   "against": "Hand-computed expected values: lowers to `scale` then `clamp`",
+   "against": "Hand-computed expected values: one `adjust_brightness` op",
    "file": "tests/reference/test_phase1_ref.py",
    "ops": [
     "adjust_brightness"
@@ -2034,6 +2058,42 @@
    "tolerance": "exact",
    "tests": 1,
    "passed": 1,
+   "failed": 0,
+   "skipped": 0
+  },
+  {
+   "against": "NumPy `clip(x * factor, 0, 1)` on f32: a float image is in [0, 1]",
+   "file": "tests/reference/test_phase1_ref.py",
+   "ops": [
+    "adjust_brightness"
+   ],
+   "tolerance": "exact",
+   "tests": 1,
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0
+  },
+  {
+   "against": "NumPy `clip(x * factor, 0, 32767)` on i16: the dtype's own range",
+   "file": "tests/reference/test_phase1_ref.py",
+   "ops": [
+    "adjust_brightness"
+   ],
+   "tolerance": "exact",
+   "tests": 1,
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0
+  },
+  {
+   "against": "NumPy `clip(x * factor, 0, 65535)` on u16: the dtype's own range",
+   "file": "tests/reference/test_phase1_ref.py",
+   "ops": [
+    "adjust_brightness"
+   ],
+   "tolerance": "exact",
+   "tests": 2,
+   "passed": 2,
    "failed": 0,
    "skipped": 0
   },

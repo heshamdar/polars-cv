@@ -1,0 +1,54 @@
+[package]
+name = "view-buffer-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+view-buffer = { path = ".." }
+# The vendored decoder itself (scaled output is `set_idct_scale`), as
+# `view-buffer/tests/it/jpeg_scaled.rs` reaches it.
+zune-jpeg = { version = "0.5.15", path = "../../vendor/zune-jpeg" }
+
+# Its own workspace root: the fuzz crate is not a member of the repository
+# workspace (and the root `exclude`s it), so clippy, deny and the sdist do not
+# see it. Its patches are the root's: `image` decodes JPEGs with the vendored
+# zune-jpeg, and the vendored zune-core is the byte reader behind it.
+[workspace]
+members = ["."]
+
+[patch.crates-io]
+zune-jpeg = { path = "../../vendor/zune-jpeg" }
+zune-core = { path = "../../vendor/zune-core" }
+
+[[bin]]
+name = "parse_blob"
+path = "fuzz_targets/parse_blob.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "image_decode"
+path = "fuzz_targets/image_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "png_rows"
+path = "fuzz_targets/png_rows.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpeg_scaled"
+path = "fuzz_targets/jpeg_scaled.rs"
+test = false
+doc = false
+bench = false

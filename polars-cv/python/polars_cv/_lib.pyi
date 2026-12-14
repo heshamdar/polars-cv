@@ -65,7 +65,6 @@ class Plan:
     def rebased(self, start: PlanState) -> Plan: ...
     def push(self, op_json: str, refs: dict[str, PlanState] | None = None) -> Plan: ...
     def select(self, positions: list[int], start: int | None = None) -> Plan: ...
-    def run_pass(self, pass_name: str) -> Plan | None: ...
     def state_at(self, position: int) -> PlanState: ...
     @property
     def state(self) -> PlanState: ...
@@ -79,7 +78,11 @@ class Plan:
     def to_spec(self, slot_map: list[int], node_map: dict[str, str]) -> str: ...
     def operands(self) -> list[str]: ...
     def to_node(
-        self, slot_map: list[int], node_map: dict[str, str], reads: int | str
+        self,
+        slot_map: list[int],
+        node_map: dict[str, str],
+        reads: int | str,
+        bind: bool = True,
     ) -> str: ...
 
 def pass_catalog() -> str:
@@ -107,6 +110,11 @@ def _check_cloud_access(
 def check_graph(graph_json: str) -> None:
     """Compile and plan a graph and check every output's sink, as the plugin
     will; raise ``ValueError``."""
+
+def _optimize_nodes(written_json: str, passes: list[str]) -> str:
+    """A graph as written (``{"nodes": [[id, node], ...], "outputs": [id,
+    ...]}``, ops unbound) with the named logical passes applied, in the same
+    form with every op bound."""
 
 def explain_graph(graph_json: str, inputs: list[str]) -> str:
     """The graph as text, from the plugin's own planning; ``inputs[i]`` names

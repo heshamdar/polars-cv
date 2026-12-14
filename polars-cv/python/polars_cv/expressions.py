@@ -1,5 +1,6 @@
 """
-Polars expression integration for polars-cv.
+``CvNamespace``, the ``.cv`` accessor on Polars expressions: ``.pipe()``,
+``.read_bytes()`` and the header-only metadata methods.
 
 This module provides the expression registration and namespace for
 applying vision pipelines to Polars DataFrame columns.

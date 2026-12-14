@@ -96,3 +96,6 @@ dist/
 
 # Agent git worktrees (nested checkouts; tests/_discovery.py skips them too)
 .claude/worktrees/
+
+# Debug symbols the macOS build writes beside the extension
+**/*.dSYM/

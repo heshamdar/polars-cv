@@ -136,6 +136,15 @@ impl<M: Mode> GraphStep<M> {
         }
     }
 
+    /// What about its input can make this step refuse a row
+    /// ([`view_buffer::ops::Refusal`]).
+    pub fn refusal(&self) -> view_buffer::ops::Refusal {
+        match self.rules() {
+            Rules::Engine(op) => op.refusal(),
+            Rules::Graph(op) => op.refusal(),
+        }
+    }
+
     /// Under what condition this step is a removable no-op — the plan-time
     /// authority an identity-elimination pass reads.
     pub fn identity_rule(&self) -> IdentityRule {
@@ -167,22 +176,31 @@ impl<M: Mode> GraphStep<M> {
     }
 
     /// [`validate`](Self::validate) over inputs whose every size and dtype is
-    /// known — execution's call, before the step runs on a row.
+    /// known, then the engine's output-size budget on the step's own shape
+    /// rule (`validation::check_output_size`, as the engine's
+    /// `validate_concrete` applies it to its ops) — execution's call, before
+    /// the step runs on a row.
     pub fn validate_concrete(
         &self,
         shapes: &[&[usize]],
         dtypes: &[view_buffer::DType],
     ) -> Result<(), view_buffer::ops::validation::ValidationError> {
-        let shapes: Vec<Vec<view_buffer::ops::Dim>> = shapes
+        let known: Vec<Vec<view_buffer::ops::Dim>> = shapes
             .iter()
             .map(|s| view_buffer::ops::shape_rule::known_dims(s))
             .collect();
-        let shapes: Vec<&[view_buffer::ops::Dim]> = shapes.iter().map(Vec::as_slice).collect();
-        let dtypes: Vec<view_buffer::PlannedDType> = dtypes
+        let known: Vec<&[view_buffer::ops::Dim]> = known.iter().map(Vec::as_slice).collect();
+        let planned: Vec<view_buffer::PlannedDType> = dtypes
             .iter()
             .map(|&d| view_buffer::PlannedDType::Known(d))
             .collect();
-        self.validate(&shapes, &dtypes)
+        self.validate(&known, &planned)?;
+        view_buffer::ops::validation::check_output_size(
+            &self.shape(),
+            self.output_dtype_rule(),
+            shapes,
+            dtypes,
+        )
     }
 
     /// The other graph nodes this step reads by id, in input order after its
@@ -278,6 +296,33 @@ impl<M: Mode> GraphStep<M> {
             Rules::Engine(op) => op.is_spatial_window(),
             // A graph-level op is never an H/W crop over a single buffer.
             Rules::Graph(_) => false,
+        }
+    }
+}
+
+impl GraphStep<view_buffer::mode::Wire> {
+    /// This step as a window taken through an op reading `radius` pixels
+    /// around each one: the window before that op and the window after it
+    /// (`ViewOp::dilated`). `None` for a step that is not such a window.
+    pub fn dilated_window(&self, radius: usize) -> Option<(Self, Self)> {
+        let GraphStep::Buffer(ViewDto::View(window)) = self else {
+            return None;
+        };
+        let wrap = |op| GraphStep::Buffer(ViewDto::View(op));
+        window
+            .dilated(radius)
+            .map(|(before, after)| (wrap(before), wrap(after)))
+    }
+
+    /// Whether this step, a window, keeps everything the window `earlier`
+    /// let through (`ViewOp::keeps_all_of`); `false` unless both are windows
+    /// and it is proven.
+    pub fn keeps_all_of(&self, earlier: &Self) -> bool {
+        match (self, earlier) {
+            (GraphStep::Buffer(ViewDto::View(this)), GraphStep::Buffer(ViewDto::View(earlier))) => {
+                this.keeps_all_of(earlier)
+            }
+            _ => false,
         }
     }
 }

@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import shutil
 import subprocess
+import sys
 import tarfile
 import tomllib
 from pathlib import Path
@@ -27,8 +28,22 @@ def _check_sdist():
     return module
 
 
+def _maturin() -> str | None:
+    """Locate maturin: the active environment first, then this interpreter's.
+
+    ``shutil.which`` finds it in an activated venv or on ``PATH``. The second
+    candidate covers pytest run as ``.venv/bin/python -m pytest`` without
+    activation, as the wheel lane in ``wheels.yml`` runs it; ``which`` with an
+    explicit path keeps Windows' ``.exe`` suffix working. Same order as
+    ``scripts/_format.py`` uses for ruff.
+    """
+    return shutil.which("maturin") or shutil.which(
+        "maturin", path=str(Path(sys.executable).parent)
+    )
+
+
 def test_the_built_sdist_carries_its_declared_licenses(tmp_path: Path) -> None:
-    maturin = shutil.which("maturin")
+    maturin = _maturin()
     assert maturin is not None, "maturin is in the dev group; run `uv sync --group dev`"
     subprocess.run(
         [maturin, "sdist", "--out", str(tmp_path)],

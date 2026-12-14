@@ -12,7 +12,7 @@
 use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule};
 use crate::ops::shape_rule::{OpShape, Sym};
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use crate::ops::validation::ValidationError;
 
@@ -137,7 +137,9 @@ impl PerceptualHashOp {
             HashAlgorithm::Perceptual => {
                 crate::kernels::phash::phash(buffer, hash_width as usize, n_bytes)
             }
-            alg => {
+            alg @ (HashAlgorithm::Average
+            | HashAlgorithm::Difference
+            | HashAlgorithm::Blockhash) => {
                 let dynamic_image = ImageAdapter::to_dynamic_image(buffer)
                     .expect("Failed to convert buffer to image for hashing");
                 // image_hasher: Mean is aHash, Gradient dHash.
@@ -199,6 +201,11 @@ impl<M: Mode> Op for PerceptualHashOp<M> {
     fn spatial_dependency(&self) -> SpatialDependency {
         // The hash is a global fingerprint of the whole image (downscale + DCT).
         SpatialDependency::Global
+    }
+
+    fn refusal(&self) -> Refusal {
+        // Nothing is claimed: no window moves across a hash.
+        Refusal::OnContent
     }
 
     fn infer_strides(

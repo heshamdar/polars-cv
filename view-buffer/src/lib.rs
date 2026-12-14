@@ -26,7 +26,8 @@ pub mod execution;
 pub mod expr;
 pub mod geometry;
 pub mod interop;
-pub(crate) mod kernels;
+// Declared in `core/mod.rs`, inside the traversal's visibility (see there).
+pub(crate) use core::kernels;
 pub mod mode;
 pub mod naming;
 pub mod ops;
@@ -68,6 +69,3 @@ pub use interop::image::{AsImageView, ImageAdapter, ImageCodec, ImageView, Image
 
 #[cfg(feature = "ndarray_interop")]
 pub use interop::ndarray::{AsNdarray, FromNdarray, NdArrayViewAdapter};
-
-#[cfg(feature = "arrow_interop")]
-pub use interop::arrow::{FromArrow, ToArrow};

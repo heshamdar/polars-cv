@@ -148,3 +148,36 @@ def test_no_unguarded_local_image_data_fixtures() -> None:
         f"Pillow build, bypassing the shared skip: {offenders}. Take `encode_png`"
         " (or `create_test_png`) and feed it your array instead."
     )
+
+
+def test_git_reads_no_user_or_system_configuration(tmp_path: Path) -> None:
+    """A git a test starts sees no configuration but the repository's own.
+
+    ``conftest.GIT_ISOLATION`` is set for the whole process. Without it the
+    tests that commit in a throwaway repository inherit the developer's
+    ``~/.gitconfig``: under ``commit.gpgsign=true`` they failed with "gpg
+    failed to sign the data". Outside any repository nothing is left to list,
+    and a commit needs no ``-c user.name`` of its own."""
+    import subprocess
+
+    listed = subprocess.run(
+        ["git", "config", "--list", "--show-origin"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert listed == "", f"git reads configuration from outside the suite:\n{listed}"
+
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "commit", "-q", "--allow-empty", "-m", "a"], cwd=tmp_path, check=True
+    )
+    author = subprocess.run(
+        ["git", "log", "-1", "--format=%an <%ae>"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert author == "polars-cv tests <tests@polars-cv.invalid>"

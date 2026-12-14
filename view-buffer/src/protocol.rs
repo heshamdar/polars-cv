@@ -1,7 +1,11 @@
+//! The VIEW binary protocol: the 64-byte `ViewHeader` a blob starts with, and
+//! `parse_blob`, the one parser and validator of a blob's layout.
+//!
+//! Every header field is untrusted column data, so a `BlobLayout` exists only
+//! once bounds and alignment have been checked.
+
 use crate::core::dtype::DType;
 use crate::core::layout::{Dims, Strides};
-#[cfg(feature = "serde")]
-use bytemuck::{Pod, Zeroable};
 
 pub const MAGIC_BYTES: [u8; 4] = *b"VIEW";
 pub const VERSION: u16 = 1;
@@ -20,20 +24,10 @@ pub struct ViewHeader {
     pub reserved: [u8; 40], // Padding to reach 64 bytes
 }
 
-// `Pod` requires no padding: the fields sum to `HEADER_SIZE`, and this fails to
-// compile if a field is added or resized without the header staying 64 bytes.
+// `to_blob` writes the header as its bytes, which requires no padding: the
+// fields sum to `HEADER_SIZE`, and this fails to compile if a field is added
+// or resized without the header staying 64 bytes.
 const _: () = assert!(std::mem::size_of::<ViewHeader>() == HEADER_SIZE);
-
-// SAFETY: `#[repr(C)]`, every field is an integer or a byte array (all-zero is
-// valid), and the size assertion above shows there is no padding.
-#[cfg(feature = "serde")]
-unsafe impl Zeroable for ViewHeader {}
-
-// SAFETY: as `Zeroable`, and every bit pattern of integers and byte arrays is a
-// valid `ViewHeader`; the type is `Copy` and has no pointers or interior
-// mutability.
-#[cfg(feature = "serde")]
-unsafe impl Pod for ViewHeader {}
 
 impl Default for ViewHeader {
     fn default() -> Self {
@@ -127,6 +121,16 @@ pub fn parse_blob(data: &[u8]) -> Result<BlobLayout, String> {
     let element_bytes = num_elements
         .checked_mul(elem)
         .ok_or_else(|| "Data length overflow: buffer too large".to_string())?;
+    // An empty buffer (a zero axis) passes the checks above whatever its
+    // other sizes are, and everything downstream multiplies sizes and strides
+    // without checking: the sizes are held to what `isize` can address here.
+    shape
+        .iter()
+        .filter(|&&dim| dim != 0)
+        .try_fold(elem as isize, |acc, &dim| {
+            acc.checked_mul(isize::try_from(dim).ok()?)
+        })
+        .ok_or_else(|| format!("Blob shape is too large to address: shape={shape:?}"))?;
     // Checked: a near-usize::MAX offset must not wrap below the blob length.
     let data_end = data_offset
         .checked_add(element_bytes)
@@ -143,7 +147,9 @@ pub fn parse_blob(data: &[u8]) -> Result<BlobLayout, String> {
         ));
     }
 
-    if flags == 1 || strides.is_empty() {
+    // No element is read through an empty buffer's strides, so they are not
+    // checked and not kept: it is the contiguous buffer of its shape.
+    if flags == 1 || strides.is_empty() || num_elements == 0 {
         return Ok(BlobLayout {
             dtype,
             shape,

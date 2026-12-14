@@ -180,3 +180,176 @@ fn test_zscore_normalize_validates_same_as_minmax() {
     assert!(validate_concrete(&op, &[&[10, 10, 3]], &[DType::F32]).is_ok());
     assert!(validate_concrete(&op, &[&[10, 10]], &[DType::U8]).is_ok());
 }
+
+// --- Output-size budget ---
+
+mod output_size_budget {
+    use view_buffer::expr::ViewExpr;
+    use view_buffer::interop::image::ImageAdapter;
+    use view_buffer::ops::validation::validate_concrete;
+    use view_buffer::ops::{ComputeOp, FilterType, ImageOp, ImageOpKind, PadMode, ViewDto, ViewOp};
+    use view_buffer::{DType, InterpolationType, ViewBuffer};
+
+    fn resize(height: u32, width: u32) -> ViewDto {
+        ImageOp {
+            kind: ImageOpKind::Resize {
+                height,
+                width,
+                filter: FilterType::Nearest,
+            },
+        }
+        .into()
+    }
+
+    /// Ops sized by a parameter, each asked for an output no row should
+    /// allocate from a 4x4 image.
+    fn oversized() -> Vec<(&'static str, ViewDto)> {
+        let image = |kind| ViewDto::from(ImageOp { kind });
+        vec![
+            ("resize", resize(40_000, 40_000)),
+            ("resize past usize", resize(u32::MAX, u32::MAX)),
+            (
+                "resize_scale",
+                image(ImageOpKind::ResizeScale {
+                    scale_x: 10_000.0,
+                    scale_y: 10_000.0,
+                    filter: FilterType::Nearest,
+                }),
+            ),
+            (
+                "pad",
+                image(ImageOpKind::Pad {
+                    top: 40_000,
+                    bottom: 0,
+                    left: 40_000,
+                    right: 0,
+                    value: 0.0,
+                    mode: PadMode::Constant,
+                }),
+            ),
+            (
+                "pad_to_size",
+                image(ImageOpKind::PadToSize {
+                    height: 40_000,
+                    width: 40_000,
+                    position: view_buffer::ops::PadPosition::Center,
+                    value: 0.0,
+                }),
+            ),
+            (
+                "warp_affine",
+                ComputeOp::WarpAffine {
+                    matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                    output_size: [40_000, 40_000],
+                    interpolation: InterpolationType::Nearest,
+                    border_value: 0.0,
+                }
+                .into(),
+            ),
+        ]
+    }
+
+    /// An op told to grow a small image past the decode budget is a
+    /// validation error at the executor's entry, before any kernel
+    /// allocates: not an allocation failure, which aborts the process.
+    #[test]
+    fn an_op_that_grows_its_input_past_the_budget_is_refused() {
+        for dtype in [DType::U8, DType::F32] {
+            let source = ViewExpr::new_source(
+                ViewBuffer::from_vec_with_shape(vec![0u8; 48], vec![4, 4, 3]).cast_to(dtype),
+            );
+            for (name, op) in oversized() {
+                let err = match source.try_apply_op(op) {
+                    Ok(_) => panic!("{name} over {dtype:?} was planned"),
+                    Err(e) => e.to_string(),
+                };
+                assert!(
+                    err.contains("over the memory limit for one op's output"),
+                    "{name}: {err}"
+                );
+            }
+        }
+    }
+
+    /// The budget is the decode's, to the byte: an output of exactly that
+    /// many bytes is allowed, one row more is not.
+    #[test]
+    fn the_budget_is_the_decode_budget() {
+        let max = ImageAdapter::decode_budget().expect("image's default limits set max_alloc");
+        let width = 4096u64;
+        let rows = (max / width) as u32;
+        let ok = resize(rows, width as u32);
+        let over = resize(rows + 1, width as u32);
+        assert!(validate_concrete(ok.as_op(), &[&[4, 4]], &[DType::U8]).is_ok());
+        assert!(validate_concrete(over.as_op(), &[&[4, 4]], &[DType::U8]).is_err());
+    }
+
+    /// The rule on a known output shape, where every caller ends: more
+    /// elements than the op was given and over the budget is refused, with
+    /// the size and the limit in the one message; a count no `u64` holds is
+    /// refused, not wrapped.
+    #[test]
+    fn a_known_output_shape_is_held_to_the_limit() {
+        use view_buffer::ops::validation::{check_output_shape, output_budget};
+        let big = [12_000usize, 12_000, 4];
+        let given: u64 = big.iter().product::<usize>() as u64;
+        assert!(check_output_shape(&big, DType::U8, given).is_ok());
+        assert!(check_output_shape(&big, DType::F64, given).is_ok());
+        assert!(check_output_shape(&[10_000, 10_000, 3], DType::U8, 48).is_ok());
+        let err = check_output_shape(&[12_000, 12_000, 4, 2], DType::U8, given)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("would take 1152000000 bytes"), "{err}");
+        let limit = output_budget().expect("a valid setting").expect("a limit");
+        assert!(err.contains(&format!("({limit} bytes;")), "{err}");
+        let err = check_output_shape(&[usize::MAX, 3], DType::U8, 48)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("more bytes than can be addressed"), "{err}");
+    }
+
+    /// A size the rule leaves to the data is not checked before it is known,
+    /// and an op with no buffer input is held by the dtype its rule fixes.
+    #[test]
+    fn rules_without_an_op_are_checked_the_same_way() {
+        use view_buffer::ops::shape_rule::{OpShape, Sym};
+        use view_buffer::ops::validation::check_output_size;
+        use view_buffer::OutputDTypeRule;
+        let preserve = OutputDTypeRule::PreserveInput;
+        let per_row = OpShape::Fixed(vec![Sym::PerRow]);
+        assert!(check_output_size(&per_row, preserve.clone(), &[&[4, 4]], &[DType::U8]).is_ok());
+        assert!(check_output_size(&OpShape::Dynamic, preserve, &[&[4, 4]], &[DType::U8]).is_ok());
+        let canvas = OpShape::Fixed(vec![Sym::Known(40_000), Sym::Known(40_000)]);
+        let fixed = OutputDTypeRule::Fixed(DType::U8);
+        assert!(check_output_size(&canvas, fixed.clone(), &[], &[]).is_err());
+        // Two inputs that together hold the output: nothing grew.
+        let half: &[usize] = &[20_000, 20_000];
+        assert!(
+            check_output_size(&canvas, fixed, &[half, half, half, half], &[DType::U8; 4]).is_ok()
+        );
+    }
+
+    /// An output no larger than its input is never refused, whatever its
+    /// size in bytes: a cast to f64, a same-size resize, a crop and a
+    /// transpose of a 20000x20000 RGB image all pass (checked on shapes
+    /// alone; nothing is allocated).
+    #[test]
+    fn an_op_that_does_not_grow_its_input_is_never_refused() {
+        let big: &[usize] = &[20_000, 20_000, 3];
+        let ops: Vec<ViewDto> = vec![
+            ComputeOp::Cast { dtype: DType::F64 }.into(),
+            resize(20_000, 20_000),
+            resize(10, 10),
+            ViewOp::transpose(&[1, 0, 2]).into(),
+            ViewOp::Slice {
+                start: vec![0, 0, 0],
+                end: vec![15_000, 15_000, 3],
+            }
+            .into(),
+        ];
+        for op in ops {
+            let checked = validate_concrete(op.as_op(), &[big], &[DType::U8]);
+            assert!(checked.is_ok(), "{}: {checked:?}", op.name());
+        }
+    }
+}

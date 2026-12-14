@@ -24,6 +24,15 @@ where
     }
 }
 
+/// A mask inverted ([`InvertMask`]), written once, straight from the mask
+/// where it lies.
+pub(crate) fn invert<T: ViewType>(mask: &ViewBuffer) -> ViewBuffer
+where
+    InvertMask: ElementMap<T, T>,
+{
+    map_new::<T, T, _>(mask, &InvertMask)
+}
+
 /// A mask inverted: `255 - m` for a u8 mask, `1 - m` for an f32 one.
 pub(crate) struct InvertMask;
 

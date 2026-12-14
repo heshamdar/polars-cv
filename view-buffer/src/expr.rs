@@ -1,3 +1,14 @@
+//! `ViewExpr`: a lazy chain of engine ops over one source buffer, and the
+//! execution plan it lowers to.
+//!
+//! `ViewExpr::apply_op` is the single construction authority: it derives each
+//! new node's shape, strides and dtype from the op's own contract
+//! (`try_apply_op` validates against the concrete input first).
+//! `optimize_with` applies the engine-tier rewrites, which `engine_passes!`
+//! declares here together with their `OptConfig` toggles, and `plan_with`
+//! lowers the chain to an `ExecutionPlan`, inserting the materialisation each
+//! op's `MemoryEffect` asks for.
+
 use std::sync::Arc;
 
 use crate::core::buffer::ViewBuffer;
@@ -29,8 +40,8 @@ macro_rules! engine_passes {
         /// exclusion) is *not* represented here: it is not optional, so it has
         /// no toggle.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-        #[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+        #[derive(serde::Serialize, serde::Deserialize)]
+        #[serde(default, deny_unknown_fields)]
         pub struct OptConfig {
             $($(#[doc = $doc])* pub $name: bool,)+
         }

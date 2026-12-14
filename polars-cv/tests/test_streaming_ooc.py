@@ -320,12 +320,16 @@ class TestOutOfCore:
     def test_correct_when_forced_to_spill(self, tmp_path: Path) -> None:
         r = _run_subprocess_driver(
             {
-                # Low enough that the sort spills (~85 spills here), but
-                # reachable: polars 2.0.0's memory manager can spin forever in
-                # `do_spill` when nothing left can bring usage under the budget
-                # (reproduced with polars alone at 1 MB, about 1 run in 4; see
+                # Low enough that the sort spills, but reachable: polars
+                # 2.0.0's memory manager can spin forever in `do_spill` when
+                # nothing left can bring usage under the budget (reproduced
+                # with polars alone at 1 MB, about 1 run in 4; see
                 # benchmarks/reports/2026-10-06-polars-2.0-upgrade).
-                "POLARS_OOC_MEMORY_BUDGET_MB": "32",
+                # Measured 2026-12-10 (polars 2.2.0, 3 runs a budget): never a
+                # spill at 28 or 32 MB, one run in three at 20 and 24, 400-500
+                # spills every run at 16, 12 and 8. It was 32 while the query
+                # held more than that; the query's footprint has since shrunk.
+                "POLARS_OOC_MEMORY_BUDGET_MB": "12",
                 "POLARS_OOC_SPILL_MIN_BYTES": "0",
                 "POLARS_OOC_LOG_METRICS": "1",
                 "POLARS_OOC_SPILL_DIR": str(tmp_path),

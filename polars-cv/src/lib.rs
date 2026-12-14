@@ -1,4 +1,10 @@
-//! polars-cv: A Polars plugin for vision/array operations.
+//! The plugin crate root: the one `#[pymodule]` (`_lib`), the `vb_graph`
+//! expression function with its plan-time dtype inference, and the catalogue
+//! and check FFI the Python builder reads.
+//!
+//! The `#[pymodule]` registers every class and function the Python side sees,
+//! wherever it is defined (`Plan`/`PlanState` in `plan.rs`, `pass_catalog` in
+//! `passes.rs`, `ArrowBytes`/`binary_rows` in `output.rs`).
 //!
 //! This crate provides expression functions for applying image and array
 //! processing pipelines to Polars DataFrame columns, powered by view-buffer.
@@ -76,6 +82,7 @@ fn polars_cv_lib(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_this_repr, m)?)?;
     m.add_function(wrap_pyfunction!(check_graph, m)?)?;
     m.add_function(wrap_pyfunction!(explain_graph, m)?)?;
+    m.add_function(wrap_pyfunction!(_optimize_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(describe_graph, m)?)?;
     m.add_function(wrap_pyfunction!(check_geom_call, m)?)?;
     m.add_function(wrap_pyfunction!(geom_catalog, m)?)?;
@@ -310,8 +317,8 @@ pub struct GraphKwargs {
 /// Everything data-dependent ("auto" dtype resolution, per-row decode/params)
 /// happens inside `CompiledGraph::execute` per call.
 fn execute_graph(inputs: &[Series], kwargs: &GraphKwargs) -> PolarsResult<Series> {
-    let compiled = crate::graph::get_or_compile(&kwargs.graph_json)?;
-    compiled.execute(inputs)
+    let (compiled, credentials) = crate::graph::get_or_compile(&kwargs.graph_json)?;
+    compiled.execute(inputs, &credentials)
 }
 
 /// Unified pipeline graph execution for single output.
@@ -346,7 +353,7 @@ fn check_geom_call(function: &str, args_json: &str) -> PyResult<()> {
 #[pyfunction]
 fn check_graph(graph_json: &str) -> PyResult<()> {
     let fail = |e: PolarsError| py_value_error(e.to_string());
-    let compiled = crate::graph::get_or_compile(graph_json).map_err(fail)?;
+    let (compiled, _) = crate::graph::get_or_compile(graph_json).map_err(fail)?;
     let graph = compiled.graph();
     let pending = crate::graph::compiled::column_facts_pending(graph).map_err(fail)?;
     for (alias, spec) in crate::graph::resolved_output_specs(graph, &[]).map_err(fail)? {
@@ -357,6 +364,31 @@ fn check_graph(graph_json: &str) -> PyResult<()> {
         checked.map_err(|e| py_value_error(format!("output '{alias}': {e}")))?;
     }
     Ok(())
+}
+
+/// A graph as written, with the named logical passes applied
+/// ([`graph::optimize`]): `{"nodes": [[id, node], ...], "outputs": [id, ...]}`
+/// in, ops as written; the physical graph out
+/// ([`graph::optimize::Physical`]).
+#[pyfunction]
+fn _optimize_nodes(written_json: &str, passes: Vec<String>) -> PyResult<String> {
+    use crate::graph::optimize::{optimize, Nodes, Physical};
+    let written: crate::graph::share::Written =
+        wire::from_str(written_json).map_err(py_value_error)?;
+    let chosen = passes
+        .iter()
+        .map(|name| {
+            view_buffer::naming::lookup(crate::passes::LogicalPass::NAMED, name)
+                .ok_or_else(|| py_value_error(format!("unknown pass {name:?}")))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let graph = Nodes {
+        nodes: written.nodes,
+        outputs: written.outputs,
+    };
+    let graph = optimize(graph, &chosen).map_err(py_value_error)?;
+    let physical = Physical::of(&graph).map_err(py_value_error)?;
+    Ok(serde_json::to_string(&physical).expect("a physical graph serializes"))
 }
 
 /// The graph as text (`PipelineGraph.explain()`): the
@@ -419,7 +451,7 @@ fn unified_output_dtype(input_fields: &[Field], kwargs: GraphKwargs) -> PolarsRe
     // uses, and `"auto"` sentinels are resolved by the same
     // `resolved_output_specs` — the planned and executed schema are computed
     // by exactly one piece of logic and cannot diverge.
-    let compiled = crate::graph::get_or_compile(&kwargs.graph_json)?;
+    let (compiled, _) = crate::graph::get_or_compile(&kwargs.graph_json)?;
     let graph = compiled.graph();
     let resolved = crate::graph::resolved_output_specs(
         graph,

@@ -5,7 +5,7 @@ use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule};
 use crate::ops::affine::{AffineParams, InterpolationType};
 use crate::ops::scalar::{FusedKernel, ScalarOp};
 use crate::ops::shape_rule::{OpShape, Sym};
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use crate::ops::validation::ValidationError;
 
@@ -152,6 +152,17 @@ pub enum ComputeOp<M: Mode = Exec> {
     AdjustGamma {
         /// Gamma value. <1 = brighter, >1 = darker, 1.0 = no change.
         gamma: M::V<f64>,
+    },
+    /// Scale values by `factor`, saturating at the dtype's own range:
+    /// `clamp(x * factor, 0, MAX)`, where `MAX` is an integer dtype's largest
+    /// value (255 for u8, 65535 for u16) and 1 for a float.
+    ///
+    /// The public `Pipeline.adjust_brightness` is sugar over this op that
+    /// adds `preserve_dtype` (a trailing cast).
+    #[op(name = "adjust_brightness", visibility = Internal, sample = {"factor": 1.2})]
+    AdjustBrightness {
+        /// Brightness factor. 1.0 = no change, >1 = brighter, <1 = darker.
+        factor: M::V<f64>,
     },
     /// Invert values, keeping the dtype: `MAX + MIN - x` for an integer
     /// (`255 - x` for u8, `-1 - x` for a signed dtype), `1 - x` for a float.
@@ -390,7 +401,35 @@ impl<M: Mode> ComputeOp<M> {
                 expand: true,
                 ..
             } => OpShape::RotateExpand(Sym::Known(*angle_deg)),
-            _ => OpShape::Preserve,
+            ComputeOp::Cast { .. }
+            | ComputeOp::Scale { .. }
+            | ComputeOp::Relu
+            | ComputeOp::Normalize { .. }
+            | ComputeOp::NormalizePreset { .. }
+            | ComputeOp::NormalizePercentile { .. }
+            | ComputeOp::NormalizeRange { .. }
+            | ComputeOp::Clamp { .. }
+            | ComputeOp::AdjustContrast { .. }
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
+            | ComputeOp::Invert
+            | ComputeOp::Neg
+            | ComputeOp::Abs
+            | ComputeOp::Sqrt
+            | ComputeOp::Square
+            | ComputeOp::Reciprocal
+            | ComputeOp::Sign
+            | ComputeOp::Floor
+            | ComputeOp::Ceil
+            | ComputeOp::Round
+            | ComputeOp::Trunc
+            | ComputeOp::ClampMin { .. }
+            | ComputeOp::ClampMax { .. }
+            | ComputeOp::AddConstant { .. }
+            | ComputeOp::SubtractConstant { .. }
+            | ComputeOp::Fused(_)
+            | ComputeOp::Scalar(_)
+            | ComputeOp::RotateAffine { .. } => OpShape::Preserve,
         }
     }
 
@@ -505,7 +544,37 @@ impl<M: Mode> ComputeOp<M> {
                 let v = |p| M::sym(p).known().map(f64::from);
                 return window("normalize_range", v(low), v(high));
             }
-            _ => {}
+            ComputeOp::Cast { .. }
+            | ComputeOp::Scale { .. }
+            | ComputeOp::Relu
+            | ComputeOp::Normalize { .. }
+            | ComputeOp::NormalizePreset { .. }
+            | ComputeOp::Clamp { .. }
+            | ComputeOp::AdjustContrast { .. }
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
+            | ComputeOp::Invert
+            | ComputeOp::Neg
+            | ComputeOp::Abs
+            | ComputeOp::Sqrt
+            | ComputeOp::Square
+            | ComputeOp::Reciprocal
+            | ComputeOp::Sign
+            | ComputeOp::Floor
+            | ComputeOp::Ceil
+            | ComputeOp::Round
+            | ComputeOp::Trunc
+            | ComputeOp::ClampMin { .. }
+            | ComputeOp::ClampMax { .. }
+            | ComputeOp::AddConstant { .. }
+            | ComputeOp::SubtractConstant { .. }
+            | ComputeOp::WarpAffine { .. }
+            | ComputeOp::RotateAndScale { .. }
+            | ComputeOp::Rotate { .. }
+            | ComputeOp::Affine(_)
+            | ComputeOp::Fused(_)
+            | ComputeOp::Scalar(_)
+            | ComputeOp::RotateAffine { .. } => {}
         }
         let ComputeOp::NormalizePreset { mean, std, .. } = self else {
             return Ok(());
@@ -612,7 +681,36 @@ impl ComputeOp {
                 interpolation: InterpolationType::Bilinear,
                 border_value: 0.0,
             })),
-            other => ViewDto::Compute(other),
+            other @ (ComputeOp::Cast { .. }
+            | ComputeOp::Scale { .. }
+            | ComputeOp::Relu
+            | ComputeOp::Normalize { .. }
+            | ComputeOp::NormalizePreset { .. }
+            | ComputeOp::NormalizePercentile { .. }
+            | ComputeOp::NormalizeRange { .. }
+            | ComputeOp::Clamp { .. }
+            | ComputeOp::AdjustContrast { .. }
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
+            | ComputeOp::Invert
+            | ComputeOp::Neg
+            | ComputeOp::Abs
+            | ComputeOp::Sqrt
+            | ComputeOp::Square
+            | ComputeOp::Reciprocal
+            | ComputeOp::Sign
+            | ComputeOp::Floor
+            | ComputeOp::Ceil
+            | ComputeOp::Round
+            | ComputeOp::Trunc
+            | ComputeOp::ClampMin { .. }
+            | ComputeOp::ClampMax { .. }
+            | ComputeOp::AddConstant { .. }
+            | ComputeOp::SubtractConstant { .. }
+            | ComputeOp::Affine(_)
+            | ComputeOp::Fused(_)
+            | ComputeOp::Scalar(_)
+            | ComputeOp::RotateAffine { .. }) => ViewDto::Compute(other),
         }
     }
 
@@ -635,7 +733,24 @@ impl ComputeOp {
             ComputeOp::AddConstant { value } => ScalarOp::Add(value),
             ComputeOp::SubtractConstant { value } => ScalarOp::Sub(value),
             ComputeOp::Scalar(ref s) => s.clone(),
-            _ => return None,
+            ComputeOp::Cast { .. }
+            | ComputeOp::Scale { .. }
+            | ComputeOp::Relu
+            | ComputeOp::Normalize { .. }
+            | ComputeOp::NormalizePreset { .. }
+            | ComputeOp::NormalizePercentile { .. }
+            | ComputeOp::NormalizeRange { .. }
+            | ComputeOp::Clamp { .. }
+            | ComputeOp::AdjustContrast { .. }
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
+            | ComputeOp::Invert
+            | ComputeOp::WarpAffine { .. }
+            | ComputeOp::RotateAndScale { .. }
+            | ComputeOp::Rotate { .. }
+            | ComputeOp::Affine(_)
+            | ComputeOp::Fused(_)
+            | ComputeOp::RotateAffine { .. } => return None,
         })
     }
 }
@@ -671,6 +786,7 @@ impl<M: Mode> Op for ComputeOp<M> {
             ComputeOp::Clamp { .. } => "Clamp",
             ComputeOp::AdjustContrast { .. } => "AdjustContrast",
             ComputeOp::AdjustGamma { .. } => "AdjustGamma",
+            ComputeOp::AdjustBrightness { .. } => "AdjustBrightness",
             ComputeOp::Invert => "Invert",
             ComputeOp::RotateAffine { .. } => "RotateAffine",
             ComputeOp::WarpAffine { .. } => "WarpAffine",
@@ -705,6 +821,7 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::Clamp { .. }
             | ComputeOp::AdjustContrast { .. }
             | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
             | ComputeOp::Invert
             | ComputeOp::Neg
             | ComputeOp::Abs
@@ -740,6 +857,7 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::Clamp { .. }
             | ComputeOp::AdjustContrast { .. }
             | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
             | ComputeOp::Invert
             | ComputeOp::Neg
             | ComputeOp::Abs
@@ -792,6 +910,7 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::NormalizeRange { .. }
             | ComputeOp::Clamp { .. }
             | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
             | ComputeOp::Invert
             | ComputeOp::Neg
             | ComputeOp::Abs
@@ -809,6 +928,47 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::SubtractConstant { .. }
             | ComputeOp::Fused(_)
             | ComputeOp::Scalar(_) => SpatialDependency::Pointwise,
+        }
+    }
+
+    fn refusal(&self) -> Refusal {
+        match self {
+            // Nothing is claimed: no window moves across these.
+            ComputeOp::Normalize { .. }
+            | ComputeOp::NormalizePercentile { .. }
+            | ComputeOp::AdjustContrast { .. }
+            | ComputeOp::Affine(_)
+            | ComputeOp::RotateAffine { .. }
+            | ComputeOp::WarpAffine { .. }
+            | ComputeOp::RotateAndScale { .. }
+            | ComputeOp::Rotate { .. } => Refusal::OnContent,
+            // Element by element, whatever the element: a dtype or channel
+            // count it does not take is all it refuses.
+            ComputeOp::Cast { .. }
+            | ComputeOp::Scale { .. }
+            | ComputeOp::Relu
+            | ComputeOp::NormalizePreset { .. }
+            | ComputeOp::NormalizeRange { .. }
+            | ComputeOp::Clamp { .. }
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
+            | ComputeOp::Invert
+            | ComputeOp::Neg
+            | ComputeOp::Abs
+            | ComputeOp::Sqrt
+            | ComputeOp::Square
+            | ComputeOp::Reciprocal
+            | ComputeOp::Sign
+            | ComputeOp::Floor
+            | ComputeOp::Ceil
+            | ComputeOp::Round
+            | ComputeOp::Trunc
+            | ComputeOp::ClampMin { .. }
+            | ComputeOp::ClampMax { .. }
+            | ComputeOp::AddConstant { .. }
+            | ComputeOp::SubtractConstant { .. }
+            | ComputeOp::Fused(_)
+            | ComputeOp::Scalar(_) => Refusal::OnLayout,
         }
     }
 
@@ -895,6 +1055,7 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::Clamp { .. }
             | ComputeOp::AdjustContrast { .. }
             | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
             | ComputeOp::Invert
             | ComputeOp::Neg
             | ComputeOp::Abs
@@ -933,6 +1094,7 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::Clamp { .. }
             | ComputeOp::AdjustContrast { .. }
             | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
             | ComputeOp::Invert
             | ComputeOp::Neg
             | ComputeOp::Abs
@@ -962,7 +1124,8 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::Clamp { .. }
             | ComputeOp::Relu
             | ComputeOp::AdjustContrast { .. }
-            | ComputeOp::AdjustGamma { .. } => Some(DType::F32),
+            | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. } => Some(DType::F32),
             // No fixed f32 working dtype: these compute in the input dtype
             // (or defer to a nested kernel, or — the scalar ops — read any
             // dtype and convert internally, like Fused).
@@ -1014,6 +1177,7 @@ impl<M: Mode> Op for ComputeOp<M> {
             | ComputeOp::Clamp { .. }
             | ComputeOp::AdjustContrast { .. }
             | ComputeOp::AdjustGamma { .. }
+            | ComputeOp::AdjustBrightness { .. }
             | ComputeOp::Neg
             | ComputeOp::Abs
             | ComputeOp::Sqrt
@@ -1047,7 +1211,36 @@ pub(crate) fn apply_compute_inner(buf: ViewBuffer, op: ComputeOp) -> ViewBuffer 
         } => crate::kernels::warp::rotate(buf, angle_deg, expand, interpolation, border_value),
         // Every per-value op: the scalar family, scale, relu, clamp, invert,
         // gamma, contrast, normalize and fused chains.
-        ref per_value => crate::kernels::elementwise::apply(buf, per_value),
+        ref per_value @ (ComputeOp::Scale { .. }
+        | ComputeOp::Relu
+        | ComputeOp::Normalize { .. }
+        | ComputeOp::NormalizePreset { .. }
+        | ComputeOp::NormalizePercentile { .. }
+        | ComputeOp::NormalizeRange { .. }
+        | ComputeOp::Clamp { .. }
+        | ComputeOp::AdjustContrast { .. }
+        | ComputeOp::AdjustGamma { .. }
+        | ComputeOp::AdjustBrightness { .. }
+        | ComputeOp::Invert
+        | ComputeOp::Neg
+        | ComputeOp::Abs
+        | ComputeOp::Sqrt
+        | ComputeOp::Square
+        | ComputeOp::Reciprocal
+        | ComputeOp::Sign
+        | ComputeOp::Floor
+        | ComputeOp::Ceil
+        | ComputeOp::Round
+        | ComputeOp::Trunc
+        | ComputeOp::ClampMin { .. }
+        | ComputeOp::ClampMax { .. }
+        | ComputeOp::AddConstant { .. }
+        | ComputeOp::SubtractConstant { .. }
+        | ComputeOp::WarpAffine { .. }
+        | ComputeOp::RotateAndScale { .. }
+        | ComputeOp::Rotate { .. }
+        | ComputeOp::Fused(_)
+        | ComputeOp::Scalar(_)) => crate::kernels::elementwise::apply(buf, per_value),
     }
 }
 

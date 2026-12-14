@@ -20,7 +20,7 @@ While originally designed as an independent crate, it is currently **tightly cou
 - Geometry operations (contour extraction, rasterization, measures, pairwise matching)
 - `ViewExpr` — lazy expression graph builder
 - `ExecutionPlan` — optimized execution with kernel fusion
-- Interop with Arrow, ndarray, image, and Polars-arrow
+- Interop with ndarray, image, and Polars-arrow
 
 ### What This Crate Does NOT Do
 
@@ -30,60 +30,9 @@ While originally designed as an independent crate, it is currently **tightly cou
 
 ## Module Structure
 
-```
-src/
-├── lib.rs              # Crate root, re-exports
-├── core/               # ViewBuffer, DType, Layout
-│   ├── dispatch.rs     # SimdKernel + dispatch(): the one way a kernel gets an AVX2 build
-│   │                   # (debug builds assert both builds' outputs are byte-identical)
-│   ├── convert.rs      # CastFrom: the one element-conversion rule (every kernel's store),
-│   │                   # its bulk map (cast_to) and the f16 sink's conversion (to_f16_bits)
-│   ├── map.rs          # ElementMap/PixelMap + map_owned/map_new/map_pixels: the one
-│   │                   # traversal of a per-value or per-pixel kernel (in place when
-│   │                   # sole owner, any view read where it lies, dispatched)
-│   └── strided.rs      # Walk: the one walk over a view's memory (packing, runs of whole
-│                       # pixels for the maps)
-├── ops/                # Operations
-│   ├── mod.rs          # Module aggregator / re-exports for all op types
-│   ├── dto.rs          # ViewDto — serializable operation enum
-│   ├── traits.rs       # Op trait and core op types (MemoryEffect — the materialisation authority)
-│   ├── image.rs        # ImageOp, ImageOpKind (resize, blur, canny, erode, dilate, morph_gradient, distance_transform, etc.); `apply_image_inner` is their entry
-│   ├── color.rs        # ColorConvertOp, ColorSpace; `apply_color_convert` is the entry
-│   ├── filter.rs       # ConvolveOp, BorderMode — 2D convolution; `apply_convolve2d` is the entry
-│   ├── compute.rs      # ComputeOp (cast, scale, normalize, clamp, relu, contrast, gamma, invert, affine, rotate_affine)
-│   ├── scalar.rs       # ScalarOp — elementary f32 ops fusable into a single kernel
-│   ├── affine.rs       # AffineParams, InterpolationType, from_rotation() — affine transform parameters
-│   ├── binary.rs       # BinaryOp (add, subtract, multiply, blend, bitwise)
-│   ├── reduction.rs    # Reduction ops (sum, mean, std, min, max, argmin/argmax, percentile)
-│   ├── histogram.rs    # Histogram computation
-│   ├── lut.rs          # LutOp (apply_lut): a table read per u8/u16 value; its own GraphStep family so a value past the table is a row error
-│   ├── phash.rs        # Perceptual hashing (aHash/pHash/dHash) ops
-│   ├── view.rs         # ViewOp enum — zero-copy layout ops (transpose, reshape, flip, crop, channel_select)
-│   ├── mask.rs         # apply_mask — mask a buffer by another
-│   ├── pad.rs          # PadMode, PadPosition — padding settings
-│   ├── shape_rule.rs   # OpShape — shape arithmetic, rank (its length) and channels (axis 2): the authority
-│   ├── spatial_rule.rs # SpatialDependency — what an output pixel reads (Pointwise/Neighborhood/Global/Geometric)
-│   ├── validation.rs   # Plan-time shape/dtype constraint checks
-│   └── util.rs         # Shared index/coordinate helpers
-├── expr.rs             # ViewExpr — lazy expression graph builder
-├── kernels/            # Kernel bodies, one module per kind of computation (see "Where code goes")
-│   ├── elementwise/    # The engine every per-value compute op runs through: lowering,
-│   │                   # statistics, integer / table / blocked / pass strategy, in-place writes;
-│   │                   # legacy.rs + tests.rs hold the pre-engine code as its test oracle
-│   ├── binary.rs  blur.rs  canny.rs  channel.rs  color.rs  distance.rs  equalize.rs  filter.rs
-│   ├── grid.rs  histogram.rs  lut.rs  mask.rs  morph.rs  pad.rs  phash.rs  pixel.rs  rank.rs
-│   ├── reduction.rs  resample.rs  resize.rs  warp.rs
-│   └── mod.rs          # the rule, and what the domains share
-├── execution/          # ExecutionPlan (plan.rs), plan execution (runner.rs: `execute_plan`)
-├── geometry/           # Contour, Point, BoundingBox, extraction, rasterization, measures, pairwise
-│                       # Polygon maths is `geo`'s throughout — this layer maps
-│                       # Contour <-> geo types and owns degenerate-input conventions.
-│                       # `GeometryOp` lists only ops the Pipeline *graph* routes;
-│                       # contour-column ops live in the plugin's `.contour` namespace
-│                       # and call measures/predicates/pairwise/transforms directly.
-├── protocol.rs         # VIEW binary protocol (header + data serialization)
-└── interop/            # Arrow, ndarray, image crate, fast_image_resize, Polars-arrow integration
-```
+What each module is for is in [`MODULES.md`](../MODULES.md), generated from the
+modules' `//!` headers (first sentence = summary); the rest of each header says
+more. A new module needs one.
 
 ### Where code goes
 
@@ -112,7 +61,7 @@ not a function in an `ops/` file or in the runner.
 
 ### ViewBuffer
 
-Strided multi-dimensional array backed by a Rust `Vec` or Arrow buffer.
+Strided multi-dimensional array backed by a Rust `Vec` or a polars-arrow buffer.
 
 - **Shape:** `[height, width, channels]` for images, arbitrary for other data
 - **Strides:** Byte strides per dimension — enables zero-copy transpose, flip, crop
@@ -189,7 +138,10 @@ packed into its scratch by the same unit copies (the binary ops, whose two
 operands have one shape: nothing broadcasts). Do not write
 another index odometer over strides; a kernel that cannot read a view in place
 packs it with `to_contiguous()` (or a row of it, as convolve2d's ring does)
-and runs its dense path.
+and runs its dense path. `core::strided` and `core::map` are `pub(in
+crate::core)`, and `kernels` is declared inside `core` (`core/mod.rs`, the
+files stay in `src/kernels/`), so a traversal named from `ops/`, `geometry/`
+or `execution/` does not compile.
 
 Per-value compute ops (the scalar family, scale, relu, clamp, invert, gamma,
 contrast, normalize, fused chains) run only through `kernels::elementwise::apply`:
@@ -275,10 +227,16 @@ pub trait Op {
 ```
 
 A required method is only as good as the `match` behind it: a `_ =>` arm in
-an impl's rule is a default for every variant added after it. So every
-`impl Op` block carries `#[deny(clippy::wildcard_enum_match_arm)]`: each rule
+an impl's rule is a default for every variant added after it, and so is one
+in the inherent method the impl delegates to (`ComputeOp::shape`,
+`HistogramOp::output_domain`, `lowered`, …). So `ops/mod.rs` and
+`geometry/ops.rs` carry `#![deny(clippy::wildcard_enum_match_arm)]` for the
+whole module tree (every `impl Op` block repeats it): each match over an enum
 lists its variants, and a new variant does not pass clippy until every rule
-says what it is. A rule's value is held to what runs where a test can see it:
+says what it is. A new method is covered without remembering an attribute.
+A match over an enum that is no op family opts out where it stands, with a
+`reason` (`masked_select`'s mask dtype). The lint does not see `matches!`,
+`if let`/`let … else`, a guard arm or a tuple pattern: review those by hand. A rule's value is held to what runs where a test can see it:
 `every_op_declared_a_view_shares_its_inputs_storage`
 (`tests/it/memory_effect_verification.rs`) runs every view op that declares
 `MemoryEffect::View` (the catalogue's samples, and the engine-internal views)
@@ -306,6 +264,23 @@ its passes read, and **adding a default to any of them is a regression** — an 
 declare its dtype rule would silently inherit `PreserveInput` and publish a
 schema execution cannot produce. The root `CLAUDE.md` names the five the
 planner's schema fold reads; the rule covers every required method.
+
+### Output-size budget
+
+`validation::validate_concrete` — the executor's call before an op runs on a
+row, behind `ViewExpr::try_apply_op` — runs `Op::validate` and then
+`validation::check_output_size`: the op's `OpShape` evaluated on the row's
+sizes, in checked arithmetic. An output with more elements than its inputs
+hold together and more bytes than `validation::output_budget()`
+(`ImageAdapter::decode_budget()` by default: `image`'s default `Limits`, the
+budget a decode is held to; the `POLARS_CV_MAX_OUTPUT_BYTES` environment
+variable replaces it with a byte count, or removes it with `none`) is `ValidationError::OutputTooLarge`, because a failed
+allocation aborts the process and no row policy sees it. An output no larger
+than its inputs is never refused. `check_output_size` takes the shape and
+dtype rules, not an `Op`, so the plugin's graph-only steps call the same
+function (`GraphStep::validate_concrete`); an output whose size only the data
+gives calls `check_output_shape` once it knows it. Guard:
+`tests/it/validation.rs::output_size_budget`.
 
 ## Alpha Channel Support
 
@@ -360,27 +335,22 @@ Key implementation points:
    `kernels/<kind>.rs` (see "Where code goes"); `ViewDto::execute` calls the entry
 5. Expose it to Python through the typed catalogue: re-bless, `gen_ops.py`,
    `maturin develop` — the full procedure is "Adding a New Operation" in the
-   root `CLAUDE.md`
+   root `AGENTS.md`
 
 ## Feature Flags
 
 Image codecs (`image`, `tiff`), resize (`fast_image_resize`) and perceptual
 hashing (`image_hasher`) are unconditional dependencies, not features:
 view-buffer is unpublished and nothing builds without them, so no op is
-`cfg`-gated and there is no feature-off stub. The remaining features gate
-interop modules only.
-
-| Feature | Dependencies | Purpose |
-|---------|-------------|---------|
-| `ndarray_interop` (default) | ndarray | Zero-copy ndarray views |
-| `arrow_interop` | arrow | Arrow buffer interop |
-| `polars_interop` | polars-arrow | Polars-specific Arrow interop |
-| `serde` | serde, serde_json, bytemuck | Serialization support |
+`cfg`-gated and there is no feature-off stub. `serde` and `serde_json` are
+unconditional too (the typed op wire, `mode`), and so is every
+`Serialize`/`Deserialize` derive. The remaining features gate interop
+modules only; `[features]` in `view-buffer/Cargo.toml` lists them.
 
 ## Removed Subsystems
 
-Two layers from view-buffer's original life as a standalone crate were deleted
-once nothing reached them. Both are listed here so the next author does not
+Three layers from view-buffer's original life as a standalone crate were deleted
+once nothing reached them. They are listed here so the next author does not
 reinvent them without a consumer:
 
 - **Pipeline composition (`ops/io.rs`).** `SourceFormat`, `SinkFormat` and
@@ -402,6 +372,20 @@ reinvent them without a consumer:
 
   If a cost/allocation explain surface is wanted later, build it against
   `MemoryEffect` and wire it to a user-facing API in the same change.
+- **Apache Arrow interop (the `arrow_interop` feature).** `interop/arrow.rs`
+  (`FromArrow`/`ToArrow`), `interop/arrow_ffi.rs` (the C Data Interface),
+  `ViewBuffer::from_arrow_buffer` and `BufferStorage::Arrow`. The plugin
+  reads columns through polars-arrow (`polars_interop`) and never enabled
+  it; only `--all-features` builds compiled it. Its safe constructors
+  checked neither length nor alignment, and every `match` over
+  `BufferStorage` carried an arm for it.
+
+## Robustness testing
+
+Two scheduled CI jobs (weekly and on manual dispatch, like `slow-tests`; both mirrored by `scripts/verify.sh --slow`) look for what the test suite cannot: memory-unsafety and panics on hostile input.
+
+- **Miri** — `scripts/miri.sh` (`rustup toolchain install nightly --component miri` and `cargo install cargo-nextest --locked` first) runs the unit tests of the unsafe core (`core::strided`, `map`, `buffer`, `convert`, `bytes`, `dispatch`, `layout`, `cut`, `dtype`) and the `it` soundness modules (`alignment_soundness`, `blob_write`, `stride_contract_fixes`, `zero_copy`, `tensor_view`, `polars_interop`) in about 6 minutes on a 14-core M-series laptop: under cargo-nextest each test is its own Miri process and eight run at a time, so the time is the longest single test's (about a minute), which is why a long sweep there is several tests and not one loop. Left out: the kernels, ops and `copy_counts`/`binary_views`/`resize_*` integration tests (minutes to hours per test under a ~100x slowdown, and safe code over the already-checked storage), `polars-cv` (a PyO3 cdylib), and the `half` f16 conversion tests (aarch64 FP16 / x86 F16C intrinsics Miri does not implement, `cfg_attr(miri, ignore)`). Property loops shrink under `cfg!(miri)`; the swept values are the same seeded prefix, so a normal run is unchanged. The runtime AVX2 dispatch (`core/dispatch.rs`) only branches on x86_64, where Miri reports no AVX2, so it interprets the portable build there and never the AVX2 one.
+- **Fuzzing** — `fuzz/` is its own cargo-fuzz crate (excluded from the workspace, so clippy, deny and the sdist never see it). Targets: `parse_blob` (the VIEW blob parser, plus `to_contiguous` on what it accepts), `image_decode` (`ImageAdapter::decode`, bounded by `image`'s 512 MiB decode budget; OpenEXR input is skipped, because exr 1.74.0 allocates a block's header-declared size up front, past that budget), `png_rows` (`decode_png_rows` with fuzzed rows/cols) and `jpeg_scaled` (the vendored zune-jpeg at each IDCT scale, held to 4096 x 4096). Each must return `Err`/`Ok`/`None`, never panic. Run one with `cd view-buffer && cargo +nightly fuzz run parse_blob fuzz/corpus/parse_blob fuzz/seeds/parse_blob -- -max_total_time=60`, or all with `scripts/fuzz.sh [SECONDS]` (needs `cargo install cargo-fuzz`). `fuzz/seeds/` holds a few committed seeds; the working corpus and `fuzz/artifacts/` (crashing inputs) are ignored. A crash is a bug: minimise it (`cargo fuzz tmin`), fix it in `view-buffer` and commit the input as a regression test; a crash in `vendor/` is reported, not patched here (`vendor/patches/README.md`).
 
 ## Tiling (Removed)
 
@@ -423,5 +407,5 @@ A tiled execution strategy was implemented, benchmarked, and removed — it did 
   lowering: they compute and store in f64 unfused, and the f32 kernel would
   round them. Equivalence is guarded by `tests/it/fused_ops.rs`, which
   compares every fused chain bit-for-bit against per-op execution.
-- Zero-copy interop avoids unnecessary allocations between Arrow, ndarray, and image
+- Zero-copy interop avoids unnecessary allocations between polars-arrow, ndarray, and image
 - Contiguous buffers enable SIMD-friendly iteration patterns

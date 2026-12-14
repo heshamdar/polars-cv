@@ -181,9 +181,9 @@ fn graph(op: &str, prefix: &str, sink: &str, dtype: DType) -> String {
 /// Allocations of at least `threshold` bytes one row of `graph` makes, or
 /// why it did not run. The row runs inline, on this thread.
 fn copies(graph: &str, input: &Series, threshold: usize) -> Result<usize, String> {
-    let compiled = CompiledGraph::compile(graph).map_err(|e| e.to_string())?;
+    let compiled = CompiledGraph::compile_json(graph).map_err(|e| e.to_string())?;
     let (out, count) = crate::test_alloc::large_allocations(threshold, || {
-        compiled.execute(std::slice::from_ref(input))
+        compiled.execute_without_credentials(std::slice::from_ref(input))
     });
     match out {
         Ok(s) if s.null_count() == 0 => Ok(count),

@@ -279,6 +279,10 @@ mod tests {
     /// for each element read as f32 (the conversion rule), for every edge
     /// value, over more than one block.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the `half` crate converts with aarch64 FP16 / x86 F16C intrinsics, which Miri does not implement"
+    )]
     fn f16_bits_are_the_per_element_conversion() {
         let values = half_edge_values();
         let buf = ViewBuffer::from_vec_with_shape(values.clone(), vec![values.len()]);
@@ -292,6 +296,10 @@ mod tests {
     /// as `cast(F32)` then `from_f32` always did), and any layout is read
     /// in logical order.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the `half` crate converts with aarch64 FP16 / x86 F16C intrinsics, which Miri does not implement"
+    )]
     fn f16_bits_read_every_dtype_and_layout() {
         let (h, w, c) = (37, 29, 3);
         let n = h * w * c;
@@ -414,7 +422,9 @@ mod tests {
             0.49999997,
             8_388_609.0,
         ];
-        let spread = (0..=u32::MAX).step_by(9973).map(f32::from_bits);
+        // Miri interprets ~100x slower: a sparser spread, the same specials.
+        let step = if cfg!(miri) { 9973 * 256 } else { 9973 };
+        let spread = (0..=u32::MAX).step_by(step).map(f32::from_bits);
         for x in specials.into_iter().chain(spread) {
             assert_eq!(u8::cast_from(x), x.round() as u8, "u8 {x:e}");
             assert_eq!(i8::cast_from(x), x.round() as i8, "i8 {x:e}");
@@ -432,9 +442,12 @@ mod tests {
             255.499_999_999_999_97,
             -32_768.500_000_000_01,
         ];
-        let spread = (0..=u64::MAX)
-            .step_by(0x0000_7FF3_9A5B_C001)
-            .map(f64::from_bits);
+        let step = if cfg!(miri) {
+            0x0000_7FF3_9A5B_C001 * 256
+        } else {
+            0x0000_7FF3_9A5B_C001
+        };
+        let spread = (0..=u64::MAX).step_by(step).map(f64::from_bits);
         for d in f64_specials.into_iter().chain(spread) {
             assert_f64_narrow_rule(d);
         }

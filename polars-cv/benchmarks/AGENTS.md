@@ -158,7 +158,7 @@ Defined in `conftest.py`. Controls image counts, sizes, warmup/iterations, and o
 
 ## Adding a New Framework
 
-1. Create `frameworks/my_framework_adapter.py`
+1. Create `frameworks/<name>_adapter.py`
 2. Implement `BaseFrameworkAdapter` (`frameworks/base.py`)
 3. Register in `run_benchmarks.py`
 
@@ -176,7 +176,7 @@ adapters are not covered: torch is not a dev dependency.
 
 ## Adding a New Scenario
 
-1. Create `scenarios/my_scenario.py`
+1. Create `scenarios/<name>.py`
 2. Define benchmark functions that accept adapters and config
 3. Register in `run_benchmarks.py`
 4. To make it selectable from the regression suite, add its name to

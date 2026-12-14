@@ -8,7 +8,7 @@ use view_buffer::geometry::label::LabelRegionMode;
 use view_buffer::geometry::transforms::RegionOp;
 use view_buffer::mode::{ColumnRef, Exec, Mode, NodeRef};
 use view_buffer::ops::{ComputeOp, Percent, Reduction};
-use view_buffer::ops::{Domain, OpShape, SpatialDependency, Sym};
+use view_buffer::ops::{Domain, OpShape, Refusal, SpatialDependency, Sym};
 use view_buffer::{BinaryOp, DType, IdentityRule, Op};
 
 use polars_cv_macros::{Ops, Resolve};
@@ -642,6 +642,27 @@ impl<M: Mode> GraphOp<M> {
             // Each crop reads the pixels its region names, wherever the row
             // puts them.
             Role::Crops { .. } => SpatialDependency::Global,
+        }
+    }
+
+    /// What about its input can make this op refuse a row.
+    pub fn refusal(&self) -> Refusal {
+        match self.role() {
+            Role::Binary(op, _) => op.refusal(),
+            // Each reads another node, whose shape its input must agree
+            // with, or its input's whole shape or content; no window moves
+            // across any of them.
+            Role::ApplyMask { .. }
+            | Role::ChannelMerge { .. }
+            | Role::ExtractShape
+            | Role::LabelReduce { .. }
+            | Role::ReduceMasked { .. }
+            | Role::MaskedSelect { .. }
+            | Role::NormalizePercentileMasked { .. }
+            | Role::ResizeLike { .. }
+            | Role::AssertShape { .. }
+            | Role::Regions(..)
+            | Role::Crops { .. } => Refusal::OnContent,
         }
     }
 

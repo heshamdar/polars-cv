@@ -1,3 +1,10 @@
+//! `ViewDto`: the engine's buffer-op vocabulary, one variant per op family,
+//! and the one dispatch from a plan step to its family's entry.
+//!
+//! Every variant is executable through `ViewExpr::apply_op`; graph-level
+//! concerns (several inputs, node references, domain changes) live in the
+//! polars-cv plugin's `GraphStep`, never here.
+
 use crate::core::buffer::ViewBuffer;
 use crate::mode::{Exec, Mode};
 use crate::ops::color::apply_color_convert;
@@ -72,6 +79,11 @@ impl<M: Mode> ViewDto<M> {
     /// How this operation's output depends on the spatial extent of its input.
     pub fn spatial_dependency(&self) -> crate::ops::spatial_rule::SpatialDependency {
         self.as_op().spatial_dependency()
+    }
+
+    /// What about its input can make this operation refuse a row.
+    pub fn refusal(&self) -> crate::ops::spatial_rule::Refusal {
+        self.as_op().refusal()
     }
 
     /// Under what condition this operation is a removable no-op.

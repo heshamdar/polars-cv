@@ -12,6 +12,89 @@ is in the git history of this file.
 
 ## [Unreleased]
 
+### Breaking changes
+
+- An op whose output would be larger than its input and over 512 MiB (the
+  image decode limit) is now that row's error, following `on_error`: `resize`,
+  `pad`, `warp_affine`, `rasterize`, `crops` and the like. It used to allocate,
+  and could abort the process. Set `POLARS_CV_MAX_OUTPUT_BYTES` to a byte
+  count, or to `none`, to change the limit.
+
+### Security
+
+- `allowed_roots` compares an `http(s)://` path as the URL that is requested:
+  `%2e%2e`, a backslash and similar spellings no longer read outside a root. A
+  URL or object key with a `.` or `..` segment, encoded or not, is refused.
+- An HTTP redirect is followed only to a location `allowed_roots` admits, and
+  the refusal names the location. `["*"]` still follows any `http(s)` redirect,
+  up to 10.
+- A remote read is refused past 1 GiB (set `POLARS_CV_MAX_REMOTE_BYTES`, in
+  bytes, to change the limit), and an HTTP read that receives nothing for 60
+  seconds fails instead of waiting.
+- A local path swapped for a symlink while it is being read can no longer
+  read outside `allowed_roots` (Linux and macOS).
+- `CloudOptions(token_command=...)` is stopped after 60 seconds and gets no
+  stdin; an error repeats only the end of its stderr.
+- A source's `cloud_options` values (tokens, keys) are no longer kept by the
+  process after its query, nor printed by `explain()`.
+
+### Changed
+
+- An `http(s)://` entry of `allowed_roots` with credentials, a query or a
+  fragment is an error. Host case and a default port no longer matter when a
+  path is compared with it.
+- A local path that is not a regular file (a device, a FIFO, a directory) is
+  an error rather than read.
+- With the default `OptFlags` a failing row's message may differ from the
+  one `OptFlags.none()` gives; the same rows fail (see `OptFlags`).
+- A crop after a blur, erode, dilate, rank filter or convolution with literal
+  parameters runs the filter on the cropped window, grown by the filter's
+  reach, not on the whole image. `OptFlags(neighborhood_window_pushdown=False)`
+  turns it off.
+- For such a pipeline the `tensor` sink's uncompacted `data` is the smaller
+  buffer the filter now produces. The array it holds is unchanged.
+- Under `decode_from_plan="approximate"` a PNG also stops at the last row a
+  leading `crop_clip` reads, and at the lowest window when several crops
+  share one decode; they used to decode in full.
+- An intermediate result several branches read is freed after the last of
+  them, not at the end of the row, and that branch may write it in place:
+  less memory per row for graphs with many shared intermediates.
+- `statistics()` adds a buffer's values up once for `sum`, `mean`, `std` and
+  `sample_std`, and `min`/`max` of a float buffer are several times faster.
+  Results are unchanged.
+
+### Fixed
+
+- A row with a null operand of a binary op (`a.multiply(b)`) is null when a
+  later step in the chain reads `this`; it raised "'this' needs the shape".
+- A multi-output graph sharing a flip or similar under a removed no-op no
+  longer fails to build with `KeyError: '_cse_2'`.
+- A row whose step fails before a later step's null per-row parameter
+  fails; under `on_null_param("null")` it was null.
+- `apply_lut(table).crop(...)` raises when a value outside the crop is past
+  the table, as `apply_lut` alone does; the crop ran first and hid it.
+- A `pad` of zero pixels whose fill value is a null per-row parameter nulls
+  or fails its row; the pad was removed and the row returned its image.
+- A crop after a step with a null per-row parameter no longer runs first:
+  the row is null (or raises for the parameter), not refused by the crop.
+- A crop after a gray-to-colour `convert_color` or a palette `apply_lut` no
+  longer runs first: an image the step refuses as over the output memory
+  limit is still refused.
+- `source(decode_max_size=)` no longer decodes a JPEG whose scaled decode
+  would exceed the image decode memory limit: such a file is decoded in full,
+  or refused with the limit's error.
+- A panic while a pipeline's output column is built is reported as a
+  `ComputeError` naming the pipeline, not a bare `PanicException`.
+- `adjust_brightness` saturates at the pixel dtype's own range instead of 255:
+  a `u16` image at 65535, `i16` at 32767, a float image at 1.0 (floats were
+  not clamped). `u8` results are unchanged.
+- An empty VIEW blob (a zero-sized axis) with sizes or strides too large to
+  address is refused or read as empty. A debug build panicked on it.
+- A row that panics while its ops are planned no longer fails the later rows
+  of the same call.
+- `cloud_options={"anonymous": ...}` given as text other than `"true"` or
+  `"false"` is an error; it was read as `False`.
+
 ## [0.43.0] — 2026-12-08
 
 Every reduction is one method, `reduce()`, and an output's own type is

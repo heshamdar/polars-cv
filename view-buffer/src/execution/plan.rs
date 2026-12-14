@@ -1,4 +1,5 @@
-//! Execution plan types and the executor.
+//! `ExecutionPlan`: a source buffer and the flat list of `PlanStep`s (an op,
+//! or a materialisation before one) that `ViewExpr::plan` lowers a chain to.
 
 use crate::core::buffer::ViewBuffer;
 use crate::ops::ViewDto;

@@ -16,6 +16,7 @@ mod binary_exact;
 mod binary_views;
 mod blob_write;
 mod blur_dtype;
+mod brightness_dtype_range;
 mod clamp_fusion;
 mod convolve_ref;
 mod copy_counts;

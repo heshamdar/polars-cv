@@ -2,7 +2,7 @@
 //!
 //! This module provides adapters for zero-copy integration with external libraries:
 //! - ndarray: N-dimensional array support
-//! - Arrow: Apache Arrow buffer interop
+//! - polars: polars-arrow buffer interop
 //! - image: Image processing library support
 
 use crate::core::buffer::{BufferError, ViewBuffer};
@@ -31,12 +31,6 @@ pub fn validate_layout(buf: &ViewBuffer, target: ExternalLayout) -> Result<(), B
 
 #[cfg(feature = "ndarray_interop")]
 pub mod ndarray;
-
-#[cfg(feature = "arrow_interop")]
-pub mod arrow;
-
-#[cfg(feature = "arrow_interop")]
-pub mod arrow_ffi;
 
 pub mod fir;
 

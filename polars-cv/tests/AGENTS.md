@@ -9,19 +9,11 @@ All Python tests for polars-cv. Tests use **pytest** exclusively. Coverage inclu
 
 ## Running Tests
 
-To verify a change, run **`scripts/verify.sh`** from the repo root. It runs
-every check CI runs on a push or PR, prints each one's exit code and duration,
-and ends in a single `PASS`/`FAIL` line computed from those codes.
-`scripts/verify.sh --slow` adds the slow lane (CI's weekly job); run it before
-a release and after engine changes.
-
-Use it in preference to running the checks by hand and reading the output.
-Reading a *filtered view* of a check has produced false "all green" reports
-here more than once: a `grep | head` that cut the failing suite off below the
-fold, and a `maturin … | tail` whose reported exit code belonged to `tail`
-rather than to `maturin`. Both looked exactly like success. If you do run a
-check by hand, take its exit code directly — `cmd | tail` returns `tail`'s
-status, so use `${PIPESTATUS[0]}` or `set -o pipefail`.
+To verify a change, run **`scripts/verify.sh`** from the repo root (the rule,
+and why never to read a filtered view of a check, is "Verification" in the root
+[`CLAUDE.md`](../../CLAUDE.md#verification)). If you do run a check by hand,
+take its exit code directly — `cmd | tail` returns `tail`'s status, so use
+`${PIPESTATUS[0]}` or `set -o pipefail`.
 
 `test_verify_script_covers_every_ci_check` pins the script to CI, so a check
 added to one and not the other fails rather than leaving a local `PASS` that
@@ -49,10 +41,8 @@ call `.collect()` and let the lane decide. An assertion about a row number uses
 `tests/_rows.py::assert_names_row`, which holds on every engine.
 `test_engine_pin_guard.py` rejects a pin.
 
-The compiled plugin (`.so`/`.pyd`) must exist at `python/polars_cv/_lib.abi3.so`.
-Build it with `maturin develop` — **debug**, not `--release`. That is what CI and
-`scripts/verify.sh` build, the whole suite passes against it, and a release
-build costs several minutes per iteration for no test-visible difference.
+The compiled plugin (`.so`/`.pyd`) must exist at `python/polars_cv/_lib.abi3.so`:
+build it with `maturin develop` (debug).
 
 ### Markers and CI lanes
 
@@ -391,10 +381,7 @@ Rules:
 
 If a change alters what a caller sees — a signature, whether something raises,
 a dtype — exercise the **user-facing entry point**, not just the helper you
-edited. A change that made `_polars_dtype_to_cv` raise for boolean masks was
-verified at the planner and shipped as a bug fix; it had in fact broken the
-documented input shape for `ContourMatcher`, which one call through the public
-API would have shown.
+edited.
 
 ## Multi-Fix Commits
 

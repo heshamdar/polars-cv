@@ -15,4 +15,25 @@ disallowed-methods = [
     # is the one parser, and returns the diagnosis without it
     # (`tests/test_message_hygiene.py`).
     { path = "serde_json::from_str", reason = "use crate::wire::from_str, whose errors carry no JSON position (clippy.toml)" },
+    # One element conversion: `CastFrom` rounds half away from zero and
+    # saturates (NaN to 0), for every pair of dtypes. `NumCast` truncates and
+    # returns `None` out of range, so a kernel using it stores a different
+    # value than a `cast` of the same number. The two allows are the
+    # pre-rewrite blur and warp kept verbatim as test oracles.
+    { path = "num_traits::NumCast::from", reason = "use view_buffer::core::convert::CastFrom, the one element conversion (clippy.toml)" },
+    { path = "num_traits::cast", reason = "use view_buffer::core::convert::CastFrom, the one element conversion (clippy.toml)" },
+    # One HTTP client: `cloud::http_client` turns redirects off (`read_http`
+    # asks the caller's `PathPolicy` about each one) and bounds a stalled
+    # read. A second client follows redirects out of `allowed_roots`.
+    { path = "reqwest::Client::new", reason = "use cloud::http_client, which sets the redirect policy and timeouts (clippy.toml)" },
+    { path = "reqwest::Client::builder", reason = "use cloud::http_client, which sets the redirect policy and timeouts (clippy.toml)" },
+    # One way to open a path a user gave: `fetch::LocalFile::open`, which
+    # opens the resolved path, refuses what is not a regular file and checks
+    # again which file the handle holds (a symlink swapped in mid-read).
+    # `std::fs::read` is not listed: credential files, the build script and
+    # test fixtures read with it.
+    { path = "std::fs::File::open", reason = "open a user's path with fetch::LocalFile::open, which holds it to allowed_roots (clippy.toml)" },
+    # One child process: `cloud_auth::run_token_command` gives it no stdin, no
+    # shell, a timeout and a bound on what it may print.
+    { path = "std::process::Command::new", reason = "use cloud_auth::run_token_command, which bounds the child's time and output (clippy.toml)" },
 ]

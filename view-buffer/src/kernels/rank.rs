@@ -75,7 +75,7 @@ fn rank_filter_values(
                         );
                     }
                 }
-                out.push(crate::ops::reduction::percentile_of(&mut window, q));
+                out.push(crate::kernels::reduction::percentile_of(&mut window, q));
             }
         }
     }

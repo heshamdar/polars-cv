@@ -61,7 +61,7 @@ class TestNodes:
         flags = None if optimized else False
         graph = expr.graph(CUTOUT_SINKS, opt_flags=flags)
         text = expr.explain(CUTOUT_SINKS, optimized=optimized)
-        assert len(NODE_LINE.findall(text)) == len(graph._nodes)
+        assert len(NODE_LINE.findall(text)) == len(graph._physical_nodes())
         # Execution order: a node is listed after every node it reads.
         listed = NODE_LINE.findall(text)
         for line in text.splitlines():

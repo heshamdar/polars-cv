@@ -4,9 +4,9 @@
 
 polars-cv's outputs are checked against independent implementations: OpenCV,
 SciPy, NumPy, PIL and imagehash, or a written definition where
-no library computes the same thing. 1,210 tests over 115 ops ran and
-passed at commit `2e06c7aa` on 2026-12-07, with
-polars-cv 0.42.0, polars 2.2.0, numpy 2.5.3, opencv-python 5.1.0.95, scipy 1.16.3, pillow 13.0.0, imagehash 4.3.2.
+no library computes the same thing. 1,218 tests over 115 ops ran and
+passed at commit `d8bf8c0b` on 2026-12-09, with
+polars-cv 0.43.0, polars 2.2.0, numpy 2.5.3, opencv-python 5.1.0.95, scipy 1.16.3, pillow 13.0.0, imagehash 4.3.2.
 
 Every test declares what it compares and the tolerance it asserts
 (`@pytest.mark.parity` in `tests/reference/`). A reference test without a
@@ -19,15 +19,15 @@ coverage. CI runs every one of these tests on every push.
 
 | Checked against | Tests passing | Ops |
 |---|---:|---|
-| NumPy | 688 | `abs`, `add`, `add_constant`, `adjust_contrast`, `adjust_gamma`, `apply_lut`, `apply_mask`, `area`, `bitwise_and`, `bitwise_or`, `blend`, `cast`, `ceil`, `channel_merge`, `channel_select`, `channel_swap`, `clamp`, `clamp_max`, `clamp_min`, `convert_color`, `convolve2d`, `coordinate_grid`, `crop`, `crop_pad`, `difference`, `dilate`, `divide`, `erode`, `flip_h`, `flip_v`, `floor`, `grayscale`, `histogram`, `intersection`, `invert`, `maximum`, `minimum`, `morphology_close`, `morphology_gradient`, `morphology_open`, `multiply`, `neg`, `normalize`, `normalize_preset`, `pad`, `pad_to_size`, `rasterize`, `reciprocal`, `reduce`, `reduce_argmax`, `reduce_argmin`, `round`, `scale`, `sign`, `sqrt`, `square`, `subtract`, `subtract_constant`, `symmetric_difference`, `to_bgr`, `trunc`, `union` |
-| Definition | 202 | `adjust_brightness`, `adjust_contrast`, `adjust_gamma`, `apply_lut`, `area`, `assert_shape`, `blur`, `boundary`, `canny`, `cast`, `channel_swap`, `clamp`, `contour.densify`, `contour.difference`, `contour.intersection`, `contour.iou`, `contour.offset`, `contour.smooth`, `contour.stroke`, `contour.symmetric_difference`, `contour.union`, `contour.union_all`, `convert_color`, `convolve2d`, `densify`, `difference`, `dilate`, `distance_transform`, `equalize_histogram`, `erode`, `grayscale`, `intersection`, `invert`, `morphology_close`, `morphology_gradient`, `morphology_open`, `offset`, `perceptual_hash`, `rasterize`, `sharpen`, `smooth`, `sobel`, `sqrt`, `stroke`, `symmetric_difference`, `to_hsv`, `to_lab`, `to_ycbcr`, `union`, `union_all`, `warp_affine` |
+| NumPy | 692 | `abs`, `add`, `add_constant`, `adjust_brightness`, `adjust_contrast`, `adjust_gamma`, `apply_lut`, `apply_mask`, `area`, `bitwise_and`, `bitwise_or`, `blend`, `cast`, `ceil`, `channel_merge`, `channel_select`, `channel_swap`, `clamp`, `clamp_max`, `clamp_min`, `convert_color`, `convolve2d`, `coordinate_grid`, `crop`, `crop_pad`, `difference`, `dilate`, `divide`, `erode`, `flip_h`, `flip_v`, `floor`, `grayscale`, `histogram`, `intersection`, `invert`, `maximum`, `minimum`, `morphology_close`, `morphology_gradient`, `morphology_open`, `multiply`, `neg`, `normalize`, `normalize_preset`, `pad`, `pad_to_size`, `rasterize`, `reciprocal`, `reduce`, `reduce_argmax`, `reduce_argmin`, `round`, `scale`, `sign`, `sqrt`, `square`, `subtract`, `subtract_constant`, `symmetric_difference`, `to_bgr`, `trunc`, `union` |
+| Definition | 203 | `adjust_brightness`, `adjust_contrast`, `adjust_gamma`, `apply_lut`, `area`, `assert_shape`, `blur`, `boundary`, `canny`, `cast`, `channel_swap`, `clamp`, `contour.densify`, `contour.difference`, `contour.intersection`, `contour.iou`, `contour.offset`, `contour.smooth`, `contour.stroke`, `contour.symmetric_difference`, `contour.union`, `contour.union_all`, `convert_color`, `convolve2d`, `densify`, `difference`, `dilate`, `distance_transform`, `equalize_histogram`, `erode`, `grayscale`, `intersection`, `invert`, `morphology_close`, `morphology_gradient`, `morphology_open`, `offset`, `perceptual_hash`, `rasterize`, `sharpen`, `smooth`, `sobel`, `sqrt`, `stroke`, `symmetric_difference`, `to_hsv`, `to_lab`, `to_ycbcr`, `union`, `union_all`, `warp_affine` |
 | OpenCV | 160 | `apply_lut`, `bbox.nms`, `blur`, `canny`, `contour.area`, `contour.bounding_box`, `contour.centroid`, `contour.contains_point`, `contour.convex_hull`, `contour.dice`, `contour.flip`, `contour.hausdorff_distance`, `contour.iou`, `contour.is_convex`, `contour.normalize`, `contour.perimeter`, `contour.scale`, `contour.simplify`, `contour.to_absolute`, `contour.translate`, `contour.winding`, `convert_color`, `dilate`, `equalize_histogram`, `erode`, `extract_contours`, `grayscale`, `laplacian`, `morphology_close`, `morphology_gradient`, `morphology_open`, `rasterize`, `rotate_and_scale`, `sharpen`, `shear`, `sobel`, `stroke`, `warp_affine` |
 | Hand-computed | 48 | `adjust_brightness`, `adjust_contrast`, `adjust_gamma`, `apply_lut`, `area`, `channel_select`, `channel_swap`, `convert_color`, `coordinate_grid`, `difference`, `grayscale`, `intersection`, `invert`, `offset`, `on_error`, `rasterize`, `resize`, `stroke`, `symmetric_difference`, `union`, `union_all` |
 | SciPy | 47 | `dilate`, `distance_transform`, `erode` |
 | Python | 22 | `densify`, `smooth` |
 | imagehash | 22 | `perceptual_hash` |
 | matplotlib | 20 | `rasterize` |
-| Cross-check | 1 | `distance_transform`, `extract_contours`, `point.signed_distance_to_contour` |
+| Cross-check | 4 | `adjust_brightness`, `distance_transform`, `extract_contours`, `point.signed_distance_to_contour` |
 
 ## End to end against PIL
 
@@ -213,9 +213,14 @@ Where the differences come from (from `benchmarks/bench/parity.py`):
 | `perceptual_hash` | imagehash `phash` (64-bit, hash_size=16 for 256 bits), `average_hash` and `dhash` on the same images | Hamming bits: phash <= 4 (<= 12 on a colour gradient), 256-bit <= 40, average/difference <= 10 on smooth images | 17 | [test_perceptual_hash_ref.py](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/tests/reference/test_perceptual_hash_ref.py) |
 | `perceptual_hash` | imagehash `phash` (default 64-bit, and hash_size=16 for 256 bits) | Hamming bits: <= 2 at 32x32, exact on flat/gradient, <= 4 resized, <= 40 of 256 | 4 | [test_perceptual_hash_ref.py](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/tests/reference/test_perceptual_hash_ref.py) |
 | `perceptual_hash` | imagehash `phash`, `average_hash` and `dhash`, bits read most significant first | <= 2 Hamming bits for every algorithm | 1 | [test_perceptual_hash_ref.py](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/tests/reference/test_perceptual_hash_ref.py) |
+| `adjust_brightness` | Cross-check: `scale(f).clamp(0, 255)`, the pair it was before it was an op, on every u8 value | exact | 3 | [test_phase1_ref.py](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/tests/reference/test_phase1_ref.py) |
+| `adjust_brightness` | Definition: an f32 left by a promoting op is a float image, saturating at 1.0 | exact | 1 | [test_phase1_ref.py](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/tests/reference/test_phase1_ref.py) |
 | `adjust_brightness` | Definition: brightness factor 1.0 preserves values (u8 -> f32) | atol 1e-4 | 1 | [test_phase1_ref.py](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/tests/reference/test_phase1_ref.py) |
 | `adjust_brightness` | Hand-computed expected values: 200 * 2.0 saturates at 255 | atol 1e-4 | 1 | [test_phase1_ref.py](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/tests/reference/test_phase1_ref.py) |
-| `adjust_brightness` | Hand-computed expected values: lowers to `scale` then `clamp` | exact | 1 | [test_phase1_ref.py](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/tests/reference/test_phase1_ref.py) |
+| `adjust_brightness` | Hand-computed expected values: one `adjust_brightness` op | exact | 1 | [test_phase1_ref.py](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/tests/reference/test_phase1_ref.py) |
+| `adjust_brightness` | NumPy `clip(x * factor, 0, 1)` on f32: a float image is in [0, 1] | exact | 1 | [test_phase1_ref.py](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/tests/reference/test_phase1_ref.py) |
+| `adjust_brightness` | NumPy `clip(x * factor, 0, 32767)` on i16: the dtype's own range | exact | 1 | [test_phase1_ref.py](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/tests/reference/test_phase1_ref.py) |
+| `adjust_brightness` | NumPy `clip(x * factor, 0, 65535)` on u16: the dtype's own range | exact | 2 | [test_phase1_ref.py](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/tests/reference/test_phase1_ref.py) |
 | `adjust_contrast` | Definition: contrast factor 1.0 is the identity (u8 -> f32) | atol 1e-4 | 1 | [test_phase1_ref.py](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/tests/reference/test_phase1_ref.py) |
 | `adjust_contrast` | Hand-computed expected values: planned dtype u8 -> f32 | exact | 1 | [test_phase1_ref.py](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/tests/reference/test_phase1_ref.py) |
 | `adjust_contrast` | NumPy `(img - mean) * factor + mean` in f32 | atol 1e-2 | 1 | [test_phase1_ref.py](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/tests/reference/test_phase1_ref.py) |

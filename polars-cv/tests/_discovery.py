@@ -285,3 +285,57 @@ def workflow_files() -> list[Path]:
         sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")),
         "GitHub Actions workflows",
     )
+
+
+#: Directory names :func:`repo_files` does not descend into: build output,
+#: environments and tool caches, none of which a document can mean by a path.
+_PRUNED_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "target",
+        "node_modules",
+        "site",
+        "__pycache__",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".hypothesis",
+        ".mypy_cache",
+    }
+)
+
+#: The hand-written agent documents, by file name, wherever they sit.
+AGENT_DOC_NAMES: frozenset[str] = frozenset(
+    {"AGENTS.md", "CLAUDE.md", "GLOSSARY.md", "CONTRIBUTING.md"}
+)
+
+
+def repo_files() -> list[Path]:
+    """Every file in the checkout, bar build output, caches and nested checkouts.
+
+    What a path written in a document can resolve against. Directories are
+    pruned by name (:data:`_PRUNED_DIRS`) before they are entered, so the walk
+    never reads ``target/``.
+    """
+    found: list[Path] = []
+    pending = [REPO_ROOT]
+    while pending:
+        directory = pending.pop()
+        for entry in directory.iterdir():
+            if entry.is_dir():
+                nested = (entry / ".git").exists()
+                if entry.name not in _PRUNED_DIRS and not nested:
+                    pending.append(entry)
+            else:
+                found.append(entry)
+    return discovered(sorted(found), "repository files")
+
+
+def agent_docs() -> list[Path]:
+    """The hand-written agent documents: every ``AGENTS.md``, and the root
+    ``CLAUDE.md``, ``GLOSSARY.md`` and ``CONTRIBUTING.md``."""
+    return discovered(
+        [path for path in repo_files() if path.name in AGENT_DOC_NAMES],
+        "agent documents",
+    )

@@ -9,9 +9,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import subprocess
-import sys
-from pathlib import Path
 from typing import Any
 
 import polars as pl
@@ -19,7 +16,6 @@ import pytest
 
 from polars_cv import Pipeline
 from polars_cv._graph import PipelineGraph
-from polars_cv._graph_passes import GRAPH_PASSES
 from polars_cv._optimize import (
     ENGINE_PASS_NAMES,
     LOGICAL_PASS_NAMES,
@@ -31,7 +27,7 @@ from polars_cv._optimize import (
     resolve_opt_flags,
 )
 from polars_cv._types import SlotTable
-from tests._plan_view import op_names, ops_of
+from tests._plan_view import graph_ops, op_names, ops_of
 from tests.conftest import plugin_required
 
 
@@ -59,7 +55,8 @@ def _graph_of(pipe: Pipeline) -> PipelineGraph:
 
 
 def _node_ops(graph: PipelineGraph) -> list[str]:
-    return op_names(graph._nodes["n"].pipeline)
+    (ops,) = graph_ops(graph)
+    return ops
 
 
 class TestRegistry:
@@ -70,42 +67,7 @@ class TestRegistry:
         for spec in OPTIMIZATION_PASSES:
             assert isinstance(spec, PassSpec)
             assert spec.summary
-            assert spec.tier in ("graph", "logical", "engine")
-
-    def test_the_graph_tier_is_declared_by_python_alone(self) -> None:
-        """A graph-scope pass has one declaration, ``_graph_passes``: Rust's
-        catalogue (``LogicalPass`` + the engine's) never also names it."""
-        graph = {spec.name for spec in OPTIMIZATION_PASSES if spec.tier == "graph"}
-        assert graph == {name for name, _, _ in GRAPH_PASSES}
-        root = Path(__file__).resolve().parent
-        rust = json.loads((root / "golden" / "pass_catalog.json").read_text())
-        assert graph.isdisjoint(p["name"] for p in rust)
-        assert {p["tier"] for p in rust} <= {"logical", "engine"}
-
-    def test_a_graph_pass_without_an_implementation_refuses_the_import(
-        self,
-    ) -> None:
-        """Declaring a graph-scope pass ``PipelineGraph`` cannot run is refused
-        when ``PipelineGraph``'s module imports, not skipped when ``optimize``
-        runs."""
-        path = Path(__file__).resolve().parents[1] / "python" / "polars_cv"
-        script = f"""
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location(
-    "polars_cv._graph_passes", {str(path / "_graph_passes.py")!r}
-)
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-module.GRAPH_PASSES += (("unimplemented_pass", "graph", "Nothing runs it."),)
-sys.modules["polars_cv._graph_passes"] = module
-import polars_cv._graph
-"""
-        result = subprocess.run(
-            [sys.executable, "-c", script], capture_output=True, text=True, check=False
-        )
-        assert result.returncode != 0
-        assert "ImportError" in result.stderr
-        assert "unimplemented_pass" in result.stderr
+            assert spec.tier in ("logical", "engine")
 
     def test_tier_partitions_the_registry(self) -> None:
         assert set(LOGICAL_PASS_NAMES) | set(ENGINE_PASS_NAMES) == set(PASS_NAMES)
@@ -123,7 +85,6 @@ import polars_cv._graph
         silently disable the switch. Logical passes are left off so no compiled
         plugin is needed.
         """
-        import json
 
         # Engine on, logical off.
         flags_on = OptFlags(**{n: (n in ENGINE_PASS_NAMES) for n in PASS_NAMES})
@@ -349,10 +310,6 @@ def _shape_ref() -> "pl.Expr":
     )
 
 
-def _shape_node_ops(graph: PipelineGraph, node_id: str) -> list[str]:
-    return op_names(graph._nodes[node_id].pipeline)
-
-
 class TestToExprRequiresOptimization:
     """``to_expr`` refuses an un-optimized graph — optimization has one site.
 
@@ -390,8 +347,7 @@ class TestToExprRequiresOptimization:
         graph = pl.col("img").cv.pipe(_removable_op_pipe()).graph("tensor")
         assert graph._optimized is True
         # sink() auto-generates the node id, so read the sole node generically.
-        (only_node,) = graph._nodes.values()
-        assert op_names(only_node.pipeline) == ["resize"]
+        assert graph_ops(graph) == [["resize"]]
 
 
 def _crop_after_pointwise_pipe() -> Pipeline:
@@ -463,8 +419,9 @@ class TestSpatialWindowPushdown:
             "crop",
         ]
 
-    def test_neighborhood_op_is_a_barrier(self) -> None:
-        # blur is Neighborhood: a crop may not cross it in this phase.
+    def test_neighborhood_op_is_a_barrier_to_a_bare_crop(self) -> None:
+        # blur is Neighborhood: a crop does not cross it as it stands. (The
+        # neighbourhood pushdown crosses it with a grown window instead.)
         pipe = (
             Pipeline()
             .source("image_bytes")
@@ -473,8 +430,29 @@ class TestSpatialWindowPushdown:
             .crop(top=0, left=0, height=8, width=8)
         )
         graph = _graph_of(pipe)
-        graph.optimize(OptFlags.all())
+        graph.optimize(OptFlags.parse("all,-neighborhood_window_pushdown"))
         assert _node_ops(graph) == ["grayscale", "blur", "crop"]
+
+    def test_a_crop_is_taken_before_a_filter_as_a_grown_window(self) -> None:
+        pipe = (
+            Pipeline()
+            .source("image_bytes")
+            .grayscale()
+            .blur(1.0)
+            .crop(top=10, left=10, height=8, width=8)
+        )
+        graph = _graph_of(pipe)
+        graph.optimize(OptFlags.all())
+        # The grown window is a window like any other, so it also moves ahead
+        # of the pointwise op before the blur.
+        assert _node_ops(graph) == ["crop_clip", "grayscale", "blur", "crop"]
+        (node,) = graph._physical_nodes().values()
+        grown, _, _, inner = node["ops"]
+        # blur(1.0) reads 3 pixels out.
+        assert (grown["top"], grown["left"]) == (7, 7)
+        assert (grown["height"], grown["width"]) == (14, 14)
+        assert (inner["top"], inner["left"]) == (3, 3)
+        assert (inner["height"], inner["width"]) == (8, 8)
 
     def test_geometric_op_is_a_barrier(self) -> None:
         # resize is Geometric: a crop may not cross it in this phase.
@@ -529,7 +507,7 @@ class TestSpatialWindowPushdown:
 
         def op_lists(flags: OptFlags) -> list[list[str]]:
             graph = expr.graph("tensor", opt_flags=flags)
-            return [op_names(n.pipeline) for n in graph._nodes.values()]
+            return graph_ops(graph)
 
         assert op_lists(OptFlags.all()) == [["crop", "grayscale"]]
         no_cse = OptFlags.parse("all,-common_subexpression_elimination")
@@ -557,21 +535,21 @@ class TestShapeSubpipelineStaging:
 
     @plugin_required
     def test_shape_subpipeline_optimization_respects_opt_flags(self) -> None:
-        # graph() builds + optimizes the graph without registering the expr. The shape node id is the shape ref's own node id;
-        # inspect its ops under each flag.
+        # graph() builds + optimizes the graph without registering the expr.
+        # The shape node is the one that resizes; inspect its ops under each
+        # flag.
         shape = _shape_ref()
-        shape_id = shape._node_id
         contour = Pipeline().source("contour").rasterize(shape=shape)
 
         on = pl.col("c").cv.pipe(contour).graph("tensor", opt_flags=OptFlags.all())
-        assert _shape_node_ops(on, shape_id) == ["resize"]
+        assert ["resize"] in graph_ops(on)
 
         off = (
             pl.col("c")
             .cv.pipe(contour)
             .graph("tensor", opt_flags=OptFlags(identity_elimination=False))
         )
-        assert _shape_node_ops(off, shape_id) == ["resize", "crop"]
+        assert ["resize", "crop"] in graph_ops(off)
 
     @plugin_required
     def test_shape_subpipeline_output_identical_under_flags(self) -> None:
@@ -669,10 +647,10 @@ class TestIdentityElimination:
         assert _node_ops(g) == ["pad"]
 
     @plugin_required
-    def test_zero_pad_with_expression_fill_is_still_removed(self) -> None:
-        # Amounts are literally zero, so no pixels are added and the fill value
-        # is never used: an expression on the irrelevant `value` param does not
-        # stop the elimination.
+    def test_zero_pad_with_expression_fill_is_kept(self) -> None:
+        # The fill value writes no pixel, but a null in its column ends the
+        # row at the pad (or fails it), which the row would not do without
+        # the pad: a step with a per-row parameter is never removed.
         g = _graph_of(
             Pipeline()
             .source("image_bytes")
@@ -680,7 +658,7 @@ class TestIdentityElimination:
             .grayscale()
         )
         g.optimize(OptFlags.all())
-        assert _node_ops(g) == ["grayscale"]
+        assert _node_ops(g) == ["pad", "grayscale"]
 
     @plugin_required
     def test_redundant_cast_is_removed(self) -> None:
@@ -774,7 +752,7 @@ class TestIdentityElimination:
             .pad(top=0, bottom=0, left=0, right=0)
             .crop(top=0, left=0, height=10, width=10)
         ).graph("tensor", opt_flags=OptFlags.all())
-        ops = [op_names(n.pipeline) for n in graph._nodes.values()]
+        ops = graph_ops(graph)
         assert ["assert_shape"] in ops and ["crop"] not in ops
 
     @plugin_required
@@ -790,7 +768,7 @@ class TestIdentityElimination:
         graph = upstream.pipe(
             Pipeline().crop(top=0, left=0, height=10, width=10)
         ).graph("tensor", opt_flags=OptFlags.all())
-        ops = [op_names(n.pipeline) for n in graph._nodes.values()]
+        ops = graph_ops(graph)
         assert ["resize"] in ops and ["crop"] not in ops
 
 
@@ -815,9 +793,13 @@ class TestSpatialPushdownGuard:
         pipe = pipe.crop(top=0, left=0, height=8, width=8)
         assert op_names(pipe) == ["grayscale", "apply_mask", "crop"]
 
-        pipe._run_node_pass("spatial_window_pushdown")
+        graph = PipelineGraph()
+        graph.add_node(mask._node_id, mask._pipeline, column=pl.col("m"))
+        graph.add_node("n", pipe, column=pl.col("img"))
+        graph.set_output("n", "tensor")
+        graph.optimize(OptFlags.parse("spatial_window_pushdown"))
         # The crop stays put: apply_mask reads a sibling node, so it is a barrier.
-        assert op_names(pipe) == ["grayscale", "apply_mask", "crop"]
+        assert ["grayscale", "apply_mask", "crop"] in graph_ops(graph)
 
     @plugin_required
     def test_control_crop_crosses_a_pointwise_run(self) -> None:
@@ -825,5 +807,6 @@ class TestSpatialPushdownGuard:
         # the barrier above is what stopped it (not an inert pass).
         pipe = Pipeline().source("image_bytes").grayscale().invert()
         pipe = pipe.crop(top=1, left=1, height=8, width=8)
-        pipe._run_node_pass("spatial_window_pushdown")
-        assert op_names(pipe) == ["crop", "grayscale", "invert"]
+        graph = _graph_of(pipe)
+        graph.optimize(OptFlags.parse("spatial_window_pushdown"))
+        assert _node_ops(graph) == ["crop", "grayscale", "invert"]

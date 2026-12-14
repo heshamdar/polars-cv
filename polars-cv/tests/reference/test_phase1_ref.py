@@ -368,6 +368,119 @@ class TestAdjustBrightness:
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_allclose(actual, np.full((8, 8, 3), 255.0), atol=1e-4)
 
+    @staticmethod
+    def _brightened(
+        values: np.ndarray, pl_dtype: pl.DataType, **source: str
+    ) -> np.ndarray:
+        """``adjust_brightness(factor=1.5)`` of one row of *values*, read back."""
+        df = pl.DataFrame(
+            {"a": pl.Series([values.tolist()], dtype=pl.Array(pl_dtype, values.shape))}
+        )
+        pipe = Pipeline().source("array", **source).adjust_brightness(factor=1.5)
+        out = df.select(o=pl.col("a").cv.pipe(pipe).sink("tensor"))
+        return numpy_from_struct(out.row(0)[0])
+
+    @pytest.mark.parity(
+        ops=["adjust_brightness"],
+        against="NumPy `clip(x * factor, 0, 65535)` on u16: the dtype's own range",
+        tolerance="exact",
+    )
+    @pytest.mark.parametrize("source", [{}, {"dtype": "u16"}], ids=["auto", "declared"])
+    def test_brightness_saturates_at_a_u16_images_own_range(self, source: dict) -> None:
+        """A 16-bit image saturates at 65535, its dtype's largest value (Rust's
+        ``DType::value_range_max``, which gamma, invert and the colour
+        conversions read), not at 255. The bound is read where the row runs,
+        so it is the same whether or not the source declares its dtype."""
+        values = np.array([[0, 100, 200, 1000, 40000, 65535]], np.uint16)
+        out = self._brightened(values, pl.UInt16(), **source)
+        expected = np.clip(values.astype(np.float32) * 1.5, 0, 65535)
+        assert np.array_equal(out, expected), out.ravel().tolist()
+
+    @pytest.mark.parity(
+        ops=["adjust_brightness"],
+        against="NumPy `clip(x * factor, 0, 32767)` on i16: the dtype's own range",
+        tolerance="exact",
+    )
+    def test_brightness_saturates_at_an_i16_images_own_range(self) -> None:
+        values = np.array([[-200, 0, 100, 200, 20000, 32767]], np.int16)
+        out = self._brightened(values, pl.Int16(), dtype="i16")
+        expected = np.clip(values.astype(np.float32) * 1.5, 0, 32767)
+        assert np.array_equal(out, expected), out.ravel().tolist()
+
+    @pytest.mark.parity(
+        ops=["adjust_brightness"],
+        against="NumPy `clip(x * factor, 0, 1)` on f32: a float image is in [0, 1]",
+        tolerance="exact",
+    )
+    def test_brightness_saturates_a_float_image_at_one(self) -> None:
+        """A float image is in [0, 1] (``DType::value_range_max`` is 1.0 for
+        the floats), as ``adjust_gamma`` and ``invert`` read one."""
+        values = np.array([[0.0, 0.25, 0.5, 0.8, 1.0]], np.float32)
+        out = self._brightened(values, pl.Float32(), dtype="f32")
+        expected = np.clip(values * np.float32(1.5), 0, 1)
+        assert np.array_equal(out, expected), out.ravel().tolist()
+
+    @pytest.mark.parity(
+        ops=["adjust_brightness"],
+        against="Definition: an f32 left by a promoting op is a float image, "
+        "saturating at 1.0",
+        tolerance="exact",
+    )
+    def test_a_float_left_by_a_promoting_op_is_read_as_a_float(self) -> None:
+        """The rule has no exception for an f32 that came from an integer
+        image: ``adjust_contrast`` leaves u8 pixels as f32 in 0..255, which
+        brightness then reads as a float image and saturates at 1.0, as
+        ``adjust_gamma`` and ``invert`` after a promoting op do. Pinned so a
+        change to it is a decision."""
+        png = _encode_png(np.full((4, 4, 3), 100, dtype=np.uint8))
+        pipe = (
+            Pipeline()
+            .source("image_bytes")
+            .adjust_contrast(factor=1.0)
+            .adjust_brightness(factor=1.5)
+        )
+        out = pl.DataFrame({"img": [png]}).select(
+            o=pl.col("img").cv.pipe(pipe).sink("tensor")
+        )
+        actual = numpy_from_struct(out.row(0)[0])
+        assert np.array_equal(actual, np.ones((4, 4, 3), np.float32))
+
+    @pytest.mark.parity(
+        ops=["adjust_brightness"],
+        against="Cross-check: `scale(f).clamp(0, 255)`, the pair it was before it "
+        "was an op, on every u8 value",
+        tolerance="exact",
+    )
+    @pytest.mark.parametrize(
+        ("declared", "preserve_dtype"),
+        [(False, False), (True, False), (True, True)],
+        ids=["auto", "declared", "declared-preserve_dtype"],
+    )
+    def test_u8_is_bit_identical_to_scale_then_clamp(
+        self, declared: bool, preserve_dtype: bool
+    ) -> None:
+        """All 256 u8 values at several factors, from an image source with
+        and without a declared dtype, promoted to f32 and cast back to u8
+        (``preserve_dtype`` needs the declared dtype)."""
+        ramp = np.arange(256, dtype=np.uint8).reshape(16, 16, 1).repeat(3, axis=2)
+        df = pl.DataFrame({"img": [_encode_png(ramp)]})
+        src = Pipeline().source("image_bytes", **({"dtype": "u8"} if declared else {}))
+        for factor in (0.0, 0.3, 0.5, 1.0, 1.2, 1.3, 1.5, 2.0, 3.7, -1.0):
+            new = src.adjust_brightness(factor=factor, preserve_dtype=preserve_dtype)
+            old = src.scale(factor).clamp(0.0, 255.0)
+            if preserve_dtype:
+                old = old.cast("u8")
+            out = df.select(
+                new=pl.col("img").cv.pipe(new).sink("tensor"),
+                old=pl.col("img").cv.pipe(old).sink("tensor"),
+            )
+            got = numpy_from_struct(out["new"][0])
+            want = numpy_from_struct(out["old"][0])
+            assert (
+                got.dtype == want.dtype == (np.uint8 if preserve_dtype else np.float32)
+            )
+            assert got.tobytes() == want.tobytes(), factor
+
 
 # ===========================================================================
 # Pipeline builder contract tests (no plugin required)
@@ -429,12 +542,11 @@ class TestPhase1Contracts:
 
     @pytest.mark.parity(
         ops=["adjust_brightness"],
-        against="Hand-computed expected values: lowers to `scale` then `clamp`",
+        against="Hand-computed expected values: one `adjust_brightness` op",
         tolerance="exact",
     )
-    def test_brightness_chains_scale_clamp(self) -> None:
-        """adjust_brightness should produce scale + clamp ops."""
+    def test_brightness_is_one_op(self) -> None:
+        """adjust_brightness is an op of its own (its clamp bound is the
+        dtype's range, which only execution knows), not a scale + clamp pair."""
         pipe = Pipeline().source("image_bytes").adjust_brightness(factor=1.5)
-        names = op_names(pipe)
-        assert "scale" in names
-        assert "clamp" in names
+        assert op_names(pipe) == ["adjust_brightness"]

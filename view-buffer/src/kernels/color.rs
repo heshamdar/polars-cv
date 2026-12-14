@@ -46,6 +46,15 @@ fn split_alpha_typed<T: crate::core::dtype::ViewType>(
     (color, alpha)
 }
 
+/// An alpha plane of dtype `from` rescaled to `to`'s value range (u8 255
+/// is f32 1.0), in f64, then stored as `to`.
+pub(crate) fn rescale_alpha(alpha_buf: &ViewBuffer, from: DType, to: DType) -> ViewBuffer {
+    let k = to.value_range_max() / from.value_range_max();
+    let alpha = alpha_buf.cast(DType::F64).to_contiguous();
+    let scaled: Vec<f64> = alpha.as_slice::<f64>().iter().map(|a| a * k).collect();
+    ViewBuffer::from_vec_with_shape(scaled, alpha_buf.shape().to_vec()).cast(to)
+}
+
 /// Merge an alpha channel back onto a color buffer.
 ///
 /// `([H, W, C], [H, W, 1])` -> `[H, W, C+1]`

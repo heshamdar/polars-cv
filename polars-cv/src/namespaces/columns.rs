@@ -1,6 +1,7 @@
-//! Geometry columns read straight from their Arrow arrays.
+//! Geometry columns read straight from their Arrow arrays: the one reader per
+//! geometry type (`ContourColumn`, `PointColumn`, `BBoxColumn`).
 //!
-//! **The one reader per geometry type.** Every consumer of a contour, point
+//! Every consumer of a contour, point
 //! or bbox column — the `.contour`/`.point`/`.bbox` functions, the
 //! pipeline's `contour` source and `label_reduce` — reads rows through
 //! [`ContourColumn`], [`PointColumn`] or [`BBoxColumn`], so the accepted

@@ -1,14 +1,20 @@
+//! The image ops (`ImageOpKind`: threshold, the resize family, blur,
+//! grayscale, canny, morphology, the pad family, …): their contracts and
+//! `apply_image_inner`, their entry.
+//!
+//! The entry converts the input to the op's working dtype and dispatches to
+//! the kernel bodies in `crate::kernels`; no kernel body lives here.
+
 use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{with_dtype, DType, DTypeCategory, OutputDTypeRule};
 use crate::kernels::{blur, canny, channel, distance, equalize, grid, morph, pixel, rank, resize};
 use crate::mode::{known, size, Exec, Mode};
 use crate::ops::pad::{PadMode, PadPosition};
 use crate::ops::shape_rule::{OpShape, Sym};
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use polars_cv_macros::{Ops, Resolve};
 
-#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 /// The image ops: one variant per wire op (see `crate::mode`). Each
@@ -474,8 +480,7 @@ pub fn letterbox_fit(in_h: usize, in_w: usize, height: u32, width: u32) -> (usiz
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum FilterType {
     Nearest,
     Triangle,
@@ -796,6 +801,35 @@ impl<M: Mode> Op for ImageOp<M> {
         }
     }
 
+    fn refusal(&self) -> Refusal {
+        match &self.kind {
+            // Each takes any height and width (a filter fills the border in
+            // where it reaches past them) and any values.
+            ImageOpKind::Threshold { .. }
+            | ImageOpKind::Grayscale { .. }
+            | ImageOpKind::ChannelSwap { .. }
+            | ImageOpKind::Blur { .. }
+            | ImageOpKind::Erode { .. }
+            | ImageOpKind::Dilate { .. }
+            | ImageOpKind::RankFilter { .. }
+            | ImageOpKind::MorphGradient { .. } => Refusal::OnLayout,
+            // Nothing is claimed: no window moves across these.
+            ImageOpKind::Canny { .. }
+            | ImageOpKind::HistogramEqualize
+            | ImageOpKind::DistanceTransform { .. }
+            | ImageOpKind::CoordinateGrid { .. }
+            | ImageOpKind::Resize { .. }
+            | ImageOpKind::ResizeScale { .. }
+            | ImageOpKind::ResizeToHeight { .. }
+            | ImageOpKind::ResizeToWidth { .. }
+            | ImageOpKind::ResizeMax { .. }
+            | ImageOpKind::ResizeMin { .. }
+            | ImageOpKind::Pad { .. }
+            | ImageOpKind::PadToSize { .. }
+            | ImageOpKind::Letterbox { .. } => Refusal::OnContent,
+        }
+    }
+
     fn infer_strides(
         &self,
         _input_shape: &[usize],
@@ -982,9 +1016,10 @@ fn apply_image_dispatch(work_buf: ViewBuffer, op: ImageOp) -> ViewBuffer {
             // Every dtype in its own element type, accumulating in its
             // `DType::accumulator`.
             let dtype = rows_buf.dtype();
-            with_dtype!(dtype, T => match dtype.accumulator() {
-                DType::F64 => blur::separable_gaussian_blur_typed::<T, f64>(&rows_buf, sigma),
-                _ => blur::separable_gaussian_blur_typed::<T, f32>(&rows_buf, sigma),
+            with_dtype!(dtype, T => if dtype.accumulator() == DType::F64 {
+                blur::separable_gaussian_blur_typed::<T, f64>(&rows_buf, sigma)
+            } else {
+                blur::separable_gaussian_blur_typed::<T, f32>(&rows_buf, sigma)
             })
         }
         // Deferred resizes: dimensions come from the kind's shape — the same
@@ -1008,7 +1043,22 @@ fn apply_image_dispatch(work_buf: ViewBuffer, op: ImageOp) -> ViewBuffer {
                 | ImageOpKind::ResizeToWidth { filter, .. }
                 | ImageOpKind::ResizeMax { filter, .. }
                 | ImageOpKind::ResizeMin { filter, .. } => *filter,
-                _ => unreachable!(),
+                ImageOpKind::Threshold { .. }
+                | ImageOpKind::Resize { .. }
+                | ImageOpKind::Blur { .. }
+                | ImageOpKind::Grayscale { .. }
+                | ImageOpKind::Canny { .. }
+                | ImageOpKind::HistogramEqualize
+                | ImageOpKind::RankFilter { .. }
+                | ImageOpKind::Erode { .. }
+                | ImageOpKind::Dilate { .. }
+                | ImageOpKind::MorphGradient { .. }
+                | ImageOpKind::DistanceTransform { .. }
+                | ImageOpKind::CoordinateGrid { .. }
+                | ImageOpKind::Pad { .. }
+                | ImageOpKind::PadToSize { .. }
+                | ImageOpKind::Letterbox { .. }
+                | ImageOpKind::ChannelSwap { .. } => unreachable!(),
             };
             resize::resize_strided(work_buf, w as u32, h as u32, filter)
         }
@@ -1315,7 +1365,11 @@ mod rule_tests {
         };
         let radius = |op: ImageOp<Wire>| match op.spatial_dependency() {
             SpatialDependency::Neighborhood(NeighborhoodSupport { radius }) => radius,
-            other => panic!("a blur is a neighborhood, got {other:?}"),
+            other @ (SpatialDependency::Pointwise
+            | SpatialDependency::Global
+            | SpatialDependency::Geometric(_)) => {
+                panic!("a blur is a neighborhood, got {other:?}")
+            }
         };
         assert_eq!(radius(blur(Param::Slot(1))), Sym::PerRow);
         assert_eq!(radius(blur(Param::Lit(1.0))), Sym::Known(3));

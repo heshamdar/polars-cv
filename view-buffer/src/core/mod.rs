@@ -13,8 +13,17 @@ pub(crate) mod cut;
 pub(crate) mod dispatch;
 pub mod dtype;
 pub mod layout;
-pub(crate) mod map;
-pub(crate) mod strided;
+// The traversal (`strided`: the walk over a view's memory; `map`: the
+// element and pixel maps built on it) is visible inside `core` only, and
+// `kernels` is declared here, inside that boundary, so the kernel bodies are
+// its one user outside this directory: a loop over a view's memory written in
+// `ops/`, `geometry/` or `execution/` cannot name it and does not compile.
+// The files stay in `src/kernels/`, and the crate root re-exports the module,
+// so every path still reads `crate::kernels::…`.
+#[path = "../kernels/mod.rs"]
+pub(crate) mod kernels;
+pub(in crate::core) mod map;
+pub(in crate::core) mod strided;
 
 pub use buffer::{BufferError, BufferStorage, ViewBuffer};
 pub use bytes::AlignedBytes;

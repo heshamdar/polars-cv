@@ -19,8 +19,11 @@ use crate::graph::decode::dtype_from_polars_leaf;
 use crate::graph::types::{NodeInput, OutputSpec, UnifiedGraph};
 use crate::plan::State;
 
-/// The exact graph JSON a graph was compiled from. Stored on the compiled
-/// graph so cache hits are validated by full equality, never by hash alone.
+use super::credentials::RedactedGraph;
+
+/// The redacted graph JSON a graph was compiled from (every `cloud_options`
+/// value a placeholder). Stored on the compiled graph so cache hits are
+/// validated by full equality, never by hash alone.
 pub(super) struct GraphKwargsKey {
     pub(super) graph_json: String,
 }
@@ -43,6 +46,9 @@ pub(super) struct CompiledStep {
     /// [`GraphStep::operands`] order: the one list a step's other-node reads
     /// come from ([`RowOutputs::operands`]), so ids are never hashed per row.
     pub(super) operands: SmallVec<[usize; 2]>,
+    /// A parameter reads the shape of the step's input through `this`: the
+    /// step is resolved once what comes before it in the node has run.
+    pub(super) reads_shape: bool,
 }
 
 /// One executed node, prepared at compile time.
@@ -52,9 +58,10 @@ pub(super) struct NodePlan {
     pub(super) input: PlannedInput,
     /// The node's ops, compiled.
     pub(super) steps: Vec<CompiledStep>,
-    /// A step reads its input's shape through `this`, so each row carries the
-    /// shape through the steps as they resolve ([`Carried`]).
-    pub(super) reads_shape: bool,
+    /// The nodes this one reads as operands and is the last to read
+    /// ([`last_readers`]): their outputs are dropped once it has run, not
+    /// held to the end of the row.
+    pub(super) release: SmallVec<[usize; 2]>,
 }
 
 /// A node's input ([`NodeInput`]), prepared for the row loop.
@@ -62,9 +69,11 @@ pub(super) enum PlannedInput {
     /// A root, decoding a plugin input (boxed: a source's settings are large
     /// beside a node reference).
     Decode(Box<PlannedDecode>),
-    /// Reads the node at `plan` position `upstream`. `take`: this node is its
-    /// only reader ([`node_readers`]), so it moves the output out instead of
-    /// sharing it.
+    /// Reads the node at `plan` position `upstream`. `take`: this node is the
+    /// last to read it ([`last_readers`]) and reads it nowhere else, so it
+    /// moves the output out instead of sharing it: the buffer is then freed
+    /// with this node's work, and written in place when nothing else holds
+    /// its storage.
     Node { upstream: usize, take: bool },
 }
 
@@ -76,9 +85,6 @@ pub(super) struct PlannedDecode {
     /// The source declared `on_error: "null"`: a decode error becomes a null
     /// node output instead of failing the row.
     pub(super) source_null: bool,
-    /// Cloud credentials for a `file_path` source, parsed once at the edge
-    /// from the source spec's string map.
-    pub(super) cloud_options: Option<crate::cloud::CloudOptions>,
     /// The path allowlist the source's `allowed_roots` resolve to, or why they
     /// do not (none given, `[]`, `"*"` beside roots). Kept as the outcome
     /// rather than raised here: an `auto` source only reads paths when its
@@ -96,10 +102,11 @@ pub(super) struct PlannedDecode {
 ///
 /// All of it only under the source's `decode_from_plan="approximate"`:
 ///
-/// - `rows_needed`: a leading literal `crop` with a height reads rows up to
-///   its `top + height`, and columns up to `cols_needed`. Exact on a sound
-///   PNG, but the rows below are never read, so damage or truncation there
-///   no longer fails the row: why it is opt-in.
+/// - `rows_needed`: a leading literal window ([`window_need`]) reads rows up
+///   to its last, and columns up to `cols_needed`. Exact on a sound PNG, but
+///   the rows below are never read, so damage or truncation there no longer
+///   fails the row: why it is opt-in. A root with no step of its own takes
+///   the widest need of the nodes that read it ([`shared_window_need`]).
 /// - `scale_to` and `luma` (approximate): a leading `grayscale` sets `luma`
 ///   when the decode stays u8 (a cast first would make the grayscale's luma
 ///   fractional, which a u8 Y channel cannot match), and a literal `resize`
@@ -109,23 +116,14 @@ pub(super) struct PlannedDecode {
 /// its row decodes, and a step after a per-row one may see any size.
 pub(super) fn decode_hint(steps: &[CompiledStep], source: &Source) -> crate::execute::DecodeHint {
     use view_buffer::ops::image::ImageOpKind;
-    use view_buffer::ops::view::ViewOp;
     use view_buffer::ViewDto;
     let leading = |i: usize| match steps.get(i).map(|s| &s.resolver) {
         Some(OpResolver::Static(GraphStep::Buffer(dto))) => Some(dto),
         _ => None,
     };
-    let (rows_needed, cols_needed) = match leading(0) {
-        Some(ViewDto::View(ViewOp::Crop {
-            top,
-            left,
-            height: Some(height),
-            width,
-        })) => (
-            top.checked_add(*height),
-            left.checked_add(width.unwrap_or(0)).unwrap_or(u32::MAX),
-        ),
-        _ => (None, 0),
+    let (rows_needed, cols_needed) = match window_need(steps) {
+        Some((rows, cols)) => (Some(rows), cols),
+        None => (None, 0),
     };
     if source.decode_from_plan() != DecodeFromPlan::Approximate {
         return crate::execute::DecodeHint::default();
@@ -145,6 +143,72 @@ pub(super) fn decode_hint(steps: &[CompiledStep], source: &Source) -> crate::exe
         hint.scale_to = Some((*width, *height));
     }
     hint
+}
+
+/// The rows and columns a node's leading static window reads of its input,
+/// as `(rows_needed, cols_needed)` ([`DecodeHint`]); `None` when the node
+/// does not start with one, or the window may be refused.
+///
+/// A decode shortened to `rows_needed` must leave the window's result and
+/// any refusal as the full decode gives them. `crop` is refused past an
+/// edge, naming the input's shape: the decoder declines (decodes in full)
+/// when `rows_needed` reaches the image's last row or `cols_needed` passes
+/// its width. `crop_clip` is refused only with nothing inside the input, so
+/// a window that is empty or wholly above or left of the origin gives no
+/// need, and `cols_needed` is one past its left edge.
+fn window_need(steps: &[CompiledStep]) -> Option<(u32, u32)> {
+    use view_buffer::ops::view::ViewOp;
+    use view_buffer::ViewDto;
+    let Some(OpResolver::Static(GraphStep::Buffer(ViewDto::View(op)))) =
+        steps.first().map(|s| &s.resolver)
+    else {
+        return None;
+    };
+    match op {
+        ViewOp::Crop {
+            top,
+            left,
+            height: Some(height),
+            width,
+        } => Some((
+            top.checked_add(*height)?,
+            left.checked_add(width.unwrap_or(0)).unwrap_or(u32::MAX),
+        )),
+        ViewOp::CropClip {
+            top,
+            left,
+            height: Some(height),
+            width,
+        } => {
+            let bottom = top.checked_add(i64::from(*height))?;
+            let right = width.map(|w| left.saturating_add(i64::from(w)));
+            if *height == 0 || bottom <= 0 || *width == Some(0) || right.is_some_and(|r| r <= 0) {
+                return None;
+            }
+            let cols = u32::try_from(left.saturating_add(1).max(0)).unwrap_or(u32::MAX);
+            Some((u32::try_from(bottom).ok()?, cols))
+        }
+        _ => None,
+    }
+}
+
+/// The widest [`window_need`] of the nodes that read root `root`, for a root
+/// with no step of its own: sharing one decode among several windows leaves
+/// the root nothing to read a need from. `None` unless every reader is a
+/// node starting with such a window: an output or an operand reads the whole
+/// image (`readers` counts those too, [`node_readers`]).
+fn shared_window_need(plan: &[NodePlan], root: usize, readers: usize) -> Option<(u32, u32)> {
+    let needs: Vec<(u32, u32)> = plan
+        .iter()
+        .filter(|np| matches!(np.input, PlannedInput::Node { upstream, .. } if upstream == root))
+        .map(|np| window_need(&np.steps))
+        .collect::<Option<_>>()?;
+    if needs.len() != readers {
+        return None;
+    }
+    needs
+        .into_iter()
+        .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
 }
 
 impl PlannedInput {
@@ -174,7 +238,7 @@ pub struct CompiledGraph {
     /// How many plugin inputs this graph reads: one past the highest slot or
     /// column binding. Checked against each call's inputs.
     pub(super) min_inputs: usize,
-    /// The exact kwargs this graph was compiled from, kept for exact-match
+    /// The redacted kwargs this graph was compiled from, kept for exact-match
     /// cache validation.
     pub(super) key: GraphKwargsKey,
     /// Which threads executed rows of this graph and, when armed, a wait
@@ -191,14 +255,19 @@ pub struct CompiledGraph {
     /// Rows waiting on `held` now (test instrumentation).
     #[cfg(test)]
     pub(super) held_rows: AtomicUsize,
+    /// Panic where the output Series are built (test instrumentation).
+    #[cfg(test)]
+    pub(super) build_panics: std::sync::atomic::AtomicBool,
     /// How many times a buffer-op segment was planned (test instrumentation).
     #[cfg(test)]
     pub(super) plan_builds: AtomicUsize,
 }
 
 impl CompiledGraph {
-    /// Compile a graph from the plugin kwargs.
-    pub fn compile(graph_json: &str) -> PolarsResult<Self> {
+    /// Compile a graph from the plugin kwargs, redacted: taking only the
+    /// redacted form is what keeps credentials out of the compiled graph.
+    pub(crate) fn compile(redacted: &RedactedGraph<'_>) -> PolarsResult<Self> {
+        let graph_json = redacted.json();
         let mut graph = UnifiedGraph::from_json(graph_json)?;
         let min_inputs = prepare_graph_params(&mut graph)?;
         // A graph that does not plan is refused whole, before any row runs.
@@ -222,6 +291,7 @@ impl CompiledGraph {
             .map(|(i, id)| (id.clone(), i))
             .collect();
         let readers = node_readers(&graph, &order, &node_index);
+        let last = last_readers(&graph, &order, &node_index);
         let mut plan: Vec<NodePlan> = Vec::with_capacity(order.len());
         for node_id in &order {
             let node = &graph.nodes[node_id];
@@ -244,6 +314,7 @@ impl CompiledGraph {
                     resolver,
                     name: spec.name(),
                     operands,
+                    reads_shape: spec.reads_shape(),
                 });
             }
             let input = match &node.input {
@@ -252,30 +323,62 @@ impl CompiledGraph {
                         column: *column,
                         source: source.clone(),
                         source_null: source.nulls_on_error(),
-                        cloud_options: source
-                            .path_settings()
-                            .0
-                            .map(crate::cloud::CloudOptions::from_map)
-                            .transpose()
-                            .map_err(|e| polars_err!(ComputeError: "{e}"))?,
                         path_policy: crate::fetch::PathPolicy::resolve(source.path_settings().1),
                         hint: decode_hint(&steps, source),
                     }))
                 }
                 NodeInput::Node(up) => {
                     let upstream = node_index[up];
+                    let reads = node.dependencies().filter(|d| *d == up.as_str()).count();
                     PlannedInput::Node {
                         upstream,
-                        take: readers[upstream] == 1,
+                        take: last[upstream] == Some(plan.len()) && reads == 1,
                     }
                 }
             };
+            let taken = match input {
+                PlannedInput::Node {
+                    upstream,
+                    take: true,
+                } => Some(upstream),
+                _ => None,
+            };
+            let mut release: SmallVec<[usize; 2]> = SmallVec::new();
+            for dependency in node.dependencies() {
+                let read = node_index[dependency];
+                if last[read] == Some(plan.len()) && Some(read) != taken && !release.contains(&read)
+                {
+                    release.push(read);
+                }
+            }
             plan.push(NodePlan {
                 id: node_id.clone(),
                 input,
                 steps,
-                reads_shape: node.ops.iter().any(TypedOp::reads_shape),
+                release,
             });
+        }
+
+        // A root shared by several windows: the widest of them.
+        for root in 0..plan.len() {
+            let shared = match &plan[root] {
+                NodePlan {
+                    input: PlannedInput::Decode(decode),
+                    steps,
+                    ..
+                } if steps.is_empty()
+                    && decode.source.decode_from_plan() == DecodeFromPlan::Approximate =>
+                {
+                    shared_window_need(&plan, root, readers[root])
+                }
+                _ => None,
+            };
+            if let (Some((rows, cols)), PlannedInput::Decode(decode)) =
+                (shared, &mut plan[root].input)
+            {
+                decode.hint.rows_needed = Some(rows);
+                decode.hint.cols_needed = cols;
+            }
         }
 
         Ok(CompiledGraph {
@@ -295,8 +398,17 @@ impl CompiledGraph {
             #[cfg(test)]
             held_rows: AtomicUsize::new(0),
             #[cfg(test)]
+            build_panics: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
             plan_builds: AtomicUsize::new(0),
         })
+    }
+
+    /// Compile `graph_json`, dropping its credentials (tests that read no
+    /// cloud path).
+    #[cfg(test)]
+    pub(crate) fn compile_json(graph_json: &str) -> PolarsResult<Self> {
+        Self::compile(&super::credentials::split(graph_json)?.0)
     }
 
     /// The compiled form of one node, by id.
@@ -561,6 +673,28 @@ pub(super) fn peel_nesting(dt: &DataType) -> (DataType, Vec<Option<usize>>) {
 /// consume: nothing reads it afterwards, so its buffer can be moved rather
 /// than shared. Anything else keeps it shared, so an unrecognised reader can
 /// only cost a copy, never corrupt a value another reader sees.
+/// For each node, the `plan` position of the last node to read it, as its
+/// input or an operand; `None` for a graph output, which is read when the
+/// row's outputs are encoded, after every node has run.
+pub(super) fn last_readers(
+    graph: &UnifiedGraph,
+    order: &[String],
+    node_index: &HashMap<String, usize>,
+) -> Vec<Option<usize>> {
+    let mut last = vec![None; order.len()];
+    for (position, node_id) in order.iter().enumerate() {
+        for dependency in graph.nodes[node_id].dependencies() {
+            last[node_index[dependency]] = Some(position);
+        }
+    }
+    for spec in graph.outputs.values() {
+        if let Some(&i) = node_index.get(spec.node.as_str()) {
+            last[i] = None;
+        }
+    }
+    last
+}
+
 pub(super) fn node_readers(
     graph: &UnifiedGraph,
     order: &[String],

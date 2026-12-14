@@ -3,17 +3,15 @@
 //! Provides plan-time validation of shape and dtype constraints,
 //! allowing invalid pipelines to be rejected before execution.
 
-use crate::core::dtype::{DType, PlannedDType};
+use crate::core::dtype::{DType, OutputDTypeRule, PlannedDType};
 use crate::ops::shape_rule::{known_dims, show_dims, Dim};
 use thiserror::Error;
 
-#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 /// Why an operation cannot run on its inputs. Every variant is a verdict on
 /// a known fact (see [`Op::validate`](crate::ops::traits::Op::validate)).
-#[derive(Debug, Clone, Error)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, Error, Serialize, Deserialize)]
 pub enum ValidationError {
     /// Shape requirement not met.
     #[error("Shape requirement: {requirement}. Got shape {}", show_dims(.got))]
@@ -49,6 +47,23 @@ pub enum ValidationError {
     /// An axis list that must reorder every input axis exactly once does not.
     #[error("axes {axes:?} are not a permutation of the {ndim} input axes")]
     NotAPermutation { axes: Vec<usize>, ndim: usize },
+
+    /// An output larger than what the op was given and over
+    /// [`output_budget`] ([`check_output_shape`], the one place this is
+    /// raised).
+    #[error(
+        "the output, shape {shape:?} of {}, would take {}: over the memory limit for one \
+         op's output ({limit} bytes; set POLARS_CV_MAX_OUTPUT_BYTES to a byte count, or to \
+         \"none\", to change it)",
+        dtype.numpy_name(),
+        show_bytes(.bytes)
+    )]
+    OutputTooLarge {
+        shape: Vec<usize>,
+        dtype: DType,
+        bytes: Option<u64>,
+        limit: u64,
+    },
 }
 
 /// [`Op::validate`](crate::ops::traits::Op::validate) over inputs whose every
@@ -64,7 +79,134 @@ pub fn validate_concrete(
         .iter()
         .map(|&d| PlannedDType::Known(d))
         .collect();
-    op.validate(&shapes, &dtypes)
+    op.validate(&shapes, &dtypes)?;
+    check_output_size(
+        &op.shape(),
+        op.output_dtype_rule(),
+        input_shapes,
+        input_dtypes,
+    )
+}
+
+/// The environment variable that replaces the default [`output_budget`].
+pub const OUTPUT_BUDGET_VAR: &str = "POLARS_CV_MAX_OUTPUT_BYTES";
+
+/// The most bytes one op's output may take when it is larger than what the op
+/// was given. By default the allocation budget an image decode is held to
+/// ([`ImageAdapter::decode_budget`](crate::interop::image::ImageAdapter::decode_budget));
+/// [`OUTPUT_BUDGET_VAR`] replaces it with a byte count, or removes it with
+/// `none`. `Ok(None)` is no limit. Read on each check that reaches it (only an
+/// op that grows its input), so a change takes effect on the next row.
+pub fn output_budget() -> Result<Option<u64>, ValidationError> {
+    budget_from(std::env::var_os(OUTPUT_BUDGET_VAR).as_deref())
+}
+
+/// [`output_budget`] for the variable's value, unset when `None`. A value
+/// that is neither a byte count nor `none` is an error, not the default: a
+/// mistyped limit must not read as the limit having been set.
+fn budget_from(raw: Option<&std::ffi::OsStr>) -> Result<Option<u64>, ValidationError> {
+    let Some(raw) = raw else {
+        return Ok(crate::interop::image::ImageAdapter::decode_budget());
+    };
+    match raw.to_str().map(str::trim) {
+        Some(text) if text.eq_ignore_ascii_case("none") => Ok(None),
+        Some(text) => text.parse().map(Some).map_err(|_| ()),
+        None => Err(()),
+    }
+    .map_err(|()| ValidationError::Generic {
+        message: format!(
+            "{OUTPUT_BUDGET_VAR} must be a whole number of bytes or \"none\", got {raw:?}"
+        ),
+    })
+}
+
+/// Refuse an op with these rules whose output, over these known inputs, has
+/// more elements than they hold together *and* is over [`output_budget`]:
+/// the one statement of that rule, for the engine's ops
+/// ([`validate_concrete`]) and for a caller with rules but no [`Op`]
+/// (the plugin's graph-only steps).
+///
+/// An op sized by a parameter (`resize`, `pad`, `warp_affine`, a rasterized
+/// canvas) allocates what it is told, and a failed allocation aborts the
+/// process: no row policy sees it. The output's shape is the op's own
+/// [`OpShape`](crate::ops::shape_rule::OpShape) on the row's sizes, so this
+/// is checked before any kernel runs, in checked arithmetic.
+///
+/// An output with no more elements than the inputs is never refused: a cast
+/// of a large buffer the caller already holds is not this check's business.
+/// Nor is a size the rule leaves to the data (a selection's length, a stack's
+/// count), which is not known before the op runs: the op that learns it calls
+/// [`check_output_shape`] then.
+///
+/// [`Op`]: crate::ops::traits::Op
+pub fn check_output_size(
+    shape: &crate::ops::shape_rule::OpShape,
+    dtype: OutputDTypeRule,
+    input_shapes: &[&[usize]],
+    input_dtypes: &[DType],
+) -> Result<(), ValidationError> {
+    let shapes: Vec<Vec<Dim>> = input_shapes.iter().map(|s| known_dims(s)).collect();
+    let shapes: Vec<&[Dim]> = shapes.iter().map(Vec::as_slice).collect();
+    let Some(out) = shape.dims(&shapes) else {
+        return Ok(());
+    };
+    let Some(out): Option<Vec<usize>> = out.iter().map(|d| d.known()).collect() else {
+        return Ok(());
+    };
+    // An op with no buffer input (a rasterized canvas) has an output dtype
+    // only where its rule does not read one.
+    let dtype = match (dtype, input_dtypes.first()) {
+        (rule, Some(&input)) => rule.resolve(input),
+        (OutputDTypeRule::PreserveInput | OutputDTypeRule::PromoteToFloat, None) => return Ok(()),
+        (rule, None) => rule.resolve(DType::U8),
+    };
+    let given = input_shapes
+        .iter()
+        .map(|s| elements(s).unwrap_or(u64::MAX))
+        .fold(0u64, u64::saturating_add);
+    check_output_shape(&out, dtype, given)
+}
+
+/// [`check_output_size`] on an output whose shape is known: refuse `shape` of
+/// `dtype` from an op given `given` elements when it has more elements than
+/// that and is over [`output_budget`].
+pub fn check_output_shape(
+    shape: &[usize],
+    dtype: DType,
+    given: u64,
+) -> Result<(), ValidationError> {
+    let out = elements(shape);
+    if out.is_some_and(|n| n <= given) {
+        return Ok(());
+    }
+    let Some(limit) = output_budget()? else {
+        return Ok(());
+    };
+    let bytes = out.and_then(|n| n.checked_mul(dtype.size_of() as u64));
+    if bytes.is_some_and(|b| b <= limit) {
+        return Ok(());
+    }
+    Err(ValidationError::OutputTooLarge {
+        shape: shape.to_vec(),
+        dtype,
+        bytes,
+        limit,
+    })
+}
+
+/// How many elements a buffer of `shape` holds, where a `u64` counts them.
+fn elements(shape: &[usize]) -> Option<u64> {
+    shape
+        .iter()
+        .try_fold(1u64, |acc, &n| acc.checked_mul(n as u64))
+}
+
+/// `bytes` as [`ValidationError::OutputTooLarge`] shows it.
+fn show_bytes(bytes: &Option<u64>) -> String {
+    match bytes {
+        Some(bytes) => format!("{bytes} bytes"),
+        None => "more bytes than can be addressed".to_string(),
+    }
 }
 
 // --- Shape Predicates ---
@@ -282,5 +424,29 @@ mod tests {
 
         assert!(is_unsigned_dtype(DType::U8));
         assert!(!is_unsigned_dtype(DType::I8));
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::{budget_from, OUTPUT_BUDGET_VAR};
+    use crate::interop::image::ImageAdapter;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn the_budget_is_the_decode_budget_unless_the_variable_says_otherwise() {
+        assert_eq!(budget_from(None).unwrap(), ImageAdapter::decode_budget());
+        assert_eq!(budget_from(Some(OsStr::new("4096"))).unwrap(), Some(4096));
+        assert_eq!(budget_from(Some(OsStr::new(" 4096 "))).unwrap(), Some(4096));
+        assert_eq!(budget_from(Some(OsStr::new("none"))).unwrap(), None);
+        assert_eq!(budget_from(Some(OsStr::new("NONE"))).unwrap(), None);
+    }
+
+    #[test]
+    fn a_value_that_is_no_byte_count_is_an_error_not_the_default() {
+        for bad in ["", "512MiB", "-1", "unlimited", "1e9"] {
+            let err = budget_from(Some(OsStr::new(bad))).unwrap_err().to_string();
+            assert!(err.contains(OUTPUT_BUDGET_VAR), "{bad:?}: {err}");
+        }
     }
 }

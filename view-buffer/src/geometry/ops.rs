@@ -1,11 +1,14 @@
-//! Geometry operation enum for pipeline integration.
+//! `GeometryOp`: the geometry ops a pipeline graph routes, one variant per
+//! wire op, with their contracts and settings enums.
+
+#![deny(clippy::wildcard_enum_match_arm)]
 
 use crate::mode::{known, Exec, FieldType, Mode, NodeRef, Param, TypeDesc, Wire};
 use polars_cv_macros::{Ops, Resolve};
 
 use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule};
 use crate::ops::shape_rule::{OpShape, Sym};
-use crate::ops::spatial_rule::SpatialDependency;
+use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use crate::ops::validation::ValidationError;
 use crate::ops::Domain;
@@ -345,7 +348,21 @@ impl<M: Mode> GeometryOp<M> {
                 )),
                 _ => Ok(()),
             },
-            _ => Ok(()),
+            GeometryOp::Area { .. }
+            | GeometryOp::Perimeter
+            | GeometryOp::Centroid
+            | GeometryOp::BoundingBox
+            | GeometryOp::Translate { .. }
+            | GeometryOp::Scale { .. }
+            | GeometryOp::Simplify { .. }
+            | GeometryOp::ConvexHull
+            | GeometryOp::Boundary
+            | GeometryOp::Close
+            | GeometryOp::UnionAll
+            | GeometryOp::Smooth { .. }
+            | GeometryOp::Largest { .. }
+            | GeometryOp::Rasterize { .. }
+            | GeometryOp::ExtractContours { .. } => Ok(()),
         }
     }
 
@@ -412,7 +429,23 @@ impl GeometryOp {
                 background,
                 supersample,
             },
-            other => other,
+            other @ (GeometryOp::Area { .. }
+            | GeometryOp::Perimeter
+            | GeometryOp::Centroid
+            | GeometryOp::BoundingBox
+            | GeometryOp::Translate { .. }
+            | GeometryOp::Scale { .. }
+            | GeometryOp::Simplify { .. }
+            | GeometryOp::ConvexHull
+            | GeometryOp::Boundary
+            | GeometryOp::Close
+            | GeometryOp::Offset { .. }
+            | GeometryOp::UnionAll
+            | GeometryOp::Smooth { .. }
+            | GeometryOp::Densify { .. }
+            | GeometryOp::Stroke { .. }
+            | GeometryOp::Largest { .. }
+            | GeometryOp::ExtractContours { .. }) => other,
         }
     }
 
@@ -423,7 +456,24 @@ impl GeometryOp {
                 size: RasterSize::Fixed([h, w]),
                 ..
             } => Some((*h, *w)),
-            _ => None,
+            GeometryOp::Area { .. }
+            | GeometryOp::Perimeter
+            | GeometryOp::Centroid
+            | GeometryOp::BoundingBox
+            | GeometryOp::Translate { .. }
+            | GeometryOp::Scale { .. }
+            | GeometryOp::Simplify { .. }
+            | GeometryOp::ConvexHull
+            | GeometryOp::Boundary
+            | GeometryOp::Close
+            | GeometryOp::Offset { .. }
+            | GeometryOp::UnionAll
+            | GeometryOp::Smooth { .. }
+            | GeometryOp::Densify { .. }
+            | GeometryOp::Stroke { .. }
+            | GeometryOp::Largest { .. }
+            | GeometryOp::Rasterize { .. }
+            | GeometryOp::ExtractContours { .. } => None,
         }
     }
 }
@@ -573,6 +623,11 @@ impl<M: Mode> Op for GeometryOp<M> {
             | GeometryOp::Rasterize { .. }
             | GeometryOp::ExtractContours { .. } => SpatialDependency::Global,
         }
+    }
+
+    fn refusal(&self) -> Refusal {
+        // Nothing is claimed: no window moves across a geometry op.
+        Refusal::OnContent
     }
 
     fn infer_strides(

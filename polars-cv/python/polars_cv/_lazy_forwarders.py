@@ -48,7 +48,7 @@ class _LazyForwardersMixin:
     def adjust_brightness(
         self, *, factor: FloatOrThisOrExpr, preserve_dtype: bool = False
     ) -> LazyPipelineExpr:
-        """Adjust image brightness by scaling pixel values.
+        """Adjust image brightness: scale pixel values, saturating at the pixel
 
         Lazy form of :meth:`Pipeline.adjust_brightness` on this expression's output.
         """

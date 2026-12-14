@@ -7,7 +7,8 @@ agree byte for byte, which makes this the second implementation of one
 algorithm. Rust's is ``polars-cv/source_hash.rs`` (the file ``build.rs`` and the
 crate's unit tests both include); both are held to the digest recorded beside
 the committed fixture tree ``tests/fixtures/source_hash/``, asserted from each
-language, so drift in either fails without a built extension.
+language, so drift in either fails without a built extension. Changing what
+is hashed means editing both lists of inputs, then the fixture's ``DIGEST``.
 
 This module imports nothing from the package root.
 """

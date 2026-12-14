@@ -505,7 +505,11 @@ impl UnifiedGraph {
             order.push(node_id.to_string());
             Ok(())
         }
-        for spec in self.outputs.values() {
+        // By alias: `outputs` is a hash map, and the order nodes run in (which
+        // of two failing branches a row reports) is not left to its seed.
+        let mut outputs: Vec<(&String, &OutputRequest)> = self.outputs.iter().collect();
+        outputs.sort_by_key(|(alias, _)| *alias);
+        for (_, spec) in outputs {
             dfs(
                 &spec.node,
                 &self.nodes,
@@ -514,7 +518,71 @@ impl UnifiedGraph {
                 &mut order,
             )?;
         }
-        Ok(order)
+        Ok(self.scheduled(order))
+    }
+
+    /// `reachable` (dependencies first) in the order its nodes run: still
+    /// dependencies first, chosen so a buffer's readers run soon after it
+    /// and it can be freed ([`last_readers`](crate::graph::compiled)), not
+    /// in the order the outputs happen to be named.
+    ///
+    /// Of the nodes whose dependencies have run, the next is a node nothing
+    /// reads (it only consumes) before one that leaves a buffer for others;
+    /// then the one whose dependency ran most recently, so one branch is
+    /// finished before the next is started and a root is decoded when
+    /// something is waiting for it; then the earlier in `reachable`.
+    fn scheduled(&self, reachable: Vec<String>) -> Vec<String> {
+        let count = reachable.len();
+        let position: HashMap<&str, usize> = reachable
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.as_str(), i))
+            .collect();
+        let reads: Vec<Vec<usize>> = reachable
+            .iter()
+            .map(|id| {
+                let mut reads: Vec<usize> = self
+                    .nodes
+                    .get(id)
+                    .into_iter()
+                    .flat_map(GraphNode::dependencies)
+                    .filter_map(|d| position.get(d).copied())
+                    .collect();
+                reads.sort_unstable();
+                reads.dedup();
+                reads
+            })
+            .collect();
+        let mut readers = vec![0usize; count];
+        for &read in reads.iter().flatten() {
+            readers[read] += 1;
+        }
+        let mut waiting: Vec<usize> = reads.iter().map(Vec::len).collect();
+        let mut ran_at: Vec<Option<usize>> = vec![None; count];
+        let mut ready: Vec<usize> = (0..count).filter(|&i| waiting[i] == 0).collect();
+        let mut order: Vec<usize> = Vec::with_capacity(count);
+        while let Some(next) = ready.iter().copied().min_by_key(|&i| {
+            let latest = reads[i].iter().filter_map(|&d| ran_at[d]).max();
+            (readers[i] != 0, std::cmp::Reverse(latest), i)
+        }) {
+            ready.retain(|&i| i != next);
+            ran_at[next] = Some(order.len());
+            order.push(next);
+            for (reader, read) in reads.iter().enumerate() {
+                if read.contains(&next) {
+                    waiting[reader] -= 1;
+                    if waiting[reader] == 0 {
+                        ready.push(reader);
+                    }
+                }
+            }
+        }
+        drop(position);
+        let mut ids: Vec<Option<String>> = reachable.into_iter().map(Some).collect();
+        order
+            .into_iter()
+            .map(|i| ids[i].take().expect("each node runs once"))
+            .collect()
     }
 }
 /// Output value from encoding - can be binary, contour struct, scalar, or array.
@@ -547,7 +615,7 @@ pub(crate) enum OutputValue {
 /// `shape_hints` went on being serialized long after the last reader was
 /// removed. Anything Python sends must be declared here, including the fields
 /// only Python consumes.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GraphNode {
     /// What this node reads: one declaration, so a node cannot both decode a
@@ -567,7 +635,7 @@ pub struct GraphNode {
 /// restated the nodes the ops read — and needed three checks to reconcile
 /// them. A node's dependencies are now its input and its ops'
 /// [`operands`](crate::graph::step::GraphStep::operands).
-#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum NodeInput {
     /// A root: decodes plugin input `column` through `source`.
@@ -706,9 +774,9 @@ mod node_wire_tests {
         };
         let a = Series::new("a".into(), &[blob(vec![1.0, 2.0])]);
         let b = Series::new("b".into(), &[blob(vec![10.0, 20.0])]);
-        let out = CompiledGraph::compile(graph)
+        let out = CompiledGraph::compile_json(graph)
             .unwrap()
-            .execute(&[a, b])
+            .execute_without_credentials(&[a, b])
             .unwrap();
         let sum = ViewBuffer::from_blob(out.binary().unwrap().get(0).unwrap()).unwrap();
         assert_eq!(sum.as_slice::<f32>(), &[11.0, 22.0]);
@@ -763,6 +831,37 @@ mod parse_tests {
         assert!(graph.outputs.contains_key("original"));
         assert!(graph.outputs.contains_key("processed"));
     }
+    /// The order nodes run in is the graph's, not the seed of the map its
+    /// outputs are kept in.
+    #[test]
+    fn the_order_nodes_run_in_is_the_same_every_time() {
+        let nodes: Vec<String> = (0..12)
+            .map(|i| {
+                format!(
+                    r#""n{i}": {{"input": {{"decode": {{"column": 0, "source": {{"format": "blob"}}}}}},
+                              "ops": [{{"op": "flip", "axes": [{}]}}]}}"#,
+                    i % 2
+                )
+            })
+            .collect();
+        let outputs: Vec<String> = (0..12)
+            .map(|i| format!(r#""o{i}": {{"node": "n{i}", "sink": {{"format": "blob"}}}}"#))
+            .collect();
+        let json = format!(
+            r#"{{"version": 2, "nodes": {{{}}}, "outputs": {{{}}}}}"#,
+            nodes.join(", "),
+            outputs.join(", ")
+        );
+        let order = |_| {
+            UnifiedGraph::from_json(&json)
+                .unwrap()
+                .topological_order()
+                .to_vec()
+        };
+        let first = order(0);
+        assert!((1..20).map(order).all(|again| again == first));
+    }
+
     #[test]
     fn test_unified_topological_order() {
         let json = r#"{
