@@ -12,7 +12,7 @@ This directory is its own uv project. It benchmarks the **published**
 not the local checkout. The regression suite that measures the checkout lives
 in [`polars-cv/benchmarks/`](../polars-cv/benchmarks/).
 
-The pin is polars-cv `0.42.0`, with every competitor at its current release.
+The pin is polars-cv `0.43.0`, with every competitor at its current release.
 The workflow and single-operation (w1–w4) results below are from a
 development build instead (see the workflows' section). The older w1–w4
 results kept for the 50k set and the 1-thread cells were measured before

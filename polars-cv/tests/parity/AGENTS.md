@@ -75,6 +75,8 @@ currently modelled:
   `"symmetric"`.
 - int→int `cast` wraps.
 - `rgb→gray` via `convert_color` keeps alpha, while `grayscale()` drops it.
+- An axis reduction (`reduce_argmax`, `reduce_argmin`) of a 1-D input has
+  shape `[1]`: the engine has no 0-d buffer.
 
 If a new mismatch is a convention, model it in the reference and write it in
 the entry's `note`. If it is a bug, record it (below).

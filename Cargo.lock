@@ -2460,7 +2460,7 @@ dependencies = [
 
 [[package]]
 name = "polars-cv"
-version = "0.43.0"
+version = "0.44.0"
 dependencies = [
  "bytemuck",
  "futures",
@@ -2492,7 +2492,7 @@ dependencies = [
 
 [[package]]
 name = "polars-cv-macros"
-version = "0.43.0"
+version = "0.44.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4388,7 +4388,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "view-buffer"
-version = "0.43.0"
+version = "0.44.0"
 dependencies = [
  "anyhow",
  "criterion",

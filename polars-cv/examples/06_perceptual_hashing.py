@@ -1,7 +1,7 @@
 """Perceptual hashing and similarity workflows.
 
 Run:
-    uv run python polars-cv/examples/07_perceptual_hashing.py
+    uv run python polars-cv/examples/06_perceptual_hashing.py
 """
 
 from __future__ import annotations

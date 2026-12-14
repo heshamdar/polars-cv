@@ -43,15 +43,16 @@ def _ruff_executable() -> str:
     """Locate ruff: the active environment first, then this interpreter's.
 
     ``shutil.which`` finds it in an activated venv or on ``PATH``; the second
-    candidate covers ``python scripts/... `` run against a venv interpreter
-    directly, without activation.
+    lookup covers ``python scripts/...`` (or pytest) run against a venv
+    interpreter directly, without activation. Both go through ``which``, so a
+    Windows venv's ``Scripts\\ruff.exe`` is found as a Unix venv's
+    ``bin/ruff`` is.
     """
-    found = shutil.which("ruff")
+    found = shutil.which("ruff") or shutil.which(
+        "ruff", path=str(Path(sys.executable).parent)
+    )
     if found:
         return found
-    beside_python = Path(sys.executable).parent / "ruff"
-    if beside_python.exists():
-        return str(beside_python)
     msg = (
         "ruff is not available, so generated output cannot be formatted the "
         "way the committed file is. It is a dev dependency: run "

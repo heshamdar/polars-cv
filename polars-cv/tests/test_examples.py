@@ -84,7 +84,7 @@ def test_every_section_a_guide_quotes_is_in_its_example() -> None:
     """A guide's code is a marked section of an example, not a copy of it.
 
     ``docs/user-guide/augmentation.md`` and "Choosing a sink" quote
-    ``examples/14_augmentation.py`` and ``15_choosing_a_sink.py`` with
+    ``examples/13_augmentation.py`` and ``15_choosing_a_sink.py`` with
     ``--8<-- "examples/<file>:<section>"``, so the runner above is what keeps
     the guide's code working. ``mkdocs build --strict`` fails on a missing
     file but renders a missing *section* as an empty block, so a renamed

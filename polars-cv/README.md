@@ -17,13 +17,14 @@
   <a href="https://pypi.org/project/polars-cv/"><img alt="Python" src="https://img.shields.io/pypi/pyversions/polars-cv"></a>
 </p>
 
-> **Status:** pre-1.0 and actively developed, largely with AI coding agents.
-> Every op is checked in CI against OpenCV, SciPy, NumPy or a written
-> definition (the [parity report](https://heshamdar.github.io/polars-cv/user-guide/parity/)).
-> A minor release may still change the API; each breaking change is in the
-> [changelog](https://github.com/heshamdar/polars-cv/blob/main/CHANGELOG.md)
-> with a [migration guide](https://heshamdar.github.io/polars-cv/user-guide/migration/),
-> so pin a minor version (`polars-cv~=0.43.0`, say) if you depend on it.
+> **Status:** every op is checked in CI against OpenCV, SciPy, NumPy or a
+> written definition (the [parity report](https://heshamdar.github.io/polars-cv/user-guide/parity/)).
+> polars-cv is pre-1.0, so a minor release may still change the API: each
+> breaking change is in the
+> [changelog](https://github.com/heshamdar/polars-cv/blob/main/CHANGELOG.md),
+> with a [migration guide](https://heshamdar.github.io/polars-cv/user-guide/migration/)
+> where code has to change, so pin a minor version (`polars-cv~=0.44.0`, say)
+> if you depend on it. It is developed largely with AI coding agents.
 
 ## Install
 
@@ -392,6 +393,21 @@ downscaling, not a bug; polars-cv's linear resize does the same, on purpose,
 and lands as far from PIL. polars-cv and Daft decode JPEGs with pure-Rust
 decoders, so they differ from libjpeg-turbo by a level or two at chroma edges.
 <!-- parity:end -->
+
+## Examples
+
+[`polars-cv/examples/`](https://github.com/heshamdar/polars-cv/tree/main/polars-cv/examples)
+has fourteen runnable scripts, from
+[getting started](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/examples/01_getting_started.py)
+through transforms, pipeline composition, geometry, reductions, perceptual
+hashing, ML integration, colour, filters, metadata, morphology, affine
+transforms and [augmentation](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/examples/13_augmentation.py)
+to [choosing a sink](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/examples/14_choosing_a_sink.py).
+Each one makes its own test images, so it runs from a checkout as it is:
+
+```bash
+uv run python polars-cv/examples/01_getting_started.py
+```
 
 ## Contributing
 

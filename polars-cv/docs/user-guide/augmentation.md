@@ -7,7 +7,7 @@ frame, next to the image they were applied to) and free to depend on anything
 else in the row.
 
 Every block on this page is a section of
-[`examples/14_augmentation.py`](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/examples/14_augmentation.py),
+[`examples/13_augmentation.py`](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/examples/13_augmentation.py),
 which the test suite runs.
 
 ## Parameters as columns
@@ -16,7 +16,7 @@ A random-resized-crop needs a window per row; a flip needs a boolean; a
 rotation an angle. Each is a column, computed from a uniform value per row:
 
 ```python
---8<-- "examples/14_augmentation.py:params"
+--8<-- "examples/13_augmentation.py:params"
 ```
 
 Three ways to produce the uniform values, in order of how far the
@@ -43,7 +43,7 @@ augmentation uses: `crop`'s window, `flip_h(when=)`/`flip_v(when=)`,
 `blur`'s sigma, and every coefficient of a `warp_affine` matrix.
 
 ```python
---8<-- "examples/14_augmentation.py:pipeline"
+--8<-- "examples/13_augmentation.py:pipeline"
 ```
 
 The crop comes first, on the full image, and the resize brings every row to
@@ -64,7 +64,7 @@ An epoch's parameters are a function of the epoch number, so each epoch is
 the same query with another number in it:
 
 ```python
---8<-- "examples/14_augmentation.py:epochs"
+--8<-- "examples/13_augmentation.py:epochs"
 ```
 
 The same seed and epoch reproduce the batch exactly, and a row's result does

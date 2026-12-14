@@ -6,7 +6,7 @@ Demonstrates:
 - adjust_contrast / adjust_gamma / adjust_brightness / invert
 
 Run:
-    uv run python polars-cv/examples/09_color_and_channels.py
+    uv run python polars-cv/examples/08_color_and_channels.py
 """
 
 from __future__ import annotations
@@ -101,7 +101,7 @@ def demo_color_conversion() -> None:
         images.append(arr)
         titles.append(name.upper())
 
-    render_grid(images, titles, "09_color_conversion.png", cols=3)
+    render_grid(images, titles, "08_color_conversion.png", cols=3)
     print("Converted to HSV, LAB, YCbCr, and Gray color spaces")
 
 
@@ -133,7 +133,7 @@ def demo_channel_operations() -> None:
         label = f"Channel {name.title()}" if name != "bgr" else "Channel Swap (BGR)"
         titles.append(label)
 
-    render_grid(images, titles, "09_channel_ops.png", cols=3)
+    render_grid(images, titles, "08_channel_ops.png", cols=3)
     print("Extracted R/G/B channels and swapped to BGR")
 
 
@@ -181,7 +181,7 @@ def demo_intensity_adjustments() -> None:
         images.append(arr)
         titles.append(label)
 
-    render_grid(images, titles, "09_intensity_adjustments.png", cols=4)
+    render_grid(images, titles, "08_intensity_adjustments.png", cols=4)
     print("Applied contrast, gamma, brightness, and invert adjustments")
 
 
@@ -218,7 +218,7 @@ def demo_dynamic_intensity() -> None:
         images.append(arr)
         titles.append(f"Contrast={contrast}")
 
-    render_grid(images, titles, "09_dynamic_intensity.png", cols=3)
+    render_grid(images, titles, "08_dynamic_intensity.png", cols=3)
     print("Applied per-row dynamic contrast values")
 
 

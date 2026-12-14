@@ -116,7 +116,7 @@ first, or sink to `tiff`, which stores floating point directly.
 
 The table says what each sink is. Which to use follows from what happens to
 the column next. Every block below is a section of
-[`examples/15_choosing_a_sink.py`](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/examples/15_choosing_a_sink.py),
+[`examples/14_choosing_a_sink.py`](https://github.com/heshamdar/polars-cv/blob/main/polars-cv/examples/14_choosing_a_sink.py),
 which the test suite runs.
 
 | You want | Sink |
@@ -135,7 +135,7 @@ must be known when the query is planned; a decoded image's channel count is
 not, so give the sink its shape.
 
 ```python
---8<-- "examples/15_choosing_a_sink.py:array"
+--8<-- "examples/14_choosing_a_sink.py:array"
 ```
 
 **Ragged rows.** `list` nests one `List` level per axis and takes any shape
@@ -143,7 +143,7 @@ per row. It is the slowest sink to build and to read back: use it when Polars
 itself will work on the values, not as a way to reach NumPy.
 
 ```python
---8<-- "examples/15_choosing_a_sink.py:list"
+--8<-- "examples/14_choosing_a_sink.py:list"
 ```
 
 **A tensor per row.** `tensor` hands each row's buffer over without copying
@@ -153,14 +153,14 @@ trip; Polars' struct operations need `.ext.storage()` first
 ([Extension Types](extension-types.md)).
 
 ```python
---8<-- "examples/15_choosing_a_sink.py:tensor"
+--8<-- "examples/14_choosing_a_sink.py:tensor"
 ```
 
 **Tensors that persist.** The same sink with `compact=True` (above), so each
 row writes only its own elements. The default source reads the column back.
 
 ```python
---8<-- "examples/15_choosing_a_sink.py:persist"
+--8<-- "examples/14_choosing_a_sink.py:persist"
 ```
 
 **Images that persist.** An encoder. A decode followed by an encode is not
@@ -168,7 +168,7 @@ the file you started with: to copy files unchanged, use
 [`.cv.read_bytes()`](sources.md#reading-bytes-without-decoding).
 
 ```python
---8<-- "examples/15_choosing_a_sink.py:encoded"
+--8<-- "examples/14_choosing_a_sink.py:encoded"
 ```
 
 **Another pipeline.** A `blob` carries its dtype and shape, so the pipeline
@@ -176,14 +176,14 @@ that reads it declares nothing, and floats survive where an image encoder
 would refuse or quantise them.
 
 ```python
---8<-- "examples/15_choosing_a_sink.py:blob"
+--8<-- "examples/14_choosing_a_sink.py:blob"
 ```
 
 **Several at once.** One decode can feed several outputs, each with its own
 sink: see [Multi-Output](../composition/multi-output.md).
 
 ```python
---8<-- "examples/15_choosing_a_sink.py:multi"
+--8<-- "examples/14_choosing_a_sink.py:multi"
 ```
 
 ## Chaining Operations

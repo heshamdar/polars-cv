@@ -513,6 +513,16 @@ impl PathPolicy {
     /// allowed host cannot send a read to another host, or to a part of
     /// itself the policy does not name.
     pub(crate) fn admit_redirect(&self, location: &Url) -> Result<Url, String> {
+        // Only an http(s) location is ever followed, so the scheme is judged
+        // before the roots: a `file:` or object-store location is then refused
+        // the same way on every platform. Checked as a path first,
+        // `file:///etc/passwd` is a local file on Unix but no local path at all
+        // on Windows, and the refusal read differently on each.
+        if !matches!(location.scheme(), "http" | "https") {
+            return Err(format!(
+                "the redirect to '{location}' is not followed: it is not an http(s) URL"
+            ));
+        }
         match self.check(location.as_str()) {
             Ok(Admitted::Remote(cloud::Remote::Http(url))) => Ok(url),
             Ok(_) => Err(format!(
@@ -1289,6 +1299,10 @@ mod tests {
             assert!(err.contains(outside), "{err}");
             assert!(err.contains("allowed_roots"), "{err}");
         }
+        // A location that is not http(s) is refused as such under any roots,
+        // on every platform, before the roots are consulted.
+        let err = p.admit_redirect(&to("file:///etc/passwd")).unwrap_err();
+        assert!(err.contains("not an http(s) URL"), "{err}");
         // Under the opt-in any http(s) location is followed, and nothing else.
         assert!(open().admit_redirect(&to("http://other/x")).is_ok());
         for other in ["file:///etc/passwd", "s3://bucket/key", "ftp://host/x"] {

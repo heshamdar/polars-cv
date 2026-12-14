@@ -10,7 +10,7 @@ The docs guide (docs/user-guide/augmentation.md) quotes the marked sections
 of this file, and tests/test_examples.py runs it.
 
 Run:
-    uv run python polars-cv/examples/14_augmentation.py
+    uv run python polars-cv/examples/13_augmentation.py
 """
 
 from __future__ import annotations

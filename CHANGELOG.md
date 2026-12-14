@@ -5,12 +5,20 @@ All notable changes to **polars-cv** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-polars-cv is 0.x: a minor release may break the API, and each one that does
-has a [migration guide](https://heshamdar.github.io/polars-cv/user-guide/migration/).
+polars-cv is 0.x: a minor release may break the API. Each breaking change is
+listed here, with a [migration guide](https://heshamdar.github.io/polars-cv/user-guide/migration/)
+where code has to change.
 Entries up to 0.41.0 were condensed in November 2026; their full original text
 is in the git history of this file.
 
 ## [Unreleased]
+
+## [0.44.0] — 2026-12-14
+
+Path and URL reads are hardened, a crop after a blur, morphology or a
+convolution runs that filter on the cropped window only, and an output over
+512 MiB is now that row's error instead of an allocation that could abort
+the process.
 
 ### Breaking changes
 
@@ -1856,7 +1864,8 @@ image ops.
 _Releases earlier than 0.10.0 predate this changelog; see the git history for
 details._
 
-[Unreleased]: https://github.com/heshamdar/polars-cv/compare/v0.43.0...HEAD
+[Unreleased]: https://github.com/heshamdar/polars-cv/compare/v0.44.0...HEAD
+[0.44.0]: https://github.com/heshamdar/polars-cv/releases/tag/v0.44.0
 [0.43.0]: https://github.com/heshamdar/polars-cv/releases/tag/v0.43.0
 [0.42.0]: https://github.com/heshamdar/polars-cv/releases/tag/v0.42.0
 [0.41.0]: https://github.com/heshamdar/polars-cv/releases/tag/v0.41.0
