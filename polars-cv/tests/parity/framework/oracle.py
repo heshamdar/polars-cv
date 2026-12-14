@@ -1687,7 +1687,9 @@ def _axis_reduce(
 ) -> Reference:
     @quiet
     def ref(x: np.ndarray, p: Params) -> np.ndarray:
-        return np.asarray(fn(x, axis=p["axis"])).astype(dtype(x))
+        # The engine has no 0-d buffer: reducing the one axis of a 1-D input
+        # gives shape [1] where NumPy gives a 0-d array.
+        return np.atleast_1d(fn(x, axis=p["axis"])).astype(dtype(x))
 
     return ref
 
@@ -2539,7 +2541,7 @@ OPS: dict[str, OpSpec] = {
             kind="global",
             defines_non_finite=True,
             terminal=True,
-            note="first occurrence wins a tie, as numpy",
+            note="first occurrence wins a tie, as numpy; a 1-D input gives shape [1]",
         ),
         _spec(
             "reduce_argmin",
@@ -2548,6 +2550,7 @@ OPS: dict[str, OpSpec] = {
             kind="global",
             defines_non_finite=True,
             terminal=True,
+            note="a 1-D input gives shape [1]",
         ),
         # --- terminal: vector ----------------------------------------------------------
         _spec(
