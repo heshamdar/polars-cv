@@ -1350,16 +1350,18 @@ mod tests {
             );
         }
         // A slow body that keeps arriving is not a stall: each read is inside
-        // the idle timeout though the whole takes several of them.
+        // the idle timeout though the whole takes longer than one. Gaps of a
+        // tenth of the timeout, so a loaded CI runner's scheduling delay is not
+        // read as a stall (a 5x margin failed once on a macOS runner).
         let slow = serve(|stream| {
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n");
-            for _ in 0..8 {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n");
+            for _ in 0..16 {
                 std::thread::sleep(SECOND / 10);
                 let _ = stream.write_all(b"x");
             }
         });
-        let body = http(&slow, SECOND / 2, u64::MAX, 20 * SECOND).unwrap();
-        assert_eq!(body, b"xxxxxxxx");
+        let body = http(&slow, SECOND, u64::MAX, 20 * SECOND).unwrap();
+        assert_eq!(body, b"xxxxxxxxxxxxxxxx");
     }
 
     /// The cap's variable is a byte count or an error, never a silent default.
