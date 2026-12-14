@@ -7,7 +7,7 @@ Demonstrates:
 - equalize_histogram
 
 Run:
-    uv run python polars-cv/examples/10_edge_detection_and_filters.py
+    uv run python polars-cv/examples/09_edge_detection_and_filters.py
 """
 
 from __future__ import annotations
@@ -110,7 +110,7 @@ def demo_convolution() -> None:
         images.append(arr)
         titles.append(label)
 
-    render_grid(images, titles, "10_convolution.png", cols=4)
+    render_grid(images, titles, "09_convolution.png", cols=4)
     print("Applied custom convolution kernels: emboss, edge, box blur")
 
 
@@ -148,7 +148,7 @@ def demo_gradient_operators() -> None:
         images.append(arr)
         titles.append(label)
 
-    render_grid(images, titles, "10_gradient_operators.png", cols=3)
+    render_grid(images, titles, "09_gradient_operators.png", cols=3)
     print("Applied Sobel X/Y, Laplacian, and Sharpen operators")
 
 
@@ -199,7 +199,7 @@ def demo_canny() -> None:
         images.append(arr)
         titles.append(label)
 
-    render_grid(images, titles, "10_canny.png", cols=4)
+    render_grid(images, titles, "09_canny.png", cols=4)
     print("Applied Canny edge detection with different thresholds")
 
 
@@ -228,7 +228,7 @@ def demo_histogram_equalization() -> None:
     render_grid(
         [low_contrast, eq_arr],
         ["Low Contrast", "Equalized"],
-        "10_histogram_equalization.png",
+        "09_histogram_equalization.png",
         cols=2,
     )
     print("Applied histogram equalization to low-contrast image")

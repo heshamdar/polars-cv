@@ -1,6 +1,6 @@
 site_name: polars-cv
-site_description: High-performance vision/array processing for Polars DataFrames
-site_url: https://github.com/heshamdar/polars-cv
+site_description: "Image processing as Polars expressions: decode, transform and analyse images in a DataFrame column, in Rust, on every core."
+site_url: https://heshamdar.github.io/polars-cv/
 
 repo_name: heshamdar/polars-cv
 repo_url: https://github.com/heshamdar/polars-cv

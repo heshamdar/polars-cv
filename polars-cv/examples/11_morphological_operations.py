@@ -7,7 +7,7 @@ Demonstrates:
 - Typical segmentation post-processing workflow
 
 Run:
-    uv run python polars-cv/examples/12_morphological_operations.py
+    uv run python polars-cv/examples/11_morphological_operations.py
 """
 
 from __future__ import annotations
@@ -115,7 +115,7 @@ def demo_erode_dilate() -> None:
     ]
     titles = ["Original", "Erode 3×3", "Erode 5×5", "Dilate 3×3", "Dilate 5×5"]
 
-    render_grid(images, titles, "12_erode_dilate.png", cols=3)
+    render_grid(images, titles, "11_erode_dilate.png", cols=3)
     print("Applied erosion and dilation with different kernel sizes")
 
 
@@ -156,7 +156,7 @@ def demo_open_close() -> None:
         "Open → Close (clean)",
     ]
 
-    render_grid(images, titles, "12_open_close.png", cols=4)
+    render_grid(images, titles, "11_open_close.png", cols=4)
     print("Applied opening, closing, and combined cleaning")
 
 
@@ -193,7 +193,7 @@ def demo_gradient() -> None:
     ]
     titles = ["Binary Mask", "Gradient 3×3", "Gradient 5×5"]
 
-    render_grid(images, titles, "12_gradient.png", cols=3)
+    render_grid(images, titles, "11_gradient.png", cols=3)
     print("Applied morphological gradient for edge outlines")
 
 
@@ -260,7 +260,7 @@ def demo_segmentation_workflow() -> None:
         "Gradient (outline)",
     ]
 
-    render_grid(images, titles, "12_segmentation_workflow.png", cols=4)
+    render_grid(images, titles, "11_segmentation_workflow.png", cols=4)
     print(
         "Demonstrated segmentation post-processing: threshold → open → close → gradient"
     )

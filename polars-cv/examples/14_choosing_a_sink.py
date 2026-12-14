@@ -13,7 +13,7 @@ The docs guide (docs/user-guide/concepts/pipelines.md, "Choosing a sink")
 quotes the marked sections of this file, and tests/test_examples.py runs it.
 
 Run:
-    uv run python polars-cv/examples/15_choosing_a_sink.py
+    uv run python polars-cv/examples/14_choosing_a_sink.py
 """
 
 from __future__ import annotations

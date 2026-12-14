@@ -1,7 +1,7 @@
 """ML integration patterns: the tensor sink and dataset wrapping.
 
 Run:
-    uv run python polars-cv/examples/08_ml_integration.py
+    uv run python polars-cv/examples/07_ml_integration.py
 """
 
 from __future__ import annotations
@@ -182,8 +182,8 @@ def main() -> None:
     out_img = (np.clip((first.transpose(1, 2, 0) * 40.0) + 128.0, 0, 255)).astype(
         np.uint8
     )
-    Image.fromarray(out_img, mode="RGB").save(OUTPUT_DIR / "08_ml_processed_sample.png")
-    print("Saved:", OUTPUT_DIR / "08_ml_processed_sample.png")
+    Image.fromarray(out_img, mode="RGB").save(OUTPUT_DIR / "07_ml_processed_sample.png")
+    print("Saved:", OUTPUT_DIR / "07_ml_processed_sample.png")
 
 
 if __name__ == "__main__":

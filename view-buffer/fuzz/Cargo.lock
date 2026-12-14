@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "polars-cv-macros"
-version = "0.43.0"
+version = "0.44.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1279,7 +1279,7 @@ dependencies = [
 
 [[package]]
 name = "view-buffer"
-version = "0.43.0"
+version = "0.44.0"
 dependencies = [
  "fast_image_resize",
  "geo",

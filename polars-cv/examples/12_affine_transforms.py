@@ -7,7 +7,7 @@ Demonstrates:
 - Chaining affine ops (each warp resamples in turn; they are not fused into one)
 
 Run:
-    uv run python polars-cv/examples/13_affine_transforms.py
+    uv run python polars-cv/examples/12_affine_transforms.py
 """
 
 from __future__ import annotations

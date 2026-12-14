@@ -6,7 +6,7 @@ Demonstrates:
 - source(..., on_error="null") for graceful error handling
 
 Run:
-    uv run python polars-cv/examples/11_image_metadata.py
+    uv run python polars-cv/examples/10_image_metadata.py
 """
 
 from __future__ import annotations
