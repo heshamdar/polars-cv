@@ -210,6 +210,7 @@ has no usable header. The rest of each header (in the file) says more.
 - [`phash.rs`](view-buffer/src/kernels/phash.rs): Standard pHash: the DCT-based perceptual hash.
 - [`pixel.rs`](view-buffer/src/kernels/pixel.rs): Per-pixel maps: the u8 conversion image ops work in, grayscale and threshold.
 - [`rank.rs`](view-buffer/src/kernels/rank.rs): The rank filter: each pixel's window percentile.
+- [`rank_network.rs`](view-buffer/src/kernels/rank_network.rs): Selection networks: a sliding window's order statistics as one circuit of min/max steps, run over whole rows.
 - [`reduction.rs`](view-buffer/src/kernels/reduction.rs): Reduction kernels: the global, per-axis, block and masked-select loops behind `ReductionOp::execute`.
 - [`resample.rs`](view-buffer/src/kernels/resample.rs): Resampling for the dtypes fast_image_resize has no pixel type for.
 - [`resize.rs`](view-buffer/src/kernels/resize.rs): Resize with fast_image_resize, and the dispatch to the exact resamplers (`kernels::resample`) for what it cannot hold.

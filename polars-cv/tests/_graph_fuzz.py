@@ -217,9 +217,7 @@ def _blur(rng: random.Random, v: Value) -> Value:
     return replace(v, expr=v.expr.blur(rng.choice([0.6, 1.0, 1.7])))
 
 
-def _morphology(rng: random.Random, v: Value) -> "Value | None":
-    if v.c != 1:
-        return None
+def _morphology(rng: random.Random, v: Value) -> Value:
     op = rng.choice([v.expr.erode, v.expr.dilate])
     return replace(v, expr=op(ksize=rng.choice([3, 5]), iterations=rng.choice([1, 2])))
 
@@ -316,7 +314,8 @@ MORE: "dict[str, More]" = {
         (v.expr.equalize_histogram(), {}) if v.dtype == "u8" else None
     ),
     "morphology_gradient": lambda r, v: (
-        (v.expr.morphology_gradient(ksize=r.choice([3, 5])), {}) if v.c == 1 else None
+        v.expr.morphology_gradient(ksize=r.choice([3, 5])),
+        {},
     ),
     "normalize": lambda r, v: (
         v.expr.normalize(method=r.choice(["minmax", "zscore"])),

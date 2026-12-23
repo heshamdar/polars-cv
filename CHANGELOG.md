@@ -21,6 +21,9 @@ is in the git history of this file.
 - `decode_max_size` applies to CMYK JPEGs too, which decoded in full before.
 - `sink("tiff")` compresses with Deflate, not LZW. The pixels are the same and
   8-bit photos take about a quarter less space.
+- `erode`, `dilate`, `morphology_open`, `morphology_close` and
+  `morphology_gradient` take any number of channels and filter each on its
+  own, alpha included. They used to refuse anything but one channel.
 
 ### Fixed
 
@@ -32,6 +35,10 @@ is in the git history of this file.
 - JPEG decoding is 1.5x as fast on photos, 1.7x to 2x with
   `decode_max_size`, and up to 7x for a progressive JPEG at 1/8 scale.
 - Lossy WebP decoding is 1.6x as fast.
+- `median_filter` and `rank_filter` are 8x to 270x as fast.
+- `canny` is 4x to 10x as fast on `u8` images, 1.6x to 6x on others.
+- `erode`, `dilate` and the other morphology ops are 1.7x as fast at
+  `ksize=3` and 3x to 5x at `ksize=15`.
 - `resize(filter="area")` shrinks 8-bit gray and RGB images 4x to 14x as
   fast, other images 1.5x.
 - `sink("jpeg")` encodes about 4x as fast; the files are byte for byte the same.

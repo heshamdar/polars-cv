@@ -2,7 +2,7 @@
 Reference tests for morphological operations (erode, dilate, open, close, gradient).
 
 Compares polars-cv output against OpenCV ground truth to ensure correctness.
-All operations require single-channel input.
+A multi-channel image is filtered one channel at a time, as OpenCV does.
 """
 
 from __future__ import annotations
@@ -416,3 +416,58 @@ class TestPipelineBuilder:
         dtype_before = planned(pipe).dtype
         pipe_after = pipe.erode(ksize=3)
         assert planned(pipe_after).dtype == dtype_before
+
+
+@plugin_required
+@pytest.mark.parity(
+    ops=[
+        "erode",
+        "dilate",
+        "morphology_open",
+        "morphology_close",
+        "morphology_gradient",
+    ],
+    against="OpenCV `cv2.erode`/`cv2.dilate`/`cv2.morphologyEx` on RGB and RGBA u8, "
+    "rect kernel",
+    tolerance="exact",
+)
+@pytest.mark.parametrize("channels", [3, 4])
+@pytest.mark.parametrize("ksize", [3, 7])
+def test_each_channel_is_filtered_as_opencv_does(channels: int, ksize: int) -> None:
+    """Every channel of a colour image, alpha included, equals OpenCV's."""
+    cv2 = pytest.importorskip("cv2")
+    from polars_cv import numpy_from_struct
+    from tests.conftest import make_image_png
+
+    png = make_image_png(height=61, width=83, channels=channels)
+    source = Pipeline().source("image_bytes", dtype="u8")
+    kernel = np.ones((ksize, ksize), np.uint8)
+    df = pl.DataFrame({"image": [png]})
+
+    def run(pipe: PipelineClass) -> np.ndarray:
+        out = df.with_columns(out=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        return numpy_from_struct(out["out"][0])
+
+    image = run(source)
+    assert image.shape == (61, 83, channels)
+    cases = {
+        "erode": (source.erode(ksize=ksize), cv2.erode(image, kernel)),
+        "dilate": (
+            source.dilate(ksize=ksize, iterations=2),
+            cv2.dilate(image, kernel, iterations=2),
+        ),
+        "open": (
+            source.morphology_open(ksize=ksize),
+            cv2.morphologyEx(image, cv2.MORPH_OPEN, kernel),
+        ),
+        "close": (
+            source.morphology_close(ksize=ksize),
+            cv2.morphologyEx(image, cv2.MORPH_CLOSE, kernel),
+        ),
+        "gradient": (
+            source.morphology_gradient(ksize=ksize),
+            cv2.morphologyEx(image, cv2.MORPH_GRADIENT, kernel),
+        ),
+    }
+    for name, (pipe, expected) in cases.items():
+        np.testing.assert_array_equal(run(pipe), expected, err_msg=name)

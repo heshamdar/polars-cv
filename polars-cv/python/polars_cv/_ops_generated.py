@@ -2970,8 +2970,8 @@ class _OpsMixin:
         footprint: str | pl.Expr = "square",
     ) -> Pipeline:
         """Morphological dilation: the local maximum over a footprint (a
-        `ksize × ksize` square, or a disk), edges replicated. Requires
-        single-channel input (e.g. after `.grayscale()` or `.threshold()`).
+        `ksize × ksize` square, or a disk), edges replicated. Each channel is
+        dilated on its own, alpha included.
 
         Domain: buffer → buffer
 
@@ -3039,8 +3039,8 @@ class _OpsMixin:
         footprint: str | pl.Expr = "square",
     ) -> Pipeline:
         """Morphological erosion: the local minimum over a footprint (a
-        `ksize × ksize` square, or a disk), edges replicated. Requires
-        single-channel input (e.g. after `.grayscale()` or `.threshold()`).
+        `ksize × ksize` square, or a disk), edges replicated. Each channel is
+        eroded on its own, alpha included.
 
         Domain: buffer → buffer
 
@@ -3282,8 +3282,8 @@ class _OpsMixin:
     def morphology_gradient(
         self, *, ksize: IntOrThisOrExpr = 3, footprint: str | pl.Expr = "square"
     ) -> Pipeline:
-        """Morphological gradient (dilate - erode): an edge outline. Requires
-        single-channel input.
+        """Morphological gradient (dilate - erode): an edge outline, of each
+        channel on its own, alpha included.
 
         Domain: buffer → buffer
 

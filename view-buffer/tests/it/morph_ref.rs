@@ -15,7 +15,7 @@
 //! definition of a multi-channel image.
 
 use view_buffer::core::dtype::ViewType;
-use view_buffer::{DType, Footprint, ViewBuffer, ViewExpr};
+use view_buffer::{DType, Footprint, ImageOp, ImageOpKind, ViewBuffer, ViewDto, ViewExpr};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -598,6 +598,135 @@ fn every_small_size_matches_the_reference() {
                         check_bits(&floats, [h, w, 1], ksize, 1, kind, footprint);
                     }
                 }
+            }
+        }
+    }
+}
+
+/// One size as users have it, past every scratch buffer's first use.
+#[test]
+fn a_real_size_matches_the_reference() {
+    let (h, w) = (240, 320);
+    let vals = seeded_values(h * w * 3, 5);
+    let bytes: Vec<u8> = vals.iter().map(|&v| v as u8).collect();
+    let floats: Vec<f32> = vals.iter().map(|&v| v as f32 * 0.37 - 20.0).collect();
+    for (ksize, iterations) in [(3u32, 1u32), (15, 1), (5, 3)] {
+        for footprint in [Footprint::Square, Footprint::Disk] {
+            check_bits(&bytes, [h, w, 3], ksize, iterations, Kind::Max, footprint);
+            check_bits(&floats, [h, w, 3], ksize, iterations, Kind::Min, footprint);
+        }
+    }
+}
+
+/// A multi-channel image is its planes, each filtered on its own: no value
+/// crosses into another channel, whatever the count, dtype, footprint or
+/// number of iterations. Alpha is one more plane.
+#[test]
+fn each_channel_is_filtered_on_its_own() {
+    for c in 1usize..=5 {
+        for (h, w) in [(1, 1), (1, 9), (9, 1), (6, 5), (17, 23), (33, 40)] {
+            let n = h * w * c;
+            let vals = seeded_values(n, (n * 3 + c) as u64);
+            let floats = awkward_floats(n, (n * 5 + c) as u64);
+            macro_rules! typed {
+                ($from:expr, $($t:ty),+) => {
+                    ($($from.iter().map(|&v| v as $t).collect::<Vec<$t>>(),)+)
+                };
+            }
+            let (u8s, u16s, i8s, i64s) = typed!(vals, u8, u16, i8, i64);
+            let (f32s, f64s) = typed!(floats, f32, f64);
+            for (ksize, iterations) in [(3u32, 1u32), (3, 3), (5, 2), (9, 1), (15, 1)] {
+                for kind in [Kind::Min, Kind::Max] {
+                    for footprint in [Footprint::Square, Footprint::Disk] {
+                        macro_rules! check {
+                            ($($data:ident),+) => {$(
+                                check_bits(&$data, [h, w, c], ksize, iterations, kind, footprint);
+                            )+};
+                        }
+                        check!(u8s, u16s, i8s, i64s, f32s, f64s);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The gradient of a multi-channel image is each channel's dilate minus its
+/// erode, saturating at the dtype's maximum; a NaN stays one.
+#[test]
+fn the_gradient_is_dilate_minus_erode_per_channel() {
+    fn check<T: ViewType + Default + PartialOrd>(
+        data: Vec<T>,
+        shape: [usize; 3],
+        difference: impl Fn(T, T) -> T,
+    ) {
+        for footprint in [Footprint::Square, Footprint::Disk] {
+            for ksize in [1u32, 3, 7] {
+                let [hi, lo] = [Kind::Max, Kind::Min]
+                    .map(|kind| reference(&data, shape, ksize, 1, kind, footprint));
+                let want: Vec<T> = hi
+                    .iter()
+                    .zip(&lo)
+                    .map(|(&a, &b)| difference(a, b))
+                    .collect();
+                let buf = |v: Vec<T>| ViewBuffer::from_vec_with_shape(v, shape.to_vec());
+                let got = ViewExpr::new_source(buf(data.clone()))
+                    .morph_gradient(ksize, footprint)
+                    .plan()
+                    .execute();
+                assert!(
+                    got.to_blob() == buf(want).to_blob(),
+                    "{:?} {shape:?} {footprint:?} ksize={ksize}",
+                    T::DTYPE
+                );
+            }
+        }
+    }
+    for c in [1usize, 2, 3, 4] {
+        let shape = [19, 22, c];
+        let n = 19 * 22 * c;
+        let vals = seeded_values(n, 40 + c as u64);
+        check(
+            vals.iter().map(|&v| v as u8).collect(),
+            shape,
+            |a: u8, b| a - b,
+        );
+        check(
+            vals.iter().map(|&v| v as i8).collect(),
+            shape,
+            |a: i8, b| a.saturating_sub(b),
+        );
+        // A max is never below its min, so there is nothing to clamp.
+        check(awkward_floats(n, 50 + c as u64), shape, |a: f64, b| a - b);
+    }
+}
+
+/// The contract takes what the kernel takes: any channel count, rank 2 or 3.
+#[test]
+fn any_channel_count_passes_validation() {
+    let ops = |ksize, footprint| {
+        [
+            ImageOpKind::Erode {
+                ksize,
+                iterations: 2,
+                footprint,
+            },
+            ImageOpKind::Dilate {
+                ksize,
+                iterations: 1,
+                footprint,
+            },
+            ImageOpKind::MorphGradient { ksize, footprint },
+        ]
+    };
+    for shape in [&[9, 8][..], &[9, 8, 1], &[9, 8, 2], &[9, 8, 3], &[9, 8, 7]] {
+        let data: Vec<u8> = vec![7; shape.iter().product()];
+        let source = ViewExpr::new_source(ViewBuffer::from_vec_with_shape(data, shape.to_vec()));
+        for footprint in [Footprint::Square, Footprint::Disk] {
+            for kind in ops(5, footprint) {
+                let op = ViewDto::Image(ImageOp { kind });
+                let out = source.try_apply_op(op).expect("accepted").plan().execute();
+                assert_eq!(out.shape(), shape);
             }
         }
     }

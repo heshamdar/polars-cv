@@ -114,8 +114,8 @@ pub enum ImageOpKind<M: Mode = Exec> {
         border: M::V<crate::ops::filter::BorderMode>,
     },
     /// Morphological erosion: the local minimum over a footprint (a
-    /// `ksize × ksize` square, or a disk), edges replicated. Requires
-    /// single-channel input (e.g. after `.grayscale()` or `.threshold()`).
+    /// `ksize × ksize` square, or a disk), edges replicated. Each channel is
+    /// eroded on its own, alpha included.
     ///
     /// Example:
     ///     >>> mask = Pipeline().source("image_bytes").grayscale().threshold(128).erode(ksize=3)
@@ -137,8 +137,8 @@ pub enum ImageOpKind<M: Mode = Exec> {
         footprint: M::V<Footprint>,
     },
     /// Morphological dilation: the local maximum over a footprint (a
-    /// `ksize × ksize` square, or a disk), edges replicated. Requires
-    /// single-channel input (e.g. after `.grayscale()` or `.threshold()`).
+    /// `ksize × ksize` square, or a disk), edges replicated. Each channel is
+    /// dilated on its own, alpha included.
     ///
     /// Example:
     ///     >>> mask = Pipeline().source("image_bytes").grayscale().threshold(128).dilate(ksize=3)
@@ -159,8 +159,8 @@ pub enum ImageOpKind<M: Mode = Exec> {
         #[param(default = "square")]
         footprint: M::V<Footprint>,
     },
-    /// Morphological gradient (dilate - erode): an edge outline. Requires
-    /// single-channel input.
+    /// Morphological gradient (dilate - erode): an edge outline, of each
+    /// channel on its own, alpha included.
     ///
     /// Example:
     ///     >>> edges = Pipeline().source("image_bytes").grayscale().threshold(128).morphology_gradient(ksize=3)
@@ -539,12 +539,13 @@ impl<M: Mode> Op for ImageOp<M> {
         use crate::ops::validation::{require_hw_or_hwc, require_single_channel, ValidationError};
         let shape = input_shapes[0];
         match &self.kind {
-            ImageOpKind::Threshold { .. }
-            | ImageOpKind::Erode { .. }
+            ImageOpKind::Threshold { .. } | ImageOpKind::DistanceTransform { .. } => {
+                require_single_channel(shape)
+            }
+            ImageOpKind::Erode { .. }
             | ImageOpKind::Dilate { .. }
             | ImageOpKind::MorphGradient { .. }
-            | ImageOpKind::DistanceTransform { .. } => require_single_channel(shape),
-            ImageOpKind::RankFilter { .. } => require_hw_or_hwc(shape),
+            | ImageOpKind::RankFilter { .. } => require_hw_or_hwc(shape),
             // Image kernels read axes 0/1 as height/width and axis 2 as channels;
             // anything else would be passed through unchanged or read with an
             // axis silently dropped, so it is refused rather than degraded.

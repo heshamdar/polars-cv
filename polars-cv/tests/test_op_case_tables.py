@@ -153,7 +153,7 @@ def test_extra_cases_reach_a_branch_the_base_case_does_not() -> None:
 
 
 #: How the engine spells its single-channel precondition. Matched loosely: the
-#: kernels word it per-op ("Erode requires single-channel input, but got 3
+#: kernels word it per-op ("Threshold requires single-channel input, but got 3
 #: channels"), so the shared part is what is matched on.
 _SINGLE_CHANNEL_REFUSAL = "single-channel"
 
@@ -238,5 +238,5 @@ def test_the_single_channel_probe_can_see_a_refusal() -> None:
     """
     df = pl.DataFrame({"img": [make_image_png(height=100, width=200, channels=3)]})
     with pytest.raises(Exception, match=_SINGLE_CHANNEL_REFUSAL):
-        pipe = base_pipeline(BUFFER).erode(ksize=3)
+        pipe = base_pipeline(BUFFER).distance_transform()
         run(df, "img", pipe, sink=_probe_sink(pipe))

@@ -1426,34 +1426,32 @@ def _footprint(k: int, footprint: str) -> np.ndarray:
 
 
 def _window_extreme(
-    plane: np.ndarray,
+    x: np.ndarray,
     k: int,
     reduce: Callable[..., np.ndarray],
     footprint: str = "square",
 ) -> np.ndarray:
-    """Min or max over each footprint of side ``k``, edges replicated.
+    """Each channel's min or max over a footprint of side ``k``, edges replicated.
 
     Written on NumPy windows rather than ``scipy.ndimage.grey_erosion``,
     which goes through float64 and so is wrong for 64-bit integers.
     """
     r = k // 2
-    padded = np.pad(plane, r, mode="edge")
-    windows = np.lib.stride_tricks.sliding_window_view(padded, (k, k))
-    return reduce(windows[..., _footprint(k, footprint)], axis=-1).astype(plane.dtype)
+    padded = np.pad(x, ((r, r), (r, r), (0, 0)), mode="edge")
+    windows = np.lib.stride_tricks.sliding_window_view(padded, (k, k), axis=(0, 1))
+    return reduce(windows[..., _footprint(k, footprint)], axis=-1).astype(x.dtype)
 
 
 def _erode(x: np.ndarray, k: int, n: int = 1, footprint: str = "square") -> np.ndarray:
-    out = x[:, :, 0]
     for _ in range(n):
-        out = _window_extreme(out, k, np.min, footprint)
-    return out[:, :, None]
+        x = _window_extreme(x, k, np.min, footprint)
+    return x
 
 
 def _dilate(x: np.ndarray, k: int, n: int = 1, footprint: str = "square") -> np.ndarray:
-    out = x[:, :, 0]
     for _ in range(n):
-        out = _window_extreme(out, k, np.max, footprint)
-    return out[:, :, None]
+        x = _window_extreme(x, k, np.max, footprint)
+    return x
 
 
 #: The palette width each output dtype's table has (one entry maps every
@@ -2332,21 +2330,21 @@ OPS: dict[str, OpSpec] = {
         _spec(
             "erode",
             _morph_params,
-            accepts=_single_channel,
+            accepts=is_rank3,
             ref=lambda x, p: _erode(x, p["ksize"], p["iterations"], p["footprint"]),
             kind="spatial",
         ),
         _spec(
             "dilate",
             _morph_params,
-            accepts=_single_channel,
+            accepts=is_rank3,
             ref=lambda x, p: _dilate(x, p["ksize"], p["iterations"], p["footprint"]),
             kind="spatial",
         ),
         _spec(
             "morphology_open",
             _ksize_params,
-            accepts=_single_channel,
+            accepts=is_rank3,
             ref=lambda x, p: _dilate(
                 _erode(x, p["ksize"], footprint=p["footprint"]),
                 p["ksize"],
@@ -2357,7 +2355,7 @@ OPS: dict[str, OpSpec] = {
         _spec(
             "morphology_close",
             _ksize_params,
-            accepts=_single_channel,
+            accepts=is_rank3,
             ref=lambda x, p: _erode(
                 _dilate(x, p["ksize"], footprint=p["footprint"]),
                 p["ksize"],
@@ -2392,7 +2390,7 @@ OPS: dict[str, OpSpec] = {
         _spec(
             "morphology_gradient",
             _ksize_params,
-            accepts=_single_channel,
+            accepts=is_rank3,
             ref=lambda x, p: _saturating_difference(
                 _dilate(x, p["ksize"], footprint=p["footprint"]),
                 _erode(x, p["ksize"], footprint=p["footprint"]),

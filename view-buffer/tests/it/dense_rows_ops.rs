@@ -88,49 +88,45 @@ fn ops(c: usize) -> Vec<(&'static str, ViewDto)> {
                 value: 5.0,
             }),
         ),
+        (
+            "erode",
+            image_op(ImageOpKind::Erode {
+                ksize: 3,
+                iterations: 2,
+                footprint: Footprint::Square,
+            }),
+        ),
+        (
+            "dilate",
+            image_op(ImageOpKind::Dilate {
+                ksize: 5,
+                iterations: 1,
+                footprint: Footprint::Square,
+            }),
+        ),
+        (
+            "morph_gradient",
+            image_op(ImageOpKind::MorphGradient {
+                ksize: 3,
+                footprint: Footprint::Square,
+            }),
+        ),
+        (
+            "erode_disk",
+            image_op(ImageOpKind::Erode {
+                ksize: 5,
+                iterations: 2,
+                footprint: Footprint::Disk,
+            }),
+        ),
+        (
+            "morph_gradient_disk",
+            image_op(ImageOpKind::MorphGradient {
+                ksize: 7,
+                footprint: Footprint::Disk,
+            }),
+        ),
     ];
-    if c == 1 {
-        ops.extend([
-            (
-                "erode",
-                image_op(ImageOpKind::Erode {
-                    ksize: 3,
-                    iterations: 2,
-                    footprint: Footprint::Square,
-                }),
-            ),
-            (
-                "dilate",
-                image_op(ImageOpKind::Dilate {
-                    ksize: 5,
-                    iterations: 1,
-                    footprint: Footprint::Square,
-                }),
-            ),
-            (
-                "morph_gradient",
-                image_op(ImageOpKind::MorphGradient {
-                    ksize: 3,
-                    footprint: Footprint::Square,
-                }),
-            ),
-            (
-                "erode_disk",
-                image_op(ImageOpKind::Erode {
-                    ksize: 5,
-                    iterations: 2,
-                    footprint: Footprint::Disk,
-                }),
-            ),
-            (
-                "morph_gradient_disk",
-                image_op(ImageOpKind::MorphGradient {
-                    ksize: 7,
-                    footprint: Footprint::Disk,
-                }),
-            ),
-        ]);
-    }
     if c == 3 {
         ops.push((
             "channel_swap",

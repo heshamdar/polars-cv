@@ -1,8 +1,8 @@
 {
- "generated": "2026-12-09",
- "commit": "d8bf8c0b",
+ "generated": "2026-12-24",
+ "commit": "f0c4c1c0",
  "versions": {
-  "polars-cv": "0.43.0",
+  "polars-cv": "0.44.0",
   "polars": "2.2.0",
   "numpy": "2.5.3",
   "opencv-python": "5.1.0.95",
@@ -1749,6 +1749,22 @@
    "tolerance": "exact",
    "tests": 3,
    "passed": 3,
+   "failed": 0,
+   "skipped": 0
+  },
+  {
+   "against": "OpenCV `cv2.erode`/`cv2.dilate`/`cv2.morphologyEx` on RGB and RGBA u8, rect kernel",
+   "file": "tests/reference/test_morphology_ref.py",
+   "ops": [
+    "erode",
+    "dilate",
+    "morphology_open",
+    "morphology_close",
+    "morphology_gradient"
+   ],
+   "tolerance": "exact",
+   "tests": 4,
+   "passed": 4,
    "failed": 0,
    "skipped": 0
   },

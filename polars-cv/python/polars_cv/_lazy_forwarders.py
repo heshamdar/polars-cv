@@ -584,7 +584,7 @@ class _LazyForwardersMixin:
     def morphology_gradient(
         self, *, ksize: IntOrThisOrExpr = 3, footprint: str | pl.Expr = "square"
     ) -> LazyPipelineExpr:
-        """Morphological gradient (dilate - erode): an edge outline. Requires
+        """Morphological gradient (dilate - erode): an edge outline, of each
 
         Lazy form of :meth:`Pipeline.morphology_gradient` on this expression's output.
         """

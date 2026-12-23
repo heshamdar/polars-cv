@@ -414,6 +414,14 @@ fn spatial_kernels(c: &mut Criterion) {
     bench_sizes(c, "gradient_k3_u8", gray, |b| {
         exec(b, |e| e.morph_gradient(3, Footprint::Square))
     });
+    // Three channels are one row of interleaved elements, three times as long.
+    let rgb = |s| owned_u8(&image_u8(s, 3), s, 3);
+    bench_sizes(c, "erode_k3_x1_u8_rgb", rgb, |b| {
+        exec(b, |e| e.erode(3, 1, Footprint::Square))
+    });
+    bench_sizes(c, "dilate_k15_u8_rgb", rgb, |b| {
+        exec(b, |e| e.dilate(15, 1, Footprint::Square))
+    });
     // The disk's cost in its radius: linear since the spans grow
     // incrementally, where one image per half-width made it quadratic.
     bench_sizes(c, "dilate_disk_k15_u8", gray, |b| {

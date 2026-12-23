@@ -545,7 +545,7 @@ CASES: list[ExprCase] = [
         (10.0, 128.0),
         column=RECT,
     ),
-    # --- morphology (single-channel kernels) -------------------------------
+    # --- morphology --------------------------------------------------------
     ExprCase(
         "coordinate_grid",
         "normalized",

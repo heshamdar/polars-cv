@@ -219,11 +219,6 @@ SINGLE_CHANNEL_OPS: frozenset[str] = frozenset(
     {
         "threshold",
         "distance_transform",
-        "erode",
-        "dilate",
-        "morphology_open",
-        "morphology_close",
-        "morphology_gradient",
         "extract_contours",
     }
 )

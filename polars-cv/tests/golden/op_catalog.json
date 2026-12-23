@@ -1560,7 +1560,7 @@
     "name": "dilate",
     "python": "dilate",
     "visibility": "public",
-    "doc": "Morphological dilation: the local maximum over a footprint (a\n`ksize × ksize` square, or a disk), edges replicated. Requires\nsingle-channel input (e.g. after `.grayscale()` or `.threshold()`).\n\nExample:\n    >>> mask = Pipeline().source(\"image_bytes\").grayscale().threshold(128).dilate(ksize=3)",
+    "doc": "Morphological dilation: the local maximum over a footprint (a\n`ksize × ksize` square, or a disk), edges replicated. Each channel is\ndilated on its own, alpha included.\n\nExample:\n    >>> mask = Pipeline().source(\"image_bytes\").grayscale().threshold(128).dilate(ksize=3)",
     "fields": [
       {
         "name": "ksize",
@@ -1678,7 +1678,7 @@
     "name": "erode",
     "python": "erode",
     "visibility": "public",
-    "doc": "Morphological erosion: the local minimum over a footprint (a\n`ksize × ksize` square, or a disk), edges replicated. Requires\nsingle-channel input (e.g. after `.grayscale()` or `.threshold()`).\n\nExample:\n    >>> mask = Pipeline().source(\"image_bytes\").grayscale().threshold(128).erode(ksize=3)",
+    "doc": "Morphological erosion: the local minimum over a footprint (a\n`ksize × ksize` square, or a disk), edges replicated. Each channel is\neroded on its own, alpha included.\n\nExample:\n    >>> mask = Pipeline().source(\"image_bytes\").grayscale().threshold(128).erode(ksize=3)",
     "fields": [
       {
         "name": "ksize",
@@ -2253,7 +2253,7 @@
     "name": "morphology_gradient",
     "python": "morphology_gradient",
     "visibility": "public",
-    "doc": "Morphological gradient (dilate - erode): an edge outline. Requires\nsingle-channel input.\n\nExample:\n    >>> edges = Pipeline().source(\"image_bytes\").grayscale().threshold(128).morphology_gradient(ksize=3)",
+    "doc": "Morphological gradient (dilate - erode): an edge outline, of each\nchannel on its own, alpha included.\n\nExample:\n    >>> edges = Pipeline().source(\"image_bytes\").grayscale().threshold(128).morphology_gradient(ksize=3)",
     "fields": [
       {
         "name": "ksize",

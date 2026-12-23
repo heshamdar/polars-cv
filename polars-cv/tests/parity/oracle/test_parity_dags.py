@@ -44,22 +44,30 @@ from tests.parity.framework.tolerance import compare
 pytestmark = plugin_required
 
 #: Branch ops that keep a buffer's shape and dtype, so the two branches stay
-#: joinable whatever each draws. Morphology needs a single channel.
-_SHAPE_PRESERVING = ("flip", "flip_h", "flip_v", "invert", "blur")
-_SINGLE_CHANNEL_ONLY = ("erode", "dilate", "morphology_open", "morphology_close")
+#: joinable whatever each draws.
+_SHAPE_PRESERVING = (
+    "flip",
+    "flip_h",
+    "flip_v",
+    "invert",
+    "blur",
+    "erode",
+    "dilate",
+    "morphology_open",
+    "morphology_close",
+)
 
 #: Tail ops: pointwise or data movement with a reference on any dtype.
 _TAILS = ("flip", "invert", "abs", "cast")
 
 
 def _branch(data: st.DataObject, x: np.ndarray, label: str) -> list[Step]:
-    names = list(_SHAPE_PRESERVING)
-    if x.shape[2] == 1:
-        names += list(_SINGLE_CHANNEL_ONLY)
     n = data.draw(st.integers(0, 2), label=f"{label} length")
     steps = []
     for i in range(n):
-        spec = OPS[data.draw(st.sampled_from(names), label=f"{label} op {i}")]
+        spec = OPS[
+            data.draw(st.sampled_from(_SHAPE_PRESERVING), label=f"{label} op {i}")
+        ]
         params = data.draw(
             st.composite(lambda d: spec.params(d, x))(), label=f"{label} args {i}"
         )

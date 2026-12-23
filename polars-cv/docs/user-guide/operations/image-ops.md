@@ -475,7 +475,7 @@ Pipeline().source("image_bytes").equalize_histogram()
 
 ## Morphological Operations
 
-Morphological operations for binary mask and segmentation post-processing. All require **single-channel** input (use `.grayscale()` or `.threshold()` first).
+Morphological operations for binary mask and segmentation post-processing. Each channel is filtered on its own, as in OpenCV: a grayscale image, an RGB image and a stack of masks all work. An alpha channel is one more channel, so select the colour channels first to leave it out.
 
 ### Erode
 
