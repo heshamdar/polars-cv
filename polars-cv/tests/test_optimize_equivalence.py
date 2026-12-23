@@ -454,10 +454,11 @@ class TestNeighborhoodPushdownEquivalence:
         ids=[c[0] for c in _FILTER_CROP_CASES],
     )
     def test_identical_across_all_flag_subsets(
-        self, sample_df: pl.DataFrame, case_id: str, build: object
+        self, case_id: str, build: object
     ) -> None:
+        rows = pl.DataFrame({"image": [_noise_png(96, 96)]})
         pipe = build(_src())  # type: ignore[operator]
-        outputs = [_array_output(sample_df, pipe, f) for f in _all_flag_subsets()]
+        outputs = [_array_output(rows, pipe, f) for f in _all_flag_subsets()]
         assert outputs[0] and outputs[0][0] is not None, (
             f"{case_id}: produced an empty/null output"
         )
