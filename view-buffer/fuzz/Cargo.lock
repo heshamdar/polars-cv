@@ -1280,6 +1280,8 @@ name = "view-buffer"
 version = "0.44.0"
 dependencies = [
  "fast_image_resize",
+ "fdeflate",
+ "flate2",
  "geo",
  "half",
  "i_overlay",
