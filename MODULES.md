@@ -189,6 +189,7 @@ has no usable header. The rest of each header (in the file) says more.
 
 ### `view-buffer/src/kernels/`
 
+- [`area.rs`](view-buffer/src/kernels/area.rs): Area resampling (OpenCV's `INTER_AREA`) of u8 images that shrink.
 - [`bilinear.rs`](view-buffer/src/kernels/bilinear.rs): Two-tap bilinear resampling of u8 images, in fixed point.
 - [`binary.rs`](view-buffer/src/kernels/binary.rs): Binary-op kernels: the saturating, blending and bitwise element loops, and the blocked two-operand zip they run through.
 - [`blur.rs`](view-buffer/src/kernels/blur.rs): Separable Gaussian blur.

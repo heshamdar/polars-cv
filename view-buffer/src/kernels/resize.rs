@@ -48,9 +48,13 @@ pub(crate) fn resize_strided(
     }
     // fir has no area resampler (its `Box` is a centre-sampled box, which
     // includes or drops a pixel on a rounding tie): every dtype takes the
-    // exact overlap weights in f64.
+    // exact overlap weights in f64, or the kernel that gives the same bytes.
     if filter == FilterType::Area {
-        return super::resample::resample(&buf, w as usize, h as usize, filter);
+        let (w, h) = (w as usize, h as usize);
+        if super::area::serves(&buf, w, h) {
+            return super::area::resize(&buf, w, h);
+        }
+        return super::resample::resample(&buf, w, h, filter);
     }
     // A two-tap kernel is fir's slowest case (`kernels::bilinear`).
     if super::bilinear::serves(&buf, w, h, filter) {

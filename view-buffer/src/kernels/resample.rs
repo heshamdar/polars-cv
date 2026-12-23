@@ -170,9 +170,9 @@ fn bytes<T: crate::core::dtype::ViewType>(values: &[T]) -> &[u8] {
 }
 
 /// One output position's taps: the first input index and its weights.
-struct Taps {
-    start: usize,
-    weights: Vec<f64>,
+pub(super) struct Taps {
+    pub(super) start: usize,
+    pub(super) weights: Vec<f64>,
 }
 
 /// fir's `precompute_coefficients`: with `adaptive` (its convolution mode)
@@ -218,38 +218,18 @@ fn coefficients(
         .collect()
 }
 
-/// Separable convolution in f64 along one axis of a packed `[rows, cols, c]`
-/// plane: `axis_len` is the resampled axis (rows when `vertical`).
-fn pass(
-    src: &[f64],
-    (rows, cols, c): (usize, usize, usize),
-    taps: &[Taps],
-    vertical: bool,
-) -> Vec<f64> {
-    let (out_rows, out_cols) = if vertical {
-        (taps.len(), cols)
-    } else {
-        (rows, taps.len())
-    };
-    let mut out = vec![0.0f64; out_rows * out_cols * c];
-    for r in 0..out_rows {
-        for col in 0..out_cols {
-            let t = if vertical { &taps[r] } else { &taps[col] };
-            for ch in 0..c {
-                let mut acc = 0.0f64;
-                for (k, &wgt) in t.weights.iter().enumerate() {
-                    let (sr, sc) = if vertical {
-                        (t.start + k, col)
-                    } else {
-                        (r, t.start + k)
-                    };
-                    acc += wgt * src[(sr * cols + sc) * c + ch];
-                }
-                out[(r * out_cols + col) * c + ch] = acc;
+/// Convolution in f64 along the first axis of packed `[n, len]` lines: each
+/// line of `out` (zeros) is the taps' lines, weighted and added in order.
+#[inline(always)]
+fn pass(lines: &[f64], len: usize, taps: &[Taps], out: &mut [f64]) {
+    for (t, out) in taps.iter().zip(out.chunks_exact_mut(len)) {
+        let lines = lines[t.start * len..].chunks_exact(len);
+        for (&weight, line) in t.weights.iter().zip(lines) {
+            for (out, &v) in out.iter_mut().zip(line) {
+                *out += weight * v;
             }
         }
     }
-    out
 }
 
 /// Area resampling taps (OpenCV's `INTER_AREA`): shrinking, output pixel
@@ -257,7 +237,7 @@ fn pass(
 /// pixel weighs the length of its overlap with that footprint, so the result
 /// is the footprint's exact mean and no pixel sits on a tie; enlarging, the
 /// bilinear taps (as OpenCV).
-fn area_coefficients(in_size: usize, out_size: usize) -> Vec<Taps> {
+pub(super) fn area_coefficients(in_size: usize, out_size: usize) -> Vec<Taps> {
     if out_size >= in_size {
         return coefficients(in_size, out_size, bilinear, 1.0, true);
     }
@@ -304,7 +284,7 @@ fn resample_with(
 ) -> ViewBuffer {
     let ((h, w, c), out_shape) = dims(buf, target_w, target_h);
     let dtype = buf.dtype();
-    if target_w == 0 || target_h == 0 || h == 0 || w == 0 {
+    if target_w == 0 || target_h == 0 || buf.shape().contains(&0) {
         return ViewBuffer::from_vec_with_shape(Vec::<f64>::new(), out_shape).cast(dtype);
     }
     // Converted into the working buffer in one read of the input where it
@@ -320,16 +300,27 @@ fn resample_with(
             px[..c - 1].iter_mut().for_each(|v| *v *= a);
         }
     }
-    let (mut rows, mut cols) = (h, w);
     if target_w != w {
-        data = pass(&data, (rows, cols, c), &taps_for(w, target_w), false);
-        cols = target_w;
+        let taps = taps_for(w, target_w);
+        let mut out = vec![0.0; h * target_w * c];
+        let rows = data.chunks_exact(w * c);
+        for (row, out) in rows.zip(out.chunks_exact_mut(target_w * c)) {
+            // A line is a pixel here: worth a loop of known length each.
+            match c {
+                1 => pass(row, 1, &taps, out),
+                2 => pass(row, 2, &taps, out),
+                3 => pass(row, 3, &taps, out),
+                4 => pass(row, 4, &taps, out),
+                _ => pass(row, c, &taps, out),
+            }
+        }
+        data = out;
     }
     if target_h != h {
-        data = pass(&data, (rows, cols, c), &taps_for(h, target_h), true);
-        rows = target_h;
+        let mut out = vec![0.0; target_h * target_w * c];
+        pass(&data, target_w * c, &taps_for(h, target_h), &mut out);
+        data = out;
     }
-    debug_assert_eq!((rows, cols), (target_h, target_w));
     if alpha {
         for px in data.chunks_exact_mut(c) {
             let a = px[c - 1];

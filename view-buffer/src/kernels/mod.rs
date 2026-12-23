@@ -9,6 +9,7 @@
 #[cfg(test)]
 use crate::core::dtype::DType;
 
+pub(crate) mod area;
 pub(crate) mod bilinear;
 pub(crate) mod binary;
 pub(crate) mod blur;

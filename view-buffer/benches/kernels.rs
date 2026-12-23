@@ -322,6 +322,13 @@ fn layout_kernels(c: &mut Criterion) {
     bench_sizes(c, "resize_224_u8", rgb, |b| {
         exec(b, |e| e.resize(224, 224, FilterType::Triangle))
     });
+    bench_sizes(c, "resize_area_224_u8", rgb, |b| {
+        exec(b, |e| e.resize(224, 224, FilterType::Area))
+    });
+    bench_sizes(c, "resize_area_half_u8", rgb, |b| {
+        let s = b.shape()[0] as u32;
+        exec(b, |e| e.resize(s / 2, s / 2, FilterType::Area))
+    });
     // Nearest is the engine's own exact gather, not fir's: down and up.
     bench_sizes(c, "resize_nearest_224_u8", rgb, |b| {
         exec(b, |e| e.resize(224, 224, FilterType::Nearest))

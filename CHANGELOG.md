@@ -32,6 +32,8 @@ is in the git history of this file.
 - JPEG decoding is 1.5x as fast on photos, 1.7x to 2x with
   `decode_max_size`, and up to 7x for a progressive JPEG at 1/8 scale.
 - Lossy WebP decoding is 1.6x as fast.
+- `resize(filter="area")` shrinks 8-bit gray and RGB images 4x to 14x as
+  fast, other images 1.5x.
 - `sink("jpeg")` encodes about 4x as fast; the files are byte for byte the same.
 - `sink("tiff")` encodes 8- and 16-bit photos about 10x as fast, floats 2x.
 

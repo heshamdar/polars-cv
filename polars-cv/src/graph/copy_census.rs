@@ -109,6 +109,7 @@ const KNOWN: &[(&str, [usize; 4], &str)] = &[
     ("warp_affine", [1, 1, 1, 1], PACKED_FIRST),
     ("letterbox", [0, 0, 1, 1], PACKED_ROWS_ONLY),
     ("resize", [0, 0, 1, 1], PACKED_ROWS_ONLY),
+    ("resize_like", [0, 0, 1, 1], PACKED_ROWS_ONLY),
     ("resize_max", [0, 0, 1, 1], PACKED_ROWS_ONLY),
     ("resize_min", [0, 0, 1, 1], PACKED_ROWS_ONLY),
     ("resize_scale", [0, 0, 1, 1], PACKED_ROWS_ONLY),
