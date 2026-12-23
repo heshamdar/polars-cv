@@ -112,8 +112,7 @@ pub(crate) fn stretch_region(buf: ViewBuffer, region: (f64, f64)) -> ViewBuffer 
 /// the same dtype and rank.
 ///
 /// A view whose pixels are packed within each row (contiguous, a crop, a
-/// vertical flip) is read where it lies ([`FirViewAdapter`]); any other layout
-/// is packed first.
+/// vertical flip) is read where it lies; any other layout is packed first.
 fn resize_pixels<P>(
     buf: ViewBuffer,
     target_width: u32,
@@ -128,45 +127,71 @@ where
     use crate::interop::fir::{as_pixels_mut, FirViewAdapter};
     use crate::interop::ExternalView;
 
-    let packed;
-    let src = match FirViewAdapter::<P>::try_view(&buf) {
-        Ok(view) => view,
-        Err(crate::core::buffer::BufferError::IncompatibleLayout { .. }) => {
-            packed = buf.to_contiguous();
-            FirViewAdapter::<P>::try_view(&packed).expect("a packed buffer has packed rows")
-        }
-        Err(e) => panic!("resize: {e}"),
-    };
-
+    let buf = buf.to_dense_rows();
+    let src = FirViewAdapter::<P>::try_view(&buf).unwrap_or_else(|e| panic!("resize: {e}"));
     let mut out_shape = crate::core::layout::Dims::from_slice(buf.shape());
     out_shape[0] = target_height as usize;
     out_shape[1] = target_width as usize;
-    let mut out = vec![P::Component::default(); out_shape.iter().product()];
-    let mut dst = fir::images::TypedImage::<P>::from_pixels_slice(
-        target_width,
-        target_height,
-        as_pixels_mut::<P>(&mut out),
-    )
-    .expect("the output holds target_width * target_height pixels");
-    // Premultiplied exactly when the declaration says the last channel is
-    // alpha (`ops::color::has_alpha`), not by fir's default for its 2/4
-    // channel pixel types.
-    let channels = buf.shape().get(2).copied().unwrap_or(1);
-    let options = fir::ResizeOptions::new()
-        .resize_alg(to_fir_algorithm(&filter))
-        .use_alpha(crate::ops::color::has_alpha(channels));
+    let options = fir::ResizeOptions::new().resize_alg(to_fir_algorithm(&filter));
     // The source's top-left `(width, height)`, fractional, instead of all of
     // it (`stretch_region`).
     let options = match region {
         Some((width, height)) => options.crop(0.0, 0.0, width, height),
         None => options,
     };
-    FIR_RESIZER.with(|cell| {
-        cell.borrow_mut()
-            .resize_typed(&src, &mut dst, &options)
-            .expect("Resize failed");
-    });
-    ViewBuffer::from_vec_with_shape(out, out_shape)
+    let resized = |premultiply: bool| {
+        let mut out = vec![P::Component::default(); out_shape.iter().product()];
+        let mut dst = fir::images::TypedImage::<P>::from_pixels_slice(
+            target_width,
+            target_height,
+            as_pixels_mut::<P>(&mut out),
+        )
+        .expect("the output holds target_width * target_height pixels");
+        FIR_RESIZER.with(|cell| {
+            cell.borrow_mut()
+                .resize_typed(&src, &mut dst, &options.use_alpha(premultiply))
+                .expect("Resize failed");
+        });
+        ViewBuffer::from_vec_with_shape(out, out_shape.clone())
+    };
+    // Premultiplied exactly when the declaration says the last channel is
+    // alpha (`ops::color::has_alpha`), not by fir's default for its 2/4
+    // channel pixel types.
+    let has_alpha = crate::ops::color::has_alpha(buf.shape().get(2).copied().unwrap_or(1));
+    // Multiplying by an alpha of 255 changes no pixel, and nor does dividing
+    // by one. (An axis shrunk a hundred thousand times has weights too small
+    // for fir's fixed point: they may make an alpha of 255 less.)
+    if has_alpha && is_opaque(&buf) {
+        let out = resized(false);
+        if is_opaque(&out) {
+            return out;
+        }
+    }
+    resized(has_alpha)
+}
+
+/// Whether `buf`, whose last channel is alpha and whose rows are packed, is u8
+/// with an alpha of 255 throughout.
+fn is_opaque(buf: &ViewBuffer) -> bool {
+    if buf.dtype() != DType::U8 {
+        return false;
+    }
+    let channels = buf.shape()[2];
+    let opaque = |pixels: &[u8]| {
+        pixels
+            .chunks_exact(channels)
+            .all(|p| p[channels - 1] == 255)
+    };
+    let rows = buf.dense_rows::<u8>().expect("the caller packed the rows");
+    rows.iter().all(|row| {
+        // Eight bytes are whole pixels, of 2 channels or 4: the bits that all
+        // of a row's have.
+        let (words, rest) = row.as_chunks();
+        let all = words
+            .iter()
+            .fold(u64::MAX, |all, &word| all & u64::from_ne_bytes(word));
+        opaque(&all.to_ne_bytes()) && opaque(rest)
+    })
 }
 
 thread_local! {
@@ -177,4 +202,114 @@ thread_local! {
     /// thread-local, so streaming morsel workers never share one.
     static FIR_RESIZER: std::cell::RefCell<fir::Resizer> =
         std::cell::RefCell::new(fir::Resizer::new());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interop::fir::FirViewAdapter;
+    use crate::interop::ExternalView;
+    use fir::pixels::{U8x2, U8x4};
+
+    /// `alpha(i)` is pixel `i`'s; the colours are noise.
+    fn image(h: usize, w: usize, c: usize, alpha: impl Fn(usize) -> u8) -> ViewBuffer {
+        let noise = |i: usize| ((i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8;
+        let element = |i: usize| {
+            if i % c == c - 1 {
+                alpha(i / c)
+            } else {
+                noise(i)
+            }
+        };
+        ViewBuffer::from_vec_with_shape((0..h * w * c).map(element).collect(), vec![h, w, c])
+    }
+
+    /// fir's resize with both alpha passes, whatever the alpha.
+    fn premultiplied(buf: &ViewBuffer, w: u32, h: u32, filter: FilterType) -> Vec<u8> {
+        fn resized<P>(buf: &ViewBuffer, w: u32, h: u32, filter: FilterType) -> Vec<u8>
+        where
+            P: fir::PixelTrait<Component = u8>,
+        {
+            let buf = buf.to_contiguous();
+            let src = FirViewAdapter::<P>::try_view(&buf).expect("packed");
+            let mut dst = fir::images::TypedImage::<P>::new(w, h);
+            let options = fir::ResizeOptions::new()
+                .resize_alg(to_fir_algorithm(&filter))
+                .use_alpha(true);
+            fir::Resizer::new()
+                .resize_typed(&src, &mut dst, &options)
+                .expect("resized");
+            P::components(dst.pixels()).to_vec()
+        }
+        match buf.shape()[2] {
+            2 => resized::<U8x2>(buf, w, h, filter),
+            _ => resized::<U8x4>(buf, w, h, filter),
+        }
+    }
+
+    const FILTERS: [FilterType; 5] = [
+        FilterType::Triangle,
+        FilterType::CatmullRom,
+        FilterType::Gaussian,
+        FilterType::Lanczos3,
+        FilterType::Linear,
+    ];
+
+    #[track_caller]
+    fn assert_premultiplied(buf: &ViewBuffer, h: usize, w: usize, filter: FilterType) {
+        let want = premultiplied(buf, w as u32, h as u32, filter);
+        let got = resize_strided(buf.clone(), w as u32, h as u32, filter);
+        let what = format!("{:?} -> {h}x{w} {filter:?}", buf.shape());
+        assert!(got.as_slice::<u8>() == want, "{what}");
+    }
+
+    #[test]
+    fn an_opaque_image_is_resized_as_if_premultiplied() {
+        for c in [2, 4] {
+            for filter in FILTERS {
+                for (h, w) in [(1, 1), (7, 5), (48, 64), (301, 200), (33, 1)] {
+                    let img = image(h, w, c, |_| 255);
+                    for (th, tw) in [(1, 1), (3, 9), (22, 22), (h, 2 * w), (2 * h, w), (90, 41)] {
+                        assert_premultiplied(&img, th, tw, filter);
+                    }
+                }
+                let img = image(40, 50, c, |_| 255);
+                for view in [
+                    img.slice(&[3, 5, 0], &[37, 44, c]),
+                    img.flip(&[1]),
+                    img.permute(&[1, 0, 2]),
+                ] {
+                    assert_premultiplied(&view, 17, 23, filter);
+                }
+            }
+        }
+    }
+
+    /// One pixel of another alpha, wherever it is, and both passes run.
+    #[test]
+    fn one_translucent_pixel_is_premultiplied() {
+        for c in [2, 4] {
+            for w in 1..=9 {
+                for at in 0..3 * w {
+                    let img = image(3, w, c, |i| if i == at { 254 } else { 255 });
+                    assert!(!is_opaque(&img), "{w} wide, pixel {at}");
+                }
+                assert!(is_opaque(&image(3, w, c, |_| 255)), "{w} wide");
+            }
+            let img = image(40, 50, c, |i| if i == 1999 { 0 } else { 255 });
+            for filter in FILTERS {
+                assert_premultiplied(&img, 22, 22, filter);
+            }
+        }
+    }
+
+    /// Shrunk this far, 255 throughout is no longer 255 after: the division
+    /// is not by 1.
+    #[test]
+    fn an_opaque_image_that_comes_out_translucent_is_divided() {
+        let img = image(1, 700_000, 2, |_| 255);
+        let want = premultiplied(&img, 1, 1, FilterType::Gaussian);
+        assert!(want[1] < 255, "alpha {}", want[1]);
+        assert_premultiplied(&img, 1, 1, FilterType::Gaussian);
+    }
 }
