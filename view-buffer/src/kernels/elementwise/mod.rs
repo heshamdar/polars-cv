@@ -1132,6 +1132,8 @@ pub(crate) mod stats {
     use crate::core::dtype::{with_dtype, DType, ViewType};
     use crate::core::map::for_each_run;
     use crate::core::strided::{RunSink, Walk};
+    use crate::ops::util::{extreme, maximum, minimum};
+    use std::cmp::Ordering;
     use std::marker::PhantomData;
 
     /// The starting value of `f64`'s `Sum`, so a sum carried across runs
@@ -1164,12 +1166,19 @@ pub(crate) mod stats {
         where
             f32: CastFrom<T>,
         {
+            // A block at a time: each block's extremes are the values a fold
+            // over it would keep (`extreme`), so folding them is folding the
+            // elements, without deciding each on the one before.
             let (mut min, mut max) = (f32::INFINITY, f32::NEG_INFINITY);
+            let mut scratch = [0.0f32; super::BLOCK];
             for_each_run::<T>(buf, |run| {
-                for &x in run {
-                    let v = f32::cast_from(x);
-                    min = crate::ops::util::minimum(min, v);
-                    max = crate::ops::util::maximum(max, v);
+                for block in run.chunks(super::BLOCK) {
+                    let values = &mut scratch[..block.len()];
+                    for (v, &x) in values.iter_mut().zip(block) {
+                        *v = f32::cast_from(x);
+                    }
+                    min = minimum(min, extreme(values, Ordering::Less));
+                    max = maximum(max, extreme(values, Ordering::Greater));
                 }
             });
             (min, max)
@@ -1276,11 +1285,20 @@ pub(crate) mod stats {
         }
     }
 
+    /// Values per block of an exact integer sum: a block of 16-bit values sums
+    /// in an i32 and its squares, each below 2^32, in a u64: the narrow lanes
+    /// the loops vectorise in.
+    const SUM_BLOCK: usize = 4096;
+
     /// The exact sum of an 8/16-bit buffer.
     fn small_int_sum(buf: &ViewBuffer) -> Option<i64> {
-        fn sum<T: ViewType + Into<i64>>(buf: &ViewBuffer) -> i64 {
+        fn sum<T: ViewType + Into<i32>>(buf: &ViewBuffer) -> i64 {
             let mut sum = 0i64;
-            for_each_run::<T>(buf, |run| sum += run.iter().map(|&x| x.into()).sum::<i64>());
+            for_each_run::<T>(buf, |run| {
+                for block in run.chunks(SUM_BLOCK) {
+                    sum += i64::from(block.iter().map(|&x| x.into()).sum::<i32>());
+                }
+            });
             sum
         }
         match buf.dtype() {
@@ -1294,18 +1312,20 @@ pub(crate) mod stats {
 
     /// Exact sums of an 8/16-bit buffer: `(n, Σx, Σx²)`.
     fn small_int_sums(buf: &ViewBuffer) -> Option<(usize, i128, i128)> {
-        fn sums<T: ViewType + Into<i64>>(buf: &ViewBuffer) -> (usize, i128, i128) {
+        fn sums<T: ViewType + Into<i32>>(buf: &ViewBuffer) -> (usize, i128, i128) {
             let (mut n, mut sum, mut sum_sq) = (0usize, 0i64, 0u128);
             for_each_run::<T>(buf, |run| {
                 n += run.len();
-                sum += run.iter().map(|&x| x.into()).sum::<i64>();
-                sum_sq += run
-                    .iter()
-                    .map(|&x| {
-                        let x: i64 = x.into();
-                        (x * x) as u64
-                    })
-                    .fold(0u128, |acc, sq| acc + u128::from(sq));
+                for block in run.chunks(SUM_BLOCK) {
+                    let (mut block_sum, mut block_sq) = (0i32, 0u64);
+                    for &x in block {
+                        let x: i32 = x.into();
+                        block_sum += x;
+                        block_sq += u64::from(x.unsigned_abs() * x.unsigned_abs());
+                    }
+                    sum += i64::from(block_sum);
+                    sum_sq += u128::from(block_sq);
+                }
             });
             (n, i128::from(sum), sum_sq as i128)
         }

@@ -437,6 +437,76 @@ fn every_op_matches_the_legacy_code_on_every_length() {
     }
 }
 
+/// The extremes of a float buffer, found a block at a time, are bit for bit
+/// what a fold over the elements keeps: the first NaN, else the first of the
+/// zeros when the extreme is one, wherever in a block or run it lies.
+#[test]
+fn float_extremes_equal_a_fold_over_the_elements() {
+    use crate::ops::util::{maximum, minimum};
+    const N: usize = 3 * super::BLOCK + 7;
+    let ramp: Vec<f32> = (0..N).map(|i| (i * 7919 % N) as f32).collect();
+    let other_nan = f32::from_bits(0xffc0_0001);
+    let mut cases = vec![ramp.clone(), ramp.iter().map(|x| -x).collect()];
+    for at in [0, 1, 17, super::BLOCK - 1, super::BLOCK, N - 1] {
+        for (first, second) in [
+            (0.0, -0.0),
+            (-0.0, 0.0),
+            (f32::NAN, other_nan),
+            (other_nan, f32::NAN),
+            (f32::INFINITY, f32::NEG_INFINITY),
+        ] {
+            let mut v: Vec<f32> = ramp.iter().map(|x| x + 1.0).collect();
+            v[at] = first;
+            v[(at + super::BLOCK / 2) % N] = second;
+            cases.push(v.iter().map(|x| -x).collect());
+            cases.push(v);
+        }
+    }
+    for (i, values) in cases.into_iter().enumerate() {
+        let buf = ViewBuffer::from_vec_with_shape(values, vec![1, N]);
+        for (layout, view) in [
+            ("contiguous", buf.clone()),
+            ("flipped", buf.flip(&[1])),
+            ("wide", buf.cast(DType::F64)),
+        ] {
+            let packed = view.to_contiguous().cast(DType::F32);
+            let fold = |start: f32, f: fn(f32, f32) -> f32| {
+                packed.as_slice::<f32>().iter().fold(start, |a, &x| f(a, x))
+            };
+            let expected = (
+                fold(f32::INFINITY, minimum),
+                fold(f32::NEG_INFINITY, maximum),
+            );
+            let got = super::stats::min_max_f32(&view);
+            assert_eq!(
+                (got.0.to_bits(), got.1.to_bits()),
+                (expected.0.to_bits(), expected.1.to_bits()),
+                "case {i} {layout}: {got:?}, the fold gives {expected:?}"
+            );
+        }
+    }
+}
+
+/// Exact integer statistics where their narrow block sums are largest: whole
+/// buffers of a type's end values, over several blocks.
+#[test]
+fn integer_statistics_are_exact_at_the_ends_of_the_type() {
+    let n = 10_000;
+    for (label, buf, value) in [
+        ("u16", ViewBuffer::from_vec(vec![u16::MAX; n]), 65535.0),
+        ("i16", ViewBuffer::from_vec(vec![i16::MIN; n]), -32768.0),
+        ("u8", ViewBuffer::from_vec(vec![u8::MAX; n]), 255.0),
+        ("i8", ViewBuffer::from_vec(vec![i8::MIN; n]), -128.0),
+    ] {
+        assert_eq!(super::stats::mean_var_f64(&buf), (value, 0.0), "{label}");
+        assert_eq!(
+            super::stats::contrast_mean_f32(&buf),
+            value as f32,
+            "{label}"
+        );
+    }
+}
+
 /// 16-bit input switches to a lookup table at 65,536 elements per table;
 /// both sides of the threshold must agree with the oracle.
 ///
