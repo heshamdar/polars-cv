@@ -198,7 +198,7 @@ has no usable header. The rest of each header (in the file) says more.
 - [`blur.rs`](view-buffer/src/kernels/blur.rs): Separable Gaussian blur.
 - [`canny.rs`](view-buffer/src/kernels/canny.rs): Canny edge detection.
 - [`channel.rs`](view-buffer/src/kernels/channel.rs): Channel data movement: reorder and merge, in the buffer's own dtype.
-- [`color.rs`](view-buffer/src/kernels/color.rs): Colour kernels: conversion between colour spaces and the alpha split and merge around it, in each dtype's colour range; the BT.601 luma authority.
+- [`color.rs`](view-buffer/src/kernels/color.rs): Colour kernels: conversion between colour spaces and the alpha split around it, in each dtype's colour range; the BT.601 luma authority.
 - [`counts.rs`](view-buffer/src/kernels/counts.rs): Counting the elements of an 8- or 16-bit buffer by value: the one pass equalization, histograms and percentiles read their answers from.
 - [`distance.rs`](view-buffer/src/kernels/distance.rs): The exact Euclidean distance transform (`distance_transform`).
 - [`equalize.rs`](view-buffer/src/kernels/equalize.rs): Histogram equalization: each u8 channel mapped through its normalised cumulative histogram, as one 256-entry table per channel.

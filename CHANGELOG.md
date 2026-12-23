@@ -55,6 +55,8 @@ is in the git history of this file.
 - Channel-first output and `transpose([2, 0, 1])` of RGB images are 4x (`f32`)
   to 13x (`u8`) as fast, horizontal flips 2x to 15x, 90-degree rotations and
   other transposes 1.2x to 9x.
+- `channel_swap` and RGB to BGR are 8x as fast, `channel_merge` 7x to 49x, and
+  gray to RGB 5x; `to_lab` of `u8` images is 5x as fast.
 - `pad` is 10x to 40x as fast in `reflect` and `symmetric` mode, 1.1x to 4x in
   `edge` mode.
 - Reductions are 1.4x to 55x as fast (a `u8` mean 55x, std 4x, median 15x; an

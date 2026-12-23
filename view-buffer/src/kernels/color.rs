@@ -1,49 +1,28 @@
-//! Colour kernels: conversion between colour spaces and the alpha split and
-//! merge around it, in each dtype's colour range; the BT.601 luma authority.
+//! Colour kernels: conversion between colour spaces and the alpha split
+//! around it, in each dtype's colour range; the BT.601 luma authority.
 
 use std::mem::MaybeUninit;
+use std::sync::LazyLock;
 
 use crate::core::buffer::ViewBuffer;
 use crate::core::convert::CastFrom;
 use crate::core::dtype::{DType, DTypeCategory};
 use crate::core::map::{map_pixels, PixelMap};
+use crate::kernels::channel::{apply_channel_merge, apply_channel_swap};
+use crate::kernels::pixel::grayscale_strided;
 use crate::ops::color::{color_channels, ColorConvertOp, ColorSpace};
 use crate::ops::traits::Op;
 
-/// Split alpha channel from a buffer.
-///
-/// `[H, W, 4]` -> `([H, W, 3], [H, W, 1])` (color, alpha)
-/// `[H, W, 2]` -> `([H, W, 1], [H, W, 1])` (gray, alpha)
+/// The colour channels and the alpha channel of an image that has one, as
+/// views of it: `[H, W, 4]` -> (`[H, W, 3]`, `[H, W, 1]`), `[H, W, 2]` ->
+/// (`[H, W, 1]`, `[H, W, 1]`).
 pub(crate) fn split_alpha(buf: &ViewBuffer) -> (ViewBuffer, ViewBuffer) {
-    let contig = buf.to_contiguous();
-    let shape = contig.shape();
-    let (h, w, c) = (shape[0], shape[1], shape[2]);
+    let (h, w, c) = (buf.shape()[0], buf.shape()[1], buf.shape()[2]);
     let color_c = color_channels(c);
-
-    crate::core::dtype::with_dtype!(buf.dtype(), T => {
-        split_alpha_typed::<T>(&contig, h, w, c, color_c)
-    })
-}
-
-fn split_alpha_typed<T: crate::core::dtype::ViewType>(
-    buf: &ViewBuffer,
-    h: usize,
-    w: usize,
-    total_c: usize,
-    color_c: usize,
-) -> (ViewBuffer, ViewBuffer) {
-    let src = buf.as_slice::<T>();
-    let mut color_data: Vec<T> = Vec::with_capacity(h * w * color_c);
-    let mut alpha_data: Vec<T> = Vec::with_capacity(h * w);
-
-    for pixel in src.chunks_exact(total_c) {
-        color_data.extend_from_slice(&pixel[..color_c]);
-        alpha_data.push(pixel[color_c]);
-    }
-
-    let color = ViewBuffer::from_vec(color_data).reshape(vec![h, w, color_c]);
-    let alpha = ViewBuffer::from_vec(alpha_data).reshape(vec![h, w, 1]);
-    (color, alpha)
+    (
+        buf.slice(&[0, 0, 0], &[h, w, color_c]),
+        buf.slice(&[0, 0, color_c], &[h, w, c]),
+    )
 }
 
 /// An alpha plane of dtype `from` rescaled to `to`'s value range (u8 255
@@ -55,47 +34,6 @@ pub(crate) fn rescale_alpha(alpha_buf: &ViewBuffer, from: DType, to: DType) -> V
     ViewBuffer::from_vec_with_shape(scaled, alpha_buf.shape().to_vec()).cast(to)
 }
 
-/// Merge an alpha channel back onto a color buffer.
-///
-/// `([H, W, C], [H, W, 1])` -> `[H, W, C+1]`
-pub(crate) fn merge_alpha(color: &ViewBuffer, alpha: &ViewBuffer) -> ViewBuffer {
-    let contig_color = color.to_contiguous();
-    // The conversion may have changed the color dtype while alpha kept the
-    // source's (u8 RGBA -> f32 Lab): align alpha before the typed merge,
-    // which reads both slices as the color's element type.
-    let mut contig_alpha = alpha.to_contiguous();
-    if contig_alpha.dtype() != contig_color.dtype() {
-        contig_alpha = contig_alpha.cast(contig_color.dtype());
-    }
-    let shape = contig_color.shape();
-    let (h, w) = (shape[0], shape[1]);
-    let color_c = if shape.len() == 3 { shape[2] } else { 1 };
-
-    crate::core::dtype::with_dtype!(color.dtype(), T => {
-        merge_alpha_typed::<T>(&contig_color, &contig_alpha, h, w, color_c)
-    })
-}
-
-fn merge_alpha_typed<T: crate::core::dtype::ViewType>(
-    color: &ViewBuffer,
-    alpha: &ViewBuffer,
-    h: usize,
-    w: usize,
-    color_c: usize,
-) -> ViewBuffer {
-    let color_src = color.as_slice::<T>();
-    let alpha_src = alpha.as_slice::<T>();
-    let out_c = color_c + 1;
-    let mut out: Vec<T> = Vec::with_capacity(h * w * out_c);
-
-    for (color_pixel, &a) in color_src.chunks_exact(color_c).zip(alpha_src.iter()) {
-        out.extend_from_slice(color_pixel);
-        out.push(a);
-    }
-
-    ViewBuffer::from_vec(out).reshape(vec![h, w, out_c])
-}
-
 /// Core color conversion logic operating on color channels only (no alpha).
 pub(crate) fn apply_color_convert_core(buf: &ViewBuffer, op: &ColorConvertOp) -> ViewBuffer {
     if op.from_space == op.to_space {
@@ -104,26 +42,35 @@ pub(crate) fn apply_color_convert_core(buf: &ViewBuffer, op: &ColorConvertOp) ->
 
     // BGR is just a channel reorder — delegate to swap
     if op.from_space == ColorSpace::Rgb && op.to_space == ColorSpace::Bgr {
-        return channel_reorder(buf, &[2, 1, 0]);
+        return apply_channel_swap(buf, &[2, 1, 0]);
     }
     if op.from_space == ColorSpace::Bgr && op.to_space == ColorSpace::Rgb {
-        return channel_reorder(buf, &[2, 1, 0]);
+        return apply_channel_swap(buf, &[2, 1, 0]);
     }
 
     // Grayscale from RGB
     if op.from_space == ColorSpace::Rgb && op.to_space == ColorSpace::Gray {
-        return rgb_to_gray(buf);
+        return grayscale_strided(buf.clone());
     }
     if op.from_space == ColorSpace::Bgr && op.to_space == ColorSpace::Gray {
-        let rgb = channel_reorder(buf, &[2, 1, 0]);
-        return rgb_to_gray(&rgb);
+        let rgb = apply_channel_swap(buf, &[2, 1, 0]);
+        return grayscale_strided(rgb);
     }
 
     // Gray to RGB/BGR: replicate single channel
     if op.from_space == ColorSpace::Gray
         && (op.to_space == ColorSpace::Rgb || op.to_space == ColorSpace::Bgr)
     {
-        return gray_to_rgb(buf);
+        let gray = buf.to_contiguous();
+        return apply_channel_merge(&[&gray; 3]);
+    }
+
+    // The usual image into Lab: the sRGB curve of a byte is read off a table.
+    if (buf.dtype(), op.to_space) == (DType::U8, ColorSpace::Lab)
+        && matches!(op.from_space, ColorSpace::Rgb | ColorSpace::Bgr)
+    {
+        let reversed = op.from_space == ColorSpace::Bgr;
+        return map_pixels::<u8, f32, 3, 3, _>(buf, &BytesToLab { reversed });
     }
 
     // Every other pair: decode to RGB, encode the target, in each dtype's
@@ -492,51 +439,6 @@ macro_rules! luma_by_f64 {
 luma_by_f64!(i8, u16, i16, u32, i32, u64, i64, f32, f64);
 
 // =============================================================================
-// RGB ↔ Grayscale
-// =============================================================================
-
-/// The luma of each pixel of a packed `[H, W, 3]` buffer, in its dtype.
-fn rgb_to_gray(buf: &ViewBuffer) -> ViewBuffer {
-    let contig = buf.to_contiguous();
-    let shape = contig.shape();
-    let (h, w) = (shape[0], shape[1]);
-    crate::core::dtype::with_dtype!(buf.dtype(), T => {
-        let out: Vec<T> = contig
-            .as_slice::<T>()
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|p| T::luma(p[0], p[1], p[2]))
-            .collect();
-        ViewBuffer::from_vec_with_shape(out, vec![h, w, 1])
-    })
-}
-
-/// Replicate a gray plane into three channels: data movement, in the
-/// input's own dtype.
-fn gray_to_rgb(buf: &ViewBuffer) -> ViewBuffer {
-    let contig = buf.to_contiguous();
-    let shape = contig.shape();
-    let (h, w) = (shape[0], shape[1]);
-    crate::core::dtype::with_dtype!(buf.dtype(), T => {
-        let src = contig.as_slice::<T>();
-        let mut out: Vec<T> = Vec::with_capacity(h * w * 3);
-        for &val in src {
-            out.extend([val, val, val]);
-        }
-        ViewBuffer::from_vec_with_shape(out, vec![h, w, 3])
-    })
-}
-
-// =============================================================================
-// Channel reorder helpers
-// =============================================================================
-
-fn channel_reorder(buf: &ViewBuffer, order: &[usize]) -> ViewBuffer {
-    crate::kernels::channel::apply_channel_swap(buf, order)
-}
-
-// =============================================================================
 // RGB ↔ CIE LAB (D65 illuminant, sRGB transfer)
 // =============================================================================
 
@@ -581,7 +483,12 @@ fn lab_f(t: f64) -> f64 {
 
 /// sRGB in [0, 1] to CIE Lab (D65): L in [0, 100], a and b about [-128, 127].
 fn rgb_to_lab(r: f64, g: f64, b: f64) -> [f64; 3] {
-    let (r, g, b) = (srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b));
+    linear_to_lab(srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b))
+}
+
+/// Linear RGB in [0, 1] to CIE Lab.
+#[inline(always)]
+fn linear_to_lab(r: f64, g: f64, b: f64) -> [f64; 3] {
     let x = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b;
     let y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b;
     let z = 0.0193339 * r + 0.1191920 * g + 0.9503041 * b;
@@ -589,6 +496,31 @@ fn rgb_to_lab(r: f64, g: f64, b: f64) -> [f64; 3] {
     let fy = lab_f(y / D65_YN);
     let fz = lab_f(z / D65_ZN);
     [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+}
+
+/// [`srgb_to_linear`] of every byte.
+static LINEAR: LazyLock<[f64; 256]> =
+    LazyLock::new(|| std::array::from_fn(|v| srgb_to_linear(v as f64 / 255.0)));
+
+/// u8 RGB (BGR when `reversed`) to f32 Lab: what [`Ranged`] computes, its
+/// three `powf` a pixel read from [`LINEAR`].
+struct BytesToLab {
+    reversed: bool,
+}
+
+// SAFETY: `map_into` writes the three slots of every output pixel.
+unsafe impl PixelMap<u8, f32, 3, 3> for BytesToLab {
+    #[inline(always)]
+    fn map_into(&self, src: &[[u8; 3]], dst: &mut [MaybeUninit<f32>]) {
+        let linear = &*LINEAR;
+        for (px, out) in src.iter().zip(dst.as_chunks_mut::<3>().0) {
+            let [r, g, b] = px.map(|v| linear[usize::from(v)]);
+            let (r, b) = if self.reversed { (b, r) } else { (r, b) };
+            for (o, v) in out.iter_mut().zip(linear_to_lab(r, g, b)) {
+                o.write(f32::cast_from(v));
+            }
+        }
+    }
 }
 
 /// CIE Lab (D65) to sRGB in [0, 1], clamped.
@@ -612,5 +544,31 @@ fn lab_f_inv(t: f64) -> f64 {
         t * t * t
     } else {
         3.0 * LAB_DELTA_SQ * (t - 4.0 / 29.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every byte in every channel, in both orders, is [`Ranged`]'s result to
+    /// the bit.
+    #[test]
+    fn bytes_to_lab_is_the_general_conversion() {
+        let values = (0..768usize).flat_map(|p| [p, p * 3, p * 7 + p / 256]);
+        let values: Vec<u8> = values.map(|v| v as u8).collect();
+        let img = ViewBuffer::from_vec_with_shape(values, vec![32, 24, 3]);
+        for from_space in [ColorSpace::Rgb, ColorSpace::Bgr] {
+            let op = ColorConvertOp {
+                from_space,
+                to_space: ColorSpace::Lab,
+            };
+            let bits = |b: ViewBuffer| -> Vec<u32> {
+                b.as_slice::<f32>().iter().map(|v| v.to_bits()).collect()
+            };
+            let got = apply_color_convert_core(&img, &op);
+            assert_eq!(got.shape(), img.shape());
+            assert_eq!(bits(got), bits(convert_ranged(&img, &op, DType::F32)));
+        }
     }
 }

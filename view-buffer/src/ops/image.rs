@@ -683,8 +683,7 @@ impl<M: Mode> Op for ImageOp<M> {
             | ImageOpKind::DistanceTransform { .. }
             | ImageOpKind::RankFilter { .. }
             | ImageOpKind::Pad { .. }
-            | ImageOpKind::PadToSize { .. }
-            | ImageOpKind::ChannelSwap { .. } => MemoryEffect::RequiresDenseRows,
+            | ImageOpKind::PadToSize { .. } => MemoryEffect::RequiresDenseRows,
             // Reads a u8 input one packed row at a time and packs one without
             // packed rows itself (`apply_histogram_equalize`), then writes
             // its output into that copy, so no layout costs it more than one
@@ -692,10 +691,12 @@ impl<M: Mode> Op for ImageOp<M> {
             // which reads any view, so a planned pack would only copy the
             // wide input.
             ImageOpKind::HistogramEqualize => MemoryEffect::StridePreserving,
-            // A per-pixel map (`grayscale_strided`): reads any view where it
-            // lies, which measured faster than packing a transpose or a
-            // horizontal flip first.
-            ImageOpKind::Grayscale { .. } => MemoryEffect::StridePreserving,
+            // Per-pixel maps (`grayscale_strided`, `apply_channel_swap`): read
+            // any view where it lies, which measured faster than packing a
+            // transpose or a horizontal flip first.
+            ImageOpKind::Grayscale { .. } | ImageOpKind::ChannelSwap { .. } => {
+                MemoryEffect::StridePreserving
+            }
             // Reads only the shape: any layout, and nothing to pack.
             ImageOpKind::CoordinateGrid { .. } => MemoryEffect::StridePreserving,
         }

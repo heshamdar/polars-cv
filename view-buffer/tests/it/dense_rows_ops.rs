@@ -62,8 +62,8 @@ fn rank_filter(height: u32, width: u32) -> ViewDto {
 }
 
 /// The dense-rows ops, as they are planned, for a `c`-channel image.
-fn ops(c: usize) -> Vec<(&'static str, ViewDto)> {
-    let mut ops = vec![
+fn ops() -> Vec<(&'static str, ViewDto)> {
+    vec![
         ("blur", image_op(ImageOpKind::Blur { sigma: 1.3 })),
         // The two window sizes an 8-bit image filters differently for.
         ("median", rank_filter(5, 3)),
@@ -133,26 +133,17 @@ fn ops(c: usize) -> Vec<(&'static str, ViewDto)> {
                 high_threshold: 150.0,
             }),
         ),
-    ];
-    if c == 3 {
-        ops.push((
-            "channel_swap",
-            image_op(ImageOpKind::ChannelSwap {
-                order: vec![2, 0, 1],
-            }),
-        ));
-    }
-    ops
+    ]
 }
 
-/// Ops that read any layout through the cast their arithmetic starts with
-/// (`StridePreserving`): a widening cast walks the view once.
+/// Ops that read any layout where it lies (`StridePreserving`): the pixel maps
+/// `cvt_color` and `channel_swap`, and `convolve2d`.
 ///
 /// `convolve2d` in every border mode and at three kernel sides: 3 and 5 take
 /// the fixed-size interior, 9 the dynamic one. Its input in the accumulator
 /// dtype (f32, f64) is read at the view's own strides, a transpose or a
 /// horizontal flip a gathered row at a time.
-fn cast_reading_ops(c: usize) -> Vec<(&'static str, ViewDto)> {
+fn any_layout_ops(c: usize) -> Vec<(&'static str, ViewDto)> {
     let mut ops = Vec::new();
     for (side, border) in [
         (3, BorderMode::Reflect),
@@ -169,6 +160,12 @@ fn cast_reading_ops(c: usize) -> Vec<(&'static str, ViewDto)> {
         ));
     }
     if c == 3 {
+        ops.push((
+            "channel_swap",
+            image_op(ImageOpKind::ChannelSwap {
+                order: vec![2, 0, 1],
+            }),
+        ));
         ops.push((
             "cvt_color",
             ViewDto::Color(ColorConvertOp {
@@ -213,7 +210,7 @@ fn a_dense_rows_op_reads_a_view_as_its_packed_copy() {
             image::<f32>(29, 23, c),
             image::<u16>(29, 23, c),
         ] {
-            for (name, op) in ops(c) {
+            for (name, op) in ops() {
                 assert_eq!(layout_of(&op), InputLayout::DenseRows, "{name}");
                 assert_reads_views_as_packed(name, &op, &base);
             }
@@ -222,14 +219,14 @@ fn a_dense_rows_op_reads_a_view_as_its_packed_copy() {
 }
 
 #[test]
-fn a_cast_reading_op_reads_a_view_as_its_packed_copy() {
+fn an_any_layout_op_reads_a_view_as_its_packed_copy() {
     for c in [1, 3] {
         for base in [
             image::<u8>(29, 23, c),
             image::<f32>(29, 23, c),
             image::<u16>(29, 23, c),
         ] {
-            for (name, op) in cast_reading_ops(c) {
+            for (name, op) in any_layout_ops(c) {
                 assert_eq!(layout_of(&op), InputLayout::Any, "{name}");
                 assert_reads_views_as_packed(name, &op, &base);
             }
@@ -243,25 +240,25 @@ fn a_cast_reading_op_reads_a_view_as_its_packed_copy() {
             image::<f32>(9, 11, c),
             image::<f32>(6, 7, c),
         ] {
-            for (name, op) in cast_reading_ops(c) {
+            for (name, op) in any_layout_ops(c) {
                 assert_reads_views_as_packed(name, &op, &base);
             }
         }
     }
 }
 
-/// The planner hands a dense-rows op a crop where it lies, and a cast-reading
+/// The planner hands a dense-rows op a crop where it lies, and an any-layout
 /// op any view.
 #[test]
 fn the_planner_packs_none_of_these_views() {
     let base = image::<u8>(29, 23, 3);
     let gray = image::<u8>(29, 23, 1);
-    let cases = ops(3)
+    let cases = ops()
         .into_iter()
         .map(|(n, op)| (n, op, base.slice(&[3, 2, 0], &[26, 20, 3])))
-        .chain(ops(1).into_iter().map(|(n, op)| (n, op, gray.flip(&[0]))))
+        .chain(ops().into_iter().map(|(n, op)| (n, op, gray.flip(&[0]))))
         .chain(
-            cast_reading_ops(3)
+            any_layout_ops(3)
                 .into_iter()
                 .map(|(n, op)| (n, op, base.permute(&[1, 0, 2]))),
         );

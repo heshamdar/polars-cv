@@ -27,8 +27,9 @@ use view_buffer::ops::reduction::{Percent, Reduction, ReductionOp};
 use view_buffer::ops::scalar::{FusedKernel, ScalarOp};
 use view_buffer::ops::{LutOp, PadMode};
 use view_buffer::{
-    BinaryOp, ColorConvertOp, ColorSpace, ComputeOp, DType, FilterType, Footprint, ImageAdapter,
-    ImageOp, ImageOpKind, InterpolationType, NormalizeMethod, ViewBuffer, ViewDto, ViewExpr,
+    apply_channel_merge, apply_channel_swap, BinaryOp, ColorConvertOp, ColorSpace, ComputeOp,
+    DType, FilterType, Footprint, ImageAdapter, ImageOp, ImageOpKind, InterpolationType,
+    NormalizeMethod, ViewBuffer, ViewDto, ViewExpr,
 };
 
 const SIZES: [usize; 3] = [256, 512, 1024];
@@ -172,6 +173,20 @@ fn color_convert_kernels(c: &mut Criterion) {
     bench_sizes(c, "convert_rgb_to_lab_u8", rgb, |b| {
         exec(b, |e| e.apply_op(convert_from_rgb(ColorSpace::Lab)))
     });
+    // An alpha channel is set aside and put back.
+    let rgba = |s| owned_u8(&image_u8(s, 4), s, 4);
+    bench_sizes(c, "convert_rgba_to_bgra_u8", rgba, |b| {
+        exec(b, |e| e.apply_op(convert_from_rgb(ColorSpace::Bgr)))
+    });
+    let gray = |s| owned_u8(&image_u8(s, 1), s, 1);
+    bench_sizes(c, "convert_gray_to_rgb_u8", gray, |b| {
+        exec(b, |e| {
+            e.apply_op(ViewDto::Color(ColorConvertOp {
+                from_space: ColorSpace::Gray,
+                to_space: ColorSpace::Rgb,
+            }))
+        })
+    });
 }
 
 fn value_kernels(c: &mut Criterion) {
@@ -284,6 +299,23 @@ fn value_kernels(c: &mut Criterion) {
 
 fn layout_kernels(c: &mut Criterion) {
     let rgb = |s| owned_u8(&image_u8(s, 3), s, 3);
+
+    // Channels reordered (RGB to BGR) and planes stacked into pixels.
+    bench_sizes(c, "channel_swap_u8", rgb, |b| {
+        apply_channel_swap(&b, &[2, 1, 0])
+    });
+    bench_sizes(
+        c,
+        "channel_merge_u8",
+        |s| owned_u8(&image_u8(s, 1), s, 1),
+        |b| apply_channel_merge(&[&b, &b, &b]),
+    );
+    bench_sizes(
+        c,
+        "channel_merge_rgb_alpha_f32",
+        |s| rgb(s).cast(DType::F32),
+        |b| apply_channel_merge(&[&b, &b.slice(&[0, 0, 0], &[b.shape()[0], b.shape()[1], 1])]),
+    );
 
     // View ops are free until something materialises them; these time the
     // materialisation every sink and non-strided kernel pays.

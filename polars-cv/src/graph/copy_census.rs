@@ -83,7 +83,6 @@ const PACKED_ROWS_ONLY: &str =
 const KNOWN: &[(&str, [usize; 4], &str)] = &[
     ("blur", [0, 0, 1, 1], PACKED_ROWS_ONLY),
     ("canny", [0, 0, 1, 1], PACKED_ROWS_ONLY),
-    ("channel_swap", [0, 0, 1, 1], PACKED_ROWS_ONLY),
     ("dilate", [0, 0, 1, 1], PACKED_ROWS_ONLY),
     ("distance_transform", [0, 0, 1, 1], PACKED_ROWS_ONLY),
     ("erode", [0, 0, 1, 1], PACKED_ROWS_ONLY),

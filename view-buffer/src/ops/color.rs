@@ -11,7 +11,8 @@ use crate::ops::shape_rule::OpShape;
 use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 
-use crate::kernels::color::{apply_color_convert_core, merge_alpha, rescale_alpha, split_alpha};
+use crate::kernels::channel::apply_channel_merge;
+use crate::kernels::color::{apply_color_convert_core, rescale_alpha, split_alpha};
 use crate::mode::{Exec, Mode};
 use polars_cv_macros::{Ops, Resolve};
 
@@ -228,8 +229,8 @@ pub const fn has_alpha(channels: usize) -> bool {
 ///
 /// The buffer must be contiguous `[H, W, C]` or `[H, W]` for grayscale input.
 /// Alpha channels (C=2 for GrayA, C=4 for RGBA) are handled via
-/// strip-process-restore: the alpha is separated, the conversion is applied
-/// to the color channels, and then the alpha is re-attached.
+/// strip-process-restore: the conversion reads a view of the color channels,
+/// and the alpha is re-attached to its output.
 pub fn apply_color_convert(buf: &ViewBuffer, op: &ColorConvertOp) -> ViewBuffer {
     if op.from_space == op.to_space {
         return buf.clone();
@@ -249,7 +250,7 @@ pub fn apply_color_convert(buf: &ViewBuffer, op: &ColorConvertOp) -> ViewBuffer 
         } else {
             alpha_buf
         };
-        merge_alpha(&converted, &alpha_buf)
+        apply_channel_merge(&[&converted, &alpha_buf])
     } else {
         apply_color_convert_core(buf, op)
     }
