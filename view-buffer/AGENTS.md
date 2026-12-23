@@ -116,7 +116,9 @@ one family (the cast/flip/transpose rewrites in `optimize_with`, view-ness in
 
 Published wheels target the x86-64 baseline (SSE2). A kernel that should use
 AVX2 is a `core::dispatch::SimdKernel` (its whole body in an
-`#[inline(always)] fn run`) called through `dispatch()`; do not hand-roll
+`#[inline(always)] fn run`) called through `dispatch()`, or a
+`SimdKernelInto` through `dispatch_into()` when it fills memory its caller
+provides (packing a view into a sink's buffer); do not hand-roll
 `is_x86_feature_detected!` + `#[target_feature]` pairs. Only AVX2 is enabled,
 never FMA, so both builds are bit-identical, and every debug-build call asserts
 it. That check is meaningful under the wheels' flags, so run the suite once as
@@ -132,14 +134,19 @@ view). `with_dtype!` is the one runtime `DType` → element-type match.
 A view's elements are read in logical order only through `core::strided::Walk`:
 it coalesces the layout once into packed units, evenly spaced rows and outer
 axes, then packs them (`copy_to`, behind `to_contiguous`/`append_to`/
-`write_to`) or hands out runs (`for_each_run`, behind `convert_view`). A
+`write_to`) or hands out runs (`for_each_run`, behind `convert_view`).
+`copy_to` packs an outer axis together with the row where the two make a plane
+(`Geometry::plane_axis`: a transpose or rotation, `HWC` to `CHW` and back).
+How a row or a plane of units is copied is `core::units`: member-wise loops at
+constant strides, which the compiler vectorises, and transposes in register
+blocks and cache tiles. A
 consumer that reads two views in step, and so cannot hand either a callback,
 pulls blocks from a `Walk::cursor()`: in place inside a packed unit, else
 packed into its scratch by the same unit copies (the binary ops, whose two
 operands have one shape: nothing broadcasts). Do not write
 another index odometer over strides; a kernel that cannot read a view in place
 packs it with `to_contiguous()` (or a row of it, as convolve2d's ring does)
-and runs its dense path. `core::strided` and `core::map` are `pub(in
+and runs its dense path. `core::strided`, `core::map` and `core::units` are `pub(in
 crate::core)`, and `kernels` is declared inside `core` (`core/mod.rs`, the
 files stay in `src/kernels/`), so a traversal named from `ops/`, `geometry/`
 or `execution/` does not compile.
@@ -387,7 +394,7 @@ reinvent them without a consumer:
 
 Two scheduled CI jobs (weekly and on manual dispatch, like `slow-tests`; both mirrored by `scripts/verify.sh --slow`) look for what the test suite cannot: memory-unsafety and panics on hostile input.
 
-- **Miri** — `scripts/miri.sh` (`rustup toolchain install nightly --component miri` and `cargo install cargo-nextest --locked` first) runs the unit tests of the unsafe core (`core::strided`, `map`, `buffer`, `convert`, `bytes`, `dispatch`, `layout`, `cut`, `dtype`) and the `it` soundness modules (`alignment_soundness`, `blob_write`, `stride_contract_fixes`, `zero_copy`, `tensor_view`, `polars_interop`) in about 6 minutes on a 14-core M-series laptop: under cargo-nextest each test is its own Miri process and eight run at a time, so the time is the longest single test's (about a minute), which is why a long sweep there is several tests and not one loop. Left out: the kernels, ops and `copy_counts`/`binary_views`/`resize_*` integration tests (minutes to hours per test under a ~100x slowdown, and safe code over the already-checked storage), `polars-cv` (a PyO3 cdylib), and the `half` f16 conversion tests (aarch64 FP16 / x86 F16C intrinsics Miri does not implement, `cfg_attr(miri, ignore)`). Property loops shrink under `cfg!(miri)`; the swept values are the same seeded prefix, so a normal run is unchanged. The runtime AVX2 dispatch (`core/dispatch.rs`) only branches on x86_64, where Miri reports no AVX2, so it interprets the portable build there and never the AVX2 one.
+- **Miri** — `scripts/miri.sh` (`rustup toolchain install nightly --component miri` and `cargo install cargo-nextest --locked` first) runs the unit tests of the unsafe core (`core::strided`, `units`, `map`, `buffer`, `convert`, `bytes`, `dispatch`, `layout`, `cut`, `dtype`) and the `it` soundness modules (`alignment_soundness`, `blob_write`, `stride_contract_fixes`, `zero_copy`, `tensor_view`, `polars_interop`) in about 6 minutes on a 14-core M-series laptop: under cargo-nextest each test is its own Miri process and eight run at a time, so the time is the longest single test's (about a minute), which is why a long sweep there is several tests and not one loop. Left out: the kernels, ops and `copy_counts`/`binary_views`/`resize_*` integration tests (minutes to hours per test under a ~100x slowdown, and safe code over the already-checked storage), `polars-cv` (a PyO3 cdylib), and the `half` f16 conversion tests (aarch64 FP16 / x86 F16C intrinsics Miri does not implement, `cfg_attr(miri, ignore)`). Property loops shrink under `cfg!(miri)`; the swept values are the same seeded prefix, so a normal run is unchanged. The runtime AVX2 dispatch (`core/dispatch.rs`) only branches on x86_64, where Miri reports no AVX2, so it interprets the portable build there and never the AVX2 one.
 - **Fuzzing** — `fuzz/` is its own cargo-fuzz crate (excluded from the workspace, so clippy, deny and the sdist never see it). Targets: `parse_blob` (the VIEW blob parser, plus `to_contiguous` on what it accepts), `image_decode` (`ImageAdapter::decode`, bounded by `image`'s 512 MiB decode budget; OpenEXR input is skipped, because exr 1.74.0 allocates a block's header-declared size up front, past that budget), `png_rows` (`decode_png_rows` with fuzzed rows/cols) and `jpeg_scaled` (the vendored zune-jpeg at each IDCT scale, held to 4096 x 4096). Each must return `Err`/`Ok`/`None`, never panic. Run one with `cd view-buffer && cargo +nightly fuzz run parse_blob fuzz/corpus/parse_blob fuzz/seeds/parse_blob -- -max_total_time=60`, or all with `scripts/fuzz.sh [SECONDS]` (needs `cargo install cargo-fuzz`). `fuzz/seeds/` holds a few committed seeds; the working corpus and `fuzz/artifacts/` (crashing inputs) are ignored. A crash is a bug: minimise it (`cargo fuzz tmin`), fix it in `view-buffer` and commit the input as a regression test; a crash in `vendor/` is reported, not patched here (`vendor/patches/README.md`).
 
 ## Tiling (Removed)

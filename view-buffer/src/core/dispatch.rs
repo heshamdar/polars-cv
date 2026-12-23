@@ -17,13 +17,16 @@
 //! into a fused multiply-add on its own, so both builds perform the same IEEE
 //! operations and the outputs are bit-identical. That is not left as a
 //! promise: in a debug build every dispatched call on an AVX2 machine also
-//! runs the portable build (on a helper thread, see `run_portable_aside`)
-//! and asserts the two outputs are byte-identical.
+//! runs the portable build (on a helper thread, see `run_portable_aside`;
+//! [`dispatch_into`] runs it in the same memory first) and asserts the two
+//! outputs are byte-identical.
 //! Every test that reaches a kernel through the engine (Rust or Python, which
 //! runs the debug extension) therefore checks it, on whatever input it used.
 //! The check is meaningful where the portable build is baseline code — CI and
 //! the published-wheel flags (`RUSTFLAGS=""`); the local dev config builds
 //! everything for `x86-64-v3`, where the two builds coincide.
+
+use std::mem::MaybeUninit;
 
 use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::ViewType;
@@ -194,6 +197,60 @@ pub(crate) fn dispatch_mut<T: ViewType, K: SimdKernelMut<T>>(kernel: &K, data: &
     kernel.run_mut(data)
 }
 
+/// A kernel that fills memory its caller provides (a row's place in a
+/// column, a new buffer's spare capacity), for [`dispatch_into`].
+///
+/// The counterpart of [`SimdKernel`] for an output that is not the kernel's
+/// to allocate, under the same rules: the whole body in an
+/// `#[inline(always)]` [`run_into`](Self::run_into), AVX2 only.
+///
+/// # Safety
+/// [`run_into`](Self::run_into) must initialise every byte of `dst`: the
+/// debug parity check reads them all, and callers mark them initialised.
+pub(crate) unsafe trait SimdKernelInto {
+    fn run_into(&self, dst: &mut [MaybeUninit<u8>]);
+}
+
+/// Run `kernel` into `dst`: its AVX2 build when the CPU supports AVX2, else
+/// as written. In a debug build the portable build runs first, and the two
+/// must leave the same bytes in `dst`.
+#[inline]
+pub(crate) fn dispatch_into<K: SimdKernelInto>(kernel: &K, dst: &mut [MaybeUninit<u8>]) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            let run = |dst: &mut [MaybeUninit<u8>]| {
+                // SAFETY: calling a `#[target_feature(enable = "avx2")]` function is
+                // sound only on a CPU with AVX2 (the instructions would otherwise
+                // be illegal). `std::arch::is_x86_feature_detected!("avx2")` is
+                // std's runtime check of exactly that (CPUID, plus the OS having
+                // enabled the AVX register state), and it returned true just above
+                // on this thread's CPU. The function's other obligations are the
+                // kernel's own, as in the portable build.
+                unsafe { run_into_avx2(kernel, dst) }
+            };
+            #[cfg(debug_assertions)]
+            assert_same_bytes_into(kernel, run, dst);
+            #[cfg(not(debug_assertions))]
+            run(dst);
+            return;
+        }
+    }
+    kernel.run_into(dst)
+}
+
+/// [`SimdKernelInto::run_into`] compiled with AVX2 enabled.
+///
+/// # Safety
+/// The caller must have checked that the CPU supports AVX2.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn run_into_avx2<K: SimdKernelInto>(kernel: &K, dst: &mut [MaybeUninit<u8>]) {
+    #[cfg(test)]
+    tests::AVX2_RUNS.with(|n| n.set(n.get() + 1));
+    kernel.run_into(dst)
+}
+
 /// [`SimdKernelMut::run_mut`] compiled with AVX2 enabled.
 ///
 /// # Safety
@@ -234,6 +291,42 @@ fn assert_bit_identical<O: KernelOutput + ?Sized>(portable: &O, dispatched: &O) 
             first
         );
     }
+}
+
+/// Fill `dst` with `kernel`'s portable build, then with `wide`, its AVX2 one,
+/// and panic unless both left the same bytes.
+///
+/// One after the other in the caller's memory, compared by a hash, so that
+/// the check allocates nothing: a sink's per-thread allocation accounting
+/// (the copy-count guards) sees what the production path allocates. The bytes
+/// are inverted in between, so a byte `wide` leaves out is a difference.
+#[cfg(any(test, all(debug_assertions, target_arch = "x86_64")))]
+fn assert_same_bytes_into<K: SimdKernelInto>(
+    kernel: &K,
+    wide: impl FnOnce(&mut [MaybeUninit<u8>]),
+    dst: &mut [MaybeUninit<u8>],
+) {
+    use std::hash::Hasher;
+    let hash = |dst: &mut [MaybeUninit<u8>]| {
+        // SAFETY: `run_into` has initialised every byte (`SimdKernelInto`).
+        let bytes = unsafe { std::slice::from_raw_parts(dst.as_ptr().cast::<u8>(), dst.len()) };
+        let mut hasher = std::hash::DefaultHasher::new();
+        hasher.write(bytes);
+        hasher.finish()
+    };
+    kernel.run_into(dst);
+    let portable = hash(dst);
+    for byte in dst.iter_mut() {
+        // SAFETY: as above, initialised by `run_into`.
+        byte.write(!unsafe { byte.assume_init() });
+    }
+    wide(dst);
+    assert!(
+        hash(dst) == portable,
+        "internal error: a dispatched kernel's AVX2 build disagrees with its portable build \
+         over {} bytes. The AVX2 build must write the same bytes, all of them.",
+        dst.len()
+    );
 }
 
 #[cfg(test)]
@@ -303,6 +396,62 @@ pub(crate) mod tests {
                 "the AVX2 build did not run"
             );
         }
+    }
+
+    struct Reversed<'a>(&'a [u8]);
+
+    // SAFETY: writes one byte of `dst` per byte of the input, which the test
+    // makes as long.
+    unsafe impl SimdKernelInto for Reversed<'_> {
+        #[inline(always)]
+        fn run_into(&self, dst: &mut [MaybeUninit<u8>]) {
+            for (d, &x) in dst.iter_mut().zip(self.0.iter().rev()) {
+                d.write(x);
+            }
+        }
+    }
+
+    #[test]
+    fn dispatch_into_fills_the_callers_memory_through_the_avx2_build() {
+        let input: Vec<u8> = (0..41).collect();
+        let mut out = [MaybeUninit::<u8>::uninit(); 41];
+        #[cfg(target_arch = "x86_64")]
+        let before = AVX2_RUNS.with(Cell::get);
+        dispatch_into(&Reversed(&input), &mut out);
+        let expected: Vec<u8> = (0..41).rev().collect();
+        // SAFETY: the kernel wrote all 41 bytes.
+        assert_eq!(out.map(|x| unsafe { x.assume_init() }), expected[..]);
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            assert_eq!(
+                AVX2_RUNS.with(Cell::get),
+                before + 1,
+                "the AVX2 build did not run"
+            );
+        }
+    }
+
+    #[test]
+    fn the_parity_check_of_dispatch_into_rejects_a_byte_that_differs_or_is_left_out() {
+        let input: Vec<u8> = (0..41).collect();
+        let kernel = Reversed(&input);
+        let check = |wide: &dyn Fn(&mut [MaybeUninit<u8>])| {
+            let mut dst = [MaybeUninit::<u8>::uninit(); 41];
+            let run = || assert_same_bytes_into(&kernel, wide, &mut dst);
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_ok()
+        };
+        assert!(check(&|dst| kernel.run_into(dst)));
+        let differs = |dst: &mut [MaybeUninit<u8>]| {
+            kernel.run_into(dst);
+            dst[40].write(1);
+        };
+        assert!(!check(&differs), "a differing byte passed");
+        let leaves_out = |dst: &mut [MaybeUninit<u8>]| {
+            for (d, &x) in dst.iter_mut().zip(input.iter().rev()).skip(1) {
+                d.write(x);
+            }
+        };
+        assert!(!check(&leaves_out), "an unwritten byte passed");
     }
 
     #[test]

@@ -32,7 +32,7 @@ jobs="${MIRI_JOBS:-$(( cores > 8 ? 8 : cores ))}"
 
 # Unit tests: the strided walk and copies, the SIMD-dispatch map, the buffer's
 # owned/borrowed storage and its constructors, dtype conversion, the layout.
-unit='kind(lib) & test(/^core::(strided|map|buffer|convert|bytes|dispatch|layout|cut|dtype)::/)'
+unit='kind(lib) & test(/^core::(strided|units|map|buffer|convert|bytes|dispatch|layout|cut|dtype)::/)'
 # Integration tests (one binary, `tests/it`): the allocator contract, blob
 # parse/write, strides, zero-copy views, and the Polars buffer constructors.
 integration='binary(it) & test(/^(alignment_soundness|blob_write|stride_contract_fixes|zero_copy|tensor_view|polars_interop)::/)'

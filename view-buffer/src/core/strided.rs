@@ -14,6 +14,12 @@
 //! - **outer**: whatever remains, walked by an odometer that moves the row
 //!   pointer by adding strides (no per-row multiplication).
 //!
+//! [`Walk::copy_to`] packs an outer axis together with the row where the two
+//! make a [`Plane`] (a transpose, pixels to channel planes and back), which
+//! row by row would read a unit per cache line, or each pixel once per
+//! channel. The copies themselves, a row or a plane at a time, are in
+//! [`units`](crate::core::units).
+//!
 //! Every reader of a view's elements goes through it: packing
 //! ([`ViewBuffer::to_contiguous`], `append_to`/`write_to` and so every
 //! list/array sink), converting a view's elements to another dtype
@@ -25,7 +31,9 @@ use std::marker::PhantomData;
 use std::mem::MaybeUninit;
 
 use crate::core::buffer::ViewBuffer;
+use crate::core::dispatch::{dispatch_into, SimdKernelInto};
 use crate::core::dtype::{DType, ViewType};
+use crate::core::units::{copy_plane, copy_row, copy_row_of, Plane};
 
 /// The outer axes of a [`Geometry`]: at most rank − 1 of them.
 pub(crate) type Outer = smallvec::SmallVec<[(usize, isize); 4]>;
@@ -89,29 +97,27 @@ impl Geometry {
         }
     }
 
-    /// Whether [`Walk::copy_to`] copies these rows in tiles: a row's units
-    /// are not adjacent, so each row is a gather, and there are rows enough
-    /// to tile over a view too large to stay in cache. A single row (a
-    /// channel of an interleaved image, say) has nothing to tile with, and a
-    /// view of at most [`TILE_MIN_BYTES`] is gathered from cache either way:
-    /// both only paid the tiles' bookkeeping.
-    pub(crate) fn tiles(&self) -> bool {
-        let rows: usize = self.outer.iter().map(|&(n, _)| n).product();
-        self.step.unsigned_abs() > self.unit
-            && rows > 1
-            && self.unit * self.row_len * rows > TILE_MIN_BYTES
+    /// The outer axis [`Walk::copy_to`] packs together with the row, as one
+    /// [`Plane`], if there is one:
+    ///
+    /// - an axis of units side by side that fill the row's step: the row
+    ///   walks packed pixels, that axis their channels (`HWC` to `CHW`);
+    /// - else the innermost one, when it is walked in smaller steps than a
+    ///   row of units that are not adjacent: each row gathers units far
+    ///   apart, whose neighbours the next rows want (a transpose, a rotation,
+    ///   `CHW` to `HWC`).
+    pub(crate) fn plane_axis(&self) -> Option<usize> {
+        let step = self.step.unsigned_abs();
+        let channels = self
+            .outer
+            .iter()
+            .position(|&(n, stride)| stride.unsigned_abs() == self.unit && n * self.unit == step);
+        channels.or_else(|| {
+            let (_, stride) = *self.outer.last()?;
+            (step > self.unit && stride.unsigned_abs() < step).then(|| self.outer.len() - 1)
+        })
     }
 }
-
-/// The largest view [`Walk::copy_to`] packs row by row however it is laid
-/// out: 64 KiB, a 256 x 256 one-byte image.
-const TILE_MIN_BYTES: usize = 64 * 1024;
-
-/// Rows a tiled [`Walk::copy_to`] copies together.
-const TILE_ROWS: usize = 16;
-
-/// Units of each row a tiled [`Walk::copy_to`] copies at a time.
-const TILE_UNITS: usize = 16;
 
 #[cfg(debug_assertions)]
 impl Geometry {
@@ -197,7 +203,13 @@ impl<'a> Walk<'a> {
     /// its baseline build, 4x slower on the wheels).
     #[inline(always)]
     fn rows(&self) -> Rows<'_> {
-        let outer = self.geometry.outer.as_slice();
+        self.rows_over(self.geometry.outer.as_slice())
+    }
+
+    /// [`rows`](Self::rows) over some of the outer axes, the others left at
+    /// their first index.
+    #[inline(always)]
+    fn rows_over<'w>(&self, outer: &'w [(usize, isize)]) -> Rows<'w> {
         Rows {
             row: self.base,
             left: if self.empty {
@@ -212,102 +224,20 @@ impl<'a> Walk<'a> {
 
     /// Copy every element, packed row-major, to `dst`.
     ///
-    /// A row whose units are not adjacent (`|step| > unit`: a transpose, a
-    /// 90° rotation) is a gather, one unit per `step`; for a transpose each
-    /// unit is a source row apart, so walking one row at a time misses L1 on
-    /// nearly every unit. Such rows are copied in tiles instead:
-    /// [`TILE_ROWS`] consecutive rows, [`TILE_UNITS`] units of each at a
-    /// time, so the rows' units at one position, adjacent in the source for
-    /// a transpose, are read while their cache lines are loaded. The same
-    /// bytes reach the same places; only the order of the copies changes.
-    ///
     /// # Safety
     /// `dst` must be valid for writes of the view's element count × element
     /// size bytes and must not overlap the view's data.
     pub(crate) unsafe fn copy_to(&self, dst: *mut u8) {
-        // SAFETY: the caller's contract, passed on.
-        unsafe { self.copy_with(dst, self.geometry.tiles()) }
-    }
-
-    /// [`copy_to`](Self::copy_to), tiled or row by row as `tiled` says
-    /// (either copies the same bytes; the tests take the tiled copy at sizes
-    /// [`Geometry::tiles`] would copy row by row).
-    ///
-    /// # Safety
-    ///
-    /// As [`copy_to`](Self::copy_to).
-    unsafe fn copy_with(&self, dst: *mut u8, tiled: bool) {
-        let Geometry {
-            unit,
-            row_len,
-            step,
-            ..
-        } = self.geometry;
-        let row_bytes = unit * row_len;
-        // One match per call, not per row: each arm is its own loop.
-        macro_rules! rows {
-            ($copy:expr) => {
-                if tiled {
-                    let mut rows = self.rows();
-                    let mut batch = [std::ptr::null::<u8>(); TILE_ROWS];
-                    let mut out = dst;
-                    loop {
-                        let mut n = 0;
-                        while n < TILE_ROWS {
-                            let Some(row) = rows.next() else { break };
-                            batch[n] = row;
-                            n += 1;
-                        }
-                        let mut k = 0;
-                        while k < row_len {
-                            let take = (row_len - k).min(TILE_UNITS);
-                            for (i, &row) in batch[..n].iter().enumerate() {
-                                // SAFETY: units `k..k + take` of row `i` of
-                                // the batch lie inside the view's data; their
-                                // packed bytes go to that row's place in
-                                // `out`, inside what the caller provides.
-                                unsafe {
-                                    $copy(
-                                        row.wrapping_offset(k as isize * step),
-                                        out.add(i * row_bytes + k * unit),
-                                        take,
-                                        step,
-                                    );
-                                }
-                            }
-                            k += take;
-                        }
-                        if n < TILE_ROWS {
-                            break;
-                        }
-                        // SAFETY: a whole batch of packed rows was written.
-                        out = unsafe { out.add(TILE_ROWS * row_bytes) };
-                    }
-                } else {
-                    let mut out = dst;
-                    for row in self.rows() {
-                        // SAFETY: `row` is a row of the view, whose `row_len`
-                        // units lie inside its data; `out` advances by one
-                        // packed row per row, inside what the caller provides.
-                        unsafe {
-                            $copy(row, out, row_len, step);
-                            out = out.add(row_bytes);
-                        }
-                    }
-                }
-            };
-        }
-        match unit {
-            1 => rows!(copy_units::<1>),
-            2 => rows!(copy_units::<2>),
-            3 => rows!(copy_units::<3>),
-            4 => rows!(copy_units::<4>),
-            6 => rows!(copy_units::<6>),
-            8 => rows!(copy_units::<8>),
-            12 => rows!(copy_units::<12>),
-            16 => rows!(copy_units::<16>),
-            _ => rows!(|src, dst, n, step| copy_any(src, dst, n, step, unit)),
-        }
+        let g = &self.geometry;
+        let rows: usize = g.outer.iter().map(|&(n, _)| n).product();
+        let len = if self.empty {
+            0
+        } else {
+            g.unit * g.row_len * rows
+        };
+        // SAFETY: the caller's contract: `len` is the packed view's bytes.
+        let dst = unsafe { std::slice::from_raw_parts_mut(dst.cast::<MaybeUninit<u8>>(), len) };
+        dispatch_into(self, dst);
     }
 
     /// Hand `sink` runs of `T` whose concatenation is every element in
@@ -391,12 +321,12 @@ impl<'a> Walk<'a> {
                 // view's data, and `filled + take <= per_block` units fit the
                 // scratch.
                 unsafe {
-                    copy_any(
+                    copy_row_of::<T>(
                         row.wrapping_offset(done as isize * step),
                         scratch.add(filled * unit),
                         take,
                         step,
-                        unit,
+                        unit_elems,
                     );
                 }
                 filled += take;
@@ -420,6 +350,52 @@ impl<'a> Walk<'a> {
             );
             // SAFETY: as for a full scratch, over its first `filled` units.
             sink.take(unsafe { std::slice::from_raw_parts(scratch.cast::<T>(), len) });
+        }
+    }
+}
+
+/// Packing the view ([`Walk::copy_to`]).
+// SAFETY: `dst` is the packed view, rows of `row_len` units. Without a plane
+// they are copied one after another. With one, each index of the other axes
+// copies a plane's rows, which are `inner` rows apart (the extents of the axes
+// inside the plane's), so every row of `dst` is written by one plane.
+unsafe impl SimdKernelInto for Walk<'_> {
+    #[inline(always)]
+    fn run_into(&self, dst: &mut [MaybeUninit<u8>]) {
+        let Geometry {
+            unit,
+            row_len,
+            step,
+            ref outer,
+        } = self.geometry;
+        let row_bytes = unit * row_len;
+        let dst = dst.as_mut_ptr().cast::<u8>();
+        let Some(axis) = self.geometry.plane_axis() else {
+            for (r, row) in self.rows().enumerate() {
+                // SAFETY: `row` is a row of the view, whose units lie inside
+                // its data; its packed bytes are row `r` of `dst`.
+                unsafe { copy_row(row, dst.add(r * row_bytes), row_len, step, unit) };
+            }
+            return;
+        };
+        let (rows, src_row) = outer[axis];
+        let inner: usize = outer[axis + 1..].iter().map(|&(n, _)| n).product();
+        let mut others = outer.clone();
+        others.remove(axis);
+        for (i, first) in self.rows_over(&others).enumerate() {
+            let plane = Plane {
+                unit,
+                rows,
+                cols: row_len,
+                src_row,
+                src_col: step,
+                dst_row: (inner * row_bytes) as isize,
+            };
+            let r = i / inner * rows * inner + i % inner;
+            // SAFETY: the plane's units lie inside the view's data: it is the
+            // view's rows along `axis` from `first`, a row at index 0 of it.
+            // They are rows `r`, `r + inner`, … of `dst`.
+            unsafe { copy_plane(first, dst.add(r * row_bytes), plane) };
         }
     }
 }
@@ -520,9 +496,10 @@ impl<'w> Cursor<'w> {
             } else {
                 // Whole units of this row.
                 let units = (self.row_len - self.k).min((bytes - done) / self.unit);
+                let elems = self.unit / std::mem::size_of::<T>();
                 // SAFETY: units `k..k + units` of the row lie inside the
                 // view's data; their bytes fit the scratch after `done`.
-                unsafe { copy_any(src, out.add(done), units, self.step, self.unit) };
+                unsafe { copy_row_of::<T>(src, out.add(done), units, self.step, elems) };
                 done += units * self.unit;
                 self.k += units;
             }
@@ -610,58 +587,6 @@ const fn gcd(mut a: usize, mut b: usize) -> usize {
         (a, b) = (b, a % b);
     }
     a
-}
-
-/// Copy `n` units of `N` bytes, `step` bytes apart from `src`, packed to
-/// `dst`: a constant-size copy is a load and a store, not a `memcpy` call.
-///
-/// # Safety
-/// The units must be readable and `dst` writable for `n * N` bytes, not
-/// overlapping them.
-#[inline(always)]
-unsafe fn copy_units<const N: usize>(src: *const u8, dst: *mut u8, n: usize, step: isize) {
-    if step == N as isize {
-        // SAFETY: the caller's contract, the units being adjacent.
-        unsafe { std::ptr::copy_nonoverlapping(src, dst, n * N) };
-        return;
-    }
-    for k in 0..n {
-        // SAFETY: the caller's contract, unit by unit.
-        unsafe {
-            std::ptr::copy_nonoverlapping(src.wrapping_offset(k as isize * step), dst.add(k * N), N)
-        };
-    }
-}
-
-/// [`copy_units`] for a unit size known only at run time.
-///
-/// # Safety
-/// As [`copy_units`], with `unit` in place of `N`.
-#[inline(always)]
-unsafe fn copy_any(src: *const u8, dst: *mut u8, n: usize, step: isize, unit: usize) {
-    // SAFETY: every arm is `copy_units`/`copy_nonoverlapping` under the caller's
-    // contract (the `# Safety` of this function, with `unit` for `N`).
-    unsafe {
-        match unit {
-            1 => copy_units::<1>(src, dst, n, step),
-            2 => copy_units::<2>(src, dst, n, step),
-            3 => copy_units::<3>(src, dst, n, step),
-            4 => copy_units::<4>(src, dst, n, step),
-            6 => copy_units::<6>(src, dst, n, step),
-            8 => copy_units::<8>(src, dst, n, step),
-            12 => copy_units::<12>(src, dst, n, step),
-            16 => copy_units::<16>(src, dst, n, step),
-            _ => {
-                for k in 0..n {
-                    std::ptr::copy_nonoverlapping(
-                        src.wrapping_offset(k as isize * step),
-                        dst.add(k * unit),
-                        unit,
-                    );
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -832,18 +757,6 @@ mod tests {
         out
     }
 
-    /// [`walk_bytes`] through the tiled copy, whatever the view's size.
-    fn tiled_walk_bytes(view: &ViewBuffer) -> Vec<u8> {
-        let len = view.shape().iter().product::<usize>() * view.dtype().size_of();
-        let mut out = Vec::<u8>::with_capacity(len);
-        // SAFETY: `out` has room for every element's bytes.
-        unsafe {
-            Walk::of(view).copy_with(out.as_mut_ptr(), true);
-            out.set_len(len);
-        }
-        out
-    }
-
     fn run_bytes(view: &ViewBuffer) -> Vec<u8> {
         let mut out = Vec::new();
         with_dtype!(view.dtype(), T => Walk::of(view).for_each_run::<T>(1, &mut |run: &[T]| {
@@ -946,82 +859,147 @@ mod tests {
         }
     }
 
-    /// A tiled pack writes every byte where the per-element reference does,
-    /// at every tile edge: images one, two, a tile less one, a tile, a tile
-    /// and one, and a few tiles and a remainder high and wide; every unit
-    /// size from one byte to a 40-byte pixel (the constant-size copies and
-    /// the run-time one); transposes walked forwards and backwards (90° and
-    /// 270° rotations, both flips), a crop of one, and a batch whose rows
-    /// run on from one image into the next.
+    /// The axis packed together with the row, for the layouts a plane is for
+    /// and those it is not: what decides that a pack is a transpose, a split
+    /// into channel planes or a join of them, rather than row by row.
+    #[test]
+    fn a_pack_finds_the_plane_its_layout_has() {
+        let hwc = ViewBuffer::from_vec_with_shape(vec![0u8; 40 * 50 * 3], vec![40, 50, 3]);
+        let chw = ViewBuffer::from_vec_with_shape(vec![0f32; 3 * 40 * 50], vec![3, 40, 50]);
+        let batch = ViewBuffer::from_vec_with_shape(vec![0u8; 2 * 9 * 8 * 3], vec![2, 9, 8, 3]);
+        let crop = hwc.slice(&[1, 2, 0], &[30, 40, 3]);
+        let cases = [
+            ("contiguous", hwc.clone(), None),
+            ("crop", crop.clone(), None),
+            ("flip_h", hwc.flip(&[1]), None),
+            ("one channel", hwc.slice(&[0, 0, 1], &[40, 50, 2]), None),
+            ("transpose", hwc.permute(&[1, 0, 2]), Some(0)),
+            ("rotate 90", hwc.permute(&[1, 0, 2]).flip(&[1]), Some(0)),
+            ("HWC to CHW", hwc.permute(&[2, 0, 1]), Some(0)),
+            // A row of pixels at a time: the channels are the axis outside
+            // the image's rows.
+            ("a crop to CHW", crop.permute(&[2, 0, 1]), Some(0)),
+            ("flip_h to CHW", hwc.flip(&[1]).permute(&[2, 0, 1]), Some(0)),
+            ("NHWC to NCHW", batch.permute(&[0, 3, 1, 2]), Some(1)),
+            ("CHW to HWC", chw.permute(&[1, 2, 0]), Some(0)),
+            // Transposed and planar: the image's own axes, not the three
+            // rows of the channels.
+            ("HWC to CWH", hwc.permute(&[2, 1, 0]), Some(1)),
+        ];
+        for (name, view, want) in cases {
+            let g = geometry(&view);
+            assert_eq!(g.plane_axis(), want, "{name}: {g:?}");
+        }
+    }
+
+    /// Every view an image op or a layout change makes of a `[h, w, c]`
+    /// image, a planar `[c, h, w]` one and a batch of two.
+    fn image_views(rng: &mut Lcg, dtype: DType, h: usize, w: usize, c: usize) -> Vec<ViewBuffer> {
+        let mut image = |shape: Vec<usize>| {
+            let n = shape.iter().product::<usize>();
+            with_dtype!(dtype, T => ViewBuffer::from_vec_with_shape(
+                (0..n).map(|_| rng.next() as T).collect::<Vec<T>>(),
+                shape,
+            ))
+        };
+        let hwc = image(vec![h, w, c]);
+        let chw = image(vec![c, h, w]);
+        let batch = image(vec![2, h, w, c]);
+        let mut views = vec![
+            batch.permute(&[0, 2, 1, 3]),
+            batch.permute(&[0, 3, 1, 2]),
+            hwc.flip(&[2]),
+            hwc.slice(&[0, 0, c - 1], &[h, w, c]),
+            hwc.slice(&[0, 0, 0], &[h, w, c.min(3)]),
+        ];
+        for source in [hwc.clone(), hwc.slice(&[h / 4, w / 3, 0], &[h, w, c])] {
+            for flips in [&[][..], &[0], &[1], &[0, 1], &[1, 2]] {
+                let source = source.flip(flips);
+                views.extend([
+                    source.permute(&[1, 0, 2]),
+                    source.permute(&[2, 0, 1]),
+                    source.permute(&[2, 1, 0]),
+                    source,
+                ]);
+            }
+        }
+        for source in [chw.clone(), chw.slice(&[0, h / 4, w / 3], &[c, h, w])] {
+            for flips in [&[][..], &[0], &[2], &[1, 2]] {
+                let source = source.flip(flips);
+                views.extend([
+                    source.permute(&[1, 2, 0]),
+                    source.permute(&[2, 1, 0]),
+                    source.permute(&[0, 2, 1]),
+                ]);
+            }
+        }
+        views
+    }
+
+    fn assert_packs_as_the_reference(dtype: DType, h: usize, w: usize, c: usize) {
+        let mut rng = Lcg(0x7_11E5);
+        for view in image_views(&mut rng, dtype, h, w, c) {
+            assert_eq!(
+                walk_bytes(&view),
+                naive_bytes(&view),
+                "{dtype:?} of a {h}x{w}x{c} image: shape {:?} strides {:?}",
+                view.shape(),
+                view.strides_bytes()
+            );
+        }
+    }
+
+    /// A pack writes every byte where the per-element reference does, for
+    /// every view of [`image_views`], every unit from one byte to a 40-byte
+    /// pixel, and images that end one short of, at and one past a block and
+    /// a strip.
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "an exhaustive sweep (4 dtypes x 5 unit sizes x every tile edge squared, \
-                  tens of thousands of packs): hours under Miri; the random-view tests above \
-                  still run the tiled walk"
+        ignore = "an exhaustive sweep (4 dtypes x 5 channel counts x every block edge squared x \
+                  69 views): hours under Miri, where `a_pack_crosses_its_tiles` runs"
     )]
-    fn a_tiled_pack_is_the_reference_at_every_tile_edge() {
-        let edges = [
-            1,
-            2,
-            TILE_ROWS - 1,
-            TILE_ROWS,
-            TILE_ROWS + 1,
-            2 * TILE_UNITS + 3,
-        ];
-        let mut rng = Lcg(0x7_11E5);
-        let mut tiled = 0;
+    fn a_pack_is_the_reference_at_every_block_edge() {
         for dtype in [DType::U8, DType::U16, DType::F32, DType::F64] {
             for c in 1..=5 {
-                for h in edges {
-                    for w in edges {
-                        let mut image = |n: usize, shape: Vec<usize>| {
-                            with_dtype!(dtype, T => ViewBuffer::from_vec_with_shape(
-                                (0..n).map(|_| rng.next() as T).collect::<Vec<T>>(),
-                                shape,
-                            ))
-                        };
-                        let buf = image(h * w * c, vec![h, w, c]);
-                        let t = buf.permute(&[1, 0, 2]);
-                        let batch = image(3 * h * w * c, vec![3, h, w, c]);
-                        let views = [
-                            ("transpose", t.clone()),
-                            ("rotate 90", t.flip(&[1])),
-                            ("rotate 270", t.flip(&[0])),
-                            ("transpose, both flips", t.flip(&[0, 1])),
-                            (
-                                "crop of a transpose",
-                                t.slice(&[w / 3, h / 4, 0], &[w, h, c]),
-                            ),
-                            ("batch transpose", batch.permute(&[0, 2, 1, 3])),
-                        ];
-                        for (name, view) in views {
-                            // A gathered row: what the tiles copy. Taken tiled
-                            // here whatever its size (`tiles()` copies these
-                            // small views row by row), and as `copy_to` takes it.
-                            let g = geometry(&view);
-                            tiled += usize::from(g.step.unsigned_abs() > g.unit);
-                            let want = naive_bytes(&view);
-                            for (path, got) in [
-                                ("tiled", tiled_walk_bytes(&view)),
-                                ("copy_to", walk_bytes(&view)),
-                            ] {
-                                assert_eq!(
-                                    got,
-                                    want,
-                                    "{name} ({path}): {dtype:?} {h}x{w}x{c}, shape {:?} strides {:?}",
-                                    view.shape(),
-                                    view.strides_bytes()
-                                );
-                            }
-                        }
+                for h in [1, 2, 3, 5, 8, 16, 17] {
+                    for w in [1, 4, 7, 9, 15, 16, 33] {
+                        assert_packs_as_the_reference(dtype, h, w, c);
                     }
                 }
             }
         }
-        // Most cases gather their rows: a test of the tiles, not of the
-        // per-row copy of packed rows.
-        assert!(tiled > 2000, "only {tiled} cases gathered rows");
+    }
+
+    /// The same past a tile of the transpose, and for a real size.
+    #[test]
+    fn a_pack_crosses_its_tiles() {
+        if cfg!(miri) {
+            // One view of each block: turned, spilling and plain.
+            for (dtype, c) in [(DType::U8, 1), (DType::U8, 3), (DType::F32, 3)] {
+                let image = with_dtype!(dtype, T => ViewBuffer::from_vec_with_shape(
+                    (0..67 * 131 * c).map(|i| i as T).collect::<Vec<T>>(),
+                    vec![67, 131, c],
+                ));
+                let view = image.permute(&[1, 0, 2]).flip(&[0]);
+                assert_eq!(walk_bytes(&view), naive_bytes(&view), "{dtype:?} {c}");
+            }
+            return;
+        }
+        for (dtype, c) in [
+            (DType::U8, 1),
+            (DType::U8, 3),
+            (DType::U8, 4),
+            (DType::U16, 1),
+            (DType::U16, 3),
+            (DType::F32, 1),
+            (DType::F32, 3),
+            (DType::F64, 1),
+        ] {
+            assert_packs_as_the_reference(dtype, 67, 131, c);
+            assert_packs_as_the_reference(dtype, 130, 65, c);
+        }
+        assert_packs_as_the_reference(DType::U8, 360, 480, 3);
     }
 
     /// Long units are handed out in place, short ones packed: both orders
