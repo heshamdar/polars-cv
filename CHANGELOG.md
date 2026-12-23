@@ -27,11 +27,17 @@ is in the git history of this file.
 - `scale`, `cast`, `clamp`, `invert`, `normalize` and the other ops that map
   values take a vector too: a hash, `histogram(output="counts")`, an area.
 - `histogram(output="buckets")` is in a domain of its own, `buckets`.
+- A path with an unsupported `scheme://` is refused, naming the supported ones,
+  not read as a local file.
 
 ### Fixed
 
 - `histogram().reduce("sum")` is refused: it added the buckets' edges, counts
   and shares together.
+- Paths with `s3a://`, `gcs://`, `azure://` or `adl://` are read from cloud
+  storage; they failed as missing local files.
+- An out-of-bounds crop after a filter is refused with the crop as written, not
+  with the optimizer's grown window.
 - A 4:4:0 JPEG decoded as luma (`decode_from_plan="approximate"` before a
   `grayscale`) is no longer read twice over.
 
@@ -57,6 +63,11 @@ is in the git history of this file.
   other transposes 1.2x to 9x.
 - `channel_swap` and RGB to BGR are 8x as fast, `channel_merge` 7x to 49x, and
   gray to RGB 5x; `to_lab` of `u8` images is 5x as fast.
+- A crop whose offsets are columns runs before the filters it follows, as a
+  literal one does: random crops filter only what they keep.
+  `OptFlags(row_window_pushdown=False)` turns it off.
+- A large literal list, such as a 65,536-row `apply_lut` table, is 3x (list) to
+  8x (numpy) as fast to append.
 - `pad` is 10x to 40x as fast in `reflect` and `symmetric` mode, 1.1x to 4x in
   `edge` mode.
 - Reductions are 1.4x to 55x as fast (a `u8` mean 55x, std 4x, median 15x; an
