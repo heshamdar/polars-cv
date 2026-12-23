@@ -126,6 +126,13 @@ fn ops(c: usize) -> Vec<(&'static str, ViewDto)> {
                 footprint: Footprint::Disk,
             }),
         ),
+        (
+            "canny",
+            image_op(ImageOpKind::Canny {
+                low_threshold: 50.0,
+                high_threshold: 150.0,
+            }),
+        ),
     ];
     if c == 3 {
         ops.push((

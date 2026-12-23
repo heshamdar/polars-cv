@@ -676,6 +676,7 @@ impl<M: Mode> Op for ImageOp<M> {
             | ImageOpKind::Letterbox { .. } => MemoryEffect::PacksOwnRows,
             // Read their input one packed row at a time (`to_dense_rows`).
             ImageOpKind::Blur { .. }
+            | ImageOpKind::Canny { .. }
             | ImageOpKind::Erode { .. }
             | ImageOpKind::Dilate { .. }
             | ImageOpKind::MorphGradient { .. }
@@ -695,7 +696,6 @@ impl<M: Mode> Op for ImageOp<M> {
             // lies, which measured faster than packing a transpose or a
             // horizontal flip first.
             ImageOpKind::Grayscale { .. } => MemoryEffect::StridePreserving,
-            ImageOpKind::Canny { .. } => MemoryEffect::RequiresContiguous,
             // Reads only the shape: any layout, and nothing to pack.
             ImageOpKind::CoordinateGrid { .. } => MemoryEffect::StridePreserving,
         }
@@ -861,7 +861,7 @@ impl<M: Mode> Op for ImageOp<M> {
             // Blur operates on the input's native dtype (u8/u16/f32 directly;
             // other dtypes via an f32 round-trip inside the kernel).
             ImageOpKind::Blur { .. } => None,
-            // Canny converts internally to grayscale f32
+            // Reads every dtype, each in the arithmetic its gradient is exact in.
             ImageOpKind::Canny { .. } => None,
             // Histogram equalize works on U8 data
             ImageOpKind::HistogramEqualize => Some(DType::U8),

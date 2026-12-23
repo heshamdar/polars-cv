@@ -82,11 +82,7 @@ const PACKED_ROWS_ONLY: &str =
 /// a copy means changing its row here, and the census fails until you do.
 const KNOWN: &[(&str, [usize; 4], &str)] = &[
     ("blur", [0, 0, 1, 1], PACKED_ROWS_ONLY),
-    (
-        "canny",
-        [1, 1, 1, 2],
-        "declares RequiresContiguous, and packs a horizontally flipped input once more",
-    ),
+    ("canny", [0, 0, 1, 1], PACKED_ROWS_ONLY),
     ("channel_swap", [0, 0, 1, 1], PACKED_ROWS_ONLY),
     ("dilate", [0, 0, 1, 1], PACKED_ROWS_ONLY),
     ("distance_transform", [0, 0, 1, 1], PACKED_ROWS_ONLY),

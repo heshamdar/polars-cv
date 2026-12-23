@@ -166,8 +166,8 @@ Row-wise kernels read a view where it lies through `ViewBuffer::dense_rows`
 An op whose kernel reads that way declares `MemoryEffect::RequiresDenseRows`:
 the planner packs only a layout without packed rows (a transpose, a
 horizontal flip) through `ViewBuffer::to_dense_rows`, and the kernel reads rows
-at the view's own stride (blur, erode/dilate/gradient, rank filter, pad,
-channel swap).
+at the view's own stride (blur, canny, erode/dilate/gradient, rank filter,
+pad, channel swap).
 `equalize_histogram` declares `StridePreserving` instead: a u8 input's rows
 are read where they lie, one without them is packed by the kernel and that
 copy becomes the output (written in place), so no layout costs an extra
@@ -186,7 +186,7 @@ which also holds each op's declared effect to the copies it pays.
 |----------|-----------|-------------|
 | **View** | Yes | Transpose, reshape, flip, crop, channel_select — metadata only |
 | **Compute** | No | Element-wise ops (cast, scale, normalize, clamp, contrast, gamma, invert) — can be fused. Includes `ComputeOp::Affine` and `ComputeOp::RotateAffine` (not fused with scalar ops). |
-| **Image** | No | Resize, blur, grayscale, threshold, canny, histogram equalize, erode, dilate, morph gradient — allocate their output; resize, grayscale and threshold read strided input, the rest require materialization |
+| **Image** | No | Resize, blur, grayscale, threshold, canny, histogram equalize, erode, dilate, morph gradient — allocate their output; resize, grayscale and threshold read strided input, blur, canny and morphology read packed rows in place, the rest require materialization |
 | **Filter** | No | 2D convolution with `Replicate`/`Zero`/`Reflect` border modes — contiguous output, promotes to the input's float (`DType::accumulator`) |
 | **Color** | No | Color space conversions — route through f32 RGB internally. LAB uses D65/sRGB. HSV follows OpenCV (H=[0,180] for U8) |
 | **Binary** | No | Pixel-wise operations between two buffers |
@@ -315,7 +315,7 @@ Key implementation points:
 ## Implementation Notes
 
 - **Filter** (`ops/filter.rs`): `ConvolveOp` runs as `ViewDto::Filter` (`apply_convolve2d`, through `ViewDto::execute`).
-- **Canny** (`kernels/canny.rs`): `cv2.Canny(img, low, high)` exactly (3x3 Sobel with replicated border, L1 magnitude, no pre-blur → OpenCV's fixed-point NMS → 8-connected hysteresis; colour takes the strongest channel per pixel, alpha ignored). `polars-cv/tests/reference/test_canny_ref.py` holds it to OpenCV pixel for pixel. Outputs U8 binary mask (0/255). `SpatialDependency::Global`.
+- **Canny** (`kernels/canny.rs`): `cv2.Canny(img, low, high)` exactly (3x3 Sobel with replicated border, L1 magnitude, no pre-blur → OpenCV's fixed-point NMS → 8-connected hysteresis; colour takes the strongest channel per pixel, alpha ignored). `polars-cv/tests/reference/test_canny_ref.py` holds it to OpenCV pixel for pixel. Outputs U8 binary mask (0/255). One `SimdKernel` streams the gradient and its suppression through three rows, in the narrowest arithmetic exact for the source (`CannySource`: i16 for 8-bit, i32 for 16-bit, else f64), and the hysteresis starts from the weak pixels, found a word at a time. Its tests keep the per-pixel kernel it replaced as a bit-parity oracle. `RequiresDenseRows`, `SpatialDependency::Global`.
 - **HistogramEqualize** (`kernels/equalize.rs`): a 256-bin histogram per channel (four interleaved sub-histograms each, one pass over all channels) → each channel's CDF map as a 256-entry table → one table read per element through the element-wise engine (`elementwise::apply_channel_tables_u8`), in place when the packed rows are their data's sole owner. U8 output. Its tests keep the per-element f64 kernel as a bit-parity oracle (every pair of values, channel counts 1–6, views, every converted dtype). `SpatialDependency::Global`.
 - **Affine** (`kernels/warp.rs`): Forward-mapping 2×3 matrix with internal inversion for inverse-mapping interpolation. Supports Nearest and Bilinear interpolation with configurable `border_value`. Parameters in `ops/affine.rs` (`AffineParams`, `InterpolationType`). Two variants: `ComputeOp::Affine` (raw matrix, `apply_affine_warp()`) and `ComputeOp::RotateAffine` (deferred rotation, `warp::rotate()`: `AffineParams::from_rotation()` at execution time, and at exactly 0° — the identity lowering — the packed input itself). A `SimdKernel` per channel count; loads/stores through M5. Its tests keep the pre-Phase-7 kernel as a bit-parity oracle: any change must keep them byte-identical or say why. `MemoryEffect::RequiresContiguous`.
 - **Erode/Dilate** (`kernels/morph.rs`): min/max filter of each channel on its own, any channel count (alpha is one more channel): a row is its interleaved elements and a pixel step is `channels` of them, so there is one loop for every count. The square is separable, rows by tripling windows and columns by van Herk's running folds, so its cost hardly depends on `ksize`. `order_shows` scans a float input for a NaN or `-0.0`: with one, the fold keeps `ops::util`'s order (`ORDERED`); without, and for integers, a plain comparison gives the same bits and a square's `iterations=n` is one pass of radius `n * (k / 2)`. `tests/it/morph_ref.rs` holds both to an iterated naive reference per channel, bit for bit. `SpatialDependency::Neighborhood`.
