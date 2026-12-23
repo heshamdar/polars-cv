@@ -121,7 +121,8 @@ impl<M: Mode> Op for ConvolveOp<M> {
 
     fn spatial_dependency(&self) -> SpatialDependency {
         // A side×side kernel: output at (y, x) depends on input within
-        // side / 2 pixels of (y, x).
+        // side / 2 pixels of (y, x), summed in the kernel's order whether
+        // the pixel is interior or has its border filled in.
         SpatialDependency::neighborhood(self.side() / 2)
     }
 

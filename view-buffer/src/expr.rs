@@ -17,6 +17,7 @@ use crate::core::layout::Layout;
 use crate::execution::{ExecutionPlan, PlanStep};
 use crate::ops::affine::AffineParams;
 use crate::ops::scalar::FusedKernel;
+use crate::ops::spatial_rule::{window_past, WindowPast};
 use crate::ops::traits::{InputLayout, MemoryEffect};
 use crate::ops::{
     ComputeOp, FilterType, ImageOp, ImageOpKind, NormalizeMethod, Op, ViewDto, ViewOp,
@@ -59,6 +60,9 @@ macro_rules! engine_passes {
 }
 
 engine_passes! {
+    /// Take each H/W window before the pointwise ops and the filters it
+    /// follows, grown by a filter's reach ([`window_past`]).
+    row_window_pushdown: "Take a crop before the pointwise ops and the filters it follows, grown by a filter's reach, once the row's values and sizes are known: the two logical window passes do it for a crop of literals, this for one placed per row.",
     /// Collapse `cast(inner) ∘ cast(target)` when `inner` losslessly contains the
     /// grandchild dtype and dropping it keeps the final cast on the same
     /// conversion path (a narrowing intermediate, or a float intermediate between
@@ -532,9 +536,96 @@ impl ViewExpr {
     /// output-preserving rewrite so it can be A/B differential tested. Recurses
     /// with the same `cfg`.
     pub fn optimize_with(self: &Arc<Self>, cfg: &OptConfig) -> Arc<Self> {
+        // First, and over the ops as given: each op the window crosses is
+        // applied again to its smaller input by its own contract, which a
+        // fused kernel, holding its chain's planned dtype, is not.
+        if cfg.row_window_pushdown {
+            self.windows_earlier().simplified(cfg)
+        } else {
+            self.simplified(cfg)
+        }
+    }
+
+    /// This chain with each spatial window taken as early as the ops before it
+    /// allow ([`windowed`](Self::windowed)).
+    ///
+    /// Every op is in the chain because its input was one it accepts, so what
+    /// a row refuses is settled before this runs, and a window moves only
+    /// across ops that refuse nothing for a size or a value.
+    fn windows_earlier(self: &Arc<Self>) -> Arc<Self> {
+        let ExprNode::Op(op, child) = &self.node else {
+            return self.clone();
+        };
+        let input = child.windows_earlier();
+        if let ViewDto::View(ViewOp::Slice { start, .. }) = op {
+            let holds_a_pixel = self.shape.iter().all(|&n| n > 0);
+            if op.is_spatial_window() && self.shape.len() >= 2 && holds_a_pixel {
+                let axis = |i: usize| (start[i], start[i] + self.shape[i]);
+                if let Some(earlier) = input.windowed([axis(0), axis(1)]) {
+                    return earlier;
+                }
+            }
+        }
+        if Arc::ptr_eq(&input, child) {
+            return self.clone();
+        }
+        input.apply_op(op.clone())
+    }
+
+    /// The `(from, to)` rows and columns of this expression, computed from no
+    /// more of its input than they need: the window is taken before each op
+    /// that reads every pixel alone, and before a filter grown by the filter's
+    /// reach and cut at the input's own edges, where the filter meets the
+    /// border it meets in the whole input; what the filter gives is trimmed to
+    /// the window. `None` where the window can only follow this expression.
+    fn windowed(self: &Arc<Self>, window: [(usize, usize); 2]) -> Option<Arc<Self>> {
+        let whole = [(0, self.shape[0]), (0, self.shape[1])];
+        if window == whole {
+            return Some(self.clone());
+        }
+        let ExprNode::Op(op, input) = &self.node else {
+            return None;
+        };
+        let after = |window| {
+            let narrowed = input.windowed(window);
+            narrowed
+                .unwrap_or_else(|| input.sliced(window))
+                .apply_op(op.clone())
+        };
+        match window_past(op.spatial_dependency(), op.refusal(), &op.as_op().shape()) {
+            WindowPast::Move => Some(after(window)),
+            WindowPast::Dilate(radius) => {
+                let grown = [0, 1].map(|axis| {
+                    let (from, to) = window[axis];
+                    let end = to.saturating_add(radius).min(self.shape[axis]);
+                    (from.saturating_sub(radius), end)
+                });
+                let trim = [0, 1].map(|axis| {
+                    let (from, to) = window[axis];
+                    (from - grown[axis].0, to - grown[axis].0)
+                });
+                (grown != whole).then(|| after(grown).sliced(trim))
+            }
+            WindowPast::Stop => None,
+        }
+    }
+
+    /// The `(from, to)` rows and columns of this expression, further axes
+    /// whole.
+    fn sliced(self: &Arc<Self>, window: [(usize, usize); 2]) -> Arc<Self> {
+        let mut start = vec![0; self.shape.len()];
+        let mut end = vec![usize::MAX; self.shape.len()];
+        for (axis, (from, to)) in window.into_iter().enumerate() {
+            (start[axis], end[axis]) = (from, to);
+        }
+        self.crop(start, end)
+    }
+
+    /// Every other engine-tier rewrite `cfg` enables, from the source up.
+    fn simplified(self: &Arc<Self>, cfg: &OptConfig) -> Arc<Self> {
         let optimized_node = match &self.node {
             ExprNode::Source(_) => return self.clone(),
-            ExprNode::Op(op, child) => ExprNode::Op(op.clone(), child.optimize_with(cfg)),
+            ExprNode::Op(op, child) => ExprNode::Op(op.clone(), child.simplified(cfg)),
         };
 
         match optimized_node {

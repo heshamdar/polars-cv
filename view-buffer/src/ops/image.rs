@@ -750,13 +750,16 @@ impl<M: Mode> Op for ImageOp<M> {
             | ImageOpKind::Grayscale { .. }
             | ImageOpKind::ChannelSwap { .. } => SpatialDependency::Pointwise,
             // Separable Gaussian of radius ceil(3σ) — the radius
-            // `gaussian_kernel_1d` builds in `kernels::blur`.
+            // `gaussian_kernel_1d` builds in `kernels::blur`. Every pixel
+            // sums its taps in one order, from zero, near an edge or not.
             ImageOpKind::Blur { sigma } => SpatialDependency::neighborhood_of(
                 M::sym(sigma).map(|sigma| (sigma * 3.0).ceil() as usize),
             ),
             // A ksize×ksize structuring element applied `iterations` times
             // reaches (ksize / 2) * iterations pixels out.
             // A disk of the same ksize reaches no further than the square.
+            // The kernel scans the input for a NaN or a -0.0 to pick its
+            // comparison, and where neither is in reach both pick one value.
             ImageOpKind::Erode {
                 ksize, iterations, ..
             }
@@ -766,7 +769,8 @@ impl<M: Mode> Op for ImageOp<M> {
                 (Sym::Known(k), Sym::Known(n)) => Sym::Known((k as usize / 2) * n as usize),
                 _ => Sym::PerRow,
             }),
-            // A height x width window reaches its half-sides out.
+            // A height x width window reaches its half-sides out, and the
+            // value of a rank is one whichever way the window is sorted.
             ImageOpKind::RankFilter { height, width, .. } => {
                 SpatialDependency::neighborhood_of(match (M::sym(height), M::sym(width)) {
                     (Sym::Known(h), Sym::Known(w)) => Sym::Known(h.max(w) as usize / 2),

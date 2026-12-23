@@ -13,11 +13,12 @@ the generated ``PASS_CATALOG``, from which it builds
 :data:`OPTIMIZATION_PASSES` and the control surface that toggles them,
 :class:`OptFlags`. It spans both tiers: the logical passes
 ``PipelineGraph.optimize`` asks Rust to apply, and the per-row engine-lowering
-rewrites (scalar fusion, cast elimination, flip/transpose algebra) that run in
-the Rust engine on the *already optimized* graph. Each pass carries a ``tier``
-saying how it is toggled; engine flags ride to Rust in the graph's ``opt``
-object. Mandatory correctness lowering (materialization, the f64 fusion
-exclusion) is not an optimization and carries no toggle.
+rewrites (scalar fusion, cast elimination, flip/transpose algebra, taking a
+crop placed per row earlier) that run in the Rust engine on the *already
+optimized* graph. Each pass carries a ``tier`` saying how it is toggled; engine
+flags ride to Rust in the graph's ``opt`` object. Mandatory correctness lowering
+(materialization, the f64 fusion exclusion) is not an optimization and carries
+no toggle.
 
 Every pass is output-preserving and **byte-identical** when toggled: each
 rewrites or shares a computation without changing a single output byte, and the

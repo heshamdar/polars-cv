@@ -57,6 +57,16 @@ def _arr(df: pl.DataFrame, expr: pl.Expr) -> np.ndarray:
     return numpy_from_struct(df.select(out=expr)["out"][0])
 
 
+def _noise_png(height: int, width: int) -> bytes:
+    """An RGB image no two neighbours of which are alike, so an op that reads
+    one pixel too few gives other values."""
+    rng = np.random.default_rng(3)
+    image = rng.integers(0, 256, (height, width, 3), dtype=np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(image).save(buf, format="PNG")
+    return buf.getvalue()
+
+
 def _sink_output(
     df: pl.DataFrame, pipe: Pipeline, flags: OptFlags, fmt: str, column: str = "image"
 ) -> list:
@@ -479,6 +489,68 @@ class TestNeighborhoodPushdownEquivalence:
 
 
 @plugin_required
+class TestRowWindowPushdownEquivalence:
+    """Taking a window placed per row before the ops it follows changes no
+    array, no null row and no word of what a failing row says.
+
+    That it fires is held in Rust, where the engine's plan can be read
+    (view-buffer's ``a_window_is_taken_before_the_ops_it_follows``).
+    """
+
+    def _rows(self) -> pl.DataFrame:
+        # Each corner, each edge, the interior; then a null offset, windows
+        # past the bottom and past the right, and a null image.
+        top = [0, 0, 28, 28, 0, 15, 13, None, 30, 5, 5]
+        left = [0, 26, 0, 26, 11, 0, 12, 4, 0, 30, 5]
+        images = [_noise_png(40, 36)] * (len(top) - 1) + [None]
+        return pl.DataFrame({"image": images, "t": top, "l": left})
+
+    @pytest.mark.parametrize("on_null", ["raise", "null"])
+    @pytest.mark.parametrize(
+        "ops",
+        [
+            lambda p: p.blur(1.5),
+            lambda p: p.cast("f32").blur(2.0).scale(0.5),
+            lambda p: p.blur(1.0).invert().erode(ksize=5, iterations=2),
+            lambda p: p.grayscale().sobel(axis="x"),
+            lambda p: p.rank_filter(height=5, width=3).grayscale(keepdims=False),
+            lambda p: p.blur(pl.col("t").fill_null(1) / 10 + 0.5),
+            # A step no window crosses.
+            lambda p: p.equalize_histogram(),
+        ],
+        ids=[
+            "blur",
+            "float",
+            "two filters",
+            "sobel",
+            "rank",
+            "a per-row filter",
+            "global",
+        ],
+    )
+    def test_every_row_is_the_same(self, ops, on_null: str) -> None:
+        pipe = ops(_src().on_error("null_with_message").on_null_param(on_null)).crop(
+            top=pl.col("t"), left=pl.col("l"), height=12, width=10
+        )
+        expr = pl.col("image").cv.pipe(pipe)
+        rows = self._rows()
+        written, moved = (
+            rows.select(o=expr.sink("tensor", compact=True, opt_flags=flags))[
+                "o"
+            ].to_list()
+            for flags in (
+                OptFlags.none(),
+                OptFlags(
+                    **{**dict.fromkeys(PASS_NAMES, False), "row_window_pushdown": True}
+                ),
+            )
+        )
+        assert moved == written
+        failed = [row["_error"] is not None for row in written]
+        assert failed[8:] == [True, True, False]
+
+
+@plugin_required
 class TestSpatialPushdownEquivalence:
     """Hoisting a crop past a Pointwise run is byte-exact — and actually fires.
 
@@ -674,6 +746,13 @@ _PER_OPT_CASES: list[tuple[str, object, str]] = [
         "neighborhood_window_pushdown",
         lambda p: p.blur(1.5).crop(top=20, left=18, height=16, width=16),
         # Not "tensor": its struct is the row's storage (see `_array_output`).
+        "png",
+    ),
+    (
+        "row_window_pushdown",
+        lambda p: p.blur(1.5).crop(
+            top=pl.col("image").bin.size() % 20, left=9, height=16, width=16
+        ),
         "png",
     ),
     ("cast_chain_collapse", lambda p: p.cast("u16").cast("f32"), "tensor"),

@@ -153,6 +153,8 @@ pub trait Op {
     /// no `shape`-style authority to parity-check this against, so the
     /// conservative, always-correct answer for any op whose dependence cannot be
     /// reasoned about is [`SpatialDependency::Global`] (it permits no reorder).
+    /// A bounded radius is a promise of the exact bits, not of a close value:
+    /// a crop is taken ahead of the op on the strength of it.
     fn spatial_dependency(&self) -> SpatialDependency;
 
     /// Declares what about its input can make this op refuse a row whose

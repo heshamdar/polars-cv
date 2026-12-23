@@ -137,6 +137,16 @@ def _crop_this(rng: random.Random, v: Value) -> "Value | None":
     return replace(v, expr=v.expr.crop(height=this.height // 2), h=v.h // 2)
 
 
+def _crop_row(rng: random.Random, v: Value) -> "Value | None":
+    """A window placed per row (``off`` is 0 to 3)."""
+    if v.h < 10 or v.w < 10:
+        return None
+    height, width = rng.randint(2, v.h - 6), rng.randint(2, v.w - 6)
+    top, left = pl.col("off") * rng.randint(0, 2), pl.col("off")
+    expr = v.expr.crop(top=top, left=left, height=height, width=width)
+    return replace(v, expr=expr, h=height, w=width)
+
+
 def _full_frame_crop(rng: random.Random, v: Value) -> Value:
     return replace(v, expr=v.expr.crop(top=0, left=0, height=v.h, width=v.w))
 
@@ -243,7 +253,8 @@ def _then_a_window(*before: Step) -> Step:
             made = each(rng, made) if made is not None else None
         if made is None:
             return None
-        return rng.choice([_crop, _crop, _crop_clip, _crop_to_end])(rng, made)
+        windows = [_crop, _crop, _crop_clip, _crop_to_end, _crop_row]
+        return rng.choice(windows)(rng, made)
 
     step.__name__ = "+".join(b.__name__.lstrip("_") for b in before) + "+window"
     return step
@@ -384,6 +395,7 @@ STEPS: "list[tuple[Step, int]]" = [
     (_crop_to_end, 2),
     (_crop_clip, 3),
     (_crop_this, 2),
+    (_crop_row, 3),
     (_full_frame_crop, 2),
     (_zero_pad, 1),
     (_same_cast, 2),

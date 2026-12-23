@@ -11,6 +11,7 @@
 //! states the planner recorded; there is no op name in here.
 
 use pyo3::prelude::*;
+use view_buffer::ops::WindowPast;
 use view_buffer::IdentityRule;
 
 use crate::plan::State;
@@ -101,7 +102,9 @@ pub(crate) fn pass_catalog() -> String {
 /// or that it fails. Every pass asks here and nowhere else, so the
 /// conditions are written once; a pass that read an op's
 /// `spatial_dependency` or `identity_rule` for itself would be assembling
-/// them a second time.
+/// them a second time. What an op's declarations let a window do is
+/// `view_buffer::ops::window_past`, which the engine's own window pass reads
+/// too; a plan adds what only a plan does not know.
 ///
 /// Two conditions hold for every rewrite. The op has no per-row parameter
 /// ([`TypedOp::is_static`](crate::catalog::TypedOp::is_static)): a null one
@@ -110,44 +113,18 @@ pub(crate) fn pass_catalog() -> String {
 /// ([`Refusal`](view_buffer::ops::Refusal)).
 mod legal {
     use crate::catalog::TypedOp;
-    use view_buffer::ops::{OpShape, Refusal, Sym};
-    use view_buffer::SpatialDependency;
+    use view_buffer::ops::WindowPast;
 
-    /// What a spatial window does on meeting `step`, coming from after it.
-    #[derive(Debug, PartialEq)]
-    pub(super) enum Past {
-        /// It is taken before the step as it is: the step reads each pixel
-        /// alone.
-        Move,
-        /// It is taken before the step grown by this many pixels, and again
-        /// after it: the step reads that far around each pixel and keeps its
-        /// input's shape.
-        Dilate(usize),
-        /// It stays after the step.
-        Stop,
-    }
-
-    /// See [`Past`]. A window stays behind a step that reads another node
-    /// (which the window would leave full-size), has a per-row parameter
+    /// What the step's declarations allow (`view_buffer::ops::window_past`),
+    /// and besides them: a window stays behind a step that reads another node
+    /// (which the window would leave full-size) or has a per-row parameter
     /// (its input's shape through `this`, which the window would shrink, or
-    /// a column, whose null ends the row there), or may refuse a row for
-    /// its size or its values, which the window would change.
-    pub(super) fn window_past(step: &TypedOp) -> Past {
-        if step.reads_other_nodes() || !step.is_static() || step.refusal() != Refusal::OnLayout {
-            return Past::Stop;
+    /// a column, whose null ends the row there).
+    pub(super) fn window_past(step: &TypedOp) -> WindowPast {
+        if step.reads_other_nodes() || !step.is_static() {
+            return WindowPast::Stop;
         }
-        match step.spatial_dependency() {
-            SpatialDependency::Pointwise => Past::Move,
-            SpatialDependency::Neighborhood(support) if step.shape() == OpShape::Preserve => {
-                match support.radius {
-                    Sym::Known(radius) => Past::Dilate(radius),
-                    Sym::PerRow => Past::Stop,
-                }
-            }
-            SpatialDependency::Neighborhood(_)
-            | SpatialDependency::Global
-            | SpatialDependency::Geometric(_) => Past::Stop,
-        }
+        view_buffer::ops::window_past(step.spatial_dependency(), step.refusal(), &step.shape())
     }
 
     /// Whether `step` is a spatial window a pass may take earlier: one with
@@ -265,7 +242,7 @@ fn is_identity(node: &Node<'_>, i: usize) -> Result<bool, String> {
 /// tail of the order built so far.
 fn hoist_spatial_windows(node: &Node<'_>) -> Result<Vec<usize>, String> {
     let steps = node.ops;
-    let crossable = |step: &crate::catalog::TypedOp| legal::window_past(step) == legal::Past::Move;
+    let crossable = |step: &crate::catalog::TypedOp| legal::window_past(step) == WindowPast::Move;
     let mut order: Vec<usize> = Vec::with_capacity(steps.len());
     for (i, step) in steps.iter().enumerate() {
         if !legal::movable_window(step) {
@@ -290,7 +267,8 @@ fn hoist_spatial_windows(node: &Node<'_>) -> Result<Vec<usize>, String> {
 /// (`SpatialDependency::Neighborhood`), keep its input's shape, and read
 /// nothing else (another node, or its own input's shape through `this`,
 /// which the window would shrink). Neither the op nor the window has a
-/// per-row parameter ([`legal`]).
+/// per-row parameter ([`legal`]): once a row's are known, the engine's
+/// `row_window_pushdown` does the same.
 ///
 /// A grown window that would keep everything an earlier window already let
 /// through is not taken: the earlier one directly before the op, or before
@@ -316,8 +294,8 @@ fn widen_windows_once(
     written: &[crate::catalog::TypedOp],
 ) -> Option<Vec<crate::catalog::TypedOp>> {
     let reach = |step: &crate::catalog::TypedOp| match legal::window_past(step) {
-        legal::Past::Dilate(radius) => Some(radius),
-        legal::Past::Move | legal::Past::Stop => None,
+        WindowPast::Dilate(radius) => Some(radius),
+        WindowPast::Move | WindowPast::Stop => None,
     };
     let mut ops: Vec<crate::catalog::TypedOp> = Vec::with_capacity(written.len() + 2);
     let mut changed = false;
@@ -328,7 +306,7 @@ fn widen_windows_once(
                 .iter()
                 .chain(before)
                 .rev()
-                .find(|op| legal::window_past(op) != legal::Past::Move)
+                .find(|op| legal::window_past(op) != WindowPast::Move)
                 .filter(|op| op.is_spatial_window())
         });
         let grown = ops

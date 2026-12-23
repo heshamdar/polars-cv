@@ -20,7 +20,14 @@
 //! - [`Neighborhood`](SpatialDependency::Neighborhood) — depends on input within
 //!   a bounded radius of `(y, x)`, in the *same* coordinate system (no
 //!   resampling). Commutes with a crop only if the crop is dilated by `radius`
-//!   (a halo).
+//!   (a halo), and then **exactly**: the declaration promises every bit of the
+//!   pixel to that neighbourhood and to where the input's own edges fall in it.
+//!   So one pixel is the same whichever code computes it (a vector loop or its
+//!   tail, an interior or an edge path) and wherever the input starts. A
+//!   filter that carries a float sum along a row, or that a scan of the whole
+//!   input switches to arithmetic with another result, has no such radius and
+//!   declares `Global`. A float NaN is the one exception: which of several it
+//!   is, is not promised.
 //! - [`Global`](SpatialDependency::Global) — depends on a statistic over *all*
 //!   input pixels. A hard reorder barrier. Also the **conservative fallback**:
 //!   an op whose dependence cannot be reasoned about (including data-dependent
@@ -48,8 +55,12 @@
 //! differential equivalence tests of any optimization that consumes it (a pass
 //! gated on this rule must produce byte-identical output), which is what turns a
 //! *wrong-but-compiling* classification into a visible wrong result rather than
-//! a passing plan-time check. The spatial-window pushdown pass is the first such
-//! consumer, and its equivalence sweep is (3) for the `Pointwise` arm.
+//! a passing plan-time check. The consumers are the passes that take a window
+//! earlier, all through [`window_past`]: `spatial_window_pushdown` and
+//! `neighborhood_window_pushdown` over a plan, `row_window_pushdown` over a row.
+//! The plugin's `graph/window_parity.rs` runs every `Neighborhood` op with its
+//! window before and after it, and `test_optimize_equivalence.py` the
+//! `Pointwise` ones.
 //!
 //! # Extensibility
 //!
@@ -60,7 +71,7 @@
 //! remap) without changing the enum — match arms reading `Neighborhood(_)` or
 //! `Geometric(_)` keep compiling.
 
-use crate::ops::shape_rule::Sym;
+use crate::ops::shape_rule::{OpShape, Sym};
 
 /// The bounded spatial support of a [`Neighborhood`](SpatialDependency::Neighborhood)
 /// op.
@@ -142,6 +153,46 @@ pub enum Refusal {
     /// Its height or width, or a value it holds, as well; or nothing is
     /// claimed. The conservative answer: no window moves across the op.
     OnContent,
+}
+
+/// What a spatial window does on meeting an op, coming from after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowPast {
+    /// It is taken before the op as it is: the op reads each pixel alone.
+    Move,
+    /// It is taken before the op grown by this many pixels, and again after
+    /// it: the op reads that far around each pixel and keeps its input's
+    /// shape.
+    Dilate(usize),
+    /// It stays after the op.
+    Stop,
+}
+
+/// See [`WindowPast`]: the one reading of an op's declarations by the passes
+/// that take a window earlier (`legal::window_past` in the plugin's
+/// `passes.rs` over a plan, [`ViewExpr::optimize_with`] over a row).
+///
+/// A window stays behind an op that may refuse a row for its size or its
+/// values, which the window would change, and behind one that reads the whole
+/// input or moves its pixels.
+///
+/// [`ViewExpr::optimize_with`]: crate::expr::ViewExpr::optimize_with
+pub fn window_past(dependency: SpatialDependency, refusal: Refusal, shape: &OpShape) -> WindowPast {
+    if refusal != Refusal::OnLayout {
+        return WindowPast::Stop;
+    }
+    match dependency {
+        SpatialDependency::Pointwise => WindowPast::Move,
+        SpatialDependency::Neighborhood(support) if *shape == OpShape::Preserve => {
+            match support.radius {
+                Sym::Known(radius) => WindowPast::Dilate(radius),
+                Sym::PerRow => WindowPast::Stop,
+            }
+        }
+        SpatialDependency::Neighborhood(_)
+        | SpatialDependency::Global
+        | SpatialDependency::Geometric(_) => WindowPast::Stop,
+    }
 }
 
 impl SpatialDependency {

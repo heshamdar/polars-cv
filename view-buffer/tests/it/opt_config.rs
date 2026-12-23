@@ -8,11 +8,13 @@
 
 use std::sync::Arc;
 
-use view_buffer::{ComputeOp, DType, OptConfig, ViewBuffer, ViewDto, ViewExpr};
+use view_buffer::ops::{Footprint, ImageOp, ImageOpKind};
+use view_buffer::{ComputeOp, DType, OptConfig, PlanStep, ViewBuffer, ViewDto, ViewExpr};
 
 /// All engine optimizations disabled — the "without optimization" baseline.
 fn all_off() -> OptConfig {
     OptConfig {
+        row_window_pushdown: false,
         view_flip_involution: false,
         view_transpose_merge: false,
         cast_identity: false,
@@ -301,4 +303,91 @@ fn scalar_fusion_never_fuses_a_wide_integer_through_f32() {
         }
     }
     assert!(differ.is_empty(), "fused differs from unfused: {differ:#?}");
+}
+
+/// The windows of a plan and the names of its other ops, in order.
+fn outline(expr: &Arc<ViewExpr>, cfg: &OptConfig) -> Vec<String> {
+    let plan = expr.plan_with(cfg);
+    plan.steps
+        .iter()
+        .filter_map(|step| match step {
+            PlanStep::Op(ViewDto::View(view)) => {
+                let (start, end) = view.window()?;
+                Some(format!(
+                    "{}..{}, {}..{}",
+                    start[0], end[0], start[1], end[1]
+                ))
+            }
+            PlanStep::Op(op) => Some(op.name().to_string()),
+            PlanStep::MaterializeContiguous | PlanStep::MaterializeDenseRows => None,
+        })
+        .collect()
+}
+
+/// `row_window_pushdown` takes a window before the pointwise ops and the
+/// filters it follows, each filter's grown by its reach and cut at the image's
+/// own edges, and gives the bytes of the window taken last. (The exactness of
+/// each filter is swept in the plugin crate, `graph/window_parity.rs`.)
+#[test]
+fn a_window_is_taken_before_the_ops_it_follows() {
+    let on = OptConfig::default();
+    let image = |h: usize, w: usize| {
+        let values: Vec<u8> = (0..h * w * 3).map(|i| (i * 7919 % 251) as u8).collect();
+        ViewExpr::new_source(ViewBuffer::from_vec_with_shape(values, vec![h, w, 3]))
+    };
+    let blur = |sigma| -> ViewDto {
+        ImageOp {
+            kind: ImageOpKind::Blur { sigma },
+        }
+        .into()
+    };
+    let window = |top: usize, left: usize, h: usize, w: usize| {
+        (vec![top, left, 0], vec![top + h, left + w, usize::MAX])
+    };
+    let crop = |expr: Arc<ViewExpr>, (start, end): (Vec<usize>, Vec<usize>)| expr.crop(start, end);
+
+    // Two filters with a pointwise op between: blur(1.0) reaches 3 pixels,
+    // and erode 2, with the left edge met on the way.
+    let chain = image(40, 50)
+        .apply_op(blur(1.0))
+        .grayscale()
+        .erode(5, 1, Footprint::Square);
+    let expr = crop(chain, window(20, 4, 8, 8));
+    assert_eq!(
+        outline(&expr, &on),
+        [
+            "15..33, 0..17",
+            "Blur",
+            "3..15, 2..14",
+            "Grayscale",
+            "Erode",
+            "2..10, 2..10"
+        ]
+    );
+    let last = outline(&expr, &all_off());
+    assert_eq!(last, ["Blur", "Grayscale", "Erode", "20..28, 4..12"]);
+
+    // A window so near the size of the image that the filter needs all of it
+    // stays where it is, and so does one after an op that reads every pixel.
+    let near = crop(image(40, 50).apply_op(blur(1.0)), window(1, 1, 38, 48));
+    assert_eq!(outline(&near, &on), outline(&near, &all_off()));
+    let global = crop(
+        image(40, 50).apply_op(
+            ImageOp {
+                kind: ImageOpKind::HistogramEqualize,
+            }
+            .into(),
+        ),
+        window(5, 5, 8, 8),
+    );
+    assert_eq!(outline(&global, &on), outline(&global, &all_off()));
+
+    for expr in [&expr, &near, &global] {
+        let (a, b) = (
+            expr.plan_with(&on).execute().to_contiguous(),
+            expr.plan_with(&all_off()).execute().to_contiguous(),
+        );
+        assert_eq!(a.shape(), b.shape());
+        assert_eq!(a.as_slice::<u8>(), b.as_slice::<u8>());
+    }
 }

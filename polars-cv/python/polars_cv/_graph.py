@@ -332,7 +332,7 @@ class PipelineGraph:
         the plugin runs, which :meth:`_to_dict` serializes.
 
         - **logical** passes (common-subexpression elimination, identity
-          elimination, spatial-window pushdown) feed each other, so Rust
+          elimination, the window pushdowns) feed each other, so Rust
           repeats them until a round changes nothing.
         - **engine** passes are per-row lowering that runs later in Rust; their
           flags are captured into :attr:`_opt_config` and serialized in the
