@@ -54,6 +54,9 @@ is in the git history of this file.
   fast, other images 1.5x.
 - Every other filtered `resize` of `u8` images, the default included, is 1.5x to
   4.5x as fast on ARM (Apple silicon, Graviton).
+- `resize(filter="linear")` of `u8` gray and RGB images is 2x to 6x as fast, as
+  is enlarging them with `"bilinear"`; images whose alpha is all 255 resize
+  about 20% faster.
 - `rotate` and `warp_affine` are about 1.5x as fast.
 - `normalize` with a preset or min-max is about 11x as fast on `f32` images and
   1.4x to 1.9x on `u8`; casting `f32` to `u8` or `u16` is 4x as fast.
@@ -62,7 +65,9 @@ is in the git history of this file.
   to 13x (`u8`) as fast, horizontal flips 2x to 15x, 90-degree rotations and
   other transposes 1.2x to 9x.
 - `channel_swap` and RGB to BGR are 8x as fast, `channel_merge` 7x to 49x, and
-  gray to RGB 5x; `to_lab` of `u8` images is 5x as fast.
+  gray to RGB 5x.
+- `to_lab` of `u8` images is 5x as fast; conversions to and from HSV and YCbCr
+  are 1.6x to 3.6x.
 - A crop whose offsets are columns runs before the filters it follows, as a
   literal one does: random crops filter only what they keep.
   `OptFlags(row_window_pushdown=False)` turns it off.

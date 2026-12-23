@@ -752,10 +752,11 @@ formats (PNG, …) ignore the assertion and decode at full size, and so does a
 JPEG smaller than twice `N`: with no reduction to make, it is the same decode,
 byte for byte, as without the option.
 
-What a factor saves: 1/4 and 1/8 decode faster (about 15–35% on 0.3 to
-12-megapixel files) and return 1/16 or 1/64 of the pixels. 1/2 takes about as
-long to decode as the full image; its saving is the memory and the work of
-every later op, on a quarter of the pixels.
+What a factor saves: reading the compressed data is most of a decode, and every
+factor reads all of it. On a 0.3-megapixel photo 1/8 takes about 15% less time,
+1/4 5% less and 1/2 as long as the full decode; at 12 megapixels, 35%, 25% and
+20% less. The larger saving is the memory and the work of every later op, on
+1/4, 1/16 or 1/64 of the pixels.
 
 ```python
 # Cheap decode for a curation pass

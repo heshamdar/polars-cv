@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use crate::core::buffer::ViewBuffer;
 use crate::core::convert::CastFrom;
-use crate::core::dtype::{DType, DTypeCategory};
+use crate::core::dtype::DType;
 use crate::core::map::{map_pixels, PixelMap};
 use crate::kernels::channel::{apply_channel_merge, apply_channel_swap};
 use crate::kernels::pixel::grayscale_strided;
@@ -135,128 +135,214 @@ impl ColorRange {
         }
     }
 
-    fn encode_hue(&self, degrees: f64) -> f64 {
-        match self.hue {
-            HueScale::HalfDegrees => degrees / 2.0,
-            HueScale::Degrees => degrees,
-            HueScale::Full(period) => degrees * period / 360.0,
+    /// Degrees as this range stores them. A hue an integer dtype rounds up to
+    /// its period is the same angle as 0 (OpenCV wraps 359.8° to 0, not 180).
+    #[inline(always)]
+    fn encode_hue(&self, hues: &mut [f64]) {
+        let period = match self.hue {
+            HueScale::Degrees => return,
+            HueScale::HalfDegrees => {
+                hues.iter_mut().for_each(|h| *h /= 2.0);
+                180.0
+            }
+            HueScale::Full(period) => {
+                hues.iter_mut().for_each(|h| *h = *h * period / 360.0);
+                period
+            }
+        };
+        for h in hues {
+            let rounded = h.round();
+            let wrapped = rounded - period;
+            *h = if rounded >= period { wrapped } else { rounded };
         }
     }
 
-    fn decode_hue(&self, stored: f64) -> f64 {
+    /// Stored hues as degrees.
+    #[inline(always)]
+    fn decode_hue(&self, hues: &mut [f64]) {
         match self.hue {
-            HueScale::HalfDegrees => stored * 2.0,
-            HueScale::Degrees => stored,
-            HueScale::Full(period) => stored * 360.0 / period,
-        }
-    }
-
-    /// The stored hue's period, for an integer dtype: a hue that rounds up
-    /// to it is the same angle as 0 (OpenCV wraps 359.8° to 0, not 180).
-    fn hue_period(&self) -> Option<f64> {
-        match self.hue {
-            HueScale::HalfDegrees => Some(180.0),
-            HueScale::Degrees => None,
-            HueScale::Full(period) => Some(period),
+            HueScale::HalfDegrees => hues.iter_mut().for_each(|h| *h *= 2.0),
+            HueScale::Degrees => {}
+            HueScale::Full(period) => hues.iter_mut().for_each(|h| *h = *h * 360.0 / period),
         }
     }
 }
 
-/// A pixel's RGB, in units of `scale` (a channel at full scale is `scale`).
-#[inline(always)]
-fn decode_rgb(from: ColorSpace, px: &[f64], range: &ColorRange, scale: f64) -> [f64; 3] {
-    let v = |i: usize| px[i];
-    match from {
-        ColorSpace::Rgb => [v(0), v(1), v(2)],
-        ColorSpace::Bgr => [v(2), v(1), v(0)],
-        ColorSpace::Gray => [v(0), v(0), v(0)],
-        ColorSpace::Hsv => {
-            let hue = range.decode_hue(v(0));
-            let s = v(1) / range.full;
-            let val = v(2) * scale / range.full;
-            hsv_to_rgb(hue, s, val)
-        }
-        ColorSpace::YCbCr => {
-            let k = scale / range.full;
-            let y = v(0) * k;
-            let cb = (v(1) - range.chroma_offset) * k;
-            let cr = (v(2) - range.chroma_offset) * k;
-            [
-                (y + 1.402 * cr).clamp(0.0, scale),
-                (y - 0.344136 * cb - 0.714136 * cr).clamp(0.0, scale),
-                (y + 1.772 * cb).clamp(0.0, scale),
-            ]
-        }
-        ColorSpace::Lab => {
-            let [r, g, b] = lab_to_rgb(v(0), v(1), v(2));
-            [r * scale, g * scale, b * scale]
-        }
-    }
+/// Pixels converted together: a block's planes stay in L1.
+const BLOCK: usize = 64;
+
+/// Up to [`BLOCK`] pixels, one plane per channel, in f64.
+///
+/// Every loop below runs along the planes with nothing to decide in it (a
+/// colour space is chosen per block, and a pixel's cases are selected among
+/// results all of them computed), so the compiler vectorises it.
+struct Block {
+    planes: [[f64; BLOCK]; 3],
+    len: usize,
 }
 
-/// A pixel's target-space values from its RGB in units of `scale`, stored
-/// in `range`.
-#[inline(always)]
-fn encode(to: ColorSpace, [r, g, b]: [f64; 3], scale: f64, range: &ColorRange) -> [f64; 3] {
-    let k = range.full / scale;
-    match to {
-        ColorSpace::Rgb => [r * k, g * k, b * k],
-        ColorSpace::Bgr => [b * k, g * k, r * k],
-        ColorSpace::Gray => {
-            let y = luma_f64(r, g, b) * k;
-            [y, y, y]
+impl Block {
+    #[inline(always)]
+    fn map(&mut self, f: impl Fn([f64; 3]) -> [f64; 3]) {
+        let [a, b, c] = &mut self.planes;
+        for i in 0..self.len.min(BLOCK) {
+            [a[i], b[i], c[i]] = f([a[i], b[i], c[i]]);
         }
-        ColorSpace::Hsv => {
-            use crate::ops::util::{maximum, minimum};
-            let max = maximum(maximum(r, g), b);
-            let min = minimum(minimum(r, g), b);
-            let diff = max - min;
-            let s = if max == 0.0 { 0.0 } else { diff / max };
-            let hue = if diff == 0.0 {
-                0.0
-            } else if max == r {
-                let h = 60.0 * (g - b) / diff;
-                if h < 0.0 {
-                    h + 360.0
+    }
+
+    /// The pixels' RGB, in units of `scale` (a channel at full scale is
+    /// `scale`), in place of their values in `from`, stored in `range`.
+    #[inline(always)]
+    fn decode(&mut self, from: ColorSpace, range: &ColorRange, scale: f64) {
+        let (full, offset) = (range.full, range.chroma_offset);
+        match from {
+            ColorSpace::Rgb => {}
+            ColorSpace::Bgr => self.planes.swap(0, 2),
+            ColorSpace::Gray => self.map(|[y, ..]| [y, y, y]),
+            ColorSpace::Hsv => {
+                let len = self.len;
+                range.decode_hue(&mut self.planes[0][..len]);
+                self.map(|[hue, s, v]| [hue, s / full, v * scale / full]);
+                self.hsv_to_rgb();
+            }
+            ColorSpace::YCbCr => {
+                let k = scale / full;
+                self.map(|[y, cb, cr]| {
+                    let (y, cb, cr) = (y * k, (cb - offset) * k, (cr - offset) * k);
+                    [
+                        clamp(y + 1.402 * cr, scale),
+                        clamp(y - 0.344136 * cb - 0.714136 * cr, scale),
+                        clamp(y + 1.772 * cb, scale),
+                    ]
+                });
+            }
+            ColorSpace::Lab => self.map(|[l, a, b]| lab_to_rgb(l, a, b).map(|v| v * scale)),
+        }
+    }
+
+    /// The pixels' values in `to`, stored in `range`, in place of their RGB in
+    /// units of `scale`.
+    #[inline(always)]
+    fn encode(&mut self, to: ColorSpace, range: &ColorRange, scale: f64) {
+        let (k, full, offset) = (range.full / scale, range.full, range.chroma_offset);
+        match to {
+            ColorSpace::Rgb => self.map(|rgb| rgb.map(|v| v * k)),
+            ColorSpace::Bgr => self.map(|[r, g, b]| [b * k, g * k, r * k]),
+            ColorSpace::Gray => self.map(|[r, g, b]| {
+                let y = luma_f64(r, g, b) * k;
+                [y, y, y]
+            }),
+            ColorSpace::Hsv => {
+                self.map(|[r, g, b]| {
+                    let [hue, s, max] = rgb_to_hsv(r, g, b);
+                    [hue, s * full, max * k]
+                });
+                range.encode_hue(&mut self.planes[0][..self.len]);
+            }
+            ColorSpace::YCbCr => self.map(|[r, g, b]| {
+                [
+                    luma_f64(r, g, b) * k,
+                    offset + (-0.168736 * r - 0.331264 * g + 0.5 * b) * k,
+                    offset + (0.5 * r - 0.418688 * g - 0.081312 * b) * k,
+                ]
+            }),
+            ColorSpace::Lab => self.map(|[r, g, b]| rgb_to_lab(r / scale, g / scale, b / scale)),
+        }
+    }
+
+    /// HSV (hue in degrees, saturation in [0, 1]) to RGB in the value's units.
+    #[inline(always)]
+    fn hsv_to_rgb(&mut self) {
+        let hues = &self.planes[0][..self.len];
+        // Which sixth of the circle a hue is in, and how far into it.
+        let mut sixths = [0.0; BLOCK];
+        let mut fractions = [0.0; BLOCK];
+        let places = sixths.iter_mut().zip(&mut fractions).zip(hues);
+        if hues.iter().all(|h| h.abs() < 1e15) {
+            for ((sixth, fraction), hue) in places {
+                let sector = hue / 60.0;
+                let whole = sector.floor();
+                *sixth = whole - 6.0 * (whole / 6.0).floor();
+                *fraction = sector - whole;
+            }
+        } else {
+            // A hue past the exact f64 integers, or none at all.
+            for ((sixth, fraction), hue) in places {
+                let sector = hue / 60.0;
+                let whole = sector.floor() as i64;
+                *sixth = whole.rem_euclid(6) as f64;
+                *fraction = sector - whole as f64;
+            }
+        }
+        let [hues, saturations, values] = &mut self.planes;
+        for i in 0..self.len.min(BLOCK) {
+            let (sixth, f, s, v) = (sixths[i], fractions[i], saturations[i], values[i]);
+            // Without saturation `p`, `q` and `t` are all `v`, the hue being
+            // anything, NaN included.
+            let f = if s == 0.0 { 0.0 } else { f };
+            let p = v * (1.0 - s);
+            let q = v * (1.0 - s * f);
+            let t = v * (1.0 - s * (1.0 - f));
+            // A channel rises through `t` in one sixth, is `v` for the two after
+            // it, falls through `q` in the next and is `p` for the last two.
+            let is = |k: f64| sixth == k;
+            let channel = |rising: bool, whole: bool, falling: bool| {
+                let x = if rising { t } else { p };
+                let x = if falling { q } else { x };
+                if whole {
+                    v
                 } else {
-                    h
+                    x
                 }
-            } else if max == g {
-                60.0 * (b - r) / diff + 120.0
-            } else {
-                60.0 * (r - g) / diff + 240.0
             };
-            [range.encode_hue(hue), s * range.full, max * k]
+            let rgb = [
+                channel(is(4.0), is(5.0) | is(0.0), is(1.0)),
+                channel(is(0.0), is(1.0) | is(2.0), is(3.0)),
+                channel(is(2.0), is(3.0) | is(4.0), is(5.0)),
+            ];
+            [hues[i], saturations[i], values[i]] = rgb;
         }
-        ColorSpace::YCbCr => [
-            luma_f64(r, g, b) * k,
-            range.chroma_offset + (-0.168736 * r - 0.331264 * g + 0.5 * b) * k,
-            range.chroma_offset + (0.5 * r - 0.418688 * g - 0.081312 * b) * k,
-        ],
-        ColorSpace::Lab => rgb_to_lab(r / scale, g / scale, b / scale),
     }
 }
 
-/// HSV (hue in degrees, saturation in [0, 1]) to RGB in the value's units.
+/// `x` in `[0, hi]`, a NaN as it is: `f64::clamp` without its check of the
+/// bounds, which, made per pixel, keeps the loop around it scalar.
 #[inline(always)]
-fn hsv_to_rgb(hue: f64, s: f64, v: f64) -> [f64; 3] {
-    if s == 0.0 {
-        return [v, v, v];
+fn clamp(x: f64, hi: f64) -> f64 {
+    let x = if x < 0.0 { 0.0 } else { x };
+    if x > hi {
+        hi
+    } else {
+        x
     }
-    let sector = hue / 60.0;
-    let sector_int = sector.floor() as i64;
-    let f = sector - sector_int as f64;
-    let p = v * (1.0 - s);
-    let q = v * (1.0 - s * f);
-    let t = v * (1.0 - s * (1.0 - f));
-    match sector_int.rem_euclid(6) {
-        0 => [v, t, p],
-        1 => [q, v, p],
-        2 => [p, v, t],
-        3 => [p, q, v],
-        4 => [t, p, v],
-        _ => [v, p, q],
-    }
+}
+
+/// Hue in degrees, saturation in [0, 1] and value in the RGB's units.
+#[inline(always)]
+fn rgb_to_hsv(r: f64, g: f64, b: f64) -> [f64; 3] {
+    use crate::ops::util::{maximum, minimum};
+    let max = maximum(maximum(r, g), b);
+    let min = minimum(minimum(r, g), b);
+    let diff = max - min;
+    let ratio = diff / max;
+    let s = if max == 0.0 { 0.0 } else { ratio };
+    // Around red the hue is `from`'s angle, turned once more below 0; around
+    // green and blue it counts from theirs.
+    let (from, turn) = if max == g {
+        (b - r, 120.0)
+    } else {
+        (r - g, 240.0)
+    };
+    let (from, turn) = if max == r {
+        (g - b, 360.0)
+    } else {
+        (from, turn)
+    };
+    let angle = 60.0 * from / diff;
+    let turned = angle + turn;
+    let below = angle < 0.0;
+    let hue = if (max == r) & !below { angle } else { turned };
+    [if diff == 0.0 { 0.0 } else { hue }, s, max]
 }
 
 /// Convert colour channels (no alpha) between spaces at least one of which
@@ -278,16 +364,12 @@ fn convert_ranged(buf: &ViewBuffer, op: &ColorConvertOp, out_dtype: DType) -> Vi
     } else {
         in_range.full
     };
-    let wrap = (op.to_space == ColorSpace::Hsv && DTypeCategory::Integer.accepts(out_dtype))
-        .then(|| out_range.hue_period())
-        .flatten();
     let map = Ranged {
         from: op.from_space,
         to: op.to_space,
         in_range,
         out_range,
         scale,
-        wrap,
     };
     // A pixel map (`core::map`), so a view is read where it lies. The
     // dtypes images arrive in load and store inside the map, converting
@@ -331,11 +413,10 @@ struct Ranged {
     in_range: ColorRange,
     out_range: ColorRange,
     scale: f64,
-    /// The hue period an integer HSV output wraps at.
-    wrap: Option<f64>,
 }
 
-// SAFETY: `map_into` writes all `O` slots of every output pixel.
+// SAFETY: the blocks of `dst` pair up with those of `src`, and each writes all
+// `O` slots of its pixels.
 unsafe impl<S, D, const C: usize, const O: usize> PixelMap<S, D, C, O> for Ranged
 where
     S: crate::core::dtype::ViewType,
@@ -344,50 +425,24 @@ where
 {
     #[inline(always)]
     fn map_into(&self, src: &[[S; C]], dst: &mut [MaybeUninit<D>]) {
-        // The commonest pair gets a loop of its own with its spaces as
-        // constants, so the per-pixel `match`es in `decode_rgb`/`encode` fold
-        // away; the arithmetic is the same functions either way.
-        match (self.from, self.to) {
-            (ColorSpace::Rgb, ColorSpace::Hsv) => {
-                self.convert::<S, D, C, O>(src, dst, ColorSpace::Rgb, ColorSpace::Hsv);
+        let mut block = Block {
+            planes: [[0.0; BLOCK]; 3],
+            len: 0,
+        };
+        let dst = dst.as_chunks_mut::<O>().0;
+        for (src, dst) in src.chunks(BLOCK).zip(dst.chunks_mut(BLOCK)) {
+            block.len = src.len();
+            for (i, px) in src.iter().enumerate() {
+                for (plane, &x) in block.planes.iter_mut().zip(px) {
+                    plane[i] = f64::cast_from(x);
+                }
             }
-            (ColorSpace::Hsv, ColorSpace::Rgb) => {
-                self.convert::<S, D, C, O>(src, dst, ColorSpace::Hsv, ColorSpace::Rgb);
-            }
-            (from, to) => self.convert::<S, D, C, O>(src, dst, from, to),
-        }
-    }
-}
-
-impl Ranged {
-    /// [`Ranged`]'s loop, `from` and `to` given so a caller can pass them
-    /// as constants.
-    #[inline(always)]
-    fn convert<S, D, const C: usize, const O: usize>(
-        &self,
-        src: &[[S; C]],
-        dst: &mut [MaybeUninit<D>],
-        from: ColorSpace,
-        to: ColorSpace,
-    ) where
-        S: crate::core::dtype::ViewType,
-        D: crate::core::dtype::ViewType + CastFrom<f64>,
-        f64: CastFrom<S>,
-    {
-        for (px, out) in src.iter().zip(dst.as_chunks_mut::<O>().0) {
-            let px = px.map(f64::cast_from);
-            let rgb = decode_rgb(from, &px, &self.in_range, self.scale);
-            let mut v = encode(to, rgb, self.scale, &self.out_range);
-            if let Some(period) = self.wrap {
-                let rounded = v[0].round();
-                v[0] = if rounded >= period {
-                    rounded - period
-                } else {
-                    rounded
-                };
-            }
-            for (o, &x) in out.iter_mut().zip(&v[..O]) {
-                o.write(D::cast_from(x));
+            block.decode(self.from, &self.in_range, self.scale);
+            block.encode(self.to, &self.out_range, self.scale);
+            for (i, out) in dst.iter_mut().enumerate() {
+                for (plane, x) in block.planes.iter().zip(out) {
+                    x.write(D::cast_from(plane[i]));
+                }
             }
         }
     }
@@ -550,6 +605,265 @@ fn lab_f_inv(t: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The conversion this module had before it worked in planes: one pixel at
+    /// a time, a branch per case. The oracle for [`Ranged`].
+    mod scalar {
+        use super::super::*;
+
+        fn hue_encoded(range: &ColorRange, degrees: f64) -> f64 {
+            match range.hue {
+                HueScale::HalfDegrees => degrees / 2.0,
+                HueScale::Degrees => degrees,
+                HueScale::Full(period) => degrees * period / 360.0,
+            }
+        }
+
+        fn hue_decoded(range: &ColorRange, stored: f64) -> f64 {
+            match range.hue {
+                HueScale::HalfDegrees => stored * 2.0,
+                HueScale::Degrees => stored,
+                HueScale::Full(period) => stored * 360.0 / period,
+            }
+        }
+
+        fn hue_period(range: &ColorRange) -> Option<f64> {
+            match range.hue {
+                HueScale::HalfDegrees => Some(180.0),
+                HueScale::Degrees => None,
+                HueScale::Full(period) => Some(period),
+            }
+        }
+
+        fn hsv_to_rgb(hue: f64, s: f64, v: f64) -> [f64; 3] {
+            if s == 0.0 {
+                return [v, v, v];
+            }
+            let sector = hue / 60.0;
+            let sector_int = sector.floor() as i64;
+            let f = sector - sector_int as f64;
+            let p = v * (1.0 - s);
+            let q = v * (1.0 - s * f);
+            let t = v * (1.0 - s * (1.0 - f));
+            match sector_int.rem_euclid(6) {
+                0 => [v, t, p],
+                1 => [q, v, p],
+                2 => [p, v, t],
+                3 => [p, q, v],
+                4 => [t, p, v],
+                _ => [v, p, q],
+            }
+        }
+
+        fn decode_rgb(from: ColorSpace, px: &[f64], range: &ColorRange, scale: f64) -> [f64; 3] {
+            let v = |i: usize| px[i];
+            match from {
+                ColorSpace::Rgb => [v(0), v(1), v(2)],
+                ColorSpace::Bgr => [v(2), v(1), v(0)],
+                ColorSpace::Gray => [v(0), v(0), v(0)],
+                ColorSpace::Hsv => {
+                    let hue = hue_decoded(range, v(0));
+                    let s = v(1) / range.full;
+                    let val = v(2) * scale / range.full;
+                    hsv_to_rgb(hue, s, val)
+                }
+                ColorSpace::YCbCr => {
+                    let k = scale / range.full;
+                    let y = v(0) * k;
+                    let cb = (v(1) - range.chroma_offset) * k;
+                    let cr = (v(2) - range.chroma_offset) * k;
+                    [
+                        (y + 1.402 * cr).clamp(0.0, scale),
+                        (y - 0.344136 * cb - 0.714136 * cr).clamp(0.0, scale),
+                        (y + 1.772 * cb).clamp(0.0, scale),
+                    ]
+                }
+                ColorSpace::Lab => {
+                    let [r, g, b] = lab_to_rgb(v(0), v(1), v(2));
+                    [r * scale, g * scale, b * scale]
+                }
+            }
+        }
+
+        fn encode(to: ColorSpace, [r, g, b]: [f64; 3], scale: f64, range: &ColorRange) -> [f64; 3] {
+            let k = range.full / scale;
+            match to {
+                ColorSpace::Rgb => [r * k, g * k, b * k],
+                ColorSpace::Bgr => [b * k, g * k, r * k],
+                ColorSpace::Gray => {
+                    let y = luma_f64(r, g, b) * k;
+                    [y, y, y]
+                }
+                ColorSpace::Hsv => {
+                    use crate::ops::util::{maximum, minimum};
+                    let max = maximum(maximum(r, g), b);
+                    let min = minimum(minimum(r, g), b);
+                    let diff = max - min;
+                    let s = if max == 0.0 { 0.0 } else { diff / max };
+                    let hue = if diff == 0.0 {
+                        0.0
+                    } else if max == r {
+                        let h = 60.0 * (g - b) / diff;
+                        if h < 0.0 {
+                            h + 360.0
+                        } else {
+                            h
+                        }
+                    } else if max == g {
+                        60.0 * (b - r) / diff + 120.0
+                    } else {
+                        60.0 * (r - g) / diff + 240.0
+                    };
+                    [hue_encoded(range, hue), s * range.full, max * k]
+                }
+                ColorSpace::YCbCr => [
+                    luma_f64(r, g, b) * k,
+                    range.chroma_offset + (-0.168736 * r - 0.331264 * g + 0.5 * b) * k,
+                    range.chroma_offset + (0.5 * r - 0.418688 * g - 0.081312 * b) * k,
+                ],
+                ColorSpace::Lab => rgb_to_lab(r / scale, g / scale, b / scale),
+            }
+        }
+
+        pub fn convert(map: &Ranged, px: &[f64]) -> [f64; 3] {
+            let rgb = decode_rgb(map.from, px, &map.in_range, map.scale);
+            let mut v = encode(map.to, rgb, map.scale, &map.out_range);
+            let period = hue_period(&map.out_range).filter(|_| map.to == ColorSpace::Hsv);
+            if let Some(period) = period {
+                let rounded = v[0].round();
+                v[0] = if rounded >= period {
+                    rounded - period
+                } else {
+                    rounded
+                };
+            }
+            v
+        }
+    }
+
+    const SPACES: [ColorSpace; 6] = [
+        ColorSpace::Rgb,
+        ColorSpace::Bgr,
+        ColorSpace::Gray,
+        ColorSpace::Hsv,
+        ColorSpace::YCbCr,
+        ColorSpace::Lab,
+    ];
+
+    /// The general conversion between `from` and `to` of f64 pixels that hold
+    /// `dtype`'s values.
+    fn ranged(from: ColorSpace, to: ColorSpace, dtype: DType) -> Ranged {
+        let range = ColorRange::of(dtype);
+        Ranged {
+            from,
+            to,
+            in_range: range,
+            out_range: range,
+            scale: range.full,
+        }
+    }
+
+    fn assert_is_scalar<S, D>(map: &Ranged, values: &[S])
+    where
+        S: crate::core::dtype::ViewType,
+        D: crate::core::dtype::ViewType + CastFrom<f64> + PartialEq,
+        f64: CastFrom<S> + CastFrom<D>,
+    {
+        let (in_c, out_c) = (map.from.channels(), map.to.channels());
+        let pixels = values.len() / in_c;
+        let values = values[..pixels * in_c].to_vec();
+        let buf = ViewBuffer::from_vec_with_shape(values.clone(), vec![1, pixels, in_c]);
+        let got = ranged_pixels::<S, D>(&buf, map, in_c, out_c);
+        let got = got.as_slice::<D>().chunks(out_c);
+        for (i, (got, px)) in got.zip(values.chunks(in_c)).enumerate() {
+            let px: Vec<f64> = px.iter().map(|&v| f64::cast_from(v)).collect();
+            let want = scalar::convert(map, &px);
+            for (&got, &want) in got.iter().zip(&want) {
+                // Compared as stored, a NaN as any NaN.
+                let (got, want) = (f64::cast_from(got), f64::cast_from(D::cast_from(want)));
+                assert!(
+                    got.to_bits() == want.to_bits() || got.is_nan() && want.is_nan(),
+                    "{:?} -> {:?} of {px:?} (pixel {i}): {got}, not {want}",
+                    map.from,
+                    map.to
+                );
+            }
+        }
+    }
+
+    /// Every pair of spaces, in every range, over ordinary values, the ends of
+    /// the range, equal channels, and floats that are no colour: beyond the
+    /// range, infinite, NaN, a hue of many turns.
+    #[test]
+    fn every_pair_of_spaces_is_the_scalar_conversion() {
+        let noise = |n: usize| {
+            (0..n).map(|i| {
+                let x = (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                (x ^ (x >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 32
+            })
+        };
+        for from in SPACES {
+            for to in SPACES {
+                let bytes: Vec<u8> = noise(6000)
+                    .map(|x| match x % 5 {
+                        0 => 0,
+                        1 => 255,
+                        2 => 128,
+                        _ => (x >> 8) as u8,
+                    })
+                    .collect();
+                let map = ranged(from, to, DType::U8);
+                assert_is_scalar::<u8, u8>(&map, &bytes);
+                assert_is_scalar::<u8, u8>(&map, &bytes[..6 * 11]);
+                for dtype in [DType::U16, DType::U64, DType::F64] {
+                    let full = dtype.value_range_max();
+                    let wild = [
+                        0.0,
+                        -0.0,
+                        1.0,
+                        0.5,
+                        -0.25,
+                        1.75,
+                        360.0,
+                        -30.0,
+                        1e14,
+                        1e16,
+                        -1e30,
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                        f64::NAN,
+                    ];
+                    for tame in [true, false] {
+                        let value = |x: u64| match x % 8 {
+                            0 if !tame => wild[(x >> 8) as usize % wild.len()],
+                            1 => 0.0,
+                            2 => full,
+                            _ => (x >> 8) as f64 / f64::from(1 << 24) * full,
+                        };
+                        let values: Vec<f64> = noise(6000).map(value).collect();
+                        assert_is_scalar::<f64, f64>(&ranged(from, to, dtype), &values);
+                        // Hues in degrees, as a float image holds them.
+                        let hues = |(i, v)| if i % 3 == 0 { v * 400.0 - 20.0 } else { v };
+                        let values: Vec<f64> = values.into_iter().enumerate().map(hues).collect();
+                        assert_is_scalar::<f64, f64>(&ranged(from, to, dtype), &values);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every colour there is, both ways between RGB and HSV and RGB and YCbCr.
+    #[test]
+    #[ignore = "every u8 colour: seconds with optimisation, minutes without"]
+    fn every_byte_colour_is_the_scalar_conversion() {
+        let colours: Vec<u8> = (0..1u32 << 24)
+            .flat_map(|x| [x as u8, (x >> 8) as u8, (x >> 16) as u8])
+            .collect();
+        for other in [ColorSpace::Hsv, ColorSpace::YCbCr] {
+            assert_is_scalar::<u8, u8>(&ranged(ColorSpace::Rgb, other, DType::U8), &colours);
+            assert_is_scalar::<u8, u8>(&ranged(other, ColorSpace::Rgb, DType::U8), &colours);
+        }
+    }
 
     /// Every byte in every channel, in both orders, is [`Ranged`]'s result to
     /// the bit.
