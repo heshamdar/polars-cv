@@ -11,7 +11,7 @@ To move a crate to a new upstream release: extract the new tarball, delete
 the `excluded` files, apply the patch (`patch -p1`), fix any rejects, copy the
 result over `vendor/<crate>`, regenerate the patch with `diff -ruN` against
 the pristine extraction, and update `manifest.json`. Then re-run the engine's
-resize and JPEG tests: output must stay bit-identical.
+resize, JPEG and WebP tests: output must stay bit-identical.
 
 To edit vendored code: edit `vendor/<crate>`, then regenerate its patch the
 same way. `scripts/check_vendor.py --latest` also reports a newer upstream

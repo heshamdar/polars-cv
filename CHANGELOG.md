@@ -29,6 +29,7 @@ is in the git history of this file.
 
 - JPEG decoding is 1.5x as fast on photos, 1.7x to 2x with
   `decode_max_size`, and up to 7x for a progressive JPEG at 1/8 scale.
+- Lossy WebP decoding is 1.6x as fast.
 
 ## [0.44.0] — 2026-12-14
 

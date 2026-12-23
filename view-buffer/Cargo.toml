@@ -49,6 +49,9 @@ png = "0.18"
 # Vendored with a faster entropy decode (vendor/zune-jpeg/VENDORED.md). A path
 # dependency so the sdist ships it.
 zune-jpeg = { version = "0.5.19", path = "../vendor/zune-jpeg" }
+# Called by `image` alone; named here so the sdist ships the vendored copy, with
+# its faster lossy decode (vendor/image-webp/VENDORED.md).
+image-webp = { version = "0.2.5", path = "../vendor/image-webp" }
 tiff = { version = "0.11" }
 # Vendored with a convolution-coefficient cache (vendor/fast_image_resize/VENDORED.md).
 # A path dependency, not a [patch], so the sdist ships it and a version

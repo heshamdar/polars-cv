@@ -21,6 +21,7 @@ zune-jpeg = { version = "0.5.19", path = "../../vendor/zune-jpeg" }
 members = ["."]
 
 [patch.crates-io]
+image-webp = { path = "../../vendor/image-webp" }
 zune-jpeg = { path = "../../vendor/zune-jpeg" }
 
 [[bin]]

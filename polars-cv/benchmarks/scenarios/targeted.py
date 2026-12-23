@@ -83,6 +83,10 @@ class _Inputs:
         return _encoded(self.count, self.height, self.width, "JPEG")
 
     @property
+    def webp(self) -> pl.DataFrame:
+        return _encoded(self.count, self.height, self.width, "WEBP")
+
+    @property
     def blobs(self) -> pl.DataFrame:
         return _blobs(self.count, self.height, self.width)
 
@@ -316,6 +320,7 @@ CASES: tuple[Case, ...] = (
     Case("codec_jpeg_decode_half", "image", _scaled_decode(2)),
     Case("codec_jpeg_decode_quarter", "image", _scaled_decode(4)),
     Case("codec_jpeg_decode_eighth", "image", _scaled_decode(8)),
+    Case("codec_webp_decode", "image", _pipe("webp", _src, "tensor")),
     Case("codec_png_roundtrip", "image", _pipe("png", _src, "png")),
     Case("codec_jpeg_roundtrip", "image", _pipe("jpeg", _src, "jpeg")),
     Case("sink_array_u8", "image", _array(_u8, lambda i: [i.height, i.width, 3])),

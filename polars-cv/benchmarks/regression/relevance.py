@@ -109,6 +109,7 @@ RULES: tuple[tuple[str, str], ...] = (
     ("polars-cv/src/execute.rs", f"{_OPS},targeted:codec_*"),
     # The vendored JPEG decoder: every JPEG decode runs it.
     ("vendor/zune-jpeg/**", f"{_OPS},targeted:codec_*"),
+    ("vendor/image-webp/**", "targeted:codec_*"),
     ("polars-cv/src/output.rs", f"{_OPS},zero_copy,targeted:blob_*"),
     ("polars-cv/src/ext_types.rs", _NONE),  # tagged (`ndarray`) outputs only
     # Every call's rows, and every tensor sink's fill phase, run through the

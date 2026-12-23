@@ -7,6 +7,10 @@ under `excluded` removed and `vendor/patches/<patch>` applied. So the local
 changes are exactly the committed patch, and moving to a new upstream release
 is: bump the manifest, re-apply the patch, commit what it produces.
 
+Each lockfile must also resolve the crate to that copy alone. Cargo keeps a
+locked registry version beside a newly patched one without a word, and the
+dependents that name neither go on using the registry's.
+
     scripts/check_vendor.py            # verify every crate (needs network)
     scripts/check_vendor.py --latest   # also report a newer upstream release
 
@@ -26,12 +30,14 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 VENDOR = ROOT / "vendor"
 MANIFEST = VENDOR / "patches" / "manifest.json"
+LOCKFILES = [ROOT / "Cargo.lock", ROOT / "view-buffer" / "fuzz" / "Cargo.lock"]
 AGENT = "polars-cv-vendor-check"
 
 
@@ -85,6 +91,21 @@ def check(name: str, entry: dict, work: Path) -> list[str]:
     return differences(tree, VENDOR / name)
 
 
+def lock_problems(lock: Path, manifest: dict) -> list[str]:
+    """Every vendored crate that ``lock`` resolves to anything but its copy
+    under ``vendor/``, which is the only kind of entry without a ``source``."""
+    packages = tomllib.loads(lock.read_text())["package"]
+    out = []
+    for name, entry in sorted(manifest.items()):
+        locked = [p for p in packages if p["name"] == name]
+        if [(p["version"], "source" in p) for p in locked] != [
+            (entry["version"], False)
+        ]:
+            found = [f"{p['version']} ({p.get('source', 'path')})" for p in locked]
+            out.append(f"{name}: vendored {entry['version']}, locked {found}")
+    return out
+
+
 def latest(name: str) -> str:
     meta = json.loads(fetch(f"https://crates.io/api/v1/crates/{name}"))
     return meta["crate"]["max_stable_version"]
@@ -100,6 +121,10 @@ def main() -> int:
     if vendored != sorted(manifest):
         print(f"FAIL manifest names {sorted(manifest)}, vendor/ holds {vendored}")
         failed = True
+    for lock in LOCKFILES:
+        for problem in lock_problems(lock, manifest):
+            print(f"FAIL {lock.relative_to(ROOT)}: {problem}")
+            failed = True
     for name, entry in sorted(manifest.items()):
         with tempfile.TemporaryDirectory() as work:
             problems = check(name, entry, Path(work))
