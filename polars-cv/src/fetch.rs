@@ -398,7 +398,7 @@ impl PathPolicy {
         let roots = roots
             .iter()
             .map(|root| {
-                Ok(match cloud::Remote::parse(root) {
+                Ok(match cloud::Remote::parse(root)? {
                     Some(cloud::Remote::Http(url)) => AllowedRoot::Http(HttpRoot::new(root, &url)?),
                     Some(cloud::Remote::Object(mut prefix)) => {
                         if !prefix.ends_with('/') {
@@ -435,7 +435,7 @@ impl PathPolicy {
             Scope::Any => None,
             Scope::Roots(roots) => Some(roots.as_slice()),
         };
-        if let Some(remote) = cloud::Remote::parse(path) {
+        if let Some(remote) = cloud::Remote::parse(path)? {
             if let Some(roots) = roots {
                 Self::check_remote(roots, path, &remote)?;
             }
@@ -1538,7 +1538,7 @@ mod tests {
     fn a_fetch_that_dies_answers_its_waiters() {
         let entry = Arc::new(Entry {
             path: "http://h/x".into(),
-            target: cloud::Remote::parse("http://h/x").unwrap(),
+            target: cloud::Remote::parse("http://h/x").unwrap().unwrap(),
             uses_left: AtomicUsize::new(1),
             state: Mutex::new(State::Idle),
             done: Condvar::new(),

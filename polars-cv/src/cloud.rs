@@ -4,9 +4,9 @@
 //!
 //! This module provides support for reading files from:
 //! - Local filesystem (file:// or absolute/relative paths)
-//! - Amazon S3 (s3://)
-//! - Google Cloud Storage (gs://)
-//! - Azure Blob Storage (az:// or abfs://)
+//! - Amazon S3 (s3://, s3a://)
+//! - Google Cloud Storage (gs://, gcs://)
+//! - Azure Blob Storage (az://, azure://, adl://, abfs://, abfss://)
 //! - HTTP/HTTPS URLs (http://, https://)
 //!
 //! Credentials are resolved using the default chain:
@@ -16,7 +16,7 @@
 //!
 //! # Who builds the store
 //!
-//! For `s3://`, `gs://` and `az://` this module builds **nothing**: it
+//! For the object-store schemes this module builds **nothing**: it
 //! translates our options ([`polars_options`]) and hands them to
 //! `polars-io`'s [`build_object_store`], which owns a store cache,
 //! credential-expiry refresh and rebuild-on-error retry. That is not a detail —
@@ -385,6 +385,22 @@ pub(crate) async fn read_remote_budgeted(
         .map_err(|e| e.to_string())
 }
 
+/// The object-store schemes polars-io serves: what its
+/// `CloudType::from_cloud_scheme` maps to S3, GCS or Azure.
+const OBJECT_SCHEMES: [&str; 9] = [
+    "s3", "s3a", "gs", "gcs", "az", "azure", "adl", "abfs", "abfss",
+];
+
+/// Every remote spelling, as error messages list them.
+pub(crate) fn supported_schemes() -> String {
+    let all: Vec<String> = ["http", "https"]
+        .iter()
+        .chain(&OBJECT_SCHEMES)
+        .map(|scheme| format!("{scheme}://"))
+        .collect();
+    all.join(", ")
+}
+
 /// A remote path, parsed once: what the `allowed_roots` check judges is the
 /// value the read requests, so the two cannot read one string two ways.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -393,21 +409,48 @@ pub(crate) enum Remote {
     /// resolved `.`/`..` segments (percent-encoded ones too), lower-cased the
     /// host and turned `\` into `/`, as the request would.
     Http(Url),
-    /// `s3://`, `gs://`, `az://`, `abfs[s]://`: the path as written. polars
-    /// splits it into bucket and key textually and the key is sent literally.
+    /// One of [`OBJECT_SCHEMES`]: the path as written. polars splits it into
+    /// bucket and key textually and the key is sent literally.
     Object(String),
 }
 
 impl Remote {
     /// `path` as a remote target; `None` for a local path. The only
     /// remote/local split the fetch path makes.
-    pub(crate) fn parse(path: &str) -> Option<Self> {
-        let url = Url::parse(path).ok()?;
-        match url.scheme() {
-            "http" | "https" => Some(Remote::Http(url)),
-            "s3" | "gs" | "az" | "abfs" | "abfss" => Some(Remote::Object(path.to_string())),
-            _ => None,
+    ///
+    /// A `scheme://` nothing here serves is an error, not a local file of
+    /// that name. A one-letter scheme is a drive letter, and a name with a
+    /// colon but no `://` is a filename.
+    pub(crate) fn parse(path: &str) -> Result<Option<Self>, String> {
+        let url = Url::parse(path);
+        if let Ok(url) = &url {
+            if matches!(url.scheme(), "http" | "https") {
+                return Ok(Some(Remote::Http(url.clone())));
+            }
         }
+        let Some((scheme, _)) = path.split_once("://") else {
+            return Ok(None);
+        };
+        let lowered = scheme.to_ascii_lowercase();
+        if OBJECT_SCHEMES.contains(&lowered.as_str()) {
+            return Ok(Some(Remote::Object(path.to_string())));
+        }
+        let is_scheme = scheme.len() > 1
+            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+        if !is_scheme || lowered == "file" {
+            return Ok(None);
+        }
+        if let (Err(e), "http" | "https") = (url, lowered.as_str()) {
+            return Err(format!("invalid URL '{path}': {e}"));
+        }
+        Err(format!(
+            "cannot read '{path}': unsupported scheme '{scheme}://'. Supported are {}; \
+             a local file is a plain path or a file:// URL",
+            supported_schemes()
+        ))
     }
 }
 
@@ -561,6 +604,13 @@ struct OpenObject {
 /// key. The one setup [`read_object`] and [`check_access`] share, so what a
 /// check reaches is what a read reaches.
 async fn open_object(url: PlRefPath, pl_options: &PlCloudOptions) -> Result<OpenObject, String> {
+    // polars-io reads `gcs://` as GCS, but `object_store`'s builder knows only
+    // `gs://`.
+    let url = if url.scheme() == Some(CloudScheme::Gcs) {
+        PlRefPath::new(format!("gs://{}", url.strip_scheme()))
+    } else {
+        url
+    };
     let (location, store) = build_object_store(url, Some(pl_options), false)
         .await
         .map_err(|e| e.to_string())?;
@@ -630,11 +680,15 @@ pub fn check_access(
     path: &str,
     options: Option<&CloudOptions>,
 ) -> Result<AccessReport, CloudError> {
-    let remote = matches!(Remote::parse(path), Some(Remote::Object(_)));
+    let remote = matches!(
+        Remote::parse(path).map_err(CloudError::UrlParse)?,
+        Some(Remote::Object(_))
+    );
     let url = PlRefPath::new(path);
     let scheme = url.scheme().filter(|_| remote).ok_or_else(|| {
         CloudError::UrlParse(format!(
-            "'{path}' is not a remote object-store path (s3://, gs://, az://, abfs[s]://)"
+            "'{path}' is not a remote object-store path ({})",
+            OBJECT_SCHEMES.map(|s| format!("{s}://")).join(", ")
         ))
     })?;
     let cloud_type = CloudType::from_cloud_scheme(scheme);
@@ -874,7 +928,7 @@ mod tests {
 
     #[test]
     fn test_is_remote_path() {
-        let is_remote_path = |path: &str| Remote::parse(path).is_some();
+        let is_remote_path = |path: &str| Remote::parse(path).unwrap().is_some();
         // Cloud storage paths
         assert!(is_remote_path("s3://bucket/key"));
         assert!(is_remote_path("gs://bucket/key"));
@@ -887,6 +941,37 @@ mod tests {
         assert!(!is_remote_path("/local/path/file.png"));
         assert!(!is_remote_path("relative/path.png"));
         assert!(!is_remote_path("file:///local/path.png"));
+        // A colon is legal in a filename, and one letter is a drive.
+        assert!(!is_remote_path("azure:scan.png"));
+        assert!(!is_remote_path("C://images/a.png"));
+        assert!(!is_remote_path("dir/a://b.png"));
+    }
+
+    /// Each listed scheme is one polars-io serves from S3, GCS or Azure, so
+    /// an upgrade that moves one is noticed.
+    #[test]
+    fn every_object_scheme_is_one_polars_serves() {
+        for scheme in OBJECT_SCHEMES {
+            let path = format!("{scheme}://bucket/key");
+            let native = PlRefPath::new(&path).scheme().unwrap();
+            assert!(
+                matches!(
+                    CloudType::from_cloud_scheme(native),
+                    CloudType::Aws | CloudType::Gcp | CloudType::Azure
+                ),
+                "{scheme}"
+            );
+            assert_eq!(Remote::parse(&path), Ok(Some(Remote::Object(path))));
+        }
+    }
+
+    #[test]
+    fn a_scheme_nothing_serves_is_refused_by_name() {
+        for path in ["hf://datasets/x", "ftp://host/a", "S4://bucket/key"] {
+            let message = Remote::parse(path).expect_err(path);
+            assert!(message.contains("unsupported scheme"), "{message}");
+            assert!(message.contains(&supported_schemes()), "{message}");
+        }
     }
 
     /// The opt-in policy, for tests that are not about the sandbox.
@@ -895,7 +980,7 @@ mod tests {
     }
 
     fn remote(path: &str) -> Remote {
-        Remote::parse(path).unwrap()
+        Remote::parse(path).unwrap().unwrap()
     }
 
     fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {

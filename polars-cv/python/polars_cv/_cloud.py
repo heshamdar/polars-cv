@@ -38,8 +38,8 @@ def check_cloud_access(
     credential was accepted, and ``status`` says ``"not_found"``.
 
     Args:
-        path: A remote object or prefix (``gs://``, ``s3://``, ``az://``,
-            ``abfs[s]://``).
+        path: A remote object or prefix (``s3[a]://``, ``gs://``, ``gcs://``,
+            ``az://``, ``azure://``, ``adl://``, ``abfs[s]://``).
         cloud_options: Credentials, as for ``source("file_path")``. With none,
             the ambient credentials apply (including a federated gcloud ADC).
 

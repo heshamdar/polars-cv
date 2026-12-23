@@ -12,7 +12,7 @@ from __future__ import annotations
 import email.utils
 import http.server
 import threading
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import polars as pl
 import pytest
@@ -37,7 +37,8 @@ def store():
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def _key(self) -> str | None:
-            path = urlparse(self.path).path.lstrip("/")
+            # The GCS backend percent-encodes the key's "/" and ".".
+            path = unquote(urlparse(self.path).path).lstrip("/")
             bucket, _, key = path.partition("/")
             return key if bucket == BUCKET else None
 
@@ -204,3 +205,48 @@ def test_an_empty_object_reads_as_no_header(store) -> None:
         f"GET /{BUCKET}/empty/e.png bytes=0-65535",
         f"GET /{BUCKET}/empty/e.png",
     ], log
+
+
+def _options_for(scheme: str, s3_options: dict) -> dict:
+    """Point the backend ``scheme`` names at the same local server."""
+    endpoint = s3_options["aws_endpoint"]
+    if scheme in ("s3", "s3a"):
+        return s3_options
+    if scheme in ("gs", "gcs"):
+        # A token of our own, so the machine's ambient credentials stay out.
+        return {"google_base_url": endpoint, "gcs_bearer_token": "t"}
+    return {
+        "azure_storage_endpoint": endpoint,
+        "azure_allow_http": "true",
+        "azure_storage_account_name": "acct",
+        "anonymous": "true",
+    }
+
+
+@pytest.mark.parametrize(
+    "scheme",
+    ["s3", "s3a", "gs", "gcs", "az", "azure", "adl", "abfs", "abfss"],
+)
+def test_every_object_store_scheme_reads(store, scheme: str) -> None:
+    s3_options, log = store
+    options = _options_for(scheme, s3_options)
+    path = f"{scheme}://{BUCKET}/imgs/a.png"
+    assert _check(path, options)["status"] == "ok"
+    log.clear()
+    out = pl.DataFrame({"p": [path]}).select(
+        pl.col("p").cv.read_bytes(cloud_options=options, allowed_roots=["*"])
+    )
+    assert out.item() == make_test_png(7, 5)
+    assert [unquote(line) for line in log] == [f"GET /{BUCKET}/imgs/a.png"], log
+
+
+@pytest.mark.parametrize("path", ["hf://bkt/a.png", "ftp://host/a.png", "s4://bkt/a"])
+def test_a_scheme_nothing_serves_is_refused_by_name(path: str) -> None:
+    """Not read as a local file of that name."""
+    frame = pl.DataFrame({"p": [path]})
+    with pytest.raises(pl.exceptions.ComputeError, match="unsupported scheme.*s3a://"):
+        frame.select(pl.col("p").cv.read_bytes(allowed_roots=["*"]))
+    with pytest.raises(pl.exceptions.ComputeError, match="unsupported scheme"):
+        frame.select(pl.col("p").cv.read_bytes(allowed_roots=[path]))
+    with pytest.raises(ValueError, match="unsupported scheme"):
+        polars_cv.check_cloud_access(path)
