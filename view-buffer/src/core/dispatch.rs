@@ -45,6 +45,37 @@ pub(crate) trait SimdKernel: Clone + Send {
     fn run(self) -> Self::Output;
 }
 
+/// A kernel told which of its builds is running, so that the AVX2 one can name
+/// instructions the compiler does not find in portable code (a byte shuffle by
+/// a table). [`dispatch`] runs it under [`SimdKernel`]'s rules; every
+/// `SimdKernel` is one that need not know.
+pub(crate) trait IntrinsicKernel: Clone + Send {
+    /// As [`SimdKernel::Output`].
+    type Output: KernelOutput + Send;
+
+    /// The kernel's whole body, `#[inline(always)]`.
+    ///
+    /// # Safety
+    /// With `AVX2`, the CPU must support AVX2.
+    unsafe fn run_build<const AVX2: bool>(self) -> Self::Output;
+}
+
+/// Whether that build is one with instructions to name: AVX2's, or any on
+/// aarch64, whose baseline has NEON.
+#[inline(always)]
+pub(crate) const fn has_intrinsics(avx2: bool) -> bool {
+    avx2 || cfg!(target_arch = "aarch64")
+}
+
+impl<K: SimdKernel> IntrinsicKernel for K {
+    type Output = K::Output;
+
+    #[inline(always)]
+    unsafe fn run_build<const AVX2: bool>(self) -> K::Output {
+        self.run()
+    }
+}
+
 /// A kernel output's bytes, for the debug parity check.
 pub(crate) trait KernelOutput {
     #[cfg_attr(
@@ -96,7 +127,7 @@ impl KernelOutput for ViewBuffer {
 
 /// Run `kernel`: its AVX2 build when the CPU supports AVX2, else as written.
 #[inline]
-pub(crate) fn dispatch<K: SimdKernel>(kernel: K) -> K::Output {
+pub(crate) fn dispatch<K: IntrinsicKernel>(kernel: K) -> K::Output {
     #[cfg(target_arch = "x86_64")]
     {
         if std::arch::is_x86_feature_detected!("avx2") {
@@ -119,7 +150,8 @@ pub(crate) fn dispatch<K: SimdKernel>(kernel: K) -> K::Output {
             return out;
         }
     }
-    kernel.run()
+    // SAFETY: the portable build asks nothing of the CPU.
+    unsafe { kernel.run_build::<false>() }
 }
 
 /// The portable build of `kernel`, run on a scoped helper thread for the
@@ -131,8 +163,10 @@ pub(crate) fn dispatch<K: SimdKernel>(kernel: K) -> K::Output {
 /// pin what the production path allocates, and a diagnostic second run is not
 /// part of it. A panic in the portable build is re-raised here.
 #[cfg(all(debug_assertions, target_arch = "x86_64"))]
-fn run_portable_aside<K: SimdKernel>(kernel: K) -> K::Output {
-    std::thread::scope(|scope| scope.spawn(move || kernel.run()).join())
+fn run_portable_aside<K: IntrinsicKernel>(kernel: K) -> K::Output {
+    // SAFETY: the portable build asks nothing of the CPU.
+    let portable = move || unsafe { kernel.run_build::<false>() };
+    std::thread::scope(|scope| scope.spawn(portable).join())
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
@@ -269,16 +303,17 @@ unsafe fn run_mut_avx2<T: ViewType, K: SimdKernelMut<T>>(kernel: &K, data: &mut 
     kernel.run_mut(data)
 }
 
-/// [`SimdKernel::run`] compiled with AVX2 enabled.
+/// [`IntrinsicKernel::run_build`] compiled with AVX2 enabled.
 ///
 /// # Safety
 /// The caller must have checked that the CPU supports AVX2.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn run_avx2<K: SimdKernel>(kernel: K) -> K::Output {
+unsafe fn run_avx2<K: IntrinsicKernel>(kernel: K) -> K::Output {
     #[cfg(test)]
     tests::AVX2_RUNS.with(|n| n.set(n.get() + 1));
-    kernel.run()
+    // SAFETY: the caller has checked that the CPU supports AVX2.
+    unsafe { kernel.run_build::<true>() }
 }
 
 /// Panic unless the two builds of a kernel produced the same bytes (only
@@ -373,6 +408,28 @@ pub(crate) mod tests {
                 "the AVX2 build did not run"
             );
         }
+    }
+
+    #[derive(Clone)]
+    struct ToldItsBuild;
+
+    impl IntrinsicKernel for ToldItsBuild {
+        type Output = [u8; 1];
+        #[inline(always)]
+        unsafe fn run_build<const AVX2: bool>(self) -> [u8; 1] {
+            [u8::from(AVX2)]
+        }
+    }
+
+    #[test]
+    fn a_kernel_is_told_which_build_is_running() {
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: the CPU supports AVX2.
+            assert_eq!(unsafe { run_avx2(ToldItsBuild) }, [1]);
+            return;
+        }
+        assert_eq!(dispatch(ToldItsBuild), [0]);
     }
 
     struct Halve;

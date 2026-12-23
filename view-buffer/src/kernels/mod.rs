@@ -29,6 +29,7 @@ pub(crate) mod lut;
 pub(crate) mod mask;
 pub(crate) mod morph;
 pub(crate) mod pad;
+mod pairs;
 pub(crate) mod phash;
 pub(crate) mod pixel;
 pub(crate) mod rank;

@@ -119,7 +119,11 @@ AVX2 is a `core::dispatch::SimdKernel` (its whole body in an
 `#[inline(always)] fn run`) called through `dispatch()`, or a
 `SimdKernelInto` through `dispatch_into()` when it fills memory its caller
 provides (packing a view into a sink's buffer); do not hand-roll
-`is_x86_feature_detected!` + `#[target_feature]` pairs. Only AVX2 is enabled,
+`is_x86_feature_detected!` + `#[target_feature]` pairs. Where a kernel is
+clearly faster with instructions the compiler does not find in portable code
+(the byte shuffles of `kernels::pairs`), it is an
+`IntrinsicKernel`: `dispatch()` tells it which build is running, and it keeps
+portable code for the baseline one. Only AVX2 is enabled,
 never FMA, so both builds are bit-identical, and every debug-build call asserts
 it. That check is meaningful under the wheels' flags, so run the suite once as
 `RUSTFLAGS="-C target-cpu=x86-64" cargo test -p view-buffer --all-features`

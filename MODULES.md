@@ -211,6 +211,7 @@ has no usable header. The rest of each header (in the file) says more.
 - [`mod.rs`](view-buffer/src/kernels/mod.rs): Kernels: the loops that compute an op's output, one module per kind of computation.
 - [`morph.rs`](view-buffer/src/kernels/morph.rs): Morphology: erode, dilate and the gradient, over a square or a disk.
 - [`pad.rs`](view-buffer/src/kernels/pad.rs): Padding kernels: constant, edge, reflect and symmetric modes, in the buffer's own dtype (all ten, so `pad` preserves the input dtype).
+- [`pairs.rs`](view-buffer/src/kernels/pairs.rs): Weighted sums of pairs of bytes picked out of a row, two registers of them at a time: what two taps across a row are made of (`kernels::bilinear`).
 - [`phash.rs`](view-buffer/src/kernels/phash.rs): Standard pHash: the DCT-based perceptual hash.
 - [`pixel.rs`](view-buffer/src/kernels/pixel.rs): Per-pixel maps: the u8 conversion image ops work in, grayscale and threshold.
 - [`rank.rs`](view-buffer/src/kernels/rank.rs): The rank filter: each pixel's window percentile.

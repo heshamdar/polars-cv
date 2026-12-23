@@ -1,72 +1,45 @@
 //! Two-tap bilinear resampling of u8 images, in fixed point.
 //!
-//! fast_image_resize's convolution handles a kernel in chunks of 8 and 4
-//! taps; a 2-tap one falls through to its remainder branch, which copies
-//! the taps' pixels into a scratch array for every output pixel of every
-//! row. That made a 640x480 RGB -> 224x224 resize 13x slower than OpenCV's
-//! `INTER_LINEAR`. Here each output row is two passes of two taps, kept as
-//! integers and rounded once: when the image shrinks vertically, the two
-//! source rows are blended first (a contiguous loop the compiler
-//! vectorises) and the blend is sampled across; otherwise each source row
-//! is sampled across once and two such rows are blended, so a row read by
-//! several output rows is resampled once.
-//!
 //! It serves the resizes whose kernel has two taps on both axes:
 //! `filter="linear"` at any scale, and `"bilinear"` when neither axis
 //! shrinks (the triangle kernel then keeps its 1-pixel radius; this rounds
-//! up to 1 level differently from fir there). Output
-//! pixel `j` samples `(j + 1/2) * in / out - 1/2`, clamped to the image,
-//! from the two pixels around it. Weights are Q11 (sum 2048) on each axis
-//! and the result is rounded once, so it is within 1 of the exact value.
-//! Only 1- and 3-channel images: fir premultiplies alpha for 2 and 4.
+//! up to 1 level differently from fast_image_resize there, whose convolution
+//! has no kernel for two taps). Output pixel `j` samples
+//! `(j + 1/2) * in / out - 1/2`, clamped to the image, from the two pixels
+//! around it. Weights are Q11 (sum 2048) on each axis and the result is
+//! rounded once, so it is within 1 of the exact value. Only 1- and 3-channel
+//! images: fir premultiplies alpha for 2 and 4.
+//!
+//! Each output row blends the sums across ([`super::pairs`]) of its two source
+//! rows. Where the output has fewer rows than the source, few of them share a
+//! source row, whose sums never leave the registers ([`Shrink`]); else the last
+//! two rows of sums are kept ([`Enlarge`]).
+//!
+//! The blends take 30 bits, so 32-bit integers. An enlargement by a small power
+//! of two has weights with zeros at their ends: without those the same blends
+//! fit 16 bits, twice as many to a register ([`Job::enlarge_in_16_bits`]).
 
+use super::pairs::{Block, PairSum, Tap, BITS, REGISTER};
 use crate::core::buffer::ViewBuffer;
+use crate::core::dispatch::{dispatch, has_intrinsics, IntrinsicKernel};
 use crate::core::dtype::DType;
 use crate::ops::FilterType;
 
-/// Fractional bits of each axis's weights.
-const BITS: u32 = 11;
-const ONE: i32 = 1 << BITS;
+/// A pair's weights together.
+const ONE: u16 = 1 << BITS;
 
-/// One output position's two source positions (element offsets along the
-/// axis, in units of the axis's element step) and their Q11 weights.
-#[derive(Clone, Copy)]
-struct Tap {
-    i0: usize,
-    i1: usize,
-    w0: i32,
-    w1: i32,
-}
-
-fn taps(in_size: usize, out_size: usize) -> Vec<Tap> {
-    let scale = in_size as f64 / out_size as f64;
-    let last = in_size - 1;
-    (0..out_size)
+/// The two pixels each of `to` output positions samples along an axis of
+/// `from`. (An axis of one pixel has a second in name only, of weight 0.)
+fn taps(from: usize, to: usize) -> Vec<Tap> {
+    let scale = from as f64 / to as f64;
+    (0..to)
         .map(|j| {
-            let x = (j as f64 + 0.5) * scale - 0.5;
-            if x <= 0.0 {
-                Tap {
-                    i0: 0,
-                    i1: 0,
-                    w0: ONE,
-                    w1: 0,
-                }
-            } else if x >= last as f64 {
-                Tap {
-                    i0: last,
-                    i1: last,
-                    w0: ONE,
-                    w1: 0,
-                }
-            } else {
-                let i = x.floor() as usize;
-                let w1 = ((x - i as f64) * f64::from(ONE)).round() as i32;
-                Tap {
-                    i0: i,
-                    i1: i + 1,
-                    w0: ONE - w1,
-                    w1,
-                }
+            let x = ((j as f64 + 0.5) * scale - 0.5).clamp(0.0, (from - 1) as f64);
+            let first = (x as usize).min(from.saturating_sub(2));
+            let second = ((x - first as f64) * f64::from(ONE)).round() as u16;
+            Tap {
+                first,
+                weights: [ONE - second, second],
             }
         })
         .collect()
@@ -88,137 +61,210 @@ pub(crate) fn serves(buf: &ViewBuffer, width: u32, height: u32, filter: FilterTy
 /// Resize `buf` (u8, `[H, W]` or `[H, W, C]` with C 1 or 3) to `width` x
 /// `height` with two-tap bilinear interpolation (module docs).
 pub(crate) fn resize(buf: &ViewBuffer, width: usize, height: usize) -> ViewBuffer {
-    let shape = buf.shape();
+    let mut shape = buf.shape().to_vec();
     let (h, w) = (shape[0], shape[1]);
-    let c = shape.get(2).copied().unwrap_or(1);
-    let mut out_shape = shape.to_vec();
-    out_shape[0] = height;
-    out_shape[1] = width;
-    if width == 0 || height == 0 || h == 0 || w == 0 {
-        return ViewBuffer::from_vec_with_shape(vec![0u8; width * height * c], out_shape);
+    let channels = shape.get(2).copied().unwrap_or(1);
+    (shape[0], shape[1]) = (height, width);
+    if shape.contains(&0) || h == 0 || w == 0 {
+        return ViewBuffer::from_vec_with_shape(vec![0u8; shape.iter().product()], shape);
     }
-    let packed;
-    let src = if buf.layout_facts().is_dense_rows() {
-        buf
+    let src = buf.to_dense_rows();
+    let mut rows = src.dense_rows::<u8>().expect("to_dense_rows packs rows");
+    let mut wider = Vec::new();
+    if w * channels < REGISTER {
+        for row in &rows {
+            wider.extend_from_slice(row);
+            wider.resize(wider.len().next_multiple_of(REGISTER), 0);
+        }
+        rows = wider.chunks_exact(REGISTER).collect();
+    }
+    let job = Job {
+        rows: &rows,
+        across: &taps(w, width),
+        down: &taps(h, height),
+        channels,
+    };
+    let out = if height < h {
+        job.shrink::<1>()
+            .or_else(|| job.shrink::<2>())
+            .or_else(|| job.shrink::<4>())
     } else {
-        packed = buf.to_contiguous();
-        &packed
+        job.enlarge_in_16_bits()
+            .or_else(|| job.enlarge::<u32, 8, 1>())
+            .or_else(|| job.enlarge::<u32, 8, 2>())
+            .or_else(|| job.enlarge::<u32, 8, 4>())
     };
-    let rows = src
-        .dense_rows::<u8>()
-        .expect("a contiguous buffer has packed rows");
-    let out = match (c, height < h) {
-        (1, false) => across_first::<1>(&rows, w, h, width, height),
-        (3, false) => across_first::<3>(&rows, w, h, width, height),
-        (1, true) => down_first::<1>(&rows, w, h, width, height),
-        (3, true) => down_first::<3>(&rows, w, h, width, height),
-        _ => unreachable!("`serves` admits 1 or 3 channels, not {c}"),
-    };
-    ViewBuffer::from_vec_with_shape(out, out_shape)
+    let out = out.expect("half a register holds two RGB pixels, a quarter two gray ones");
+    ViewBuffer::from_vec_with_shape(out, shape)
 }
 
-/// Horizontal taps as element offsets into a row of `C`-channel pixels.
-fn pixel_taps<const C: usize>(w: usize, tw: usize) -> Vec<Tap> {
-    taps(w, tw)
-        .into_iter()
-        .map(|t| Tap {
-            i0: t.i0 * C,
-            i1: t.i1 * C,
-            ..t
-        })
-        .collect()
+/// Rows of one length, [`REGISTER`] at least, and what is sampled of them. The
+/// methods are `None` where `N` windows do not hold the pixels of a register
+/// ([`Block::row`]).
+#[derive(Clone, Copy)]
+struct Job<'a> {
+    rows: &'a [&'a [u8]],
+    across: &'a [Tap],
+    down: &'a [Tap],
+    channels: usize,
 }
 
-/// Rounding constant and shift of the two Q11 passes.
-const ROUND: i32 = 1 << (2 * BITS - 1);
+impl Job<'_> {
+    fn shrink<const N: usize>(self) -> Option<Vec<u8>> {
+        let blocks = &self.blocks::<u32, 8, N>()?;
+        Some(dispatch(Shrink { job: self, blocks }))
+    }
 
-/// Each output row: blend its two source rows, then sample the blend across.
-fn down_first<const C: usize>(rows: &[&[u8]], w: usize, h: usize, tw: usize, th: usize) -> Vec<u8> {
-    let xs = pixel_taps::<C>(w, tw);
-    let n = tw * C;
-    let mut out = vec![0u8; th * n];
-    let mut blend = vec![0i32; w * C];
-    for (y, dst) in taps(h, th).iter().zip(out.chunks_exact_mut(n)) {
-        let (r0, r1) = (rows[y.i0], rows[y.i1]);
-        for ((b, &p0), &p1) in blend.iter_mut().zip(r0).zip(r1) {
-            *b = y.w0 * i32::from(p0) + y.w1 * i32::from(p1);
+    fn enlarge<S: PairSum<L>, const L: usize, const N: usize>(self) -> Option<Vec<u8>> {
+        let blocks = &self.blocks::<S, L, N>()?;
+        Some(dispatch(Enlarge { job: self, blocks }))
+    }
+
+    /// The blocks of an output row, for any of `rows`.
+    fn blocks<S: PairSum<L>, const L: usize, const N: usize>(self) -> Option<Vec<Block<S, L, N>>> {
+        let row = self.rows[0].len();
+        assert!(self.rows.iter().all(|other| other.len() == row));
+        Block::row(self.across, self.channels, row)
+    }
+
+    /// [`enlarge`](Self::enlarge) with sums of 16 bits, where all weights have
+    /// zeros enough at their ends: 14 of the `2 * BITS` fractional bits.
+    fn enlarge_in_16_bits(self) -> Option<Vec<u8>> {
+        const DROPPED: u32 = 2 * BITS - <u16 as PairSum<16>>::FRACTION;
+        let zeros = |taps: &[Tap]| {
+            let weights = taps.iter().flat_map(|tap| tap.weights);
+            weights.fold(0, |all, weight| all | weight).trailing_zeros()
+        };
+        let without = |taps: &[Tap], bits: u32| -> Vec<Tap> {
+            let short = |tap: &Tap| Tap {
+                weights: tap.weights.map(|weight| weight >> bits),
+                ..*tap
+            };
+            taps.iter().map(short).collect()
+        };
+        let dropped = zeros(self.across);
+        // Weights across of at most 64 fit a `PairSum::Weight`.
+        if dropped < BITS - 6 || DROPPED - dropped > zeros(self.down) {
+            return None;
         }
-        for (t, d) in xs.iter().zip(dst.as_chunks_mut::<C>().0) {
-            for (ch, d) in d.iter_mut().enumerate() {
-                // SAFETY: `t.i0, t.i1 <= (w - 1) * C` (`taps` clamps to the
-                // last pixel), so `t.i? + ch < w * C == blend.len()`.
-                let (a, b) = unsafe {
-                    (
-                        *blend.get_unchecked(t.i0 + ch),
-                        *blend.get_unchecked(t.i1 + ch),
-                    )
-                };
-                *d = ((t.w0 * a + t.w1 * b + ROUND) >> (2 * BITS)) as u8;
+        let short = Job {
+            across: &without(self.across, dropped),
+            down: &without(self.down, DROPPED - dropped),
+            ..self
+        };
+        short.enlarge::<u16, 16, 1>()
+    }
+
+    /// Elements of an output row.
+    #[inline(always)]
+    fn width(&self) -> usize {
+        self.across.len() * self.channels
+    }
+}
+
+/// An output of no fewer rows than the source: rows of sums are kept, for the
+/// next output row mostly has the same two, or one of them.
+#[derive(Clone)]
+struct Enlarge<'a, S: PairSum<L>, const L: usize, const N: usize> {
+    job: Job<'a>,
+    /// Of `job`.
+    blocks: &'a [Block<S, L, N>],
+}
+
+impl<S: PairSum<L>, const L: usize, const N: usize> IntrinsicKernel for Enlarge<'_, S, L, N> {
+    type Output = Vec<u8>;
+
+    #[inline(always)]
+    unsafe fn run_build<const AVX2: bool>(self) -> Vec<u8> {
+        let Job { rows, down, .. } = self.job;
+        let mut out = vec![0u8; down.len() * self.job.width()];
+        let fill = |sums: &mut Vec<[S; L]>, row: usize| {
+            let row = rows[row.min(rows.len() - 1)];
+            for (sums, block) in sums.iter_mut().zip(self.blocks) {
+                // SAFETY: the blocks were made for these rows; the caller's CPU
+                // has AVX2 with `AVX2`.
+                *sums = unsafe { block.sums::<AVX2>(row) };
+            }
+        };
+        // The sums across source rows `held` and `held + 1`.
+        let mut held = 0;
+        let mut top = vec![[S::default(); L]; self.blocks.len()];
+        let mut bottom = top.clone();
+        fill(&mut top, 0);
+        fill(&mut bottom, 1);
+        for (&tap, out) in down.iter().zip(out.chunks_exact_mut(self.job.width())) {
+            while held < tap.first {
+                held += 1;
+                std::mem::swap(&mut top, &mut bottom);
+                fill(&mut bottom, held + 1);
+            }
+            let sums = top.as_flattened().iter().zip(bottom.as_flattened());
+            for (out, (&a, &b)) in out.iter_mut().zip(sums) {
+                *out = S::blend([a, b], tap.weights);
             }
         }
+        out
     }
-    out
 }
 
-/// Each source row an output row reads: sample it across once; then blend
-/// two such rows per output row.
-fn across_first<const C: usize>(
-    rows: &[&[u8]],
-    w: usize,
-    h: usize,
-    tw: usize,
-    th: usize,
-) -> Vec<u8> {
-    let xs = pixel_taps::<C>(w, tw);
-    let ys = taps(h, th);
-    let n = tw * C;
-    let mut out = vec![0u8; th * n];
-    // The last two horizontally resampled source rows, by source row index.
-    let mut slots: [(usize, Vec<i32>); 2] = [(usize::MAX, vec![0; n]), (usize::MAX, vec![0; n])];
-    for (y, dst) in ys.iter().zip(out.chunks_exact_mut(n)) {
-        let a = fetch::<C>(&mut slots, y.i0, y.i1, rows, &xs);
-        if y.w1 == 0 {
-            for (d, &v) in dst.iter_mut().zip(&slots[a].1) {
-                *d = ((v + (1 << (BITS - 1))) >> BITS) as u8;
+/// An output of fewer rows than the source: few share a source row, whose sums
+/// then need not leave the registers.
+#[derive(Clone)]
+struct Shrink<'a, const N: usize> {
+    job: Job<'a>,
+    /// Of `job`.
+    blocks: &'a [Block<u32, 8, N>],
+}
+
+impl<const N: usize> IntrinsicKernel for Shrink<'_, N> {
+    type Output = Vec<u8>;
+
+    #[inline(always)]
+    unsafe fn run_build<const AVX2: bool>(self) -> Vec<u8> {
+        let (job, width) = (self.job, self.job.width());
+        let mut out = vec![0u8; job.down.len() * width];
+        let mut sums = vec![0u32; job.rows[0].len()];
+        for (tap, out) in job.down.iter().zip(out.chunks_exact_mut(width)) {
+            let last = job.rows.len() - 1;
+            let (top, bottom) = (job.rows[tap.first], job.rows[last.min(tap.first + 1)]);
+            #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+            if has_intrinsics(AVX2) {
+                let (whole, rest) = out.as_chunks_mut();
+                for (block, out) in self.blocks.iter().zip(whole) {
+                    // SAFETY: the blocks were made for these rows; the caller's
+                    // CPU has the build's instructions.
+                    *out = unsafe { block.blend(top, bottom, tap.weights) };
+                }
+                if let (false, [.., block]) = (rest.is_empty(), self.blocks) {
+                    // SAFETY: as above.
+                    let pixels = unsafe { block.blend(top, bottom, tap.weights) };
+                    rest.copy_from_slice(&pixels[..rest.len()]);
+                }
+                continue;
             }
-            continue;
+            // The sums down, which vectorise, before those across.
+            let weights = tap.weights.map(u32::from);
+            for ((sum, &a), &b) in sums.iter_mut().zip(top).zip(bottom) {
+                *sum = u32::from(a) * weights[0] + u32::from(b) * weights[1];
+            }
+            match job.channels {
+                1 => blend_across::<1>(&sums, job.across, out),
+                3 => blend_across::<3>(&sums, job.across, out),
+                c => unreachable!("`serves` admits 1 or 3 channels, not {c}"),
+            }
         }
-        let b = fetch::<C>(&mut slots, y.i1, y.i0, rows, &xs);
-        let (r0, r1) = (&slots[a].1, &slots[b].1);
-        for ((d, &v0), &v1) in dst.iter_mut().zip(r0).zip(r1) {
-            *d = ((y.w0 * v0 + y.w1 * v1 + ROUND) >> (2 * BITS)) as u8;
-        }
+        out
     }
-    out
 }
 
-/// The slot holding source row `row` resampled horizontally, computing it
-/// into the slot that does not hold `keep` when neither has it.
-fn fetch<const C: usize>(
-    slots: &mut [(usize, Vec<i32>); 2],
-    row: usize,
-    keep: usize,
-    rows: &[&[u8]],
-    xs: &[Tap],
-) -> usize {
-    if let Some(i) = slots.iter().position(|s| s.0 == row) {
-        return i;
-    }
-    let i = usize::from(slots[0].0 == keep);
-    horizontal::<C>(rows[row], xs, &mut slots[i].1);
-    slots[i].0 = row;
-    i
-}
-
-#[inline]
-fn horizontal<const C: usize>(row: &[u8], xs: &[Tap], out: &mut [i32]) {
-    assert!(xs.iter().all(|t| t.i0.max(t.i1) + C <= row.len()));
-    for (t, o) in xs.iter().zip(out.as_chunks_mut::<C>().0) {
-        for (ch, o) in o.iter_mut().enumerate() {
-            // SAFETY: every tap's pixel lies in `row` (asserted above).
-            let (p0, p1) =
-                unsafe { (*row.get_unchecked(t.i0 + ch), *row.get_unchecked(t.i1 + ch)) };
-            *o = t.w0 * i32::from(p0) + t.w1 * i32::from(p1);
+/// Blend the two pixels of `C` sums at each of `taps`.
+#[inline(always)]
+fn blend_across<const C: usize>(sums: &[u32], taps: &[Tap], out: &mut [u8]) {
+    let pixels = sums.as_chunks::<C>().0;
+    for (tap, out) in taps.iter().zip(out.as_chunks_mut::<C>().0) {
+        let [a, b] = pixels[tap.first..].first_chunk().expect("two pixels");
+        for c in 0..C {
+            out[c] = u32::blend([a[c], b[c]], tap.weights);
         }
     }
 }
@@ -226,6 +272,178 @@ fn horizontal<const C: usize>(row: &[u8], xs: &[Tap], out: &mut [i32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The kernel this one replaced, one element at a time.
+    mod scalar {
+        const BITS: u32 = 11;
+        const ONE: i32 = 1 << BITS;
+        const ROUND: i32 = 1 << (2 * BITS - 1);
+
+        struct Tap {
+            i0: usize,
+            i1: usize,
+            w0: i32,
+            w1: i32,
+        }
+
+        fn taps(in_size: usize, out_size: usize) -> Vec<Tap> {
+            let scale = in_size as f64 / out_size as f64;
+            let last = in_size - 1;
+            (0..out_size)
+                .map(|j| {
+                    let x = (j as f64 + 0.5) * scale - 0.5;
+                    let (i0, i1, w1) = if x <= 0.0 {
+                        (0, 0, 0)
+                    } else if x >= last as f64 {
+                        (last, last, 0)
+                    } else {
+                        let i = x.floor() as usize;
+                        let w1 = ((x - i as f64) * f64::from(ONE)).round() as i32;
+                        (i, i + 1, w1)
+                    };
+                    let w0 = ONE - w1;
+                    Tap { i0, i1, w0, w1 }
+                })
+                .collect()
+        }
+
+        /// Blend each output row's two source rows, then sample the blend.
+        pub fn resize(
+            rows: &[&[u8]],
+            (h, w, c): (usize, usize, usize),
+            th: usize,
+            tw: usize,
+        ) -> Vec<u8> {
+            let xs = taps(w, tw);
+            let mut out = Vec::with_capacity(th * tw * c);
+            for y in taps(h, th) {
+                let blend: Vec<i32> = std::iter::zip(rows[y.i0], rows[y.i1])
+                    .map(|(&p0, &p1)| y.w0 * i32::from(p0) + y.w1 * i32::from(p1))
+                    .collect();
+                for x in &xs {
+                    for ch in 0..c {
+                        let (a, b) = (blend[x.i0 * c + ch], blend[x.i1 * c + ch]);
+                        out.push(((x.w0 * a + x.w1 * b + ROUND) >> (2 * BITS)) as u8);
+                    }
+                }
+            }
+            out
+        }
+    }
+
+    fn noise(i: usize) -> u8 {
+        let x = (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        ((x ^ (x >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 56) as u8
+    }
+
+    /// Noise with runs of black and white, whose sums are the least and the
+    /// most there are.
+    fn image(h: usize, w: usize, c: usize) -> ViewBuffer {
+        let at = |i: usize| match noise(i / 7) % 4 {
+            0 => 0,
+            1 => 255,
+            _ => noise(i),
+        };
+        ViewBuffer::from_vec_with_shape((0..h * w * c).map(at).collect(), vec![h, w, c])
+    }
+
+    #[track_caller]
+    fn assert_same(src: &ViewBuffer, th: usize, tw: usize) {
+        let (h, w) = (src.shape()[0], src.shape()[1]);
+        let c = src.shape().get(2).copied().unwrap_or(1);
+        let packed = src.to_contiguous();
+        let rows: Vec<&[u8]> = packed.as_slice::<u8>().chunks_exact(w * c).collect();
+        let want = scalar::resize(&rows, (h, w, c), th, tw);
+        let got = resize(src, tw, th);
+        let first = std::iter::zip(got.as_slice::<u8>(), &want).position(|(a, b)| a != b);
+        assert_eq!(first, None, "{:?} -> {th}x{tw}", src.shape());
+        assert_eq!(got.shape()[..2], [th, tw]);
+        assert_eq!(got.shape()[2..], src.shape()[2..]);
+    }
+
+    /// Every pair of sizes to 40 along each axis: rows shorter than a
+    /// register, every remainder of a block, enlargements to 40 times and
+    /// shrinks past the reach of one, two and four windows.
+    #[test]
+    fn every_small_pair_is_the_scalar_kernel() {
+        for c in [1, 3] {
+            for from in 1..=40 {
+                for to in 1..=40 {
+                    let (h, th) = (from * 7 % 11 + 1, to * 5 % 13 + 1);
+                    assert_same(&image(h, from, c), th, to);
+                    assert_same(&image(from, h, c), to, th);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn images_are_the_scalar_kernels() {
+        let sizes = [(480, 640), (301, 203), (64, 1000), (224, 224)];
+        for c in [1, 3] {
+            for (h, w) in sizes {
+                for (th, tw) in [
+                    (224, 224),
+                    (128, 448),
+                    (150, 101),
+                    (h / 2, w / 2),
+                    (600, 30),
+                ] {
+                    assert_same(&image(h, w, c), th, tw);
+                }
+            }
+            for scale in [2, 3, 4, 8, 16] {
+                assert_same(&image(37, 61, c), 37 * scale, 61 * scale);
+                assert_same(&image(37, 61, c), 37, 61 * scale);
+                assert_same(&image(37, 61, c), 37 * scale, 61);
+                assert_same(&image(24 * scale, 32 * scale, c), 24, 32);
+            }
+        }
+    }
+
+    /// Sums of 16 bits serve the enlargements by 2, 4 and 8, whose weights
+    /// have the zeros, and of one axis alone by as much as 32.
+    #[test]
+    fn enlarging_by_a_small_power_of_two_sums_in_16_bits() {
+        let img = image(20, 30, 3);
+        let rows = img.dense_rows::<u8>().expect("packed");
+        let short = |th, tw| {
+            let job = Job {
+                rows: &rows,
+                across: &taps(30, tw),
+                down: &taps(20, th),
+                channels: 3,
+            };
+            job.enlarge_in_16_bits().is_some()
+        };
+        assert!(short(40, 60) && short(80, 120) && short(160, 240) && short(40, 120));
+        assert!(!short(320, 480) && !short(41, 60) && !short(40, 61) && !short(13, 17));
+        // Heights kept: only the weights across say what fits.
+        for scale in [16, 32, 64, 128] {
+            assert_eq!(short(20, scale * 30), scale <= 32, "{scale}");
+            assert_same(&img, 20, scale * 30);
+        }
+    }
+
+    #[test]
+    fn views_are_the_scalar_kernels() {
+        for c in [1, 3] {
+            let full = image(60, 50, c);
+            for view in [
+                full.slice(&[3, 4, 0], &[55, 47, c]),
+                full.flip(&[0]),
+                full.flip(&[1]),
+                full.permute(&[1, 0, 2]),
+                full.slice(&[7, 9, 0], &[31, 12, c]),
+            ] {
+                assert_same(&view, 13, 17);
+                assert_same(&view, 90, 130);
+                assert_same(&view, 2 * view.shape()[0], 2 * view.shape()[1]);
+            }
+        }
+        let flat = ViewBuffer::from_vec_with_shape((0..40 * 30).map(noise).collect(), vec![40, 30]);
+        assert_same(&flat, 13, 17);
+    }
 
     /// The exact value of two-tap bilinear at every output element.
     fn exact(src: &[u8], (h, w, c): (usize, usize, usize), th: usize, tw: usize) -> Vec<f64> {
