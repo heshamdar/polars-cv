@@ -113,12 +113,18 @@ fn png_encodes_every_native_layout_in_place() {
     }
 }
 
+/// With or without alpha, and from a view with packed rows.
 #[test]
-fn jpeg_encodes_its_native_layouts_in_place() {
-    for c in [1, 3] {
-        assert_no_pixel_copy(&format!("jpeg u8 x{c}"), &flat_u8(c), 0, |b| {
-            ImageAdapter::encode_jpeg(b, 90).unwrap()
-        });
+fn jpeg_encodes_every_layout_with_packed_rows_in_place() {
+    for c in 1..=4 {
+        let image = flat_u8(c);
+        let crop = image.slice(&[1, 1, 0], &[H - 1, W - 1, c]);
+        let flipped = image.flip(&[0]);
+        for (layout, buf) in [("whole", image), ("crop", crop), ("flip_v", flipped)] {
+            assert_no_pixel_copy(&format!("jpeg u8 x{c} {layout}"), &buf, 0, |b| {
+                ImageAdapter::encode_jpeg(b, 90).unwrap()
+            });
+        }
     }
 }
 
@@ -130,10 +136,9 @@ fn a_rank_2_buffer_encodes_in_place() {
     });
 }
 
-/// JPEG has no alpha: the encoder refuses a `GrayA`/`RGBA` buffer as it is,
-/// and the encode converts through the image crate instead (dropping alpha).
+/// JPEG has no alpha: a `GrayA`/`RGBA` buffer encodes without it.
 #[test]
-fn jpeg_with_alpha_still_encodes_by_conversion() {
+fn jpeg_with_alpha_encodes_without_it() {
     for (c, decoded_channels) in [(2usize, 1u8), (4, 3)] {
         let bytes = ImageAdapter::encode_jpeg(&flat_u8(c), 90).unwrap();
         let decoded = image::load_from_memory(&bytes).unwrap();

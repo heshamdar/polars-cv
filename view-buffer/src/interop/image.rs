@@ -9,6 +9,7 @@ use crate::core::dtype::{DType, PlannedDType, ViewType};
 use crate::core::layout::ExternalLayout;
 use crate::interop::jpeg::Jpeg;
 use crate::interop::{validate_layout, ExternalView};
+use crate::kernels::jpeg_encode;
 use image::{DynamicImage, GenericImageView, ImageBuffer, Luma, LumaA, Pixel, Rgb, Rgba};
 use std::marker::PhantomData;
 use std::path::Path;
@@ -600,11 +601,15 @@ impl ImageAdapter {
 
     /// Encodes a ViewBuffer into bytes (PNG/JPEG/etc).
     ///
-    /// Note: For JPEG quality control, use `encode_jpeg` instead.
+    /// JPEG is written at quality 75, `image`'s default; `encode_jpeg` takes
+    /// another.
     pub fn encode(
         buffer: &ViewBuffer,
         format: image::ImageFormat,
     ) -> Result<Vec<u8>, image::ImageError> {
+        if format == image::ImageFormat::Jpeg {
+            return Self::encode_jpeg(buffer, 75);
+        }
         Self::encode_in_place(
             buffer,
             |pixels, w, h, color| {
@@ -628,24 +633,42 @@ impl ImageAdapter {
     }
 
     /// Encodes a ViewBuffer as JPEG with specified quality (1-100).
+    ///
+    /// The file is byte for byte the one `image`'s encoder writes, from a
+    /// kernel of our own (`kernels::jpeg_encode`) that reads a view's packed
+    /// rows where they lie. JPEG has neither alpha nor 16-bit samples: alpha
+    /// is dropped, and 16-bit samples are first scaled to 8 by the image
+    /// crate's conversion.
     pub fn encode_jpeg(buffer: &ViewBuffer, quality: u8) -> Result<Vec<u8>, image::ImageError> {
-        use image::codecs::jpeg::JpegEncoder;
-        use image::ImageEncoder;
-
-        Self::encode_in_place(
-            buffer,
-            |pixels, w, h, color| {
-                let mut bytes = Vec::new();
-                JpegEncoder::new_with_quality(&mut bytes, quality)
-                    .write_image(pixels, w, h, color)?;
-                Ok(bytes)
-            },
-            |image| {
-                let mut bytes = Vec::new();
-                image.write_with_encoder(JpegEncoder::new_with_quality(&mut bytes, quality))?;
-                Ok(bytes)
-            },
-        )
+        let channels = Self::check_encodable(ImageCodec::Png, buffer)?;
+        if buffer.dtype() == DType::U16 {
+            let wide = Self::to_dynamic_image(buffer)?;
+            let narrow = match channels {
+                1 | 2 => wide.into_luma8().into(),
+                _ => wide.into_rgb8().into(),
+            };
+            return Self::encode_jpeg(&Self::from_dynamic_image(narrow), quality);
+        }
+        let (h, w) = (buffer.shape()[0], buffer.shape()[1]);
+        let (Ok(width @ 1..), Ok(height @ 1..)) = (u16::try_from(w), u16::try_from(h)) else {
+            let message = format!(
+                "Invalid image size ({w} x {h}) to encode as JPEG: \
+                 width and height must be >= 1 and <= 65535"
+            );
+            return Err(image::ImageError::Encoding(
+                image::error::EncodingError::new(image::ImageFormat::Jpeg.into(), message),
+            ));
+        };
+        let rows_buf = buffer.to_dense_rows();
+        let rows = rows_buf
+            .dense_rows::<u8>()
+            .expect("a rank-2 or rank-3 buffer has packed rows after to_dense_rows");
+        Ok(jpeg_encode::encode(
+            &rows,
+            (width, height),
+            channels,
+            quality,
+        ))
     }
 
     /// Encode `buffer`'s pixels where they lie, with `native`, whenever the
@@ -653,7 +676,7 @@ impl ImageAdapter {
     ///
     /// Going through a `DynamicImage` would copy every pixel into a new image
     /// first. That copy is only worth paying when the encoder needs a
-    /// conversion (JPEG has no alpha, so a `GrayA`/`RGBA` buffer loses it):
+    /// conversion (WebP has no 16-bit samples, so a `u16` buffer loses bits):
     /// the encoder refuses such a colour type with
     /// `UnsupportedErrorKind::Color`, and only then does `converted` run on
     /// the `DynamicImage`, whose conversion rules are the image crate's own.
@@ -1227,6 +1250,72 @@ mod tests {
 
         let decoded = ImageAdapter::decode(&encoded).unwrap();
         assert_eq!(decoded.shape(), &[2, 2, 3]);
+    }
+
+    /// The JPEG `image` writes for `buf`: the whole encode, conversions
+    /// included, as it was done before `kernels::jpeg_encode`.
+    fn image_jpeg(buf: &ViewBuffer, quality: u8) -> Result<Vec<u8>, image::ImageError> {
+        let mut bytes = Vec::new();
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality);
+        ImageAdapter::to_dynamic_image(buf)?.write_with_encoder(encoder)?;
+        Ok(bytes)
+    }
+
+    #[test]
+    fn a_jpeg_is_the_image_crates_for_every_layout_and_dtype() {
+        let (h, w) = (37, 75);
+        for c in 1..=4 {
+            let samples: Vec<u16> = (0..h * w * c).map(|i| (i * i * 977) as u16).collect();
+            let narrow: Vec<u8> = samples.iter().map(|&v| (v >> 8) as u8).collect();
+            for base in [ViewBuffer::from_vec(narrow), ViewBuffer::from_vec(samples)] {
+                let base = base.reshape(vec![h, w, c]);
+                let views = [
+                    ("contiguous", base.clone()),
+                    ("crop", base.slice(&[3, 5, 0], &[30, 70, c])),
+                    ("flip_v", base.flip(&[0])),
+                    ("flip_h", base.flip(&[1])),
+                    ("transpose", base.permute(&[1, 0, 2])),
+                    (
+                        "rank 2",
+                        base.slice(&[0, 0, 0], &[h, w, 1])
+                            .to_contiguous()
+                            .reshape(vec![h, w]),
+                    ),
+                ];
+                for (layout, view) in views {
+                    let what = format!("{layout} x{c} {:?}", view.dtype());
+                    let encoded = ImageAdapter::encode_jpeg(&view, 85).unwrap();
+                    assert!(encoded == image_jpeg(&view, 85).unwrap(), "{what}");
+                    let default = ImageAdapter::encode(&view, image::ImageFormat::Jpeg).unwrap();
+                    assert!(
+                        default == image_jpeg(&view, 75).unwrap(),
+                        "{what}, default quality"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_jpeg_of_a_size_it_cannot_store_is_the_image_crates_error() {
+        for shape in [
+            [0, 5, 3],
+            [5, 0, 3],
+            [65536, 1, 3],
+            [1, 65536, 1],
+            [1, 70000, 4],
+        ] {
+            let buf =
+                ViewBuffer::from_vec(vec![9u8; shape.iter().product()]).reshape(shape.to_vec());
+            let error = ImageAdapter::encode_jpeg(&buf, 85).unwrap_err();
+            assert!(matches!(error, image::ImageError::Encoding(_)), "{error:?}");
+            assert_eq!(
+                error.to_string(),
+                image_jpeg(&buf, 85).unwrap_err().to_string()
+            );
+        }
+        let buf = ViewBuffer::from_vec(vec![9u8; 65535]).reshape(vec![1, 65535, 1]);
+        assert!(ImageAdapter::encode_jpeg(&buf, 85).unwrap() == image_jpeg(&buf, 85).unwrap());
     }
 
     #[test]

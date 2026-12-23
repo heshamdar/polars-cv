@@ -21,6 +21,7 @@ pub(crate) mod equalize;
 pub(crate) mod filter;
 pub(crate) mod grid;
 pub(crate) mod histogram;
+pub(crate) mod jpeg_encode;
 pub(crate) mod lut;
 pub(crate) mod mask;
 pub(crate) mod morph;

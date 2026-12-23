@@ -49,7 +49,8 @@ One rule decides where a new kernel lives:
   the output, with their helper types and unit tests, one module per kind of
   computation (`blur`, `canny`, `color`, `filter`, `morph`, `pixel`, `rank`, `resize`,
   `warp`, …). A kernel is `pub(crate)` (the narrowest visibility that
-  compiles) and is called from an entry, never from the planner.
+  compiles) and is called from an entry, never from the planner. The JPEG
+  encoder (`jpeg_encode`) is one too; its entry is `ImageAdapter::encode_jpeg`.
 - **`execution/runner.rs` runs plans**, and `ViewDto::execute` (`ops/dto.rs`)
   is the one dispatch from a plan step to its family's entry. Neither holds a
   kernel body.
