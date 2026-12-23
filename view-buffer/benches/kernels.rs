@@ -24,6 +24,7 @@ use view_buffer::execution::ExecutionPlan;
 use view_buffer::ops::filter::{BorderMode, ConvolveOp};
 use view_buffer::ops::reduction::Percent;
 use view_buffer::ops::scalar::{FusedKernel, ScalarOp};
+use view_buffer::ops::LutOp;
 use view_buffer::{
     BinaryOp, ColorConvertOp, ColorSpace, ComputeOp, DType, FilterType, Footprint, ImageAdapter,
     ImageOp, ImageOpKind, InterpolationType, NormalizeMethod, ViewBuffer, ViewDto, ViewExpr,
@@ -203,7 +204,7 @@ fn value_kernels(c: &mut Criterion) {
     });
     // A standalone float-promoting op: u8 in, f32 out.
     bench_sizes(c, "scale_u8", rgb, |b| exec(b, |e| e.scale(0.5)));
-    // The per-channel float path (no lookup table for f32 input).
+    // The per-channel float path.
     bench_sizes(c, "normalize_preset_f32", rgb_f32, |b| {
         exec(b, |e| {
             e.normalize_preset(
@@ -213,6 +214,27 @@ fn value_kernels(c: &mut Criterion) {
             )
         })
     });
+    // The usual model input: u8 to 0..1, then an ImageNet-style normalize.
+    bench_sizes(c, "scale_normalize_preset_u8", rgb, |b| {
+        exec(b, |e| {
+            e.scale(1.0 / 255.0).normalize_preset(
+                vec![0.485, 0.456, 0.406],
+                vec![0.229, 0.224, 0.225],
+                DType::F32,
+            )
+        })
+    });
+    // A table with an entry per u8 value, over gray: its range check and read.
+    let invert = LutOp {
+        table: (0..256).map(|v| vec![f64::from(255 - v)]).collect(),
+        out_dtype: DType::U8,
+    };
+    bench_sizes(
+        c,
+        "apply_lut_u8_gray",
+        |s| owned_u8(&image_u8(s, 1), s, 1),
+        |b| invert.execute(&b).expect("a row for every value"),
+    );
     // cast → scale → clamp → cast back: the fused-kernel path with a
     // float→int output conversion.
     bench_sizes(c, "fused_chain_u8", rgb, |b| {

@@ -501,8 +501,8 @@ impl<M: Mode> ComputeOp<M> {
             }
             return Ok(());
         }
-        // The kernel is `f32::clamp`, which panics on a NaN bound or on
-        // `min > max`: refused where the values are known (a literal at plan
+        // The kernels panic on a NaN bound or on `min > max`, as `f32::clamp`
+        // does: refused where the values are known (a literal at plan
         // time, a per-row one with its row). An infinite bound is an open end.
         if let ComputeOp::Clamp { min, max } = self {
             let (lo, hi) = (M::sym(min).known(), M::sym(max).known());
