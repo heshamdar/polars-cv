@@ -156,7 +156,9 @@ has no usable header. The rest of each header (in the file) says more.
 - [`layout.rs`](view-buffer/src/core/layout.rs): Memory layout: `Layout` (shape, byte strides, offset, dtype) and `LayoutFacts`, the one place its predicates (contiguous, packed rows, what an external library accepts) are answered.
 - [`map.rs`](view-buffer/src/core/map.rs): Running a map over a buffer's elements: **the one traversal of a per-value or per-pixel kernel.**
 - [`mod.rs`](view-buffer/src/core/mod.rs): Core types for the view-buffer framework.
+- [`order.rs`](view-buffer/src/core/order.rs): The place of a value in its type's order: **the one mapping between an element and an integer that orders as it does.**
 - [`strided.rs`](view-buffer/src/core/strided.rs): Reading a view's elements in logical order: **the one walk over a view's memory.**
+- [`units.rs`](view-buffer/src/core/units.rs): Moving a view's packed units, a row or a plane at a time: **the leaf copies [`Walk`](crate::core::strided::Walk) is made of.**
 
 ### `view-buffer/src/execution/`
 
@@ -190,12 +192,14 @@ has no usable header. The rest of each header (in the file) says more.
 ### `view-buffer/src/kernels/`
 
 - [`area.rs`](view-buffer/src/kernels/area.rs): Area resampling (OpenCV's `INTER_AREA`) of u8 images that shrink.
+- [`axis.rs`](view-buffer/src/kernels/axis.rs): Folding every line along an axis at once: a running value per line, stepped through the buffer in memory order.
 - [`bilinear.rs`](view-buffer/src/kernels/bilinear.rs): Two-tap bilinear resampling of u8 images, in fixed point.
 - [`binary.rs`](view-buffer/src/kernels/binary.rs): Binary-op kernels: the saturating, blending and bitwise element loops, and the blocked two-operand zip they run through.
 - [`blur.rs`](view-buffer/src/kernels/blur.rs): Separable Gaussian blur.
 - [`canny.rs`](view-buffer/src/kernels/canny.rs): Canny edge detection.
 - [`channel.rs`](view-buffer/src/kernels/channel.rs): Channel data movement: reorder and merge, in the buffer's own dtype.
 - [`color.rs`](view-buffer/src/kernels/color.rs): Colour kernels: conversion between colour spaces and the alpha split and merge around it, in each dtype's colour range; the BT.601 luma authority.
+- [`counts.rs`](view-buffer/src/kernels/counts.rs): Counting the elements of an 8- or 16-bit buffer by value: the one pass equalization, histograms and percentiles read their answers from.
 - [`distance.rs`](view-buffer/src/kernels/distance.rs): The exact Euclidean distance transform (`distance_transform`).
 - [`equalize.rs`](view-buffer/src/kernels/equalize.rs): Histogram equalization: each u8 channel mapped through its normalised cumulative histogram, as one 256-entry table per channel.
 - [`filter.rs`](view-buffer/src/kernels/filter.rs): 2-D convolution: the interior/border split, accumulating in f32 or f64.
@@ -214,6 +218,7 @@ has no usable header. The rest of each header (in the file) says more.
 - [`reduction.rs`](view-buffer/src/kernels/reduction.rs): Reduction kernels: the global, per-axis, block and masked-select loops behind `ReductionOp::execute`.
 - [`resample.rs`](view-buffer/src/kernels/resample.rs): Resampling for the dtypes fast_image_resize has no pixel type for.
 - [`resize.rs`](view-buffer/src/kernels/resize.rs): Resize with fast_image_resize, and the dispatch to the exact resamplers (`kernels::resample`) for what it cannot hold.
+- [`sum.rs`](view-buffer/src/kernels/sum.rs): Sums in f64, vectorised with the bits of adding one element after another: what every mean and standard deviation starts from.
 - [`warp.rs`](view-buffer/src/kernels/warp.rs): The affine warp: `rotate` by a non-lattice angle and `warp_affine`.
 
 ### `view-buffer/src/kernels/elementwise/`

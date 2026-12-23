@@ -47,6 +47,15 @@ is in the git history of this file.
 - `normalize` with a preset or min-max is about 11x as fast on `f32` images and
   1.4x to 1.9x on `u8`; casting `f32` to `u8` or `u16` is 4x as fast.
 - `apply_lut` with one entry per value is 3.5x as fast on `u8`.
+- Channel-first output and `transpose([2, 0, 1])` of RGB images are 4x (`f32`)
+  to 13x (`u8`) as fast, horizontal flips 2x to 15x, 90-degree rotations and
+  other transposes 1.2x to 9x.
+- `pad` is 10x to 40x as fast in `reflect` and `symmetric` mode, 1.1x to 4x in
+  `edge` mode.
+- Reductions are 1.4x to 55x as fast (a `u8` mean 55x, std 4x, median 15x; an
+  `f32` median 3x), along an axis mostly 2x to 80x.
+- `histogram` is 8x to 12x as fast on `u8` images and 2x to 3.5x on `f32`;
+  percentile normalization 3x to 9x.
 - `sink("jpeg")` encodes about 4x as fast; the files are byte for byte the same.
 - `sink("tiff")` encodes 8- and 16-bit photos about 10x as fast, floats 2x.
 
