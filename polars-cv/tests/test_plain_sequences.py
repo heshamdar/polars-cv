@@ -16,6 +16,7 @@ import pytest
 
 from polars_cv import OptFlags, Pipeline, pipeline
 
+from ._plan_view import exprs_of, op_json
 from .conftest import plugin_required
 
 if TYPE_CHECKING:
@@ -66,7 +67,7 @@ def _outcome(build: "Callable[[], Pipeline]") -> tuple[object, ...]:
         built = build()
     except Exception as e:
         return (type(e), str(e))
-    return (built._plan.ops_json(), [str(e) for e in built._exprs])
+    return (op_json(built, 0), [str(e) for e in exprs_of(built)])
 
 
 @pytest.mark.parametrize("name", _TABLES)
