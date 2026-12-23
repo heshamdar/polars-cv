@@ -2,6 +2,8 @@
 //! cumulative histogram, as one 256-entry table per channel.
 
 use crate::core::buffer::ViewBuffer;
+use crate::core::strided::Walk;
+use crate::kernels::counts::Counts;
 use crate::kernels::elementwise;
 
 // ============================================================
@@ -34,14 +36,10 @@ pub(crate) fn apply_histogram_equalize(buf: ViewBuffer) -> ViewBuffer {
         return ViewBuffer::from_vec_with_shape(Vec::<u8>::new(), shape.to_vec());
     }
 
-    let histograms = channel_histograms(
-        &rows_buf
-            .dense_rows::<u8>()
-            .expect("a rank-2 or rank-3 buffer has packed rows after to_dense_rows"),
-        c,
-    );
+    let mut counts = Counts::<u8>::new(c);
+    Walk::of(&rows_buf).for_each_run(c, &mut counts);
     let mut tables = Vec::with_capacity(c * 256);
-    for hist in &histograms {
+    for hist in &counts.per_channel() {
         tables.extend(equalized_values(hist, h * w));
     }
     elementwise::apply_channel_tables_u8(rows_buf, tables, c)
@@ -50,7 +48,7 @@ pub(crate) fn apply_histogram_equalize(buf: ViewBuffer) -> ViewBuffer {
 /// The equalized value of each u8 in a channel with histogram `hist` over
 /// `total_pixels` pixels: its CDF less the smallest non-zero CDF value, scaled
 /// to `[0, 255]` over the rest of the pixels and rounded (`f64::round`).
-fn equalized_values(hist: &[u32; 256], total_pixels: usize) -> [u8; 256] {
+fn equalized_values(hist: &[u32], total_pixels: usize) -> [u8; 256] {
     let mut cdf = [0u32; 256];
     cdf[0] = hist[0];
     for i in 1..256 {
@@ -62,56 +60,6 @@ fn equalized_values(hist: &[u32; 256], total_pixels: usize) -> [u8; 256] {
 
     let denominator = (total_pixels as f64 - cdf_min as f64).max(1.0);
     cdf.map(|v| ((v as f64 - cdf_min as f64) / denominator * 255.0).round() as u8)
-}
-
-/// The histogram of each of the `c` channels interleaved in `rows`.
-fn channel_histograms(rows: &[&[u8]], c: usize) -> Vec<[u32; 256]> {
-    match c {
-        1 => split_histograms::<4>(rows, 1),
-        2 => split_histograms::<8>(rows, 2),
-        3 => split_histograms::<12>(rows, 3),
-        4 => split_histograms::<16>(rows, 4),
-        _ => {
-            let mut hists = vec![[0u32; 256]; c];
-            for row in rows {
-                for px in row.chunks_exact(c) {
-                    for (hist, &v) in hists.iter_mut().zip(px) {
-                        hist[v as usize] += 1;
-                    }
-                }
-            }
-            hists
-        }
-    }
-}
-
-/// [`channel_histograms`] for `K / c` sub-histograms per channel: element `j`
-/// of each run of `K` (a whole number of pixels) counts into sub-histogram
-/// `j`, of channel `j % c`. Equal neighbouring values (a flat region) then
-/// increment different counters, where one histogram has each increment wait
-/// on the store of the one before.
-fn split_histograms<const K: usize>(rows: &[&[u8]], c: usize) -> Vec<[u32; 256]> {
-    debug_assert_eq!(K % c, 0);
-    let mut sub = [[0u32; 256]; K];
-    for row in rows {
-        // A row is whole pixels, so its tail starts on a pixel's first channel.
-        let (runs, tail) = row.as_chunks::<K>();
-        for run in runs {
-            for j in 0..K {
-                sub[j][run[j] as usize] += 1;
-            }
-        }
-        for (j, &v) in tail.iter().enumerate() {
-            sub[j][v as usize] += 1;
-        }
-    }
-    let mut hists = vec![[0u32; 256]; c];
-    for (j, counts) in sub.iter().enumerate() {
-        for (total, &n) in hists[j % c].iter_mut().zip(counts) {
-            *total += n;
-        }
-    }
-    hists
 }
 
 #[cfg(test)]

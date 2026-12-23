@@ -4,6 +4,10 @@
 use crate::core::buffer::ViewBuffer;
 use crate::core::convert::CastFrom;
 use crate::core::dtype::{DType, ViewType};
+use crate::core::map::for_each_run;
+use crate::core::order::Ranked;
+use crate::core::strided::RunSink;
+use crate::kernels::counts::{is_countable, Counts};
 use crate::kernels::sum::{self, SquaredFrom, SUM_START};
 use crate::ops::reduction::{Percent, Reduction, ReductionOp, SharedSum, Statistic};
 use crate::ops::util::{displaces, extreme};
@@ -251,13 +255,13 @@ pub(crate) fn reduce_by(
 /// taken in `T` (by [`extreme`], the NaN rule's fold), then widened.
 fn line_stat<T>(values: &[T], reduction: Reduction, sum: Option<&SharedSum>) -> f64
 where
-    T: ViewType + PartialOrd + Default,
+    T: Ranked + PartialOrd + Default,
     f64: CastFrom<T>,
     i64: CastFrom<T>,
 {
     let wide = f64::cast_from;
     let stat = match reduction {
-        Reduction::Percentile(q) => return percentile_line(values, q),
+        Reduction::Percentile(q) => return InOrder::of_line(values).percentile(q),
         Reduction::Named(stat) => stat,
     };
     match stat {
@@ -267,18 +271,9 @@ where
         Statistic::Max => wide(extreme(values, Greater)),
         Statistic::Std => std_f64(values, 0, sum),
         Statistic::SampleStd => std_f64(values, 1, sum),
-        Statistic::Median => percentile_line(values, Percent::MEDIAN),
+        Statistic::Median => InOrder::of_line(values).percentile(Percent::MEDIAN),
         Statistic::Count => values.len() as f64,
     }
-}
-
-/// The `q`-th percentile of `values`, widened to f64 ([`percentile_of`]).
-fn percentile_line<T: Copy>(values: &[T], q: Percent) -> f64
-where
-    f64: CastFrom<T>,
-{
-    let mut wide: Vec<f64> = values.iter().map(|&x| f64::cast_from(x)).collect();
-    percentile_of(&mut wide, q.q())
 }
 
 /// The values added up in order, in f64: the one addition a sum, a mean and
@@ -496,6 +491,87 @@ pub(crate) fn percentile_of(values: &mut [f64], q: f64) -> f64 {
     at.between(low, above.iter().copied().min_by(f64::total_cmp))
 }
 
+/// Values held so that the ones of given ranks are cheap to find, for the
+/// percentiles read from them.
+pub(crate) struct InOrder<T: Ranked> {
+    len: usize,
+    nan: bool,
+    held: Held<T>,
+}
+
+enum Held<T: Ranked> {
+    /// How many are of each rank ([`Counts`]): a scan finds any.
+    Counts(Vec<u32>),
+    /// Each value's [`Ranked::key`], to select among. Integers of the
+    /// values' own width: selecting among the values widened to f64 took
+    /// four times as long.
+    Keys(Vec<T::Key>),
+}
+
+impl<T: Ranked + PartialEq> InOrder<T>
+where
+    f64: CastFrom<T>,
+{
+    pub(crate) fn of_view(buf: &ViewBuffer) -> Self {
+        Self::of(buf.shape().iter().product(), |take| for_each_run(buf, take))
+    }
+
+    fn of_line(values: &[T]) -> Self {
+        Self::of(values.len(), |take| take(values))
+    }
+
+    /// The `len` values `each_run` hands out.
+    fn of(len: usize, each_run: impl FnOnce(&mut dyn FnMut(&[T]))) -> Self {
+        let mut nan = false;
+        let held = if is_countable::<T>(len) {
+            let mut counts = Counts::new(1);
+            each_run(&mut |run| counts.take(run));
+            Held::Counts(counts.per_channel().swap_remove(0))
+        } else {
+            let mut keys = Vec::with_capacity(len);
+            each_run(&mut |run| {
+                for x in run {
+                    #[allow(clippy::eq_op)]
+                    let is_nan = x != x;
+                    nan |= is_nan;
+                }
+                keys.extend(run.iter().map(|x| x.key()));
+            });
+            Held::Keys(keys)
+        };
+        InOrder { len, nan, held }
+    }
+
+    /// The `q`-th percentile, as [`percentile_of`] over the values as f64:
+    /// widening keeps their order.
+    pub(crate) fn percentile(&mut self, q: Percent) -> f64 {
+        if self.len == 0 || self.nan {
+            return f64::NAN;
+        }
+        let at = PercentileAt::of(self.len, q.q());
+        let (low, next) = match &mut self.held {
+            Held::Keys(keys) => {
+                let (_, &mut low, above) = keys.select_nth_unstable(at.lo);
+                (T::of_key(low), above.iter().copied().min().map(T::of_key))
+            }
+            Held::Counts(counts) => {
+                let mut values = counts.iter().enumerate();
+                let (mut value, mut past) = (0, 0);
+                let mut of_rank = |rank: usize| {
+                    while past <= rank {
+                        let (next, &n) = values.next()?;
+                        (value, past) = (next, past + n as usize);
+                    }
+                    Some(T::of_rank(value))
+                };
+                let low = of_rank(at.lo).expect("the counts add up to `len`, above any rank");
+                (low, of_rank(at.lo + 1))
+            }
+        };
+        at.between(f64::cast_from(low), next.map(f64::cast_from))
+    }
+}
+
 /// [`reduce_masked`](crate::ops::reduction::reduce_masked) along `axis` 0 or
 /// 1: each line's masked values, per channel, reduced by `reduction`.
 pub(crate) fn reduce_masked_along(
@@ -553,6 +629,53 @@ mod tests {
                 ((state >> 40) % 41) as f64 * 0.75 - 9.0
             })
             .collect()
+    }
+
+    /// A percentile, counted or selected, of a packed buffer or a view, is
+    /// [`percentile_of`] over the values as f64.
+    #[test]
+    fn a_percentile_is_the_one_over_the_values_as_f64() {
+        let special = [-0.0, 0.0, f64::INFINITY, -0.0, f64::NEG_INFINITY, f64::NAN];
+        let percents = [0.0, 1.0, 37.5, 50.0, 99.0, 100.0].map(|q| Percent::new(q).unwrap());
+        // Around where 8-bit values are counted, and past where 16-bit are.
+        let lengths = (0..=70).chain([255, 256, 257, 1000, 65_535, 70_000]);
+        for n in lengths {
+            for &dtype in DType::ALL {
+                with_dtype!(dtype, T => {
+                    // Few values and many ties; the same with the first of
+                    // `special`; and any bits at all.
+                    let ties = values(n);
+                    let mut sets: Vec<Vec<T>> = (0..=special.len())
+                        .map(|k| {
+                            let mut set = ties.clone();
+                            for (x, &v) in set.iter_mut().rev().zip(&special[..k]) {
+                                *x = v;
+                            }
+                            crate::core::convert::convert_slice(&set)
+                        })
+                        .collect();
+                    let any = (0..n).map(|i| (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 7);
+                    sets.push(any.map(|bits| T::of_rank(bits as usize)).collect());
+                    for set in sets {
+                        let mut wide: Vec<f64> = set.iter().map(|&x| f64::cast_from(x)).collect();
+                        let flipped: Vec<T> = set.iter().rev().copied().collect();
+                        let flipped = ViewBuffer::from_vec_with_shape(flipped, vec![n]).flip(&[0]);
+                        let mut held = [InOrder::of_line(&set), InOrder::of_view(&flipped)];
+                        for q in percents {
+                            let want = percentile_of(&mut wide, q.q());
+                            for held in &mut held {
+                                let got = held.percentile(q);
+                                assert!(
+                                    got.to_bits() == want.to_bits() || got.is_nan() && want.is_nan(),
+                                    "{n} {dtype:?} p{}: {got} is not {want}",
+                                    q.q()
+                                );
+                            }
+                        }
+                    }
+                });
+            }
+        }
     }
 
     /// A sum kept between one buffer's reductions changes none of them,

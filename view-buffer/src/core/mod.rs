@@ -24,6 +24,7 @@ pub mod layout;
 #[path = "../kernels/mod.rs"]
 pub(crate) mod kernels;
 pub(in crate::core) mod map;
+pub(crate) mod order;
 pub(in crate::core) mod strided;
 pub(in crate::core) mod units;
 

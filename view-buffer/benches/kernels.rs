@@ -841,14 +841,15 @@ fn sink_kernels(c: &mut Criterion) {
     });
 }
 
-/// Whole-image and per-axis statistics. A `reduce_<statistic>_<dtype>` case
-/// reduces an RGB image to one value; `_axis0` and `_axis2` to a row and to a
-/// plane.
+/// Whole-image statistics of an RGB image, and the normalization that reads
+/// two of its percentiles.
 fn statistic_kernels(c: &mut Criterion) {
     let rgb = |s| owned_u8(&image_u8(s, 3), s, 3);
     let rgb_f32 = |s| owned_f32(&image_u8(s, 3), s, 3);
+    let rgb_u16 = |s| owned_u16(&image_u8(s, 3), s, 3);
     let inputs = [
         ("u8", &rgb as &dyn Fn(usize) -> ViewBuffer),
+        ("u16", &rgb_u16),
         ("f32", &rgb_f32),
     ];
     let reduce = |name: &str, axis| ReductionOp::By {
@@ -856,12 +857,21 @@ fn statistic_kernels(c: &mut Criterion) {
         axis,
     };
     for (dtype, make) in inputs {
-        for name in ["mean", "std"] {
+        for name in ["mean", "std", "median"] {
             let op = reduce(name, None);
             bench_sizes(c, &format!("reduce_{name}_{dtype}"), make, |b| {
                 op.execute(&b)
             });
         }
+        bench_sizes(c, &format!("normalize_percentile_{dtype}"), make, |b| {
+            exec(b, |e| {
+                e.apply_op(ViewDto::Compute(ComputeOp::NormalizePercentile {
+                    low: Percent::new(1.0).unwrap(),
+                    high: Percent::new(99.0).unwrap(),
+                    out_dtype: None,
+                }))
+            })
+        });
     }
 }
 

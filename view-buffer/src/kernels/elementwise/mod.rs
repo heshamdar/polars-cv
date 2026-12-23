@@ -43,6 +43,7 @@ use crate::core::convert::{convert_slice, CastFrom};
 use crate::core::dispatch::{dispatch_mut, SimdKernelMut};
 use crate::core::dtype::{with_dtype, DType, ViewType};
 use crate::core::map::{map_new, map_owned, ElementMap, ElementMapInPlace};
+use crate::core::order::Ranked;
 use crate::ops::compute::{ComputeOp, NormalizeMethod};
 use crate::ops::scalar::{FusedKernel, ScalarOp};
 use crate::ops::traits::Op;
@@ -129,9 +130,8 @@ fn lower(op: &ComputeOp, buf: &ViewBuffer) -> Lowered {
             high,
             out_dtype,
         } => {
-            // The image's own percentiles, every channel together, over the
-            // one owned copy a selection needs, read from the view where it
-            // lies.
+            // The image's own percentiles, every channel together, read from
+            // the view where it lies.
             let (lo, hi) = percentile_window(buf, *low, *high);
             window(lo, hi, normalized(out_dtype))
         }
@@ -263,18 +263,16 @@ fn lower_normalize(method: NormalizeMethod, out_dtype: DType, buf: &ViewBuffer) 
 }
 
 /// The window `normalize_percentile` maps to [0, 1]: the `low` and `high`
-/// percentiles of `buf`'s values, every channel together, by the one
-/// interpolation (`reduction::percentile_of`); NaN over no value.
+/// percentiles of `buf`'s values, every channel together; NaN over no value.
 pub(crate) fn percentile_window(
     buf: &ViewBuffer,
     low: crate::ops::reduction::Percent,
     high: crate::ops::reduction::Percent,
 ) -> (f32, f32) {
-    let mut values = stats::values_f64(buf);
-    let mut at = |p: crate::ops::reduction::Percent| {
-        crate::kernels::reduction::percentile_of(&mut values, p.q()) as f32
-    };
-    (at(low), at(high))
+    with_dtype!(buf.dtype(), T => {
+        let mut values = crate::kernels::reduction::InOrder::<T>::of_view(buf);
+        (values.percentile(low) as f32, values.percentile(high) as f32)
+    })
 }
 
 /// `[lo, hi]` mapped to [0, 1], clipped outside it; an empty window has no
@@ -832,7 +830,7 @@ pub(crate) fn lookup_column(buf: ViewBuffer, entries: &[f64], out: DType) -> Vie
     }
 }
 
-fn lookup_typed<S: LutIndex + CastFrom<f64>>(
+fn lookup_typed<S: Ranked + CastFrom<f64>>(
     buf: ViewBuffer,
     entries: &[f64],
     out: DType,
@@ -863,7 +861,7 @@ impl<S, D> Entries<S, D> {
     }
 }
 
-impl<S: LutIndex, D> Entries<S, D> {
+impl<S: Ranked, D> Entries<S, D> {
     /// The table when it has an entry for every value of `S`: a slice of
     /// `S::DOMAIN` entries, by which the compiler drops the index check.
     #[inline(always)]
@@ -873,65 +871,35 @@ impl<S: LutIndex, D> Entries<S, D> {
 }
 
 // SAFETY: `map_into` writes every element of `dst` (one per `src` element).
-unsafe impl<S: LutIndex, D: ViewType> ElementMap<S, D> for Entries<S, D> {
+unsafe impl<S: Ranked, D: ViewType> ElementMap<S, D> for Entries<S, D> {
     #[inline(always)]
     fn map_into(&self, src: &[S], dst: &mut [MaybeUninit<D>], _at: usize) {
         if let Some(whole) = self.whole() {
             for (d, &x) in dst.iter_mut().zip(src) {
-                d.write(whole[x.index()]);
+                d.write(whole[x.rank()]);
             }
         } else {
             for (d, &x) in dst.iter_mut().zip(src) {
-                d.write(self.table[x.index()]);
+                d.write(self.table[x.rank()]);
             }
         }
     }
 }
 
-impl<S: LutIndex> ElementMapInPlace<S> for Entries<S, S> {
+impl<S: Ranked> ElementMapInPlace<S> for Entries<S, S> {
     #[inline(always)]
     fn map_in_place(&self, data: &mut [S]) {
         if let Some(whole) = self.whole() {
             for x in data.iter_mut() {
-                *x = whole[x.index()];
+                *x = whole[x.rank()];
             }
         } else {
             for x in data.iter_mut() {
-                *x = self.table[x.index()];
+                *x = self.table[x.rank()];
             }
         }
     }
 }
-
-/// An element type small enough to enumerate: a table index per value.
-trait LutIndex: ViewType {
-    /// How many values the type has.
-    const DOMAIN: usize;
-    /// The value's table index (its bit pattern).
-    fn index(self) -> usize;
-    /// The value at table index `i`, as the kernel reads it (`x as f32`).
-    fn value_f32(i: usize) -> f32;
-}
-
-macro_rules! lut_index {
-    ($t:ty, $bits:ty) => {
-        impl LutIndex for $t {
-            const DOMAIN: usize = 1 << (8 * std::mem::size_of::<$t>());
-            #[inline(always)]
-            fn index(self) -> usize {
-                self as $bits as usize
-            }
-            #[inline(always)]
-            fn value_f32(i: usize) -> f32 {
-                (i as $bits as $t) as f32
-            }
-        }
-    };
-}
-lut_index!(u8, u8);
-lut_index!(i8, u8);
-lut_index!(u16, u16);
-lut_index!(i16, u16);
 
 /// Each element of the u8 buffer `buf` through its channel's table:
 /// `tables[c * 256 + x]` for value `x` of channel `c` (the position in the
@@ -952,7 +920,10 @@ pub(crate) fn apply_channel_tables_u8(
 
 /// Table strategy: the kernels over every possible value of `S`, then a
 /// table read per element, in place when the output dtype is `S`.
-fn run_lut<S: LutIndex + CastFrom<f32>>(buf: ViewBuffer, kernels: &[FusedKernel]) -> ViewBuffer {
+fn run_lut<S: Ranked + CastFrom<f32>>(buf: ViewBuffer, kernels: &[FusedKernel]) -> ViewBuffer
+where
+    f32: CastFrom<S>,
+{
     let out_dtype = kernels[0].out_dtype;
     if out_dtype == S::DTYPE {
         return map_owned::<S, _>(buf, &Lut::<S, S>::new(kernels));
@@ -960,7 +931,7 @@ fn run_lut<S: LutIndex + CastFrom<f32>>(buf: ViewBuffer, kernels: &[FusedKernel]
     with_dtype!(out_dtype, D => map_new(&buf, &Lut::<S, D>::new(kernels)))
 }
 
-/// A lookup table: `table[c * S::DOMAIN + x.index()]` is the kernel for
+/// A lookup table: `table[c * S::DOMAIN + x.rank()]` is the kernel for
 /// channel `c` applied to value `x`, computed by the kernel's own passes and
 /// conversion, so a read equals the computation by construction.
 struct Lut<S, D> {
@@ -969,9 +940,14 @@ struct Lut<S, D> {
     _source: PhantomData<fn(S)>,
 }
 
-impl<S: LutIndex, D: ViewType + CastFrom<f32>> Lut<S, D> {
+impl<S: Ranked, D: ViewType + CastFrom<f32>> Lut<S, D>
+where
+    f32: CastFrom<S>,
+{
     fn new(kernels: &[FusedKernel]) -> Self {
-        let domain: Vec<f32> = (0..S::DOMAIN).map(S::value_f32).collect();
+        let domain: Vec<f32> = (0..S::DOMAIN)
+            .map(|rank| f32::cast_from(S::of_rank(rank)))
+            .collect();
         let mut table: Vec<D> = Vec::with_capacity(kernels.len() * S::DOMAIN);
         for kernel in kernels {
             let mut values = domain.clone();
@@ -983,7 +959,7 @@ impl<S: LutIndex, D: ViewType + CastFrom<f32>> Lut<S, D> {
     }
 }
 
-impl<S: LutIndex, D: ViewType> Lut<S, D> {
+impl<S: Ranked, D: ViewType> Lut<S, D> {
     /// A lookup table of `channels` tables of `S::DOMAIN` entries each,
     /// channel `c`'s from `table[c * S::DOMAIN]`: the bound [`lookup`]'s
     /// unchecked reads rest on.
@@ -1003,7 +979,7 @@ impl<S: LutIndex, D: ViewType> Lut<S, D> {
 }
 
 // SAFETY: every branch writes one value per element of `dst`.
-unsafe impl<S: LutIndex, D: ViewType> ElementMap<S, D> for Lut<S, D> {
+unsafe impl<S: Ranked, D: ViewType> ElementMap<S, D> for Lut<S, D> {
     #[inline(always)]
     fn map_into(&self, src: &[S], dst: &mut [MaybeUninit<D>], at: usize) {
         // A slice, not `&Vec`: the lookups then read its pointer from a
@@ -1011,7 +987,7 @@ unsafe impl<S: LutIndex, D: ViewType> ElementMap<S, D> for Lut<S, D> {
         let (table, channels): (&[D], usize) = (&self.table, self.channels);
         if channels == 1 {
             for (d, &x) in dst.iter_mut().zip(src) {
-                d.write(lookup(table, x.index()));
+                d.write(lookup(table, x.rank()));
             }
         } else if at.is_multiple_of(channels) && src.len().is_multiple_of(channels) {
             // Whole pixels: the channel is the position in the pixel, a
@@ -1026,7 +1002,7 @@ unsafe impl<S: LutIndex, D: ViewType> ElementMap<S, D> for Lut<S, D> {
                         .zip(src.chunks_exact(channels))
                     {
                         for (c, (d, &x)) in d.iter_mut().zip(px).enumerate() {
-                            d.write(lookup(table, c * S::DOMAIN + x.index()));
+                            d.write(lookup(table, c * S::DOMAIN + x.rank()));
                         }
                     }
                 }
@@ -1034,7 +1010,7 @@ unsafe impl<S: LutIndex, D: ViewType> ElementMap<S, D> for Lut<S, D> {
         } else {
             let mut c = at % channels;
             for (d, &x) in dst.iter_mut().zip(src) {
-                d.write(lookup(table, c * S::DOMAIN + x.index()));
+                d.write(lookup(table, c * S::DOMAIN + x.rank()));
                 c += 1;
                 if c == channels {
                     c = 0;
@@ -1044,22 +1020,22 @@ unsafe impl<S: LutIndex, D: ViewType> ElementMap<S, D> for Lut<S, D> {
     }
 }
 
-impl<S: LutIndex> ElementMapInPlace<S> for Lut<S, S> {
+impl<S: Ranked> ElementMapInPlace<S> for Lut<S, S> {
     #[inline(always)]
     fn map_in_place(&self, data: &mut [S]) {
         let (table, channels): (&[S], usize) = (&self.table, self.channels);
         if channels == 1 {
             for x in data.iter_mut() {
-                *x = lookup(table, x.index());
+                *x = lookup(table, x.rank());
             }
         } else {
             // As in `map_into`: a constant channel count for 3 or 4.
             // Inlined, so it is compiled into the dispatched build.
             #[inline(always)]
-            fn pixels<S: LutIndex, const C: usize>(table: &[S], data: &mut [S]) {
+            fn pixels<S: Ranked, const C: usize>(table: &[S], data: &mut [S]) {
                 for px in data.as_chunks_mut::<C>().0 {
                     for (c, x) in px.iter_mut().enumerate() {
-                        *x = lookup(table, c * S::DOMAIN + x.index());
+                        *x = lookup(table, c * S::DOMAIN + x.rank());
                     }
                 }
             }
@@ -1069,7 +1045,7 @@ impl<S: LutIndex> ElementMapInPlace<S> for Lut<S, S> {
                 _ => {
                     for px in data.chunks_exact_mut(channels) {
                         for (c, x) in px.iter_mut().enumerate() {
-                            *x = lookup(table, c * S::DOMAIN + x.index());
+                            *x = lookup(table, c * S::DOMAIN + x.rank());
                         }
                     }
                 }
@@ -1081,7 +1057,7 @@ impl<S: LutIndex> ElementMapInPlace<S> for Lut<S, S> {
 /// Table reads over whole `C`-channel pixels: `dst[i] = table[c * DOMAIN +
 /// src[i]]` for element `i`, channel `c = i % C`.
 #[inline(always)]
-fn lut_pixels<S: LutIndex, D: Copy, const C: usize>(
+fn lut_pixels<S: Ranked, D: Copy, const C: usize>(
     table: &[D],
     src: &[S],
     dst: &mut [MaybeUninit<D>],
@@ -1090,20 +1066,20 @@ fn lut_pixels<S: LutIndex, D: Copy, const C: usize>(
     let (dst, _) = dst.as_chunks_mut::<C>();
     for (d, p) in dst.iter_mut().zip(src) {
         for c in 0..C {
-            d[c].write(lookup(table, c * S::DOMAIN + p[c].index()));
+            d[c].write(lookup(table, c * S::DOMAIN + p[c].rank()));
         }
     }
 }
 
-/// `table[i]`, for an index built from a `LutIndex` value and a channel.
+/// `table[i]`, for an index built from a `Ranked` value and a channel.
 ///
-/// Unchecked: `index()` is below `S::DOMAIN` by construction and the channel
+/// Unchecked: `rank()` is below `S::DOMAIN` by construction and the channel
 /// below the kernel count, and the table holds `kernels × S::DOMAIN`
 /// entries. Checked in debug builds.
 #[inline(always)]
 fn lookup<D: Copy>(table: &[D], i: usize) -> D {
     debug_assert!(i < table.len());
-    // SAFETY: see above; every caller indexes as `c * DOMAIN + index()`.
+    // SAFETY: see above; every caller indexes as `c * DOMAIN + rank()`.
     unsafe { *table.get_unchecked(i) }
 }
 
@@ -1315,16 +1291,6 @@ pub(crate) mod stats {
             return 0.0;
         }
         sum_f64(buf) as f32 / n as f32
-    }
-
-    /// The elements as f64, in element order, read from the view where it
-    /// lies (no packed copy first): for a statistic that reorders them.
-    pub(crate) fn values_f64(buf: &ViewBuffer) -> Vec<f64> {
-        let mut values = Vec::with_capacity(buf.shape().iter().product());
-        with_dtype!(buf.dtype(), T => for_each_run::<T>(buf, |run| {
-            values.extend(run.iter().map(|&x| f64::cast_from(x)));
-        }));
-        values
     }
 
     /// The f64 mean of a buffer whose accumulator is f64 (f64, and the

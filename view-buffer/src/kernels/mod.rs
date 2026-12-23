@@ -16,6 +16,7 @@ pub(crate) mod blur;
 pub(crate) mod canny;
 pub(crate) mod channel;
 pub(crate) mod color;
+pub(crate) mod counts;
 pub(crate) mod distance;
 pub(crate) mod elementwise;
 pub(crate) mod equalize;
