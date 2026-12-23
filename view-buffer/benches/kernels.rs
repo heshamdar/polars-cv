@@ -24,7 +24,7 @@ use view_buffer::execution::ExecutionPlan;
 use view_buffer::ops::filter::{BorderMode, ConvolveOp};
 use view_buffer::ops::reduction::Percent;
 use view_buffer::ops::scalar::{FusedKernel, ScalarOp};
-use view_buffer::ops::LutOp;
+use view_buffer::ops::{LutOp, PadMode};
 use view_buffer::{
     BinaryOp, ColorConvertOp, ColorSpace, ComputeOp, DType, FilterType, Footprint, ImageAdapter,
     ImageOp, ImageOpKind, InterpolationType, NormalizeMethod, ViewBuffer, ViewDto, ViewExpr,
@@ -312,6 +312,42 @@ fn layout_kernels(c: &mut Criterion) {
         |s| owned_f32(&image_u8(s, 3), s, 3),
         |b| b.permute(&[1, 0, 2]).to_contiguous(),
     );
+    // The model-input layout change, both ways, and with a flip before it (a
+    // random horizontal flip, then the tensor).
+    let rgb_f32 = |s| owned_f32(&image_u8(s, 3), s, 3);
+    bench_sizes(c, "materialize_hwc_to_chw_u8", rgb, |b| {
+        b.permute(&[2, 0, 1]).to_contiguous()
+    });
+    bench_sizes(c, "materialize_hwc_to_chw_f32", rgb_f32, |b| {
+        b.permute(&[2, 0, 1]).to_contiguous()
+    });
+    bench_sizes(c, "materialize_flip_h_to_chw_u8", rgb, |b| {
+        b.flip(&[1]).permute(&[2, 0, 1]).to_contiguous()
+    });
+    bench_sizes(
+        c,
+        "materialize_chw_to_hwc_u8",
+        |s| ViewBuffer::from_vec_with_shape(image_u8(s, 3), vec![3, s, s]),
+        |b| b.permute(&[1, 2, 0]).to_contiguous(),
+    );
+    bench_sizes(
+        c,
+        "materialize_transpose_u16_gray",
+        |s| {
+            let v: Vec<u16> = image_u8(s, 1).iter().map(|&x| u16::from(x) * 257).collect();
+            ViewBuffer::from_vec_with_shape(v, vec![s, s, 1])
+        },
+        |b| b.permute(&[1, 0, 2]).to_contiguous(),
+    );
+    bench_sizes(
+        c,
+        "materialize_flip_h_u8_gray",
+        |s| owned_u8(&image_u8(s, 1), s, 1),
+        |b| b.flip(&[1]).to_contiguous(),
+    );
+    bench_sizes(c, "materialize_flip_h_f32", rgb_f32, |b| {
+        b.flip(&[1]).to_contiguous()
+    });
     // A cast of a view: converted straight from its runs, no packed copy.
     bench_sizes(c, "cast_u8_to_f32_flip_h", rgb, |b| {
         exec(b, |e| e.flip(vec![1]).cast(DType::F32))
@@ -397,6 +433,42 @@ fn layout_kernels(c: &mut Criterion) {
         exec(b, |e| {
             e.flip(vec![0]).resize(224, 224, FilterType::Triangle)
         })
+    });
+}
+
+/// `pad` by 32 pixels a side.
+fn pad_32(mode: PadMode) -> ViewDto {
+    ViewDto::Image(ImageOp {
+        kind: ImageOpKind::Pad {
+            top: 32,
+            bottom: 32,
+            left: 32,
+            right: 32,
+            value: 0.0,
+            mode,
+        },
+    })
+}
+
+fn pad_kernels(c: &mut Criterion) {
+    let gray = |s| owned_u8(&image_u8(s, 1), s, 1);
+    let rgb = |s| owned_u8(&image_u8(s, 3), s, 3);
+    let rgb_f32 = |s| owned_f32(&image_u8(s, 3), s, 3);
+    for (name, mode) in [
+        ("constant", PadMode::Constant),
+        ("edge", PadMode::Edge),
+        ("reflect", PadMode::Reflect),
+        ("symmetric", PadMode::Symmetric),
+    ] {
+        bench_sizes(c, &format!("pad_{name}_u8"), rgb, |b| {
+            exec(b, |e| e.apply_op(pad_32(mode)))
+        });
+    }
+    bench_sizes(c, "pad_reflect_u8_gray", gray, |b| {
+        exec(b, |e| e.apply_op(pad_32(PadMode::Reflect)))
+    });
+    bench_sizes(c, "pad_reflect_f32", rgb_f32, |b| {
+        exec(b, |e| e.apply_op(pad_32(PadMode::Reflect)))
     });
 }
 
@@ -779,6 +851,6 @@ fn config() -> Criterion {
 criterion_group! {
     name = benches;
     config = config();
-    targets = color_kernels, color_convert_kernels, value_kernels, layout_kernels, spatial_kernels, binary_kernels, codec_kernels, sink_kernels
+    targets = color_kernels, color_convert_kernels, value_kernels, layout_kernels, pad_kernels, spatial_kernels, binary_kernels, codec_kernels, sink_kernels
 }
 criterion_main!(benches);
