@@ -13,9 +13,7 @@
 //! stores a computed value (the element-wise engine, the warp, the blur,
 //! grayscale) convert by [`CastFrom`], so a cast and a fused trailing cast
 //! cannot round differently. The bulk conversion is the element map
-//! `Convert`, run by the one traversal (`core::map`), which dispatches it:
-//! on the wheels' SSE2 baseline `f32::round` is a `roundf` call per element,
-//! while the AVX2 build rounds a vector at a time.
+//! `Convert`, run by the one traversal (`core::map`), which dispatches it.
 
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
@@ -41,31 +39,18 @@ macro_rules! cast_from {
         cast_from!(@round $src => u32, i32, u64, i64);
         cast_from!(@plain $src => f32, f64);
     };
-    // f64 source: as `float`, but the 8/16-bit targets clamp (`clamp_narrow`).
-    (double $src:ty) => {
-        cast_from!(@clamp $src => u8, i8, u16, i16);
-        cast_from!(@round $src => u32, i32, u64, i64);
-        cast_from!(@plain $src => f32, f64);
-    };
-    (@clamp $src:ty => $($dst:ty),+) => {
-        $(impl CastFrom<$src> for $dst {
-            /// `value.round() as $dst`, clamped to the target first: the
-            /// same result (the clamped value is in range, and NaN passes
-            /// the clamp to become 0), in the form the compiler vectorises
-            /// across the values of a per-pixel loop, such as the four
-            /// channels a warp blends (`round_narrow`'s did not: 1.8x slower
-            /// for RGBA there).
-            #[inline(always)]
-            fn cast_from(value: $src) -> $dst {
-                value.round().clamp(<$dst>::MIN as $src, <$dst>::MAX as $src) as $dst
-            }
-        })+
-    };
     (@narrow $src:ty => $($dst:ty),+) => {
         $(impl CastFrom<$src> for $dst {
             #[inline(always)]
             fn cast_from(value: $src) -> $dst {
-                round_narrow!($src, value, $dst)
+                // aarch64 rounds half away from zero, saturates and sends
+                // NaN to 0 in its own instructions, so there the definition
+                // vectorises as it stands, and twice as fast.
+                if cfg!(target_arch = "aarch64") {
+                    value.round() as $dst
+                } else {
+                    round_narrow!($src, value, $dst)
+                }
             }
         })+
     };
@@ -87,33 +72,36 @@ macro_rules! cast_from {
     };
 }
 
-/// `value.round() as $dst` for an 8/16-bit `$dst`, written so it vectorises.
+/// `value.round() as $dst` for an 8/16-bit `$dst`, written so it vectorises
+/// where no instruction rounds half away from zero (x86).
 ///
-/// `f32::round` (half away from zero) has no x86 instruction, and `as` into
-/// a narrow integer saturates through per-element checks, so the plain form
-/// ran one element at a time even in the AVX2 build (3.3 ms for 3M f32 → u8,
-/// against 1.5 ms for this). Here rounding is `trunc` plus a step away from
-/// zero at `|frac| >= 0.5`, NaN becomes 0 and the value is clamped to the
-/// target's bounds (exact in f32 for 8/16-bit targets), after which the
-/// conversion is exact and unchecked. The result equals `value.round() as
-/// $dst` for every input (`narrow_conversion_equals_round_then_saturate`).
+/// The value is clamped to the target's range first (NaN to 0), which changes
+/// no result: the bounds are integers. What is left is small enough that
+/// adding the largest float below one half, away from zero, and truncating is
+/// `round`: a fraction under a half cannot reach the next integer, and one of
+/// a half or more does, by the addition's own rounding (one half itself would
+/// carry 0.49999997 to 1). The truncating conversion is then exact and
+/// unchecked, so no part needs more than SSE2, where `round` and `trunc` are
+/// each a library call per element. Equal to `value.round() as $dst` for every
+/// input (`narrow_conversion_equals_round_then_saturate`; every f32 bit
+/// pattern was compared once, to all four targets).
 macro_rules! round_narrow {
     ($src:ty, $value:expr, $dst:ty) => {{
+        const HALF: $src = (0.5 as $src).next_down();
         let x: $src = $value;
-        let t = x.trunc();
-        let r = t + if (x - t).abs() >= 0.5 {
-            (1.0 as $src).copysign(x)
+        let (clamped, half) = if <$dst>::MIN == 0 {
+            // `max` answers its other operand for a NaN: 0. Nothing is below
+            // zero, so there is no sign to round away along.
+            (x.max(0.0), HALF)
+        } else if x.is_nan() {
+            (0.0, HALF)
         } else {
-            0.0
+            (x.max(<$dst>::MIN as $src), HALF.copysign(x))
         };
-        let clamped = if r.is_nan() {
-            0.0
-        } else {
-            r.max(<$dst>::MIN as $src).min(<$dst>::MAX as $src)
-        };
-        // SAFETY: `clamped` is finite, integral and inside `$dst`'s range,
-        // so it is representable as i32 and the conversion is exact.
-        (unsafe { clamped.to_int_unchecked::<i32>() }) as $dst
+        let rounded = clamped.min(<$dst>::MAX as $src) + half;
+        // SAFETY: `rounded` is finite and less than one away from `$dst`'s
+        // range, so truncated it is representable as i32.
+        (unsafe { rounded.to_int_unchecked::<i32>() }) as $dst
     }};
 }
 
@@ -126,7 +114,7 @@ cast_from!(int i32);
 cast_from!(int u64);
 cast_from!(int i64);
 cast_from!(float f32);
-cast_from!(double f64);
+cast_from!(float f64);
 
 /// The conversion rule as an element map: each value of `S` to `D` by
 /// [`CastFrom`], through the one traversal (`core::map`).
@@ -400,7 +388,8 @@ mod tests {
     }
 
     /// The 8/16-bit forms equal `x.round() as T` on a spread of every f32 and
-    /// f64 bit pattern (and every special value).
+    /// f64 bit pattern (and every special value): both what `CastFrom` runs
+    /// here and `round_narrow`, which only the x86 build uses.
     #[test]
     fn narrow_conversion_equals_round_then_saturate() {
         let specials = [
@@ -427,9 +416,13 @@ mod tests {
         let spread = (0..=u32::MAX).step_by(step).map(f32::from_bits);
         for x in specials.into_iter().chain(spread) {
             assert_eq!(u8::cast_from(x), x.round() as u8, "u8 {x:e}");
+            assert_eq!(round_narrow!(f32, x, u8), x.round() as u8, "u8 {x:e}");
             assert_eq!(i8::cast_from(x), x.round() as i8, "i8 {x:e}");
+            assert_eq!(round_narrow!(f32, x, i8), x.round() as i8, "i8 {x:e}");
             assert_eq!(u16::cast_from(x), x.round() as u16, "u16 {x:e}");
+            assert_eq!(round_narrow!(f32, x, u16), x.round() as u16, "u16 {x:e}");
             assert_eq!(i16::cast_from(x), x.round() as i16, "i16 {x:e}");
+            assert_eq!(round_narrow!(f32, x, i16), x.round() as i16, "i16 {x:e}");
             let d = f64::from(x) * 1.000_000_1;
             assert_f64_narrow_rule(d);
         }
@@ -455,9 +448,13 @@ mod tests {
 
     fn assert_f64_narrow_rule(d: f64) {
         assert_eq!(u8::cast_from(d), d.round() as u8, "u8 {d:e}");
+        assert_eq!(round_narrow!(f64, d, u8), d.round() as u8, "u8 {d:e}");
         assert_eq!(i8::cast_from(d), d.round() as i8, "i8 {d:e}");
+        assert_eq!(round_narrow!(f64, d, i8), d.round() as i8, "i8 {d:e}");
         assert_eq!(u16::cast_from(d), d.round() as u16, "u16 {d:e}");
+        assert_eq!(round_narrow!(f64, d, u16), d.round() as u16, "u16 {d:e}");
         assert_eq!(i16::cast_from(d), d.round() as i16, "i16 {d:e}");
+        assert_eq!(round_narrow!(f64, d, i16), d.round() as i16, "i16 {d:e}");
     }
 
     /// Every length a vector loop splits differently: empty, shorter than a
