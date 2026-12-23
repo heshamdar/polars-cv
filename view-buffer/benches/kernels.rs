@@ -22,7 +22,7 @@ use std::hint::black_box;
 use std::time::Duration;
 use view_buffer::execution::ExecutionPlan;
 use view_buffer::ops::filter::{BorderMode, ConvolveOp};
-use view_buffer::ops::reduction::Percent;
+use view_buffer::ops::reduction::{Percent, Reduction, ReductionOp};
 use view_buffer::ops::scalar::{FusedKernel, ScalarOp};
 use view_buffer::ops::{LutOp, PadMode};
 use view_buffer::{
@@ -841,6 +841,30 @@ fn sink_kernels(c: &mut Criterion) {
     });
 }
 
+/// Whole-image and per-axis statistics. A `reduce_<statistic>_<dtype>` case
+/// reduces an RGB image to one value; `_axis0` and `_axis2` to a row and to a
+/// plane.
+fn statistic_kernels(c: &mut Criterion) {
+    let rgb = |s| owned_u8(&image_u8(s, 3), s, 3);
+    let rgb_f32 = |s| owned_f32(&image_u8(s, 3), s, 3);
+    let inputs = [
+        ("u8", &rgb as &dyn Fn(usize) -> ViewBuffer),
+        ("f32", &rgb_f32),
+    ];
+    let reduce = |name: &str, axis| ReductionOp::By {
+        reduction: Reduction::parse(name).unwrap(),
+        axis,
+    };
+    for (dtype, make) in inputs {
+        for name in ["mean", "std"] {
+            let op = reduce(name, None);
+            bench_sizes(c, &format!("reduce_{name}_{dtype}"), make, |b| {
+                op.execute(&b)
+            });
+        }
+    }
+}
+
 fn config() -> Criterion {
     Criterion::default()
         .sample_size(20)
@@ -851,6 +875,6 @@ fn config() -> Criterion {
 criterion_group! {
     name = benches;
     config = config();
-    targets = color_kernels, color_convert_kernels, value_kernels, layout_kernels, pad_kernels, spatial_kernels, binary_kernels, codec_kernels, sink_kernels
+    targets = color_kernels, color_convert_kernels, value_kernels, layout_kernels, pad_kernels, spatial_kernels, binary_kernels, codec_kernels, sink_kernels, statistic_kernels
 }
 criterion_main!(benches);

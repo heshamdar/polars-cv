@@ -64,6 +64,12 @@ impl<T: ViewType> KernelOutput for Vec<T> {
     }
 }
 
+impl<T: ViewType, const N: usize> KernelOutput for [T; N] {
+    fn output_bytes(&self) -> &[u8] {
+        self.as_slice().output_bytes()
+    }
+}
+
 impl<T: ViewType> KernelOutput for [T] {
     fn output_bytes(&self) -> &[u8] {
         // SAFETY: every `ViewType` is a plain numeric type with no padding,

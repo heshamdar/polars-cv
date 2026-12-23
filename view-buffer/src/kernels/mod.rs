@@ -34,6 +34,7 @@ pub(crate) mod rank_network;
 pub(crate) mod reduction;
 pub(crate) mod resample;
 pub(crate) mod resize;
+pub(crate) mod sum;
 pub(crate) mod warp;
 
 /// Check if a shape represents a single-channel image.

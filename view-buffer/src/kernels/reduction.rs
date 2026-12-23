@@ -4,6 +4,7 @@
 use crate::core::buffer::ViewBuffer;
 use crate::core::convert::CastFrom;
 use crate::core::dtype::{DType, ViewType};
+use crate::kernels::sum::{self, SquaredFrom, SUM_START};
 use crate::ops::reduction::{Percent, Reduction, ReductionOp, SharedSum, Statistic};
 use crate::ops::util::{displaces, extreme};
 use std::cmp::Ordering::{Greater, Less};
@@ -250,8 +251,9 @@ pub(crate) fn reduce_by(
 /// taken in `T` (by [`extreme`], the NaN rule's fold), then widened.
 fn line_stat<T>(values: &[T], reduction: Reduction, sum: Option<&SharedSum>) -> f64
 where
-    T: Copy + PartialOrd + Default,
+    T: ViewType + PartialOrd + Default,
     f64: CastFrom<T>,
+    i64: CastFrom<T>,
 {
     let wide = f64::cast_from;
     let stat = match reduction {
@@ -282,14 +284,15 @@ where
 /// The values added up in order, in f64: the one addition a sum, a mean and
 /// a standard deviation each start from, so a `sum` kept from one of them is
 /// the number the others would have computed.
-fn total<T: Copy>(values: &[T], sum: Option<&SharedSum>) -> f64
+fn total<T: ViewType>(values: &[T], sum: Option<&SharedSum>) -> f64
 where
     f64: CastFrom<T>,
+    i64: CastFrom<T>,
 {
     if let Some(known) = sum.and_then(SharedSum::get) {
         return known;
     }
-    let added: f64 = values.iter().map(|&x| f64::cast_from(x)).sum();
+    let added = sum::sum(SUM_START, values);
     if let Some(sum) = sum {
         sum.set(Some(added));
     }
@@ -297,18 +300,20 @@ where
 }
 
 /// The f64 mean of `values`.
-fn mean_f64<T: Copy>(values: &[T], sum: Option<&SharedSum>) -> f64
+fn mean_f64<T: ViewType>(values: &[T], sum: Option<&SharedSum>) -> f64
 where
     f64: CastFrom<T>,
+    i64: CastFrom<T>,
 {
     total(values, sum) / values.len() as f64
 }
 
 /// The standard deviation of `values` with `ddof` delta degrees of freedom:
 /// NaN when there are no more than `ddof` values.
-fn std_f64<T: Copy>(values: &[T], ddof: u8, sum: Option<&SharedSum>) -> f64
+fn std_f64<T: ViewType>(values: &[T], ddof: u8, sum: Option<&SharedSum>) -> f64
 where
     f64: CastFrom<T>,
+    i64: CastFrom<T>,
 {
     let n = values.len() as f64;
     let denominator = n - ddof as f64;
@@ -316,22 +321,16 @@ where
         return f64::NAN;
     }
     let mean = mean_f64(values, sum);
-    let variance: f64 = values
-        .iter()
-        .map(|&x| {
-            let xf = f64::cast_from(x);
-            (xf - mean).powi(2)
-        })
-        .sum::<f64>()
-        / denominator;
-    variance.sqrt()
+    let squares = sum::sum_terms(SUM_START, values, SquaredFrom(mean));
+    (squares / denominator).sqrt()
 }
 
 /// The f64 sum of `values`: the one sum `reduce("sum")` reads, whole or
 /// along an axis. A sum of nothing is +0, not `f64`'s `Sum` identity, -0.
-fn sum_f64<T: Copy>(values: &[T], sum: Option<&SharedSum>) -> f64
+fn sum_f64<T: ViewType>(values: &[T], sum: Option<&SharedSum>) -> f64
 where
     f64: CastFrom<T>,
+    i64: CastFrom<T>,
 {
     0.0 + total(values, sum)
 }

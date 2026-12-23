@@ -1149,15 +1149,12 @@ pub(crate) mod stats {
     use crate::core::dtype::{with_dtype, DType, ViewType};
     use crate::core::map::for_each_run;
     use crate::core::strided::{RunSink, Walk};
+    use crate::kernels::sum::{
+        exact_moments, is_narrow, sum, sum_terms, AsF32, SquaredFrom, Value, SUM_START,
+    };
     use crate::ops::util::{extreme, maximum, minimum};
     use std::cmp::Ordering;
     use std::marker::PhantomData;
-
-    /// The starting value of `f64`'s `Sum`, so a sum carried across runs
-    /// adds exactly what one `sum()` over the elements would.
-    fn sum_start() -> f64 {
-        std::iter::empty::<f64>().sum()
-    }
 
     /// Minimum and maximum of the elements as f32 read them. Integers take
     /// their integer extremes (`as f32` is monotone, so this equals a fold
@@ -1302,86 +1299,22 @@ pub(crate) mod stats {
         }
     }
 
-    /// Values per block of an exact integer sum: a block of 16-bit values sums
-    /// in an i32 and its squares, each below 2^32, in a u64: the narrow lanes
-    /// the loops vectorise in.
-    const SUM_BLOCK: usize = 4096;
-
-    /// The exact sum of an 8/16-bit buffer.
-    fn small_int_sum(buf: &ViewBuffer) -> Option<i64> {
-        fn sum<T: ViewType + Into<i32>>(buf: &ViewBuffer) -> i64 {
-            let mut sum = 0i64;
-            for_each_run::<T>(buf, |run| {
-                for block in run.chunks(SUM_BLOCK) {
-                    sum += i64::from(block.iter().map(|&x| x.into()).sum::<i32>());
-                }
-            });
-            sum
-        }
-        match buf.dtype() {
-            DType::U8 => Some(sum::<u8>(buf)),
-            DType::I8 => Some(sum::<i8>(buf)),
-            DType::U16 => Some(sum::<u16>(buf)),
-            DType::I16 => Some(sum::<i16>(buf)),
-            _ => None,
-        }
-    }
-
-    /// Exact sums of an 8/16-bit buffer: `(n, Σx, Σx²)`.
-    fn small_int_sums(buf: &ViewBuffer) -> Option<(usize, i128, i128)> {
-        fn sums<T: ViewType + Into<i32>>(buf: &ViewBuffer) -> (usize, i128, i128) {
-            let (mut n, mut sum, mut sum_sq) = (0usize, 0i64, 0u128);
-            for_each_run::<T>(buf, |run| {
-                n += run.len();
-                for block in run.chunks(SUM_BLOCK) {
-                    let (mut block_sum, mut block_sq) = (0i32, 0u64);
-                    for &x in block {
-                        let x: i32 = x.into();
-                        block_sum += x;
-                        block_sq += u64::from(x.unsigned_abs() * x.unsigned_abs());
-                    }
-                    sum += i64::from(block_sum);
-                    sum_sq += u128::from(block_sq);
-                }
-            });
-            (n, i128::from(sum), sum_sq as i128)
-        }
-        match buf.dtype() {
-            DType::U8 => Some(sums::<u8>(buf)),
-            DType::I8 => Some(sums::<i8>(buf)),
-            DType::U16 => Some(sums::<u16>(buf)),
-            DType::I16 => Some(sums::<i16>(buf)),
-            _ => None,
-        }
-    }
-
-    /// The f64 sum of the elements read as f32, in element order: what
-    /// `as_f32(buf).iter().map(|&x| x as f64).sum()` computes, without the
-    /// f32 copy.
-    fn f32_read_sum(buf: &ViewBuffer, term: impl Fn(f64) -> f64) -> f64 {
-        let mut sum = sum_start();
-        with_dtype!(buf.dtype(), T => for_each_run::<T>(buf, |run| {
-            for &x in run {
-                sum += term(f32::cast_from(x) as f64);
-            }
-        }));
-        sum
+    /// The f64 sum of the elements, in element order.
+    fn sum_f64(buf: &ViewBuffer) -> f64 {
+        let mut total = SUM_START;
+        with_dtype!(buf.dtype(), T => for_each_run::<T>(buf, |run| total = sum(total, run)));
+        total
     }
 
     /// `adjust_contrast`'s mean, as it has always been computed: the f64 sum
-    /// of the elements read as f32, rounded to f32, over the count as f32.
-    /// An 8/16-bit sum is taken exactly in integers, which equals that f64
-    /// sum (every partial sum is an integer below 2^53).
+    /// of the elements read as f32 (which holds the 8/16-bit integers and f32
+    /// it is asked for exactly), rounded to f32, over the count as f32.
     pub(crate) fn contrast_mean_f32(buf: &ViewBuffer) -> f32 {
         let n = buf.shape().iter().product::<usize>();
         if n == 0 {
             return 0.0;
         }
-        let sum = match small_int_sum(buf) {
-            Some(sum) => sum as f64,
-            None => f32_read_sum(buf, |x| x),
-        };
-        sum as f32 / n as f32
+        sum_f64(buf) as f32 / n as f32
     }
 
     /// The elements as f64, in element order, read from the view where it
@@ -1401,13 +1334,7 @@ pub(crate) mod stats {
         if n == 0 {
             return 0.0;
         }
-        let mut sum = sum_start();
-        with_dtype!(buf.dtype(), T => for_each_run::<T>(buf, |run| {
-            for &x in run {
-                sum += f64::cast_from(x);
-            }
-        }));
-        sum / n as f64
+        sum_f64(buf) / n as f64
     }
 
     /// Mean and (population) variance for `normalize(method="zscore")`, in
@@ -1416,22 +1343,28 @@ pub(crate) mod stats {
     /// input is read as f32 (as the kernel reads it) and summed in f64 in two
     /// passes, in element order.
     pub(crate) fn mean_var_f64(buf: &ViewBuffer) -> (f64, f64) {
-        if let Some((n, sum, sum_sq)) = small_int_sums(buf) {
-            if n == 0 {
-                return (f64::NAN, f64::NAN);
-            }
-            let n_i = n as i128;
-            let numerator = n_i * sum_sq - sum * sum;
-            let n_f = n as f64;
-            return (sum as f64 / n_f, numerator as f64 / (n_f * n_f));
+        let count = buf.shape().iter().product::<usize>();
+        let n = count as f64;
+        if is_narrow(buf.dtype()) {
+            let (mut sum, mut squares) = (0i128, 0i128);
+            with_dtype!(buf.dtype(), T => for_each_run::<T>(buf, |run| {
+                let (s, q) = exact_moments(run);
+                sum += s;
+                squares += q;
+            }));
+            let numerator = count as i128 * squares - sum * sum;
+            return (sum as f64 / n, numerator as f64 / (n * n));
         }
-        let n = buf.shape().iter().product::<usize>() as f64;
-        let mean = f32_read_sum(buf, |x| x) / n;
-        let var = f32_read_sum(buf, |x| {
-            let d = x - mean;
-            d * d
-        }) / n;
-        (mean, var)
+        let (mut sum, mut squares) = (SUM_START, SUM_START);
+        with_dtype!(buf.dtype(), T => {
+            for_each_run::<T>(buf, |run| sum = sum_terms(sum, run, AsF32(Value)));
+        });
+        let mean = sum / n;
+        with_dtype!(buf.dtype(), T => {
+            let term = AsF32(SquaredFrom(mean));
+            for_each_run::<T>(buf, |run| squares = sum_terms(squares, run, term));
+        });
+        (mean, squares / n)
     }
 }
 
