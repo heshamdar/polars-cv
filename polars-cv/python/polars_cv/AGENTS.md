@@ -76,6 +76,9 @@ expr = img.alias("resized").sink({"resized": "tensor"})  # multi-output
 
 ### Graph Serialization
 
+An optimized graph writes its JSON once (`PipelineGraph._to_json`), which
+`check()` and the plugin call share; `_changed()` drops it.
+
 When `.sink()` is called, a `PipelineGraph` is built:
 
 1. All `LazyPipelineExpr` nodes are traversed

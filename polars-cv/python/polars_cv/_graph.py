@@ -186,6 +186,9 @@ class PipelineGraph:
         # The graph the plugin runs, from ``optimize()``: Rust's answer
         # (``graph::optimize::Physical``) to the nodes as written.
         self._physical: dict[str, Any] | None = None
+        # The optimized graph's JSON, built once: ``check()`` and ``to_expr()``
+        # send the same text.
+        self._json: str | None = None
         # Every node as written, while ``optimize()`` has narrowed ``_nodes``
         # to the ones the outputs read; ``_changed`` puts them back.
         self._written: dict[str, GraphNode] | None = None
@@ -196,6 +199,7 @@ class PipelineGraph:
         on them as they are now."""
         self._optimized = False
         self._physical = None
+        self._json = None
         self._opt_config = {}
         if self._written is not None:
             self._nodes = self._written
@@ -362,6 +366,7 @@ class PipelineGraph:
         # Engine-tier flags do not rewrite the graph; they ride to Rust in the
         # serialized `opt` object, keyed by the Rust `OptConfig` field names.
         self._opt_config = flags.engine_opt()
+        self._json = None
         self._optimized = True
         return self
 
@@ -630,8 +635,12 @@ class PipelineGraph:
         Returns:
             JSON string representation of the graph.
         """
-        graph_spec = self._to_dict()
-        return json.dumps(graph_spec)
+        if self._json is not None:
+            return self._json
+        text = json.dumps(self._to_dict())
+        if self._optimized:
+            self._json = text
+        return text
 
     def topological_order(self) -> list[str]:
         """

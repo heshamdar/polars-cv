@@ -12,6 +12,7 @@ processing pipelines that can be applied to Polars DataFrame columns.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable
 from types import FunctionType
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -98,6 +99,9 @@ def _encode_field(p: "Pipeline", value: Any, ty: "dict[str, Any]", where: str) -
         msg = f"{where}: no catalogue option takes {type(value).__name__}"
         raise TypeError(msg)
     if kind in ("array", "list") and _is_sequence(value):
+        depth = _scalar_depth(ty)
+        if depth is not None and (plain := _plain(value, depth)) is not None:
+            return plain
         return [
             _encode_field(p, v, ty["inner"], f"{where}[{i}]")
             for i, v in enumerate(value)
@@ -108,6 +112,41 @@ def _encode_field(p: "Pipeline", value: Any, ty: "dict[str, Any]", where: str) -
         msg = f"{where}: {_STRUCTURAL}"
         raise TypeError(msg)
     return _literal(value)
+
+
+def _scalar_depth(ty: "dict[str, Any]") -> int | None:
+    """How many sequences deep *ty* holds scalars, ``None`` for any other
+    leaf."""
+    depth = 0
+    while ty["kind"] in ("array", "list"):
+        ty, depth = ty["inner"], depth + 1
+    return depth if ty["kind"] == "scalar" else None
+
+
+def _plain(value: Any, depth: int) -> "list[Any] | None":
+    """*value* as the wire lists ``_encode_field`` would build element by
+    element, made without visiting each element in Python: for *depth* nested
+    sequences of finite numbers, all one type per innermost sequence, or a
+    numpy array of that rank. ``None`` for anything else."""
+    if type(value) is list or type(value) is tuple:
+        if depth > 1:
+            rows = [_plain(row, depth - 1) for row in value]
+            return None if None in rows else rows
+        kinds = set(map(type, value))
+        if kinds <= {int} or (kinds == {float} and all(map(math.isfinite, value))):
+            return list(value)
+        return None
+    if type(value).__module__ != "numpy" or type(value).__name__ != "ndarray":
+        return None
+    import numpy as np
+
+    # A wider float than f64 has no Python number to become.
+    dtype = value.dtype
+    if value.ndim != depth or dtype.kind not in "biuf" or dtype.itemsize > 8:
+        return None
+    if dtype.kind == "f" and not np.isfinite(value).all():
+        return None
+    return value.tolist()
 
 
 def _is_sequence(value: Any) -> bool:
