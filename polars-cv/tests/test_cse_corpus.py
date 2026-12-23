@@ -65,13 +65,13 @@ def test_work_written_differently_is_shared_only_where_proven(case_id: str) -> N
 #: The recorded counts cannot say whether a filter reads the whole image, so
 #: the op order is pinned here.
 WINDOWS_AFTER_FILTERS = {
-    "a_window_after_a_filter": [["crop_clip", "blur", "crop"]],
+    "a_window_after_a_filter": [["crop_halo", "blur", "crop"]],
     "a_window_after_two_filters": [
-        ["crop_clip", "grayscale", "blur", "crop_clip", "erode", "crop"]
+        ["crop_halo", "grayscale", "blur", "crop_clip", "erode", "crop"]
     ],
     # Shared, so not windowed: one whole blur, then each crop.
     "two_windows_after_a_shared_filter": [["blur"], ["crop"], ["crop"]],
-    "a_filter_between_two_windows": [["crop", "crop_clip", "blur", "crop"]],
+    "a_filter_between_two_windows": [["crop", "crop_halo", "blur", "crop"]],
     "a_window_the_filter_already_fits": [["crop", "blur", "crop"]],
 }
 

@@ -2,7 +2,7 @@
 
 use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule};
-use crate::mode::{known, size, Exec, Mode};
+use crate::mode::{known, size, Exec, Literal, Literals, Mode, Param, Resolve as _, Wire};
 use crate::ops::shape_rule::{place_axis, resolve_axis, OpShape, Sym};
 use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
@@ -138,6 +138,30 @@ pub enum ViewOp<M: Mode = Exec> {
         /// negative.
         axis: M::L<i32>,
     },
+    /// A ``crop`` or ``crop_clip`` window widened by ``halo`` pixels on every
+    /// side and clipped to the input: what the optimizer takes before a filter
+    /// that reads that far, so the filter's result on the window itself is the
+    /// one it has in the whole image.
+    ///
+    /// It refuses the inputs the ``crop`` or ``crop_clip`` would, in the same
+    /// words, so moving a window does not change what a bad one says.
+    #[op(name = "crop_halo", visibility = PlanOnly,
+         sample = {"top": 2, "left": 1, "height": 3, "width": 2, "clip": false, "halo": 1})]
+    CropHalo {
+        /// The window's top offset.
+        top: M::L<i64>,
+        /// The window's left offset.
+        left: M::L<i64>,
+        /// The window's height (None = to end).
+        height: Option<M::L<u32>>,
+        /// The window's width (None = to end).
+        width: Option<M::L<u32>>,
+        /// Whether the window may reach past the input, as ``crop_clip``'s
+        /// may, rather than being refused there, as ``crop``'s is.
+        clip: M::L<bool>,
+        /// How far past the window to read, on every side.
+        halo: M::L<u32>,
+    },
     // --- Engine-internal, never on the wire.
     /// A window on every axis, `start..end` (`usize::MAX`: to the end of
     /// the axis): the engine's N-D slice, which a wire `Crop` executes as.
@@ -165,7 +189,69 @@ pub struct Placement {
     pub pad: Option<(u32, u32, u32, u32, f64)>,
 }
 
+/// The two windows of a [`ViewOp::CropHalo`].
+struct HaloWindow {
+    /// The `crop` or `crop_clip` the halo surrounds, which decides what is
+    /// refused and names it.
+    asked: ViewOp<Wire>,
+    /// What is read: the `(origin, extent)` of each axis with the halo on
+    /// (`None`: to the end), before clipping to the input. In `u64`, so a
+    /// halo on the longest window does not overflow.
+    read: [(i64, Option<u64>); 2],
+}
+
+impl<M: Mode> ViewOp<M> {
+    /// `None` for any op but [`ViewOp::CropHalo`], and for one [`check`]
+    /// refuses.
+    ///
+    /// [`check`]: Self::check
+    fn halo_window(&self) -> Option<HaloWindow> {
+        let ViewOp::CropHalo {
+            top,
+            left,
+            height,
+            width,
+            clip,
+            halo,
+        } = self
+        else {
+            return None;
+        };
+        let (top, left, halo) = (M::lit(top), M::lit(left), M::lit(halo));
+        let (height, width) = (height.as_ref().map(M::lit), width.as_ref().map(M::lit));
+        let (h, w) = (height.map(Param::Lit), width.map(Param::Lit));
+        let asked = if M::lit(clip) {
+            ViewOp::CropClip {
+                top: Param::Lit(top),
+                left: Param::Lit(left),
+                height: h,
+                width: w,
+            }
+        } else {
+            ViewOp::Crop {
+                top: Param::Lit(u32::try_from(top).ok()?),
+                left: Param::Lit(u32::try_from(left).ok()?),
+                height: h,
+                width: w,
+            }
+        };
+        let read = |origin: i64, len: Option<u32>| {
+            let origin = origin.saturating_sub(i64::from(halo));
+            (origin, len.map(|n| u64::from(n) + 2 * u64::from(halo)))
+        };
+        Some(HaloWindow {
+            asked,
+            read: [read(top, height), read(left, width)],
+        })
+    }
+}
+
 impl ViewOp {
+    /// The `crop` or `crop_clip` a [`ViewOp::CropHalo`] is the halo of.
+    pub fn asked(&self) -> Option<ViewOp> {
+        self.halo_window()?.asked.resolve(&Literals).ok()
+    }
+
     /// Where this clipped or padded crop falls in an input of `shape`
     /// (validated to have an image plane), by [`place_axis`]; `None` for any
     /// other op.
@@ -176,14 +262,30 @@ impl ViewOp {
                 left,
                 height,
                 width,
-            } => (*top, *left, *height, *width, None),
+            } => (
+                *top,
+                *left,
+                height.map(u64::from),
+                width.map(u64::from),
+                None,
+            ),
             ViewOp::CropPad {
                 top,
                 left,
                 height,
                 width,
                 value,
-            } => (*top, *left, Some(*height), Some(*width), Some(*value)),
+            } => (
+                *top,
+                *left,
+                Some(u64::from(*height)),
+                Some(u64::from(*width)),
+                Some(*value),
+            ),
+            ViewOp::CropHalo { .. } => {
+                let [(top, height), (left, width)] = self.halo_window()?.read;
+                (top, left, height, width, None)
+            }
             ViewOp::Crop { .. }
             | ViewOp::Transpose { .. }
             | ViewOp::Reshape { .. }
@@ -197,40 +299,45 @@ impl ViewOp {
             | ViewOp::Rotate270 => return None,
         };
         let (h, w) = (shape.first().copied()?, shape.get(1).copied()?);
-        let at = |origin, extent: Option<u32>, dim| {
-            let (lo, hi, before, after) = place_axis(origin, extent.map(u64::from), dim);
-            // Within the window's own extent, a `u32`.
-            (lo, hi, before as u32, after as u32)
-        };
-        let (t0, t1, pt, pb) = at(top, height, h);
-        let (l0, l1, pl, pr) = at(left, width, w);
+        let (t0, t1, pt, pb) = place_axis(top, height, h);
+        let (l0, l1, pl, pr) = place_axis(left, width, w);
         let mut start = vec![0; shape.len()];
         let mut end = vec![usize::MAX; shape.len()];
         (start[0], end[0], start[1], end[1]) = (t0, t1, l0, l1);
+        // Within a padded window's own extent, a `u32`.
         let pad = fill
-            .map(|value| (pt, pb, pl, pr, value))
+            .map(|value| (pt as u32, pb as u32, pl as u32, pr as u32, value))
             .filter(|&(t, b, l, r, _)| t + b + l + r > 0);
         Some(Placement { start, end, pad })
     }
 }
 
-impl ViewOp<crate::mode::Wire> {
+impl ViewOp<Wire> {
+    /// The wire name of the op a pipeline names to get this one: its own,
+    /// except that a [`ViewOp::CropHalo`] is the `crop` or `crop_clip` it was
+    /// made from.
+    pub fn written_name(&self) -> Option<&'static str> {
+        match self.halo_window() {
+            Some(halo) => halo.asked.wire_name(),
+            None => self.wire_name(),
+        }
+    }
+
     /// This window taken through an op that reads `radius` pixels around
     /// each one ([`SpatialDependency::Neighborhood`](crate::ops::SpatialDependency)):
-    /// the window to take *before* that op, this one grown by `radius` on
-    /// every side and clipped to the input, and the window to take after it,
-    /// this one in the grown window's coordinates. So
+    /// the window to take *before* that op, this one with a halo of `radius`
+    /// ([`ViewOp::CropHalo`]), and the window to take after it, this one in
+    /// the first one's coordinates. So
     /// `window(op(x)) == after(op(before(x)))`, and the op reads only what
     /// the window needs.
     ///
-    /// The image's own edges stay edges: where the grown window is clipped,
-    /// the op meets the same border it met in the whole image. A window the
-    /// input does not hold is refused as before, by `after`.
+    /// The image's own edges stay edges: where the halo is clipped, the op
+    /// meets the same border it met in the whole image. A window the input
+    /// does not hold is refused as before, by `before`.
     ///
     /// `None` unless this is a window on the H/W plane with every parameter
-    /// a literal, of a size the grown window can spell.
+    /// a literal, holding at least one pixel of some input.
     pub fn dilated(&self, radius: usize) -> Option<(Self, Self)> {
-        use crate::mode::Param;
         fn lit<T: Copy>(p: &Param<T>) -> Option<T> {
             match p {
                 Param::Lit(v) => Some(*v),
@@ -238,40 +345,14 @@ impl ViewOp<crate::mode::Wire> {
             }
         }
         // `None` (to the end) stays to the end; `Some` must be a literal.
-        fn extent(p: &Option<Param<u32>>) -> Option<Option<i64>> {
+        fn extent(p: &Option<Param<u32>>) -> Option<Option<u32>> {
             match p {
                 None => Some(None),
-                Some(p) => lit(p).map(|v| Some(i64::from(v))),
+                Some(p) => lit(p).map(Some),
             }
         }
-        // One axis: (origin, extent) before, and (origin, extent) after.
-        type Axis = ((i64, Option<u32>), (i64, Option<u32>));
-        let axis = |origin: i64, len: Option<i64>, clipped: bool| -> Option<Axis> {
-            let r = i64::try_from(radius).ok()?;
-            let grown = origin.checked_sub(r)?;
-            let before = match len {
-                None => None,
-                Some(len) => Some(u32::try_from(len.checked_add(r.checked_mul(2)?)?).ok()?),
-            };
-            // Where the window starts inside the grown one, once both are
-            // clipped at the input's first row or column.
-            let start = origin.max(0) - grown.max(0);
-            let after = match len {
-                None => None,
-                // A clipped window keeps what lies at or past the edge; one
-                // wholly before it holds nothing, and is left to refuse as
-                // it stands.
-                Some(len) if clipped => Some(
-                    u32::try_from(origin.checked_add(len)? - origin.max(0))
-                        .ok()
-                        .filter(|&n| n > 0)?,
-                ),
-                Some(len) => Some(u32::try_from(len).ok().filter(|&n| n > 0)?),
-            };
-            Some(((grown, before), (start, after)))
-        };
-        let param = |v: Option<u32>| v.map(Param::Lit);
-        let (top, left, height, width, clipped) = match self {
+        // The window asked for, and the halo it already has.
+        let (top, left, height, width, clip, halo) = match self {
             ViewOp::Crop {
                 top,
                 left,
@@ -283,13 +364,36 @@ impl ViewOp<crate::mode::Wire> {
                 extent(height)?,
                 extent(width)?,
                 false,
+                0,
             ),
             ViewOp::CropClip {
                 top,
                 left,
                 height,
                 width,
-            } => (lit(top)?, lit(left)?, extent(height)?, extent(width)?, true),
+            } => (
+                lit(top)?,
+                lit(left)?,
+                extent(height)?,
+                extent(width)?,
+                true,
+                0,
+            ),
+            ViewOp::CropHalo {
+                top,
+                left,
+                height,
+                width,
+                clip,
+                halo,
+            } => (
+                top.get(),
+                left.get(),
+                height.as_ref().map(Literal::get),
+                width.as_ref().map(Literal::get),
+                clip.get(),
+                halo.get(),
+            ),
             // A padded crop fills outside the input, which the op would then
             // read as data; the rest are not windows.
             ViewOp::CropPad { .. }
@@ -304,27 +408,51 @@ impl ViewOp<crate::mode::Wire> {
             | ViewOp::Rotate180
             | ViewOp::Rotate270 => return None,
         };
-        let ((t0, h0), (t1, h1)) = axis(top, height, clipped)?;
-        let ((l0, w0), (l1, w1)) = axis(left, width, clipped)?;
-        let before = ViewOp::CropClip {
-            top: Param::Lit(t0),
-            left: Param::Lit(l0),
-            height: param(h0),
-            width: param(w0),
+        let grown = halo.checked_add(u32::try_from(radius).ok()?)?;
+        let before = ViewOp::CropHalo {
+            top: Literal(top),
+            left: Literal(left),
+            height: height.map(Literal),
+            width: width.map(Literal),
+            clip: Literal(clip),
+            halo: Literal(grown),
         };
-        let after = if clipped {
+        // One axis of this window in `before`'s coordinates: `(origin,
+        // extent)`, both windows starting at the input's first row or column
+        // where they reach past it.
+        let after = |origin: i64, len: Option<u32>| -> Option<(u32, Option<u32>)> {
+            let from = origin.checked_sub(i64::from(halo))?;
+            let first = from.max(0);
+            let read = origin.checked_sub(i64::from(grown))?.max(0);
+            let len = match len {
+                None => None,
+                Some(len) => {
+                    let end = from.checked_add(i64::from(len) + 2 * i64::from(halo))?;
+                    // Nothing at or past the first row or column: left to be
+                    // refused, or to be empty, where it stands.
+                    Some(u32::try_from(end - first).ok().filter(|&n| n > 0)?)
+                }
+            };
+            Some((u32::try_from(first - read).ok()?, len))
+        };
+        let ((top, height), (left, width)) = (after(top, height)?, after(left, width)?);
+        let (height, width) = (height.map(Param::Lit), width.map(Param::Lit));
+        // `before` refuses a `crop` the input does not hold, so what is left
+        // of it here is all there. A clipped window, or one with a halo of
+        // its own, may still end past the input's last row or column.
+        let after = if clip || halo > 0 {
             ViewOp::CropClip {
-                top: Param::Lit(t1),
-                left: Param::Lit(l1),
-                height: param(h1),
-                width: param(w1),
+                top: Param::Lit(i64::from(top)),
+                left: Param::Lit(i64::from(left)),
+                height,
+                width,
             }
         } else {
             ViewOp::Crop {
-                top: Param::Lit(u32::try_from(t1).ok()?),
-                left: Param::Lit(u32::try_from(l1).ok()?),
-                height: param(h1),
-                width: param(w1),
+                top: Param::Lit(top),
+                left: Param::Lit(left),
+                height,
+                width,
             }
         };
         Some((before, after))
@@ -339,14 +467,10 @@ impl ViewOp<crate::mode::Wire> {
     /// is not a window, or an `earlier` that runs to the end of its input
     /// while this one stops at a size.
     pub fn keeps_all_of(&self, earlier: &Self) -> bool {
-        use crate::ops::shape_rule::Sym;
         // (origin, extent) per axis, for a window on the H/W plane.
         type Axes = [(Sym<i64>, Option<Sym<usize>>); 2];
-        fn window(op: &ViewOp<crate::mode::Wire>) -> Option<Axes> {
-            use crate::mode::{Mode, Wire};
-            let len = |p: &Option<crate::mode::Param<u32>>| {
-                p.as_ref().map(|p| Wire::sym(p).map(|n| n as usize))
-            };
+        fn window(op: &ViewOp<Wire>) -> Option<Axes> {
+            let len = |p: &Option<Param<u32>>| p.as_ref().map(|p| Wire::sym(p).map(|n| n as usize));
             match op {
                 ViewOp::Crop {
                     top,
@@ -363,6 +487,12 @@ impl ViewOp<crate::mode::Wire> {
                     height,
                     width,
                 } => Some([(Wire::sym(top), len(height)), (Wire::sym(left), len(width))]),
+                ViewOp::CropHalo { .. } => {
+                    let known = |(origin, len): (i64, Option<u64>)| {
+                        (Sym::Known(origin), len.map(|n| Sym::Known(n as usize)))
+                    };
+                    op.halo_window().map(|halo| halo.read.map(known))
+                }
                 ViewOp::CropPad { .. }
                 | ViewOp::Transpose { .. }
                 | ViewOp::Reshape { .. }
@@ -409,9 +539,28 @@ impl ViewOp<crate::mode::Wire> {
 impl<M: Mode> ViewOp<M> {
     /// Refuse a parameter combination no row can execute. A view op's
     /// parameters are independent (a permutation is checked against the
-    /// input's rank by `validate`).
+    /// input's rank by `validate`), but for the halo of a `crop`, whose
+    /// window has no negative offset.
     pub fn check(&self) -> Result<(), String> {
-        Ok(())
+        match self {
+            ViewOp::CropHalo { .. } if self.halo_window().is_none() => {
+                Err("crop_halo: a window that is not clipped starts inside its input".into())
+            }
+            ViewOp::Crop { .. }
+            | ViewOp::CropClip { .. }
+            | ViewOp::CropHalo { .. }
+            | ViewOp::CropPad { .. }
+            | ViewOp::Transpose { .. }
+            | ViewOp::Reshape { .. }
+            | ViewOp::Flip { .. }
+            | ViewOp::ChannelSelect { .. }
+            | ViewOp::Squeeze { .. }
+            | ViewOp::ExpandDims { .. }
+            | ViewOp::Slice { .. }
+            | ViewOp::Rotate90
+            | ViewOp::Rotate180
+            | ViewOp::Rotate270 => Ok(()),
+        }
     }
 
     /// How this op's output shape follows from its input — the one
@@ -445,6 +594,13 @@ impl<M: Mode> ViewOp<M> {
                     width.as_ref().map(size::<M>),
                 ],
             },
+            ViewOp::CropHalo { .. } => {
+                let read = self.halo_window().expect("a checked window").read;
+                OpShape::ClipWindow {
+                    start: read.map(|(origin, _)| Sym::Known(origin)),
+                    len: read.map(|(_, len)| len.map(|n| Sym::Known(n as usize))),
+                }
+            }
             ViewOp::CropPad { height, width, .. } => OpShape::SetHw {
                 h: size::<M>(height),
                 w: size::<M>(width),
@@ -480,6 +636,7 @@ impl<M: Mode> ViewOp<M> {
             ViewOp::ExpandDims { axis } => resolve_axis(M::lit(axis) as isize, rank + 1),
             ViewOp::Crop { .. }
             | ViewOp::CropClip { .. }
+            | ViewOp::CropHalo { .. }
             | ViewOp::CropPad { .. }
             | ViewOp::Transpose { .. }
             | ViewOp::Reshape { .. }
@@ -530,6 +687,7 @@ impl<M: Mode> ViewOp<M> {
                 end.iter().map(|&e| Sym::Known(e)).collect(),
             )),
             ViewOp::CropClip { .. }
+            | ViewOp::CropHalo { .. }
             | ViewOp::CropPad { .. }
             | ViewOp::Transpose { .. }
             | ViewOp::Reshape { .. }
@@ -549,6 +707,7 @@ impl<M: Mode> ViewOp<M> {
             ViewOp::Transpose { axes } | ViewOp::Flip { axes, .. } => axes_of::<M>(axes),
             ViewOp::Crop { .. }
             | ViewOp::CropClip { .. }
+            | ViewOp::CropHalo { .. }
             | ViewOp::CropPad { .. }
             | ViewOp::Reshape { .. }
             | ViewOp::ChannelSelect { .. }
@@ -606,7 +765,7 @@ impl<M: Mode> Op for ViewOp<M> {
     fn validate(
         &self,
         input_shapes: &[&[crate::ops::Dim]],
-        _input_dtypes: &[crate::PlannedDType],
+        input_dtypes: &[crate::PlannedDType],
     ) -> Result<(), crate::ops::validation::ValidationError> {
         use crate::ops::validation::{require_axes, ValidationError};
         let shape = input_shapes[0];
@@ -656,6 +815,10 @@ impl<M: Mode> Op for ViewOp<M> {
                 }
             }
             ViewOp::Flip { .. } => require_axes(shape, &self.axes()),
+            ViewOp::CropHalo { .. } => {
+                let asked = self.halo_window().expect("a checked window").asked;
+                asked.validate(input_shapes, input_dtypes)
+            }
             // Any window of the image plane, inside it or not.
             ViewOp::CropPad { .. } => crate::ops::validation::require_hw_or_hwc(shape),
             ViewOp::CropClip {
@@ -751,6 +914,7 @@ impl<M: Mode> Op for ViewOp<M> {
                         ViewOp::Squeeze { .. } => ("an axis", shape.len()),
                         ViewOp::Crop { .. }
                         | ViewOp::CropClip { .. }
+                        | ViewOp::CropHalo { .. }
                         | ViewOp::CropPad { .. }
                         | ViewOp::Transpose { .. }
                         | ViewOp::Reshape { .. }
@@ -821,6 +985,11 @@ impl<M: Mode> Op for ViewOp<M> {
             ViewOp::Flip { .. } => "Flip",
             ViewOp::Crop { .. } | ViewOp::Slice { .. } => "Crop",
             ViewOp::CropClip { .. } => "CropClip",
+            // Named in a refusal, which is the window's it was made from.
+            ViewOp::CropHalo { clip, .. } => match M::lit(clip) {
+                true => "CropClip",
+                false => "Crop",
+            },
             ViewOp::CropPad { .. } => "CropPad",
             ViewOp::Rotate90 => "Rotate90",
             ViewOp::Rotate180 => "Rotate180",
@@ -851,6 +1020,7 @@ impl<M: Mode> Op for ViewOp<M> {
             ViewOp::CropPad { .. } => MemoryEffect::RequiresDenseRows,
             ViewOp::Crop { .. }
             | ViewOp::CropClip { .. }
+            | ViewOp::CropHalo { .. }
             | ViewOp::Transpose { .. }
             | ViewOp::Flip { .. }
             | ViewOp::ChannelSelect { .. }
@@ -875,6 +1045,7 @@ impl<M: Mode> Op for ViewOp<M> {
             // covering the whole input.
             ViewOp::Crop { .. }
             | ViewOp::CropClip { .. }
+            | ViewOp::CropHalo { .. }
             | ViewOp::Slice { .. }
             | ViewOp::Reshape { .. } => IdentityRule::WhenShapePreserved,
             // Flip/transpose/rotate/channel-select move pixels or drop an axis
@@ -894,10 +1065,10 @@ impl<M: Mode> Op for ViewOp<M> {
 
     fn is_spatial_window(&self) -> bool {
         match self {
-            // A wire crop, clipped or not, narrows only the H/W plane: a
-            // window. A padded one also fills outside the input, which a
+            // A wire crop, clipped or not, with a halo or not, narrows only the
+            // H/W plane: a window. A padded one also fills outside the input, which a
             // pointwise op moved ahead of it would not see: not a window.
-            ViewOp::Crop { .. } | ViewOp::CropClip { .. } => true,
+            ViewOp::Crop { .. } | ViewOp::CropClip { .. } | ViewOp::CropHalo { .. } => true,
             ViewOp::CropPad { .. } => false,
             // A slice is a window only when it narrows the H/W plane and
             // leaves every further axis whole (`start == 0`, the `usize::MAX`
@@ -935,6 +1106,7 @@ impl<M: Mode> Op for ViewOp<M> {
             | ViewOp::Flip { .. }
             | ViewOp::Crop { .. }
             | ViewOp::CropClip { .. }
+            | ViewOp::CropHalo { .. }
             | ViewOp::CropPad { .. }
             | ViewOp::Slice { .. }
             | ViewOp::Rotate90
@@ -956,6 +1128,7 @@ impl<M: Mode> Op for ViewOp<M> {
             | ViewOp::Flip { .. }
             | ViewOp::Crop { .. }
             | ViewOp::CropClip { .. }
+            | ViewOp::CropHalo { .. }
             | ViewOp::CropPad { .. }
             | ViewOp::Slice { .. }
             | ViewOp::Rotate90
@@ -986,9 +1159,10 @@ impl<M: Mode> Op for ViewOp<M> {
                 Some(new_strides)
             }
             ViewOp::CropPad { .. } => None,
-            ViewOp::Crop { .. } | ViewOp::CropClip { .. } | ViewOp::Slice { .. } => {
-                Some(input_strides.to_vec())
-            }
+            ViewOp::Crop { .. }
+            | ViewOp::CropClip { .. }
+            | ViewOp::CropHalo { .. }
+            | ViewOp::Slice { .. } => Some(input_strides.to_vec()),
             ViewOp::Rotate90 => {
                 if input_strides.len() >= 2 {
                     let mut new_strides = input_strides.to_vec();
@@ -1074,7 +1248,7 @@ pub fn apply_view(buf: ViewBuffer, op: ViewOp) -> ViewBuffer {
         ViewOp::Crop { .. } | ViewOp::Slice { .. } => {
             unreachable!("a crop or slice runs as its window above")
         }
-        ViewOp::CropClip { .. } | ViewOp::CropPad { .. } => {
+        ViewOp::CropClip { .. } | ViewOp::CropHalo { .. } | ViewOp::CropPad { .. } => {
             unreachable!("clipped and padded crops are placed as slices by ViewExpr::apply_op")
         }
         ViewOp::Rotate90 => {

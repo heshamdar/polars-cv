@@ -898,9 +898,12 @@ pub enum Visibility {
     Public,
     /// A generated `LazyPipelineExpr` method only: it reads another node.
     LazyOnly,
-    /// No generated method: reached through hand-written sugar, or planned
-    /// internally.
+    /// A `_`-prefixed `Pipeline` method: reached through hand-written sugar,
+    /// or planned internally.
     Internal,
+    /// No method in any builder, and no entry in the catalogue Python is
+    /// generated from: only the optimizer makes one.
+    PlanOnly,
 }
 
 /// Read field `name` out of an op's wire object, naming the field (and the

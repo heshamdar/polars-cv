@@ -153,7 +153,7 @@ impl ViewExpr {
             // A flip a row declines is no node: every flip node flips.
             ViewOp::Flip { when: false, .. } => self.clone(),
             ViewOp::Flip { .. } => self.flip(view.axes()),
-            ViewOp::CropClip { .. } | ViewOp::CropPad { .. } => {
+            ViewOp::CropClip { .. } | ViewOp::CropHalo { .. } | ViewOp::CropPad { .. } => {
                 // The window placed in this input: its in-bounds part,
                 // then a padded crop's padding as the `pad` op.
                 let placed = view.place(&self.shape).expect("a crop has a placement");

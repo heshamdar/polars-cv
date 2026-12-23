@@ -155,15 +155,19 @@ pub(super) fn decode_hint(steps: &[CompiledStep], source: &Source) -> crate::exe
 /// when `rows_needed` reaches the image's last row or `cols_needed` passes
 /// its width. `crop_clip` is refused only with nothing inside the input, so
 /// a window that is empty or wholly above or left of the origin gives no
-/// need, and `cols_needed` is one past its left edge.
+/// need, and `cols_needed` is one past its left edge. `crop_halo` is refused
+/// as the window inside its halo is, and reads the halo's rows as well.
 fn window_need(steps: &[CompiledStep]) -> Option<(u32, u32)> {
-    use view_buffer::ops::view::ViewOp;
     use view_buffer::ViewDto;
-    let Some(OpResolver::Static(GraphStep::Buffer(ViewDto::View(op)))) =
-        steps.first().map(|s| &s.resolver)
-    else {
-        return None;
-    };
+    match steps.first().map(|s| &s.resolver) {
+        Some(OpResolver::Static(GraphStep::Buffer(ViewDto::View(op)))) => need_of(op),
+        _ => None,
+    }
+}
+
+/// [`window_need`] of one view op.
+fn need_of(op: &view_buffer::ops::view::ViewOp) -> Option<(u32, u32)> {
+    use view_buffer::ops::view::ViewOp;
     match op {
         ViewOp::Crop {
             top,
@@ -187,6 +191,10 @@ fn window_need(steps: &[CompiledStep]) -> Option<(u32, u32)> {
             }
             let cols = u32::try_from(left.saturating_add(1).max(0)).unwrap_or(u32::MAX);
             Some((u32::try_from(bottom).ok()?, cols))
+        }
+        ViewOp::CropHalo { halo, .. } => {
+            let (rows, cols) = need_of(&op.asked()?)?;
+            Some((rows.checked_add(*halo)?, cols))
         }
         _ => None,
     }

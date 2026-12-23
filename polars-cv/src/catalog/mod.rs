@@ -373,11 +373,16 @@ fn domain_cases(sample: &TypedOp, desc: &OpDesc) -> Vec<DomainCase> {
     out
 }
 
-/// The catalogue as committed in `tests/golden/op_catalog.json`.
+/// The catalogue as committed in `tests/golden/op_catalog.json`: every op a
+/// builder can write. One only the optimizer makes ([`Visibility::PlanOnly`])
+/// is not in it, so nothing is generated for it.
+///
+/// [`Visibility::PlanOnly`]: view_buffer::mode::Visibility::PlanOnly
 pub fn catalog_json() -> String {
     let samples = TypedOp::samples();
     let entries: Vec<CatalogEntry> = TypedOp::catalog()
         .into_iter()
+        .filter(|desc| desc.visibility != view_buffer::mode::Visibility::PlanOnly)
         .map(|desc| {
             let sample = samples
                 .iter()

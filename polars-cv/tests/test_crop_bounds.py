@@ -15,7 +15,7 @@ import polars as pl
 import pytest
 from PIL import Image
 
-from polars_cv import Pipeline, numpy_from_struct
+from polars_cv import OptFlags, Pipeline, numpy_from_struct
 
 from .conftest import plugin_required
 
@@ -170,3 +170,61 @@ class TestRefused:
             )
         assert "panicked" not in str(err.value), str(err.value)
         assert "[H, W]" in str(err.value), str(err.value)
+
+    @pytest.mark.parametrize("source", ["image_bytes", "array"])
+    @pytest.mark.parametrize(
+        ("window", "says"),
+        [
+            (
+                lambda p: p.crop(top=8, left=2, height=20, width=4),
+                "crop window 8..28 on axis 0 lies outside the input of shape",
+            ),
+            (
+                lambda p: p.crop(top=2, left=29, height=4, width=3),
+                "crop window 29..32 on axis 1 lies outside the input of shape",
+            ),
+            (
+                lambda p: p.crop(top=50, left=0, height=4, width=4),
+                "crop window 50..54 on axis 0 lies outside the input of shape",
+            ),
+            (
+                lambda p: p.crop(top=H + 1, left=0),
+                "crop window 13..end on axis 0 lies outside the input of shape",
+            ),
+            # Outside the image, but not by more than the filters reach.
+            (
+                lambda p: p.crop_clip(top=H + 1, left=0, height=4, width=4),
+                "crop window 13..17 on axis 0 lies entirely outside the input of shape",
+            ),
+        ],
+        ids=["past the bottom", "past the right", "below", "to the end", "clipped"],
+    )
+    @pytest.mark.parametrize(
+        "filters",
+        [
+            lambda p: p.blur(1.0),
+            lambda p: p.erode(ksize=5).blur(1.0),
+            lambda p: p.blur(1.0).invert().rank_filter(height=5, width=3),
+        ],
+        ids=["one", "two", "with a pointwise op between"],
+    )
+    def test_a_window_taken_before_a_filter_is_refused_as_written(
+        self, source: str, window, says: str, filters
+    ) -> None:
+        """The optimizer reads the window, and the pixels the filters reach
+        past it, before the filters. One the image does not hold is refused in
+        the words of the crop as written: its own bounds, and the shape of the
+        image, not of what the optimizer keeps of it."""
+        if source == "array":
+            column = pl.Series([IMAGE.tolist()], dtype=pl.Array(pl.UInt8, (H, W, 3)))
+        else:
+            column = pl.Series([_png(IMAGE)])
+        frame = pl.DataFrame({"img": column})
+        expr = pl.col("img").cv.pipe(window(filters(Pipeline().source(source))))
+        said = []
+        for flags in (OptFlags.none(), OptFlags.all()):
+            with pytest.raises(pl.exceptions.ComputeError) as err:
+                frame.select(expr.sink("tensor", opt_flags=flags))
+            said.append(str(err.value))
+        assert says in said[0], said[0]
+        assert said[1] == said[0]

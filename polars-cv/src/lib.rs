@@ -213,8 +213,8 @@ fn extension_types() -> Vec<(&'static str, pyo3_polars::PySeries)> {
         .collect()
 }
 
-/// The typed op catalogue as JSON: every typed op's name, Python method name,
-/// visibility, docs and fields. The same text is committed as
+/// The typed op catalogue as JSON: the name, Python method name, visibility,
+/// docs and fields of every op a builder can write. The same text is committed as
 /// `tests/golden/op_catalog.json`, which `scripts/gen_ops.py` reads; Python
 /// tests compare the two so a stale commit cannot pass against a newer build.
 #[pyfunction]

@@ -13,8 +13,8 @@
 //! Attributes:
 //!
 //! - variant: `#[op(name = "...", sample = {...})]`, plus `python = "..."`
-//!   (the Python name when it differs), `visibility = Internal | LazyOnly`
-//!   (default `Public`) and `mask_of = "..."` (a `LazyOnly` op that is the
+//!   (the Python name when it differs), `visibility = Internal | LazyOnly |
+//!   PlanOnly` (default `Public`) and `mask_of = "..."` (a `LazyOnly` op that is the
 //!   named op restricted to a mask, reached as that op's lazy method with
 //!   `mask=`).
 //! - field: `#[param(default = <literal>)]` — the default the wire applies

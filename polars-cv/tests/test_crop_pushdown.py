@@ -7,7 +7,7 @@ declines (palette, transparency key), which decode in full.
 
 A leading ``crop_clip`` gives its rows too, a window behind a filter gives
 the rows the filter reaches (``neighborhood_window_pushdown`` puts a
-``crop_clip`` first), and several windows sharing one decode give the lowest
+``crop_halo`` first), and several windows sharing one decode give the lowest
 of theirs.
 """
 

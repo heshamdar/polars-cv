@@ -1656,6 +1656,26 @@ fn decode_hints_follow_the_leading_static_steps() {
             r#"[{"op": "crop_clip", "top": 0, "left": 0, "height": 6, "width": 0}]"#.to_string(),
             hint(None, None, false),
         ),
+        // A halo reads its own rows past the window's; refused as the window
+        // is, by a `crop`'s right edge or a `crop_clip`'s left.
+        (
+            APPROX,
+            r#"[{"op": "crop_halo", "top": 1, "left": 3, "height": 6, "width": 4, "clip": false, "halo": 5}]"#.to_string(),
+            DecodeHint {
+                rows_needed: Some(12),
+                cols_needed: 7,
+                ..Default::default()
+            },
+        ),
+        (
+            APPROX,
+            r#"[{"op": "crop_halo", "top": 1, "left": 3, "height": 6, "width": 4, "clip": true, "halo": 5}]"#.to_string(),
+            DecodeHint {
+                rows_needed: Some(12),
+                cols_needed: 4,
+                ..Default::default()
+            },
+        ),
         // No height: to the last row.
         (
             APPROX,

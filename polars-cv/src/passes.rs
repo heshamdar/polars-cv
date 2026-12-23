@@ -445,11 +445,11 @@ mod tests {
         assert_eq!(
             got,
             [
-                // Grown by 3 on every side; the left edge clips at the image's.
-                json!({"op": "crop_clip", "top": 7, "left": -1, "height": 10, "width": 12}),
+                // The window as written, read 3 further out on every side.
+                json!({"op": "crop_halo", "top": 10, "left": 2, "height": 4, "width": 6, "clip": false, "halo": 3}),
                 json!({"op": "blur", "sigma": 1.0}),
                 // Where the window lies in what was kept: 3 rows down, and 2
-                // columns in (the grown window starts at column 0, not -1).
+                // columns in (the halo is cut at column 0).
                 json!({"op": "crop", "top": 3, "left": 2, "height": 4, "width": 6}),
             ]
         );
@@ -523,7 +523,7 @@ mod tests {
             assert!(rounds < 5, "still changing: {o:?}");
         }
         let names: Vec<&str> = o.iter().map(crate::catalog::TypedOp::name).collect();
-        assert_eq!(names, ["crop_clip", "grayscale", "blur", "crop"]);
+        assert_eq!(names, ["crop_halo", "grayscale", "blur", "crop"]);
     }
 
     /// A filter between two windows the user wrote reads only what the
@@ -541,7 +541,7 @@ mod tests {
             got[1..],
             [
                 json!({"op": "grayscale", "keepdims": true}),
-                json!({"op": "crop_clip", "top": 7, "left": 9, "height": 10, "width": 12}),
+                json!({"op": "crop_halo", "top": 10, "left": 12, "height": 4, "width": 6, "clip": false, "halo": 3}),
                 json!({"op": "blur", "sigma": 1.0}),
                 json!({"op": "crop", "top": 3, "left": 3, "height": 4, "width": 6}),
             ]
@@ -565,11 +565,11 @@ mod tests {
             }
         }
         let names: Vec<&str> = o.iter().map(crate::catalog::TypedOp::name).collect();
-        assert_eq!(names, ["crop_clip", "blur", "crop_clip", "erode", "crop"]);
+        assert_eq!(names, ["crop_halo", "blur", "crop_clip", "erode", "crop"]);
         // The first window reaches blur's 3 and erode's 2 further out.
         assert_eq!(
             crate::plan::wire(&o[0]),
-            json!({"op": "crop_clip", "top": 5, "left": 5, "height": 14, "width": 16})
+            json!({"op": "crop_halo", "top": 10, "left": 10, "height": 4, "width": 6, "clip": false, "halo": 5})
         );
     }
 

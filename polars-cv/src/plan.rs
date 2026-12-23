@@ -558,7 +558,7 @@ pub(crate) fn step(
             .chain(operands.iter().map(|o| o.dtype))
             .collect();
         step.validate(&inputs, &dtypes)
-            .map_err(|e| format!("{}(): {e}", op.name()))?;
+            .map_err(|e| format!("{}(): {e}", op.written_name()))?;
     }
 
     let ranks: Vec<Option<usize>> = ranked.iter().map(|d| d.as_ref().map(Vec::len)).collect();

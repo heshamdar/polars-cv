@@ -318,6 +318,16 @@ impl<M: Mode> GraphStep<M> {
 }
 
 impl GraphStep<view_buffer::mode::Wire> {
+    /// The wire name of the op a pipeline names to get this step, which its
+    /// refusals give (`ViewOp::written_name`).
+    pub fn written_name(&self) -> &'static str {
+        match self {
+            GraphStep::Buffer(ViewDto::View(view)) => view.written_name(),
+            _ => None,
+        }
+        .unwrap_or(self.name())
+    }
+
     /// This step as a window taken through an op reading `radius` pixels
     /// around each one: the window before that op and the window after it
     /// (`ViewOp::dilated`). `None` for a step that is not such a window.

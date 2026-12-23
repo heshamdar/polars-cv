@@ -445,12 +445,13 @@ class TestSpatialWindowPushdown:
         graph.optimize(OptFlags.all())
         # The grown window is a window like any other, so it also moves ahead
         # of the pointwise op before the blur.
-        assert _node_ops(graph) == ["crop_clip", "grayscale", "blur", "crop"]
+        assert _node_ops(graph) == ["crop_halo", "grayscale", "blur", "crop"]
         (node,) = graph._physical_nodes().values()
         grown, _, _, inner = node["ops"]
-        # blur(1.0) reads 3 pixels out.
-        assert (grown["top"], grown["left"]) == (7, 7)
-        assert (grown["height"], grown["width"]) == (14, 14)
+        # The window as written, and blur(1.0) reads 3 pixels out.
+        assert (grown["top"], grown["left"]) == (10, 10)
+        assert (grown["height"], grown["width"]) == (8, 8)
+        assert grown["halo"] == 3
         assert (inner["top"], inner["left"]) == (3, 3)
         assert (inner["height"], inner["width"]) == (8, 8)
 
