@@ -200,6 +200,7 @@ has no usable header. The rest of each header (in the file) says more.
 - [`filter.rs`](view-buffer/src/kernels/filter.rs): 2-D convolution: the interior/border split, accumulating in f32 or f64.
 - [`grid.rs`](view-buffer/src/kernels/grid.rs): The pixel-centre coordinate grid.
 - [`histogram.rs`](view-buffer/src/kernels/histogram.rs): Histogram binning: which bin a value is in, every comparison exact, and the edges, counting and quantizing loops behind `HistogramOp::execute`.
+- [`jpeg_encode.rs`](view-buffer/src/kernels/jpeg_encode.rs): Baseline JPEG encoding of 8-bit images, byte for byte the file `image` writes.
 - [`lut.rs`](view-buffer/src/kernels/lut.rs): Lookup-table reads of a u8/u16 buffer: its largest value, for the range check, and a palette's pixels.
 - [`mask.rs`](view-buffer/src/kernels/mask.rs): Mask application kernels: a mask broadcast across channels, inverted.
 - [`mod.rs`](view-buffer/src/kernels/mod.rs): Kernels: the loops that compute an op's output, one module per kind of computation.
