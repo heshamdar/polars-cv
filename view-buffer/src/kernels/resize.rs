@@ -46,6 +46,12 @@ pub(crate) fn resize_strided(
     if filter == FilterType::Nearest {
         return super::resample::nearest(&buf, w as usize, h as usize);
     }
+    // At a half and a quarter `area` is the mean of a box, and `linear` at a half.
+    if let Some(side) = super::box_mean::side(&buf, w as usize, h as usize) {
+        if filter == FilterType::Area || (filter == FilterType::Linear && side == 2) {
+            return super::box_mean::resize(&buf, side);
+        }
+    }
     // fir has no area resampler (its `Box` is a centre-sampled box, which
     // includes or drops a pixel on a rounding tie): every dtype takes the
     // exact overlap weights in f64, or the kernel that gives the same bytes.

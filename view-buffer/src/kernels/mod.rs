@@ -14,6 +14,7 @@ pub(crate) mod axis;
 pub(crate) mod bilinear;
 pub(crate) mod binary;
 pub(crate) mod blur;
+pub(crate) mod box_mean;
 pub(crate) mod canny;
 pub(crate) mod channel;
 pub(crate) mod color;

@@ -196,6 +196,7 @@ has no usable header. The rest of each header (in the file) says more.
 - [`bilinear.rs`](view-buffer/src/kernels/bilinear.rs): Two-tap bilinear resampling of u8 images, in fixed point.
 - [`binary.rs`](view-buffer/src/kernels/binary.rs): Binary-op kernels: the saturating, blending and bitwise element loops, and the blocked two-operand zip they run through.
 - [`blur.rs`](view-buffer/src/kernels/blur.rs): Separable Gaussian blur.
+- [`box_mean.rs`](view-buffer/src/kernels/box_mean.rs): Means of whole square boxes of pixels, rounded half up: a u8 image reduced to exactly a half or a quarter.
 - [`canny.rs`](view-buffer/src/kernels/canny.rs): Canny edge detection.
 - [`channel.rs`](view-buffer/src/kernels/channel.rs): Channel data movement: reorder and merge, in the buffer's own dtype.
 - [`color.rs`](view-buffer/src/kernels/color.rs): Colour kernels: conversion between colour spaces and the alpha split around it, in each dtype's colour range; the BT.601 luma authority.

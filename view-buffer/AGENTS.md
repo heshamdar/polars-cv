@@ -121,7 +121,7 @@ AVX2 is a `core::dispatch::SimdKernel` (its whole body in an
 provides (packing a view into a sink's buffer); do not hand-roll
 `is_x86_feature_detected!` + `#[target_feature]` pairs. Where a kernel is
 clearly faster with instructions the compiler does not find in portable code
-(the byte shuffles of `kernels::pairs`), it is an
+(the byte shuffles of `kernels::pairs` and `kernels::box_mean`), it is an
 `IntrinsicKernel`: `dispatch()` tells it which build is running, and it keeps
 portable code for the baseline one. Only AVX2 is enabled,
 never FMA, so both builds are bit-identical, and every debug-build call asserts
