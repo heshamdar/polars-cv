@@ -1948,7 +1948,7 @@ mod cast_round_tests {
 #[cfg(test)]
 mod scalar_dual_path_tests {
     //! The scalar arithmetic is written twice — the f32 bulk kernel
-    //! (`apply_fused_op_passes`) and `ScalarOp::apply_f64` (the f64 cold path).
+    //! (the element-wise engine's `Passes`) and `ScalarOp::apply_f64` (the f64 cold path).
     //! These tests pin the two paths to each other so an edit to one that is
     //! not mirrored in the other fails loudly.
     use crate::ops::scalar::{FusedKernel, ScalarOp};

@@ -149,7 +149,7 @@ contrast, normalize, fused chains) run only through `kernels::elementwise::apply
 it lowers the op to a `FusedKernel` (`lower_to_scalars`, shared with fusion),
 picks integer arithmetic for an integer affine kernel over 8/16-bit input into
 the same dtype (`invert`, integer shifts), a lookup table (only for work that
-cannot vectorise, such as `powf`, or per-channel kernels, over 8/16-bit input),
+cannot vectorise, such as `powf`, over 8/16-bit input),
 blocked streaming for an integer result, or one f32 pass, and writes in place when
 `ViewBuffer::unique_contiguous_mut` allows. A table read is slower than a
 vectorised `255 - x`, so a cheap kernel never takes one. Do not add a per-op

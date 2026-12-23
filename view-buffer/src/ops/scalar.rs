@@ -101,11 +101,37 @@ impl ScalarOp {
         }
     }
 
+    /// The op's constants, 0 for one it does not have: what differs between
+    /// the per-channel kernels of one chain.
+    pub(crate) fn constants(&self) -> [f64; 2] {
+        match *self {
+            ScalarOp::Add(c)
+            | ScalarOp::Sub(c)
+            | ScalarOp::Mul(c)
+            | ScalarOp::Div(c)
+            | ScalarOp::Pow(c)
+            | ScalarOp::Min(c)
+            | ScalarOp::Max(c) => [c, 0.0],
+            ScalarOp::Clamp(lo, hi) => [lo, hi],
+            ScalarOp::Neg
+            | ScalarOp::Abs
+            | ScalarOp::Sqrt
+            | ScalarOp::Square
+            | ScalarOp::Recip
+            | ScalarOp::Sign
+            | ScalarOp::Floor
+            | ScalarOp::Ceil
+            | ScalarOp::Round
+            | ScalarOp::Trunc
+            | ScalarOp::Relu => [0.0, 0.0],
+        }
+    }
+
     /// Evaluate the op on a single `f64` value.
     ///
     /// This is the **f64 cold path** authority: an unfused scalar op on an
     /// `f64` buffer computes here so `PromoteToFloat`'s f64-preserving contract
-    /// holds (the bulk f32 kernel in `apply_fused_op_passes` handles every
+    /// holds (the element-wise engine's f32 passes handle every
     /// other dtype). The two must agree; `scalar_f64_matches_f32_kernel` in the
     /// buffer tests pins that. Constants are used as given, in f64.
     #[inline]

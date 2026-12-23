@@ -388,29 +388,50 @@ fn channel_first(parent: &ViewBuffer) -> ViewBuffer {
     })
 }
 
-/// Per-channel kernels (a preset normalize: a table for 8-bit input, blocks
-/// of passes otherwise) read an element's channel from its position in the
-/// buffer. A block or a run of a view can start inside a pixel: blocks are
-/// 2,048 elements, not a whole number of 3-channel pixels, and a
-/// channel-first view is handed out in scratch-sized runs. Images big enough
-/// for several blocks and runs, on every layout, must agree with the oracle.
+/// Per-channel kernels (a preset normalize) read an element's channel from
+/// its position in the buffer. A block or a run of a view can start inside a
+/// pixel: a block is 2,040 elements, not a whole number of 7-channel pixels,
+/// and a channel-first view is handed out in scratch-sized runs. Images big
+/// enough for several blocks and runs, on every layout, with channel counts
+/// that divide a pass's lanes and ones that do not, must agree with the
+/// oracle.
 #[test]
 fn per_channel_kernels_match_the_legacy_code_across_blocks_and_runs() {
-    let ops: Vec<ComputeOp> = [DType::F32, DType::U8, DType::I16]
-        .into_iter()
-        .map(|out| ComputeOp::NormalizePreset {
-            mean: vec![100.5, -3.25, 17.0],
-            std: vec![57.1, 3.0, 0.5],
-            out_dtype: Some(out),
-        })
-        .collect();
-    for dtype in [DType::U8, DType::I16, DType::U32, DType::F32] {
-        let parent = sample(dtype, 61, 53, 3);
-        let mut views = layouts(&parent, true);
-        views.push(("channel_first", channel_first(&parent)));
-        for (layout, view) in views {
-            for op in &ops {
-                check(op, &view, &format!("{op:?} on {dtype:?} 61x53x3 {layout}"));
+    for channels in [1, 2, 3, 4, 5, 7, 24, 31] {
+        let ops: Vec<ComputeOp> = [DType::F32, DType::U8, DType::I16]
+            .into_iter()
+            .map(|out| ComputeOp::NormalizePreset {
+                mean: (0..channels).map(|c| 100.5 - 7.25 * c as f32).collect(),
+                std: (0..channels).map(|c| 57.1 / (c + 1) as f32).collect(),
+                out_dtype: Some(out),
+            })
+            .collect();
+        for dtype in [DType::U8, DType::I16, DType::U32, DType::F32] {
+            let parent = sample(dtype, 61, 53, channels);
+            let mut views = layouts(&parent, true);
+            views.push(("channel_first", channel_first(&parent)));
+            for (layout, view) in views {
+                for op in &ops {
+                    let label = format!("{op:?} on {dtype:?} 61x53x{channels} {layout}");
+                    check(op, &view, &label);
+                }
+            }
+        }
+    }
+}
+
+/// Every op over every length a pass splits differently: shorter than a group
+/// of lanes, whole groups, and each remainder past a block.
+#[test]
+fn every_op_matches_the_legacy_code_on_every_length() {
+    for dtype in [DType::U8, DType::F32] {
+        let values = sample(dtype, 1, super::BLOCK + 70, 1);
+        for n in (1..70).chain(super::BLOCK - 2..super::BLOCK + 70) {
+            let view = values.slice(&[0, 0, 0], &[1, n, 1]).to_contiguous();
+            for op in per_value_ops() {
+                if !matches!(op, ComputeOp::NormalizePreset { .. }) {
+                    check(&op, &view, &format!("{op:?} on {dtype:?} of {n}"));
+                }
             }
         }
     }
@@ -534,7 +555,7 @@ fn the_strategy_tables_only_costly_kernels_over_enumerable_input() {
             Strategy::Blocked,
         ),
         ("u8 gamma", DType::U8, 10, gamma(), Strategy::Lut),
-        ("i8 preset", DType::I8, 12, preset(), Strategy::Lut),
+        ("i8 preset", DType::I8, 12, preset(), Strategy::Blocked),
         (
             "small u16 gamma",
             DType::U16,
@@ -550,17 +571,24 @@ fn the_strategy_tables_only_costly_kernels_over_enumerable_input() {
             Strategy::Lut,
         ),
         (
-            "small i16 preset",
-            DType::I16,
-            3 * 65_536 - 3,
-            preset(),
-            Strategy::Blocked,
-        ),
-        (
             "large i16 preset",
             DType::I16,
             3 * 65_536,
             preset(),
+            Strategy::Blocked,
+        ),
+        (
+            "small i16 gamma per channel",
+            DType::I16,
+            3 * 65_536 - 3,
+            vec![gamma().remove(0); 3],
+            Strategy::Blocked,
+        ),
+        (
+            "large i16 gamma per channel",
+            DType::I16,
+            3 * 65_536,
+            vec![gamma().remove(0); 3],
             Strategy::Lut,
         ),
         ("u32 gamma", DType::U32, 1 << 20, gamma(), Strategy::Blocked),

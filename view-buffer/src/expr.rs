@@ -988,7 +988,7 @@ mod scalar_op_tests {
     }
 
     /// Each scalar op, executed as a lone `ComputeOp::Scalar`, matches its
-    /// reference formula. Pins every `apply_fused_op_passes` arm.
+    /// reference formula. Pins every arm of the engine's f32 passes.
     #[test]
     fn scalar_op_matches_reference_f32() {
         let data: Vec<f32> = vec![-2.5, -1.0, -0.4, 0.0, 0.4, 1.0, 2.5, 4.0];

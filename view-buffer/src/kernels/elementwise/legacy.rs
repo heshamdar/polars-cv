@@ -536,7 +536,7 @@ pub(super) fn try_apply_fused_kernel_inplace(this: &mut ViewBuffer, kernel: &Fus
     // operation that LLVM can auto-vectorize with SIMD (the closure is
     // known at compile time within each match arm, unlike the old
     // chunk-then-ops order which blocked auto-vectorization).
-    crate::kernels::elementwise::apply_fused_op_passes(data, &kernel.ops);
+    apply_fused_op_passes(data, &kernel.ops);
     true
 }
 
@@ -556,7 +556,7 @@ pub(super) fn apply_fused_kernel(this: &ViewBuffer, kernel: &FusedKernel) -> Vie
     let mut acc: Vec<f32> = gather_to_f32(this, total_elems);
 
     // One full-array pass per op (auto-vectorized; see inplace docs).
-    crate::kernels::elementwise::apply_fused_op_passes(&mut acc, &kernel.ops);
+    apply_fused_op_passes(&mut acc, &kernel.ops);
 
     // Convert to the kernel's output dtype while writing the result.
     finish_fused_output(acc, this.layout.shape.clone(), kernel.out_dtype)
@@ -674,5 +674,123 @@ fn gather_to_f32(this: &ViewBuffer, total_elems: usize) -> Vec<f32> {
         DType::I64 => gather_strided!(i64),
         DType::F32 => gather_strided!(f32),
         DType::F64 => gather_strided!(f64),
+    }
+}
+
+/// The engine's former f32 passes, moved here verbatim when its loops took
+/// per-channel constants: apply each fused scalar op as a full-array pass over
+/// `f32` data.
+///
+/// One pass per op (vs one pass total) costs slightly more bandwidth but lets
+/// LLVM auto-vectorize each inner loop with AVX/AVX2/NEON — the inner loop is
+/// a simple scalar operation with no enum dispatch. The bandwidth tradeoff
+/// breaks even at ~2 ops for typical L2-resident sizes.
+fn apply_fused_op_passes(data: &mut [f32], ops: &[ScalarOp]) {
+    for op in ops {
+        match op {
+            ScalarOp::Add(c) => {
+                let c = *c as f32;
+                for x in data.iter_mut() {
+                    *x += c;
+                }
+            }
+            ScalarOp::Sub(c) => {
+                let c = *c as f32;
+                for x in data.iter_mut() {
+                    *x -= c;
+                }
+            }
+            ScalarOp::Mul(c) => {
+                let c = *c as f32;
+                for x in data.iter_mut() {
+                    *x *= c;
+                }
+            }
+            ScalarOp::Div(c) => {
+                let c = *c as f32;
+                for x in data.iter_mut() {
+                    *x /= c;
+                }
+            }
+            ScalarOp::Pow(c) => {
+                let c = *c as f32;
+                for x in data.iter_mut() {
+                    *x = x.powf(c);
+                }
+            }
+            ScalarOp::Neg => {
+                for x in data.iter_mut() {
+                    *x = -*x;
+                }
+            }
+            ScalarOp::Abs => {
+                for x in data.iter_mut() {
+                    *x = x.abs();
+                }
+            }
+            ScalarOp::Sqrt => {
+                for x in data.iter_mut() {
+                    *x = x.sqrt();
+                }
+            }
+            ScalarOp::Square => {
+                for x in data.iter_mut() {
+                    *x *= *x;
+                }
+            }
+            ScalarOp::Recip => {
+                for x in data.iter_mut() {
+                    *x = 1.0 / *x;
+                }
+            }
+            ScalarOp::Min(c) => {
+                let c = *c as f32;
+                for x in data.iter_mut() {
+                    *x = crate::ops::util::minimum(*x, c);
+                }
+            }
+            ScalarOp::Max(c) => {
+                let c = *c as f32;
+                for x in data.iter_mut() {
+                    *x = crate::ops::util::maximum(*x, c);
+                }
+            }
+            ScalarOp::Sign => {
+                for x in data.iter_mut() {
+                    *x = crate::ops::scalar::signum_numpy(*x);
+                }
+            }
+            ScalarOp::Floor => {
+                for x in data.iter_mut() {
+                    *x = x.floor();
+                }
+            }
+            ScalarOp::Ceil => {
+                for x in data.iter_mut() {
+                    *x = x.ceil();
+                }
+            }
+            ScalarOp::Round => {
+                for x in data.iter_mut() {
+                    *x = x.round_ties_even();
+                }
+            }
+            ScalarOp::Trunc => {
+                for x in data.iter_mut() {
+                    *x = x.trunc();
+                }
+            }
+            ScalarOp::Relu => {
+                for x in data.iter_mut() {
+                    *x = crate::ops::util::maximum(*x, 0.0);
+                }
+            }
+            ScalarOp::Clamp(lo, hi) => {
+                let (lo, hi) = (*lo as f32, *hi as f32);
+                for x in data.iter_mut() {
+                    *x = x.clamp(lo, hi);
+                }
+            }
+        }
     }
 }

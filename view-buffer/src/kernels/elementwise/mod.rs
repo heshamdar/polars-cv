@@ -8,7 +8,7 @@
 //!
 //! An op is first **lowered** ([`lower_to_scalars`], shared with fusion) to a
 //! [`FusedKernel`]: read each element as f32, run the kernel's scalar passes
-//! ([`apply_fused_op_passes`], the one f32 arithmetic authority), write
+//! ([`Passes`], the one f32 arithmetic), write
 //! `out_dtype` through the conversion rule. Ops with statistics (`normalize`,
 //! `adjust_contrast`) compute them first ([`stats`]) and lower to a kernel
 //! over the resulting constants. f64 input to the float-preserving ops
@@ -20,12 +20,14 @@
 //! - **Integer affine** when the kernel is exactly `clamp(±x + c)` over
 //!   8/16-bit input into the same dtype (`invert`, an integer shift).
 //! - **Lookup table** for 8-bit input, and 16-bit input with at least 65,536
-//!   elements per table, when the work cannot vectorise (`powf`) or differs
-//!   per channel: the kernel runs over every possible input value once and
-//!   each element becomes a table read. The table is built by the same
-//!   passes and conversion, so the result is identical by construction.
+//!   elements per table, when the work cannot vectorise (`powf`): the kernel
+//!   runs over every possible input value once and each element becomes a
+//!   table read. The table is built by the same passes and conversion, so the
+//!   result is identical by construction.
 //! - **Blocked** otherwise: blocks of elements read as f32 into an L1
-//!   scratch, run through the passes, stored by the conversion rule.
+//!   scratch (an f32 output's own block), run through the passes, stored by
+//!   the conversion rule. Constants that differ per channel repeat along the
+//!   block, so a per-channel kernel is the same vectorised loop.
 //!
 //! Each strategy is an element map; *where* it reads and writes is the one
 //! traversal's decision (`core::map`): **in place** when the buffer is its
@@ -34,7 +36,7 @@
 //! Statistics are read the same way.
 
 use std::marker::PhantomData;
-use std::mem::MaybeUninit;
+use std::mem::{discriminant, MaybeUninit};
 
 use crate::core::buffer::ViewBuffer;
 use crate::core::convert::{convert_slice, CastFrom};
@@ -44,6 +46,7 @@ use crate::core::map::{map_new, map_owned, ElementMap, ElementMapInPlace};
 use crate::ops::compute::{ComputeOp, NormalizeMethod};
 use crate::ops::scalar::{FusedKernel, ScalarOp};
 use crate::ops::traits::Op;
+use smallvec::SmallVec;
 
 #[cfg(test)]
 mod legacy;
@@ -320,12 +323,12 @@ pub(crate) enum Strategy {
 /// A kernel that is an integer affine map of 8/16-bit input into the same
 /// dtype runs in integers ([`int_affine`]).
 ///
-/// A lookup table pays only when the per-value work cannot vectorise, or
-/// differs per channel: a `powf` per element (gamma) or a per-channel
-/// normalize. It needs an enumerable input (8-bit; 16-bit once there are at
-/// least as many elements per table as entries). A vectorisable kernel such
-/// as `255 - x` streams faster than a table read (measured 0.23 vs 4.1 ms
-/// for a 1024² RGB u8 invert). Everything else streams in blocks.
+/// A lookup table pays only when the per-value work cannot vectorise: a
+/// `powf` per element (gamma). It needs an enumerable input (8-bit; 16-bit
+/// once there are at least as many elements per table as entries). A
+/// vectorisable kernel such as `255 - x` streams faster than a table read
+/// (measured 0.23 vs 4.1 ms for a 1024² RGB u8 invert), one with constants
+/// per channel included. Everything else streams in blocks.
 pub(crate) fn strategy(in_dtype: DType, n_elems: usize, kernels: &[FusedKernel]) -> Strategy {
     let tables = kernels.len();
     if let [kernel] = kernels {
@@ -342,10 +345,9 @@ pub(crate) fn strategy(in_dtype: DType, n_elems: usize, kernels: &[FusedKernel])
         DType::U16 | DType::I16 => n_elems >= tables * (1 << 16),
         _ => false,
     };
-    let costly = tables > 1
-        || kernels
-            .iter()
-            .any(|k| k.ops.iter().any(scalar_op_is_costly));
+    let costly = kernels
+        .iter()
+        .any(|k| k.ops.iter().any(scalar_op_is_costly));
     if enumerable && costly {
         Strategy::Lut
     } else {
@@ -535,59 +537,221 @@ impl<T: ViewType + std::ops::Not<Output = T>> ElementMapInPlace<T> for Not {
     }
 }
 
-/// Elements per block of the blocked strategy: an 8 KiB f32 scratch on the
-/// stack, well inside L1.
-const BLOCK: usize = 2048;
+/// Values a per-channel pass handles together. A multiple of the usual channel
+/// counts (2, 3, 4, 6, 8), so that a channel's constant sits in the same lane
+/// of every group, and of every vector width.
+const LANES: usize = 24;
 
-/// The blocked strategy's map: each block of elements is read as f32 into a
-/// stack scratch, run through the kernels' passes, and stored as `D`. One
-/// kernel applies to every element; `C` kernels apply per channel of a
-/// channels-last buffer, element `i` of the buffer being channel `i % C`.
-struct Blocked<'a, S, D> {
-    kernels: &'a [FusedKernel],
+/// Elements per block of the blocked strategy: whole groups of lanes, in an
+/// f32 scratch of just under 8 KiB on the stack, well inside L1.
+const BLOCK: usize = 85 * LANES;
+
+/// One constant of a pass in the order the elements meet it: element `i` of
+/// the buffer takes channel `i % channels`'s.
+struct Constant {
+    /// The channels' values repeated for a period (at least [`LANES`] values,
+    /// for more than one channel), then one more pixel, so that a period from
+    /// any channel is a slice of it.
+    values: SmallVec<[f32; 32]>,
+    channels: usize,
+}
+
+impl Constant {
+    fn new(per_channel: impl ExactSizeIterator<Item = f64> + Clone) -> Self {
+        let channels = per_channel.len();
+        let period = match channels {
+            1 => 1,
+            _ => channels * LANES.div_ceil(channels),
+        };
+        Constant {
+            values: per_channel
+                .map(|c| c as f32)
+                .cycle()
+                .take(period + channels)
+                .collect(),
+            channels,
+        }
+    }
+
+    /// One period, starting at the constant of the buffer's element `at`.
+    #[inline(always)]
+    fn starting_at(&self, at: usize) -> &[f32] {
+        let first = at % self.channels;
+        &self.values[first..first + self.values.len() - self.channels]
+    }
+}
+
+/// What one pass over a block computes.
+enum Pass {
+    Op(ScalarOp),
+    /// `(x - a) / b`: the two ops every normalize ends in or is, in one pass,
+    /// which takes little longer than the division alone.
+    SubDiv,
+}
+
+/// The scalar passes of a chain: **the one f32 arithmetic** of every kernel.
+///
+/// Each op is a pass over the whole block, a loop with nothing to decide in
+/// it, so the compiler vectorises it. One kernel applies to every element; `C`
+/// kernels, the same ops over other constants, apply per channel of a
+/// channels-last buffer: a pass then reads its constants from a pattern that
+/// repeats along the elements.
+struct Passes(Vec<(Pass, [Constant; 2])>);
+
+impl Passes {
+    /// # Panics
+    /// Panics unless the kernels are one chain of ops, differing in their
+    /// constants alone, and every `clamp`'s bounds are ordered.
+    fn new(kernels: &[FusedKernel]) -> Self {
+        let chain = &kernels[0].ops;
+        assert!(
+            kernels.iter().all(|k| k.ops.len() == chain.len()
+                && k.ops
+                    .iter()
+                    .zip(chain)
+                    .all(|(a, b)| discriminant(a) == discriminant(b))),
+            "internal: per-channel kernels must be one chain of ops"
+        );
+        // Constant `k` of op `i`, over the channels.
+        let constant = |i: usize, k: usize| {
+            Constant::new(kernels.iter().map(move |f| f.ops[i].constants()[k]))
+        };
+        let mut passes = Vec::with_capacity(chain.len());
+        let mut i = 0;
+        while let Some(op) = chain.get(i) {
+            if let (ScalarOp::Sub(_), Some(ScalarOp::Div(_))) = (op, chain.get(i + 1)) {
+                passes.push((Pass::SubDiv, [constant(i, 0), constant(i + 1, 0)]));
+                i += 2;
+                continue;
+            }
+            let [a, b] = [constant(i, 0), constant(i, 1)];
+            if let ScalarOp::Clamp(..) = op {
+                assert!(
+                    a.values.iter().zip(&b.values).all(|(lo, hi)| lo <= hi),
+                    "clamp: the lower bound is above the upper one, or one is NaN"
+                );
+            }
+            passes.push((Pass::Op(op.clone()), [a, b]));
+            i += 1;
+        }
+        Passes(passes)
+    }
+
+    /// Every op over `data`, whose first value is element `at` of the buffer.
+    #[inline(always)]
+    fn run(&self, data: &mut [f32], at: usize) {
+        use crate::ops::scalar::signum_numpy;
+        use crate::ops::util::{maximum, minimum};
+        for (pass, [a, b]) in &self.0 {
+            let (a, b) = (a.starting_at(at), b.starting_at(at));
+            match pass {
+                Pass::SubDiv => map_block(data, a, b, |x, sub, div| (x - sub) / div),
+                Pass::Op(op) => match op {
+                    ScalarOp::Add(_) => map_block(data, a, b, |x, c, _| x + c),
+                    ScalarOp::Sub(_) => map_block(data, a, b, |x, c, _| x - c),
+                    ScalarOp::Mul(_) => map_block(data, a, b, |x, c, _| x * c),
+                    ScalarOp::Div(_) => map_block(data, a, b, |x, c, _| x / c),
+                    ScalarOp::Pow(_) => map_block(data, a, b, |x, c, _| x.powf(c)),
+                    ScalarOp::Neg => map_block(data, a, b, |x, _, _| -x),
+                    ScalarOp::Abs => map_block(data, a, b, |x, _, _| x.abs()),
+                    ScalarOp::Sqrt => map_block(data, a, b, |x, _, _| x.sqrt()),
+                    ScalarOp::Square => map_block(data, a, b, |x, _, _| x * x),
+                    ScalarOp::Recip => map_block(data, a, b, |x, _, _| 1.0 / x),
+                    ScalarOp::Min(_) => map_block(data, a, b, |x, c, _| minimum(x, c)),
+                    ScalarOp::Max(_) => map_block(data, a, b, |x, c, _| maximum(x, c)),
+                    ScalarOp::Sign => map_block(data, a, b, |x, _, _| signum_numpy(x)),
+                    ScalarOp::Floor => map_block(data, a, b, |x, _, _| x.floor()),
+                    ScalarOp::Ceil => map_block(data, a, b, |x, _, _| x.ceil()),
+                    ScalarOp::Round => map_block(data, a, b, |x, _, _| x.round_ties_even()),
+                    ScalarOp::Trunc => map_block(data, a, b, |x, _, _| x.trunc()),
+                    ScalarOp::Relu => map_block(data, a, b, |x, _, _| maximum(x, 0.0)),
+                    // `f32::clamp` without its check of the bounds, which
+                    // `new` made: checked per lane, the loop stays scalar.
+                    ScalarOp::Clamp(..) => map_block(data, a, b, |x, lo, hi| {
+                        let x = if x < lo { lo } else { x };
+                        if x > hi {
+                            hi
+                        } else {
+                            x
+                        }
+                    }),
+                },
+            }
+        }
+    }
+}
+
+/// `x = f(x, a, b)` for every value of `data`, the constants `a` and `b`
+/// repeating along it.
+#[inline(always)]
+fn map_block(data: &mut [f32], a: &[f32], b: &[f32], f: impl Fn(f32, f32, f32) -> f32) {
+    if let (&[a], &[b]) = (a, b) {
+        for x in data.iter_mut() {
+            *x = f(*x, a, b);
+        }
+    } else if let (Ok(a), Ok(b)) = (<[f32; LANES]>::try_from(a), <[f32; LANES]>::try_from(b)) {
+        let (groups, rest) = data.as_chunks_mut::<LANES>();
+        for group in groups {
+            for i in 0..LANES {
+                group[i] = f(group[i], a[i], b[i]);
+            }
+        }
+        for (i, x) in rest.iter_mut().enumerate() {
+            *x = f(*x, a[i], b[i]);
+        }
+    } else {
+        // A channel count `LANES` is no multiple of.
+        for group in data.chunks_mut(a.len()) {
+            for ((x, &a), &b) in group.iter_mut().zip(a).zip(b) {
+                *x = f(*x, a, b);
+            }
+        }
+    }
+}
+
+impl SimdKernelMut<f32> for Passes {
+    #[inline(always)]
+    fn run_mut(&self, data: &mut [f32]) {
+        self.run(data, 0);
+    }
+}
+
+/// The blocked strategy's map: each block of elements is read as f32, run
+/// through the kernels' passes and stored as `D`.
+struct Blocked<S, D> {
+    passes: Passes,
     _types: PhantomData<fn(S) -> D>,
 }
 
-impl<'a, S, D> Blocked<'a, S, D> {
-    fn new(kernels: &'a [FusedKernel]) -> Self {
+impl<S: ViewType, D> Blocked<S, D>
+where
+    f32: CastFrom<S>,
+{
+    fn new(kernels: &[FusedKernel]) -> Self {
         Blocked {
-            kernels,
+            passes: Passes::new(kernels),
             _types: PhantomData,
         }
     }
 
-    /// The kernels' passes over one block of f32 values, the first being
-    /// element `at` of the buffer.
+    /// The f32 result for `src`, a block whose first element is `at`, computed
+    /// in the first `src.len()` slots of `acc`.
     #[inline(always)]
-    fn passes(&self, acc: &mut [f32], at: usize) {
-        let kernels = self.kernels;
-        if let [kernel] = kernels {
-            apply_fused_op_passes(acc, &kernel.ops);
-            return;
+    fn compute<'a>(&self, src: &[S], acc: &'a mut [MaybeUninit<f32>], at: usize) -> &'a mut [f32] {
+        let acc = &mut acc[..src.len()];
+        for (a, &x) in acc.iter_mut().zip(src) {
+            a.write(f32::cast_from(x));
         }
-        // Per channel: channel `c`'s values in the block, gathered into a
-        // second scratch, run, and scattered back, so the passes stay the
-        // single f32 arithmetic.
-        let channels = kernels.len();
-        let mut lane = [0.0f32; BLOCK];
-        for (c, kernel) in kernels.iter().enumerate() {
-            let first = (c + channels - at % channels) % channels;
-            let values = acc.iter().skip(first).step_by(channels);
-            let len = values.len();
-            for (l, &v) in lane.iter_mut().zip(values) {
-                *l = v;
-            }
-            apply_fused_op_passes(&mut lane[..len], &kernel.ops);
-            for (v, &l) in acc.iter_mut().skip(first).step_by(channels).zip(&lane) {
-                *v = l;
-            }
-        }
+        // SAFETY: `acc` is as long as `src`, so the loop wrote every slot.
+        let acc = unsafe { acc.assume_init_mut() };
+        self.passes.run(acc, at);
+        acc
     }
 }
 
 // SAFETY: the blocks of `dst` pair up with those of `src`, and each block
 // writes one value per element.
-unsafe impl<S, D> ElementMap<S, D> for Blocked<'_, S, D>
+unsafe impl<S, D> ElementMap<S, D> for Blocked<S, D>
 where
     S: ViewType,
     D: ViewType + CastFrom<f32>,
@@ -596,12 +760,14 @@ where
     #[inline(always)]
     fn map_into(&self, src: &[S], dst: &mut [MaybeUninit<D>], at: usize) {
         for (k, (src, dst)) in src.chunks(BLOCK).zip(dst.chunks_mut(BLOCK)).enumerate() {
-            let mut acc = [0.0f32; BLOCK];
-            let acc = &mut acc[..src.len()];
-            for (a, &x) in acc.iter_mut().zip(src) {
-                *a = f32::cast_from(x);
+            let at = at + k * BLOCK;
+            if let Some(dst) = as_f32_slots(dst) {
+                // An f32 result is computed where it is stored.
+                self.compute(src, dst, at);
+                continue;
             }
-            self.passes(acc, at + k * BLOCK);
+            let mut scratch = [const { MaybeUninit::uninit() }; BLOCK];
+            let acc = self.compute(src, &mut scratch, at);
             for (d, &a) in dst.iter_mut().zip(acc.iter()) {
                 d.write(D::cast_from(a));
             }
@@ -609,29 +775,24 @@ where
     }
 }
 
-impl<S> ElementMapInPlace<S> for Blocked<'_, S, S>
+impl<S> ElementMapInPlace<S> for Blocked<S, S>
 where
     S: ViewType + CastFrom<f32>,
     f32: CastFrom<S>,
 {
     #[inline(always)]
     fn map_in_place(&self, data: &mut [S]) {
-        if let Some(data) = as_f32_mut(data) {
-            // Already f32: the passes run on the buffer's own blocks, with no
-            // copy into the scratch and back (the conversions would be the
-            // identity). Blocked, so a chain of passes stays in L1.
-            for (k, block) in data.chunks_mut(BLOCK).enumerate() {
-                self.passes(block, k * BLOCK);
-            }
-            return;
-        }
         for (k, block) in data.chunks_mut(BLOCK).enumerate() {
-            let mut acc = [0.0f32; BLOCK];
-            let acc = &mut acc[..block.len()];
-            for (a, &x) in acc.iter_mut().zip(block.iter()) {
-                *a = f32::cast_from(x);
+            let at = k * BLOCK;
+            if let Some(block) = as_f32_mut(block) {
+                // Already f32: the passes run on the buffer's own blocks, with
+                // no copy into the scratch and back (the conversions would be
+                // the identity). Blocked, so a chain of passes stays in L1.
+                self.passes.run(block, at);
+                continue;
             }
-            self.passes(acc, k * BLOCK);
+            let mut scratch = [const { MaybeUninit::uninit() }; BLOCK];
+            let acc = self.compute(block, &mut scratch, at);
             for (x, &a) in block.iter_mut().zip(acc.iter()) {
                 *x = S::cast_from(a);
             }
@@ -646,6 +807,15 @@ fn as_f32_mut<S: ViewType>(data: &mut [S]) -> Option<&mut [f32]> {
         // SAFETY: `S::DTYPE` is `F32` only for `S = f32` (`ViewType`'s one
         // implementation per dtype), so this is the same slice.
         unsafe { std::slice::from_raw_parts_mut(data.as_mut_ptr().cast::<f32>(), data.len()) }
+    })
+}
+
+/// [`as_f32_mut`] for slots not yet written.
+#[inline(always)]
+fn as_f32_slots<D: ViewType>(slots: &mut [MaybeUninit<D>]) -> Option<&mut [MaybeUninit<f32>]> {
+    (D::DTYPE == DType::F32).then(|| {
+        // SAFETY: as in `as_f32_mut`: `D` is `f32`, so this is the same slice.
+        unsafe { std::slice::from_raw_parts_mut(slots.as_mut_ptr().cast(), slots.len()) }
     })
 }
 
@@ -788,7 +958,8 @@ impl<S: LutIndex, D: ViewType + CastFrom<f32>> Lut<S, D> {
         let mut table: Vec<D> = Vec::with_capacity(kernels.len() * S::DOMAIN);
         for kernel in kernels {
             let mut values = domain.clone();
-            run_passes(&mut values, &kernel.ops);
+            // Dispatched, so the wheels round a vector at a time.
+            dispatch_mut(&Passes::new(std::slice::from_ref(kernel)), &mut values);
             table.extend(convert_slice::<f32, D>(&values));
         }
         Lut::from_tables(table, kernels.len())
@@ -917,23 +1088,6 @@ fn lookup<D: Copy>(table: &[D], i: usize) -> D {
     debug_assert!(i < table.len());
     // SAFETY: see above; every caller indexes as `c * DOMAIN + index()`.
     unsafe { *table.get_unchecked(i) }
-}
-
-/// The scalar passes, dispatched so the wheels get AVX2 (vector rounding for
-/// floor/ceil/round/trunc on an SSE2 baseline).
-fn run_passes(data: &mut [f32], ops: &[ScalarOp]) {
-    dispatch_mut(&Passes { ops }, data);
-}
-
-struct Passes<'a> {
-    ops: &'a [ScalarOp],
-}
-
-impl SimdKernelMut<f32> for Passes<'_> {
-    #[inline(always)]
-    fn run_mut(&self, data: &mut [f32]) {
-        apply_fused_op_passes(data, self.ops);
-    }
 }
 
 /// f64 input to a float-preserving op: each element through the ops in
@@ -1353,122 +1507,5 @@ pub(crate) fn lower_to_scalars(
             true
         }
         _ => false,
-    }
-}
-
-/// Apply each fused scalar op as a full-array pass over `f32` data.
-///
-/// One pass per op (vs one pass total) costs slightly more bandwidth but lets
-/// LLVM auto-vectorize each inner loop with AVX/AVX2/NEON — the inner loop is
-/// a simple scalar operation with no enum dispatch. The bandwidth tradeoff
-/// breaks even at ~2 ops for typical L2-resident sizes.
-#[inline(always)]
-pub(crate) fn apply_fused_op_passes(data: &mut [f32], ops: &[ScalarOp]) {
-    for op in ops {
-        match op {
-            ScalarOp::Add(c) => {
-                let c = *c as f32;
-                for x in data.iter_mut() {
-                    *x += c;
-                }
-            }
-            ScalarOp::Sub(c) => {
-                let c = *c as f32;
-                for x in data.iter_mut() {
-                    *x -= c;
-                }
-            }
-            ScalarOp::Mul(c) => {
-                let c = *c as f32;
-                for x in data.iter_mut() {
-                    *x *= c;
-                }
-            }
-            ScalarOp::Div(c) => {
-                let c = *c as f32;
-                for x in data.iter_mut() {
-                    *x /= c;
-                }
-            }
-            ScalarOp::Pow(c) => {
-                let c = *c as f32;
-                for x in data.iter_mut() {
-                    *x = x.powf(c);
-                }
-            }
-            ScalarOp::Neg => {
-                for x in data.iter_mut() {
-                    *x = -*x;
-                }
-            }
-            ScalarOp::Abs => {
-                for x in data.iter_mut() {
-                    *x = x.abs();
-                }
-            }
-            ScalarOp::Sqrt => {
-                for x in data.iter_mut() {
-                    *x = x.sqrt();
-                }
-            }
-            ScalarOp::Square => {
-                for x in data.iter_mut() {
-                    *x *= *x;
-                }
-            }
-            ScalarOp::Recip => {
-                for x in data.iter_mut() {
-                    *x = 1.0 / *x;
-                }
-            }
-            ScalarOp::Min(c) => {
-                let c = *c as f32;
-                for x in data.iter_mut() {
-                    *x = crate::ops::util::minimum(*x, c);
-                }
-            }
-            ScalarOp::Max(c) => {
-                let c = *c as f32;
-                for x in data.iter_mut() {
-                    *x = crate::ops::util::maximum(*x, c);
-                }
-            }
-            ScalarOp::Sign => {
-                for x in data.iter_mut() {
-                    *x = crate::ops::scalar::signum_numpy(*x);
-                }
-            }
-            ScalarOp::Floor => {
-                for x in data.iter_mut() {
-                    *x = x.floor();
-                }
-            }
-            ScalarOp::Ceil => {
-                for x in data.iter_mut() {
-                    *x = x.ceil();
-                }
-            }
-            ScalarOp::Round => {
-                for x in data.iter_mut() {
-                    *x = x.round_ties_even();
-                }
-            }
-            ScalarOp::Trunc => {
-                for x in data.iter_mut() {
-                    *x = x.trunc();
-                }
-            }
-            ScalarOp::Relu => {
-                for x in data.iter_mut() {
-                    *x = crate::ops::util::maximum(*x, 0.0);
-                }
-            }
-            ScalarOp::Clamp(lo, hi) => {
-                let (lo, hi) = (*lo as f32, *hi as f32);
-                for x in data.iter_mut() {
-                    *x = x.clamp(lo, hi);
-                }
-            }
-        }
     }
 }
