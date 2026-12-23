@@ -1,436 +1,124 @@
 //! Morphology: erode, dilate and the gradient, over a square or a disk.
+//!
+//! Every channel is filtered on its own, alpha included. A row is read as its
+//! pixels' interleaved elements, where a step of one pixel is `channels`
+//! elements, so an image of any channel count runs the same loops.
+//!
+//! The cost per pixel does not grow with the square's side. Its two passes are
+//! separate: along a row, each step folds three copies of the windows so far,
+//! which triples their width ([`row_windows`]); down the columns, the running
+//! folds of van Herk (1992) and Gil and Werman (1993) take three folds per
+//! element whatever the height ([`SquareExtreme`]). A disk is not separable
+//! and costs its radius ([`DiskExtreme`]).
 
-use super::{get_channel_count, is_single_channel};
 use crate::core::buffer::ViewBuffer;
-use crate::core::dtype::{with_dtype, DType};
+use crate::core::dispatch::{dispatch, SimdKernel};
+use crate::core::dtype::{with_dtype, ViewType};
 use crate::ops::Footprint;
 
-// ============================================================
-// Morphological Operations (Erode / Dilate / Gradient)
-// ============================================================
-
-/// Morphological erosion: output = local minimum over ksize×ksize neighborhood.
-///
-/// Uses replicate border handling (edge pixels are replicated).
-/// Operates on single-channel data only; panics for multi-channel input.
-/// Dtype-generic: dispatches per element type.
+/// Erosion: each channel's minimum over the footprint, edges replicated.
 pub(crate) fn apply_erode(
     buf: ViewBuffer,
     ksize: u32,
     iterations: u32,
     footprint: Footprint,
 ) -> ViewBuffer {
-    let shape = buf.shape();
-    if !is_single_channel(shape) {
-        let channels = get_channel_count(shape);
-        panic!(
-            "Erode requires single-channel input, but got {channels} channels (shape: {shape:?}). \
-             Consider using .grayscale() or .threshold() first."
-        );
-    }
-    morph_iterated(buf, ksize, iterations, MorphKind::Min, footprint)
+    morph_iterated::<true>(buf, ksize, iterations, footprint)
 }
 
-/// Morphological dilation: output = local maximum over ksize×ksize neighborhood.
-///
-/// Uses replicate border handling (edge pixels are replicated).
-/// Operates on single-channel data only; panics for multi-channel input.
-/// Dtype-generic: dispatches per element type.
+/// Dilation: each channel's maximum over the footprint, edges replicated.
 pub(crate) fn apply_dilate(
     buf: ViewBuffer,
     ksize: u32,
     iterations: u32,
     footprint: Footprint,
 ) -> ViewBuffer {
-    let shape = buf.shape();
-    if !is_single_channel(shape) {
-        let channels = get_channel_count(shape);
-        panic!(
-            "Dilate requires single-channel input, but got {channels} channels (shape: {shape:?}). \
-             Consider using .grayscale() or .threshold() first."
-        );
-    }
-    morph_iterated(buf, ksize, iterations, MorphKind::Max, footprint)
+    morph_iterated::<false>(buf, ksize, iterations, footprint)
 }
 
 /// `iterations` min (or max) passes of a `ksize` window.
 ///
-/// For an integer dtype, **one** pass of radius `iterations * (ksize / 2)`.
-/// Growing a window by radius `r` and then by `r` again reaches every pixel
-/// within `2r` and nothing further, and the min of mins is the min over the
-/// union. That holds at the border too — replicating the edge clamps each
-/// step's index, and a clamp of a clamped interval is the clamp of the wider
-/// interval — and for the separable passes, since row and column minima
-/// commute. The taps are about the same in number; the passes over the whole
-/// image are what it saves.
+/// For a square, **one** pass of radius `iterations * (ksize / 2)`. Growing a
+/// window by radius `r` and then by `r` again reaches every pixel within `2r`
+/// and nothing further, and the min of mins is the min over the union. That
+/// holds at the border too — replicating the edge clamps each step's index,
+/// and a clamp of a clamped interval is the clamp of the wider interval — and
+/// for the separable passes, since row and column minima commute.
 ///
-/// A float dtype keeps the passes: its fold keeps a NaN incumbent, ignores a
-/// NaN candidate and keeps the incumbent of two equal signed zeros, so its
-/// result depends on the passes' structure, and one wide pass differs
-/// (`tests/it/morph_ref.rs`, NaN and signed-zero cases).
+/// Where the fold's order shows ([`order_shows`]) the passes stay: which NaN
+/// or which signed zero survives depends on their structure, and one wide pass
+/// differs (`tests/it/morph_ref.rs`, NaN and signed-zero cases).
 ///
-/// A disk keeps the passes for every dtype: two discrete disks do not compose
-/// into one larger disk (the radius-2 disk twice reaches `(4, 0)`, `(3, 1)`
-/// and `(2, 2)` but not the radius-4 disk's `(3, 2)`), so `iterations` means
-/// that many disk passes.
-fn morph_iterated(
+/// A disk keeps the passes always: two discrete disks do not compose into one
+/// larger disk (the radius-2 disk twice reaches `(4, 0)`, `(3, 1)` and
+/// `(2, 2)` but not the radius-4 disk's `(3, 2)`), so `iterations` means that
+/// many disk passes.
+fn morph_iterated<const MIN: bool>(
     buf: ViewBuffer,
     ksize: u32,
     iterations: u32,
-    kind: MorphKind,
     footprint: Footprint,
 ) -> ViewBuffer {
     let radius = (ksize / 2) as usize;
-    if footprint == Footprint::Disk || matches!(buf.dtype(), DType::F32 | DType::F64) {
-        let mut result = buf;
-        for _ in 0..iterations {
-            result = morph_pass(&result, radius, kind, footprint);
-        }
-        return result;
+    if radius == 0 || iterations == 0 {
+        return buf;
     }
-    morph_pass(&buf, radius * iterations as usize, kind, footprint)
+    let buf = buf.to_dense_rows();
+    with_dtype!(buf.dtype(), T => {
+        let ordered = order_shows::<T>(&buf);
+        let (passes, radius) = match footprint {
+            Footprint::Square if !ordered => (1, radius * iterations as usize),
+            Footprint::Square | Footprint::Disk => (iterations, radius),
+        };
+        (0..passes).fold(buf, |buf, _| {
+            let shape = crate::core::layout::Dims::from_slice(buf.shape());
+            let out = extreme::<T, MIN>(&buf, radius, footprint, ordered);
+            ViewBuffer::from_vec_with_shape(out, shape)
+        })
+    })
 }
 
-/// Morphological gradient: dilate(input) − erode(input), clamped to valid range.
-///
-/// Produces an edge outline by computing the difference between dilation and
-/// erosion. Output dtype matches input.
+/// Morphological gradient: dilate(input) − erode(input), clamped to the
+/// dtype's range. Output dtype matches input.
 pub(crate) fn apply_morph_gradient(
     buf: ViewBuffer,
     ksize: u32,
     footprint: Footprint,
 ) -> ViewBuffer {
-    let shape = buf.shape();
-    if !is_single_channel(shape) {
-        let channels = get_channel_count(shape);
-        panic!(
-            "MorphGradient requires single-channel input, but got {channels} channels (shape: {shape:?}). \
-             Consider using .grayscale() or .threshold() first."
-        );
-    }
     let radius = (ksize / 2) as usize;
-    let dilated = morph_pass(&buf, radius, MorphKind::Max, footprint);
-    let eroded = morph_pass(&buf, radius, MorphKind::Min, footprint);
-
-    morph_subtract(&dilated, &eroded)
-}
-
-#[derive(Clone, Copy)]
-enum MorphKind {
-    Min,
-    Max,
-}
-
-/// Single-pass min or max filter over a footprint of radius `radius`: the
-/// `(2 * radius + 1)`-square, or the disk of that radius.
-///
-/// Border handling: replicate edge pixels.
-fn morph_pass(
-    buf: &ViewBuffer,
-    radius: usize,
-    kind: MorphKind,
-    footprint: Footprint,
-) -> ViewBuffer {
-    if radius == 0 {
-        return buf.clone();
-    }
-    with_dtype!(buf.dtype(), T => match (kind, footprint) {
-        (MorphKind::Min, Footprint::Square) => morph_minmax_typed::<T, true>(buf, radius),
-        (MorphKind::Max, Footprint::Square) => morph_minmax_typed::<T, false>(buf, radius),
-        (MorphKind::Min, Footprint::Disk) => morph_disk_typed::<T, true>(buf, radius),
-        (MorphKind::Max, Footprint::Disk) => morph_disk_typed::<T, false>(buf, radius),
-    })
-}
-
-/// One Min/Max fold step with the comparison kind monomorphized out of the
-/// loop.
-///
-/// The window's running extreme: [`crate::ops::util`]'s NaN rule, so a NaN
-/// anywhere in the window is the result (it used to be kept as the centre
-/// but skipped as a neighbour). A tie keeps the incumbent `val`.
-#[inline(always)]
-fn morph_select<T: PartialOrd + Copy, const IS_MIN: bool>(val: T, candidate: T) -> T {
-    if IS_MIN {
-        crate::ops::util::minimum(val, candidate)
-    } else {
-        crate::ops::util::maximum(val, candidate)
-    }
-}
-
-/// Typed separable min/max filter: row pass then column pass.
-///
-/// Structured for auto-vectorization (interior/border split, same pattern as
-/// the separable Gaussian blur above):
-/// - row pass: the output row is initialized from the source row (the
-///   original code's `val = center` seed), then each tap `kx ∈ [-r, r]` is a
-///   contiguous shifted-slice elementwise min/max over the in-bounds segment,
-///   with the clamped (replicate) border lanes folding the constant edge
-///   pixel — identical comparison order to the original per-element loop;
-/// - column pass: whole-row elementwise min/max against the clamped source
-///   row per tap (the index clamp happens once per row, not per element).
-///
-/// Bit-exact vs the pre-split implementation (see tests/it/morph_ref.rs).
-fn morph_minmax_typed<T, const IS_MIN: bool>(buf: &ViewBuffer, radius: usize) -> ViewBuffer
-where
-    T: crate::core::dtype::ViewType + Default + Copy + PartialOrd,
-{
-    // Read in place, at the view's own row stride (a crop, a vertical flip).
-    let rows_buf = buf.to_dense_rows();
-    let shape = rows_buf.shape();
-    let h = shape[0];
-    let w = shape[1];
-    let src_rows: Vec<&[T]> = rows_buf
-        .dense_rows::<T>()
-        .expect("a rank-2 or rank-3 buffer has packed rows after to_dense_rows");
-
-    let row_out = row_extreme::<T, IS_MIN>(&src_rows, w, radius);
-
-    // ── Column pass: whole-row folds with a per-row index clamp ──────────
-    // Seeded from the row-pass output (the original code's `val = center`),
-    // then folded in ascending ky order; src rows live in `row_out`, the
-    // destination in `col_out`, so the borrows are disjoint.
-    let mut col_out: Vec<T> = row_out.clone();
-    for y in 0..h {
-        let dst_row = &mut col_out[y * w..(y + 1) * w];
-        for ky in -(radius as i64)..=radius as i64 {
-            let sy = (y as i64 + ky).clamp(0, h as i64 - 1) as usize;
-            let src_row = &row_out[sy * w..(sy + 1) * w];
-            for (dst, &cand) in dst_row.iter_mut().zip(src_row) {
-                *dst = morph_select::<T, IS_MIN>(*dst, cand);
-            }
+    let buf = buf.to_dense_rows();
+    let shape = crate::core::layout::Dims::from_slice(buf.shape());
+    with_dtype!(buf.dtype(), T => {
+        let ordered = order_shows::<T>(&buf);
+        let mut out = extreme::<T, false>(&buf, radius, footprint, ordered);
+        let eroded = extreme::<T, true>(&buf, radius, footprint, ordered);
+        for (d, &e) in out.iter_mut().zip(&eroded) {
+            *d = d.sub_floor_zero(e);
         }
-    }
-
-    ViewBuffer::from_vec_with_shape(col_out, shape.to_vec())
-}
-
-/// The row pass of a min/max filter: each row's extreme over `x ± radius`,
-/// edges replicated, folded in ascending tap order from the centre pixel.
-/// The square's first pass.
-fn row_extreme<T, const IS_MIN: bool>(src_rows: &[&[T]], w: usize, radius: usize) -> Vec<T>
-where
-    T: crate::core::dtype::ViewType + Default + Copy + PartialOrd,
-{
-    let h = src_rows.len();
-    let mut row_out: Vec<T> = vec![T::default(); h * w];
-    for y in 0..h {
-        let row_in = src_rows[y];
-        let row_dst = &mut row_out[y * w..(y + 1) * w];
-
-        if w <= 2 * radius {
-            // Row narrower than the kernel: clamped gather everywhere.
-            for (x, dst) in row_dst.iter_mut().enumerate() {
-                let mut val = row_in[x];
-                for kx in -(radius as i64)..=radius as i64 {
-                    let sx = (x as i64 + kx).clamp(0, w as i64 - 1) as usize;
-                    val = morph_select::<T, IS_MIN>(val, row_in[sx]);
-                }
-                *dst = val;
-            }
-            continue;
-        }
-
-        // Seed with the center pixel, then fold taps in ascending kx order.
-        row_dst.copy_from_slice(row_in);
-        for kx in -(radius as i64)..=radius as i64 {
-            // In-bounds segment for this tap: x ∈ [lo, hi) ⇒ x+kx ∈ [0, w).
-            let lo = (-kx).max(0) as usize;
-            let hi = w - kx.max(0) as usize;
-            let src_seg = &row_in[(lo as i64 + kx) as usize..(hi as i64 + kx) as usize];
-            for (dst, &cand) in row_dst[lo..hi].iter_mut().zip(src_seg) {
-                *dst = morph_select::<T, IS_MIN>(*dst, cand);
-            }
-            // Border lanes: the clamped index degenerates to the edge pixel.
-            let left_edge = row_in[0];
-            for dst in row_dst[..lo].iter_mut() {
-                *dst = morph_select::<T, IS_MIN>(*dst, left_edge);
-            }
-            let right_edge = row_in[w - 1];
-            for dst in row_dst[hi..].iter_mut() {
-                *dst = morph_select::<T, IS_MIN>(*dst, right_edge);
-            }
-        }
-    }
-    row_out
-}
-
-/// Typed min/max filter over the disk of radius `radius`: the pixels within
-/// Euclidean distance `radius` of the centre, edges replicated.
-///
-/// The disk is a stack of horizontal spans, row offset `dy` spanning
-/// `±floor(sqrt(radius² − dy²))`. Its result is fixed by the fold order the
-/// square uses (`tests/it/morph_ref.rs` pins it bit for bit, which decides
-/// which of two equal signed zeros, or NaNs, survives): each span from its
-/// centre pixel then its taps ascending, the spans from the centre row's
-/// full span then ascending `dy`. `morph_select` keeps the first extreme met,
-/// which is associative though not commutative, so the fold may be
-/// regrouped as long as the order is kept. That buys O(r) work per pixel
-/// instead of O(r²), with five images live instead of one per width:
-///
-/// - a span of half-width `k` is `pick(pick(x − k, span_{k−1}), x + k)`, so
-///   the half-widths grow one step at a time ([`DiskSpans`]);
-/// - the column fold runs `dy` outermost: above the centre (`dy = −r..=0`)
-///   the half-widths only grow, in fold order; below it they shrink, so
-///   that half is folded from `dy = r` down to 1 by *prepending* each term,
-///   which keeps the order while the half-widths grow again;
-/// - the result is the seed, then the upper half, then the lower half.
-fn morph_disk_typed<T, const IS_MIN: bool>(buf: &ViewBuffer, radius: usize) -> ViewBuffer
-where
-    T: crate::core::dtype::ViewType + Default + Copy + PartialOrd,
-{
-    let rows_buf = buf.to_dense_rows();
-    let shape = rows_buf.shape();
-    let (h, w) = (shape[0], shape[1]);
-    let src_rows: Vec<&[T]> = rows_buf
-        .dense_rows::<T>()
-        .expect("a rank-2 or rank-3 buffer has packed rows after to_dense_rows");
-    if h == 0 || w == 0 {
-        // No pixel to fold; and a zero-width row has no chunks to walk.
-        return rows_buf.to_contiguous();
-    }
-    let half = |d: usize| (radius * radius - d * d).isqrt();
-    let select = morph_select::<T, IS_MIN>;
-
-    // Above the centre, in fold order: `upper[y] = fold(t(-r), …, t(0))`,
-    // `t(dy)` the span of half-width `half(|dy|)` on row `y + dy`.
-    let mut spans = DiskSpans::<T, IS_MIN>::new(&src_rows, w);
-    let mut upper: Vec<T> = vec![T::default(); h * w];
-    for d in (0..=radius).rev() {
-        spans.grow_to(half(d));
-        for (y, dst) in upper.chunks_exact_mut(w).enumerate() {
-            let sy = y.saturating_sub(d);
-            let terms = src_rows[sy].iter().zip(spans.window(sy));
-            for (u, (&c, &v)) in dst.iter_mut().zip(terms) {
-                let t = select(c, v);
-                *u = if d == radius { t } else { select(*u, t) };
-            }
-        }
-    }
-    // The seed, the centre row's full span (what `spans` now holds), then
-    // the upper half.
-    let mut out: Vec<T> = Vec::with_capacity(h * w);
-    for (y, upper_row) in upper.chunks_exact(w).enumerate() {
-        let seeds = src_rows[y].iter().zip(spans.window(y));
-        out.extend(
-            seeds
-                .zip(upper_row)
-                .map(|((&c, &v), &u)| select(select(c, v), u)),
-        );
-    }
-
-    // Below the centre, folded from `dy = r` down to 1 by prepending: the
-    // lower half is `fold(t(1), …, t(r))`, built as `t(d) · (…)`.
-    let mut spans = DiskSpans::<T, IS_MIN>::new(&src_rows, w);
-    let mut lower = upper;
-    for d in (1..=radius).rev() {
-        spans.grow_to(half(d));
-        for (y, dst) in lower.chunks_exact_mut(w).enumerate() {
-            let sy = (y + d).min(h - 1);
-            let terms = src_rows[sy].iter().zip(spans.window(sy));
-            for (l, (&c, &v)) in dst.iter_mut().zip(terms) {
-                let t = select(c, v);
-                *l = if d == radius { t } else { select(t, *l) };
-            }
-        }
-    }
-    if radius > 0 {
-        for (o, &l) in out.iter_mut().zip(&lower) {
-            *o = select(*o, l);
-        }
-    }
-    ViewBuffer::from_vec_with_shape(out, shape.to_vec())
-}
-
-/// Every row's spans of one half-width `k`, grown a step at a time:
-/// `window[x]` folds the clamped taps `x − k..=x + k` in ascending order,
-/// and a span is its centre pixel then that window (`row_extreme`'s order).
-struct DiskSpans<'a, T, const IS_MIN: bool> {
-    src_rows: &'a [&'a [T]],
-    w: usize,
-    k: usize,
-    window: Vec<T>,
-}
-
-impl<'a, T, const IS_MIN: bool> DiskSpans<'a, T, IS_MIN>
-where
-    T: crate::core::dtype::ViewType + Default + Copy + PartialOrd,
-{
-    /// Half-width 0: each window is its own pixel.
-    fn new(src_rows: &'a [&'a [T]], w: usize) -> Self {
-        DiskSpans {
-            src_rows,
-            w,
-            k: 0,
-            window: src_rows.concat(),
-        }
-    }
-
-    /// Widen every window to half-width `k`, one tap on each side per step:
-    /// `pick(pick(x − k, window), x + k)` keeps the ascending tap order.
-    fn grow_to(&mut self, k: usize) {
-        debug_assert!(k >= self.k, "the half-widths only grow");
-        let w = self.w;
-        while self.k < k {
-            self.k += 1;
-            let k = self.k;
-            let step = |left: T, v: &mut T, right: T| {
-                *v = morph_select::<T, IS_MIN>(morph_select::<T, IS_MIN>(left, *v), right);
-            };
-            for (src, win) in self.src_rows.iter().zip(self.window.chunks_exact_mut(w)) {
-                if w > 2 * k {
-                    // Interior: both taps in bounds, three aligned slices (so
-                    // the loop vectorizes, as the square's row pass does).
-                    let lefts = &src[..w - 2 * k];
-                    let rights = &src[2 * k..];
-                    for ((&l, v), &r) in lefts.iter().zip(&mut win[k..w - k]).zip(rights) {
-                        step(l, v, r);
-                    }
-                }
-                // Border lanes: a tap past an edge reads the edge pixel.
-                for x in (0..k.min(w)).chain(w.saturating_sub(k).max(k.min(w))..w) {
-                    step(
-                        src[x.saturating_sub(k)],
-                        &mut win[x],
-                        src[(x + k).min(w - 1)],
-                    );
-                }
-            }
-        }
-    }
-
-    /// Row `y`'s windows at the current half-width; a span is
-    /// `pick(centre, window)`.
-    fn window(&self, y: usize) -> &[T] {
-        &self.window[y * self.w..(y + 1) * self.w]
-    }
-}
-
-/// Element-wise saturating subtraction: result = a − b, clamped to valid range.
-fn morph_subtract(a: &ViewBuffer, b: &ViewBuffer) -> ViewBuffer {
-    let ca = a.to_contiguous();
-    let cb = b.to_contiguous();
-    let shape = crate::core::layout::Dims::from_slice(ca.shape());
-    with_dtype!(a.dtype(), T => {
-        let out: Vec<T> = ca
-            .as_slice::<T>()
-            .iter()
-            .zip(cb.as_slice::<T>())
-            .map(|(&a, &b)| a.sub_floor_zero(b))
-            .collect();
         ViewBuffer::from_vec_with_shape(out, shape)
     })
 }
 
-/// `max(a - b, 0)`, saturating at the dtype's maximum, in the dtype itself:
-/// the morphological gradient's dilate − erode (never negative, but an i8
-/// 127 − (−128) exceeds i8).
-trait SubFloorZero: Copy {
+/// What the kernels ask of an element beyond its order.
+trait MorphElement: ViewType + Default + PartialOrd {
+    /// Whether the order a fold meets this value in can show in its result: a
+    /// NaN (the first met is kept, payload and all), or a `-0.0`, which
+    /// equals `0.0` in other bits.
+    fn order_shows(self) -> bool;
+
+    /// `max(self - other, 0)`, saturating at the dtype's maximum, in the dtype
+    /// itself: the gradient's dilate − erode (never negative, but an i8
+    /// 127 − (−128) exceeds i8).
     fn sub_floor_zero(self, other: Self) -> Self;
 }
 
-macro_rules! sub_floor_zero_int {
+macro_rules! morph_int {
     ($($t:ty),+) => {$(
-        impl SubFloorZero for $t {
+        impl MorphElement for $t {
+            #[inline(always)]
+            fn order_shows(self) -> bool {
+                false
+            }
             #[inline(always)]
             fn sub_floor_zero(self, other: Self) -> Self {
                 self.saturating_sub(other).max(0)
@@ -438,11 +126,15 @@ macro_rules! sub_floor_zero_int {
         }
     )+};
 }
-sub_floor_zero_int!(u8, i8, u16, i16, u32, i32, u64, i64);
+morph_int!(u8, i8, u16, i16, u32, i32, u64, i64);
 
-macro_rules! sub_floor_zero_float {
+macro_rules! morph_float {
     ($($t:ty),+) => {$(
-        impl SubFloorZero for $t {
+        impl MorphElement for $t {
+            #[inline(always)]
+            fn order_shows(self) -> bool {
+                self.is_nan() | (self.to_bits() == <$t>::to_bits(-0.0))
+            }
             #[inline(always)]
             fn sub_floor_zero(self, other: Self) -> Self {
                 // NaN stays NaN (`f32::max` would make it 0).
@@ -451,4 +143,337 @@ macro_rules! sub_floor_zero_float {
         }
     )+};
 }
-sub_floor_zero_float!(f32, f64);
+morph_float!(f32, f64);
+
+/// The rows of a morphology op's input, read in place at the view's own row
+/// stride (a crop, a vertical flip).
+fn packed_rows<T: ViewType>(buf: &ViewBuffer) -> Vec<&[T]> {
+    buf.dense_rows::<T>()
+        .expect("a rank-2 or rank-3 buffer has packed rows after to_dense_rows")
+}
+
+/// Whether any value of `buf` makes the order of a fold show in its result
+/// ([`MorphElement::order_shows`]). Without one, equal values are equal bits,
+/// so a min or max may be folded in any order and grouping, by the one
+/// comparison [`pick`] then takes.
+fn order_shows<T: MorphElement>(buf: &ViewBuffer) -> bool {
+    packed_rows::<T>(buf)
+        .iter()
+        .any(|row| row.iter().fold(false, |seen, x| seen | x.order_shows()))
+}
+
+/// One min (or max) pass of radius `radius` over each channel.
+fn extreme<T: MorphElement, const MIN: bool>(
+    buf: &ViewBuffer,
+    radius: usize,
+    footprint: Footprint,
+    ordered: bool,
+) -> Vec<T> {
+    let rows = packed_rows::<T>(buf);
+    if rows.first().is_none_or(|row| row.is_empty()) {
+        return Vec::new();
+    }
+    let rows = &rows[..];
+    let channels = buf.shape().get(2).copied().unwrap_or(1);
+    match (footprint, ordered) {
+        (Footprint::Square, false) => dispatch(SquareExtreme::<T, MIN, false> {
+            rows,
+            channels,
+            radius,
+        }),
+        (Footprint::Square, true) => dispatch(SquareExtreme::<T, MIN, true> {
+            rows,
+            channels,
+            radius,
+        }),
+        (Footprint::Disk, false) => dispatch(DiskExtreme::<T, MIN, false> {
+            rows,
+            channels,
+            radius,
+        }),
+        (Footprint::Disk, true) => dispatch(DiskExtreme::<T, MIN, true> {
+            rows,
+            channels,
+            radius,
+        }),
+    }
+}
+
+/// The extreme of two folds, `first` the one earlier in the window's order.
+///
+/// `ORDERED` is [`crate::ops::util`]'s rule: a NaN is the result wherever it
+/// sits, the first met kept, and a tie keeps `first`. It is associative, and
+/// folding a value twice changes nothing after its first time, so a fold may
+/// be regrouped, and overlapping runs folded together, as long as the runs
+/// stay in order. Otherwise ([`order_shows`]) one comparison gives the same
+/// bits for a third of the instructions, in any order.
+#[inline(always)]
+fn pick<T: PartialOrd + Copy, const MIN: bool, const ORDERED: bool>(first: T, second: T) -> T {
+    match (ORDERED, MIN) {
+        (true, true) => crate::ops::util::minimum(first, second),
+        (true, false) => crate::ops::util::maximum(first, second),
+        (false, true) if second < first => second,
+        (false, false) if second > first => second,
+        (false, _) => first,
+    }
+}
+
+/// `dst = pick(first, second)`, element by element.
+#[inline(always)]
+fn fold_rows<T: MorphElement, const MIN: bool, const ORDERED: bool>(
+    dst: &mut [T],
+    first: &[T],
+    second: &[T],
+) {
+    for ((dst, &a), &b) in dst.iter_mut().zip(first).zip(second) {
+        *dst = pick::<T, MIN, ORDERED>(a, b);
+    }
+}
+
+/// Fill `pad` with `row` in its middle and `row`'s edge pixels repeated from
+/// there to both of its ends.
+#[inline(always)]
+fn replicate_edges<T: Copy>(row: &[T], channels: usize, pad: &mut [T]) {
+    let side = (pad.len() - row.len()) / 2;
+    let (left, rest) = pad.split_at_mut(side);
+    let (middle, right) = rest.split_at_mut(row.len());
+    middle.copy_from_slice(row);
+    for pixel in left.chunks_exact_mut(channels) {
+        pixel.copy_from_slice(&row[..channels]);
+    }
+    for pixel in right.chunks_exact_mut(channels) {
+        pixel.copy_from_slice(&row[row.len() - channels..]);
+    }
+}
+
+/// The row pass: `dst[x]` is the extreme of `row` over `x ± radius` pixels of
+/// its channel, edges replicated.
+///
+/// The windows widen in place of being scanned: folding the windows of width
+/// `m` that start 0, `m` and `2m` pixels on gives width `3m`, and the last
+/// step overlaps them to end at `2 * radius + 1` exactly. So a window of 3 is
+/// one pass of two comparisons, of 9 two and of 27 three, each a loop over
+/// whole rows (doubling them instead took 15% longer up to a width of 9, and
+/// as long from there).
+#[inline(always)]
+fn row_windows<T: MorphElement, const MIN: bool, const ORDERED: bool>(
+    row: &[T],
+    channels: usize,
+    radius: usize,
+    [windows, wider]: &mut [Vec<T>; 2],
+    dst: &mut [T],
+) {
+    let full = 2 * radius + 1;
+    replicate_edges(row, channels, windows);
+    let mut width = 1;
+    let mut len = windows.len();
+    while width < full {
+        // The last of the three windows starts this many pixels on.
+        let reach = (2 * width).min(full - width);
+        width += reach;
+        len -= reach * channels;
+        let to = if width == full {
+            &mut *dst
+        } else {
+            &mut wider[..len]
+        };
+        let second = &windows[reach.div_ceil(2) * channels..][..len];
+        let third = &windows[reach * channels..][..len];
+        for (((to, &a), &b), &c) in to.iter_mut().zip(&windows[..len]).zip(second).zip(third) {
+            *to = pick::<T, MIN, ORDERED>(pick::<T, MIN, ORDERED>(a, b), c);
+        }
+        std::mem::swap(windows, wider);
+    }
+    if radius == 0 {
+        dst.copy_from_slice(row);
+    }
+    if ORDERED {
+        // The fold starts at the centre, then takes the window in order.
+        for (dst, &centre) in dst.iter_mut().zip(row) {
+            *dst = pick::<T, MIN, ORDERED>(centre, *dst);
+        }
+    }
+}
+
+/// One min (or max) pass over the square of radius `radius`, edges
+/// replicated: the row pass, then the same extreme down each column.
+///
+/// The columns take van Herk's three folds per element. The rows, with the
+/// edge rows repeated `radius` times past the image, are cut into blocks of
+/// the window's height `n`; a window of `n` rows ending at row `p` of a block
+/// is the tail of the block before from its row `p + 1` and the head of this
+/// one up to `p`, each a running fold over its block. Only two blocks of rows
+/// are held, whatever the image's height.
+///
+/// Both passes fold in window order from the centre (`tests/it/morph_ref.rs`
+/// pins which NaN and which signed zero survives).
+#[derive(Clone, Copy)]
+struct SquareExtreme<'a, T, const MIN: bool, const ORDERED: bool> {
+    rows: &'a [&'a [T]],
+    channels: usize,
+    radius: usize,
+}
+
+impl<T: MorphElement, const MIN: bool, const ORDERED: bool> SimdKernel
+    for SquareExtreme<'_, T, MIN, ORDERED>
+{
+    type Output = Vec<T>;
+
+    #[inline(always)]
+    fn run(self) -> Vec<T> {
+        let Self {
+            rows,
+            channels,
+            radius,
+        } = self;
+        let (h, len) = (rows.len(), rows[0].len());
+        // Further out than the far edge, a window only meets the edge again.
+        let (rx, ry) = (radius.min(len / channels - 1), radius.min(h - 1));
+        let n = 2 * ry + 1;
+        let at = |p: usize| p * len..(p + 1) * len;
+
+        let mut scratch = [(); 2].map(|()| vec![T::default(); len + 2 * rx * channels]);
+        let mut block = vec![T::default(); n * len];
+        let mut tails = vec![T::default(); n * len];
+        let mut head = vec![T::default(); len];
+        let mut out = vec![T::default(); h * len];
+        for j in 0..h + 2 * ry {
+            let p = j % n;
+            if j == 0 || (ry + 1..ry + h).contains(&j) {
+                let row = rows[j.saturating_sub(ry)];
+                row_windows::<T, MIN, ORDERED>(row, channels, rx, &mut scratch, &mut block[at(p)]);
+            } else {
+                block.copy_within(at((p + n - 1) % n), p * len);
+            }
+            // A fold of one row is that row, read where it lies.
+            match p {
+                0 => {}
+                1 => fold_rows::<T, MIN, ORDERED>(&mut head, &block[at(0)], &block[at(1)]),
+                _ => {
+                    for (head, &x) in head.iter_mut().zip(&block[at(p)]) {
+                        *head = pick::<T, MIN, ORDERED>(*head, x);
+                    }
+                }
+            }
+            if let Some(y) = j.checked_sub(2 * ry) {
+                let dst = &mut out[at(y)];
+                let head = if p == 0 { &block[at(0)] } else { &head[..] };
+                if p + 1 == n {
+                    dst.copy_from_slice(head);
+                } else {
+                    let tail = if p + 2 == n { &block } else { &tails };
+                    fold_rows::<T, MIN, ORDERED>(dst, &tail[at(p + 1)], head);
+                }
+                if ORDERED {
+                    for (dst, &centre) in dst.iter_mut().zip(&block[at((j - ry) % n)]) {
+                        *dst = pick::<T, MIN, ORDERED>(centre, *dst);
+                    }
+                }
+            }
+            if p + 1 == n {
+                for q in (1..p).rev() {
+                    let (tail, later) = tails.split_at_mut((q + 1) * len);
+                    let later = if q + 1 == p {
+                        &block[at(p)]
+                    } else {
+                        &later[..len]
+                    };
+                    fold_rows::<T, MIN, ORDERED>(&mut tail[at(q)], &block[at(q)], later);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// One min (or max) pass over the disk of radius `radius`: the pixels within
+/// Euclidean distance `radius` of the centre, edges replicated.
+///
+/// The disk is a stack of row spans, `dy` rows from the centre reaching
+/// `half(dy) = floor(sqrt(radius² − dy²))` to each side. A source row serves
+/// every output row whose disk crosses it: its spans are grown one pixel a
+/// side at a time, from the narrowest, and each is folded into the output
+/// rows it belongs to as soon as it has their width. That is `O(radius)` work
+/// per pixel, holding one row of spans and nothing the size of the image.
+///
+/// The fold's order (`tests/it/morph_ref.rs` pins it bit for bit): each span
+/// from its centre pixel then its taps ascending, the spans from the centre
+/// row's then ascending `dy`. An output row meets its source rows in
+/// ascending `dy`, so its spans append, but for the centre row's, which goes
+/// in front.
+#[derive(Clone, Copy)]
+struct DiskExtreme<'a, T, const MIN: bool, const ORDERED: bool> {
+    rows: &'a [&'a [T]],
+    channels: usize,
+    radius: usize,
+}
+
+impl<T: MorphElement, const MIN: bool, const ORDERED: bool> SimdKernel
+    for DiskExtreme<'_, T, MIN, ORDERED>
+{
+    type Output = Vec<T>;
+
+    #[inline(always)]
+    fn run(self) -> Vec<T> {
+        let Self {
+            rows,
+            channels,
+            radius,
+        } = self;
+        let (h, len) = (rows.len(), rows[0].len());
+        let half: Vec<usize> = (0..=radius)
+            .map(|dy| (radius * radius - dy * dy).isqrt())
+            .collect();
+
+        let mut padded = vec![T::default(); len + 2 * radius * channels];
+        let mut span = vec![T::default(); len];
+        let mut from_centre = vec![T::default(); len];
+        let mut out = vec![T::default(); h * len];
+        // Source rows as `j - radius`, the edge rows repeated past the image.
+        for j in 0..h + 2 * radius {
+            let source = j.clamp(radius, radius + h - 1);
+            let row = rows[source - radius];
+            replicate_edges(row, channels, &mut padded);
+            span.copy_from_slice(row);
+            let mut reach = 0;
+            // No output row is nearer than the image is.
+            for dy in (j.abs_diff(source)..=radius).rev() {
+                while reach < half[dy] {
+                    reach += 1;
+                    let left = &padded[(radius - reach) * channels..][..len];
+                    let right = &padded[(radius + reach) * channels..][..len];
+                    for ((span, &l), &r) in span.iter_mut().zip(left).zip(right) {
+                        *span = pick::<T, MIN, ORDERED>(pick::<T, MIN, ORDERED>(l, *span), r);
+                    }
+                }
+                let spans = if ORDERED {
+                    fold_rows::<T, MIN, ORDERED>(&mut from_centre, row, &span);
+                    &from_centre
+                } else {
+                    &span
+                };
+                // The output rows this one lies `dy` above, then `dy` below.
+                let below = if dy > 0 { j.checked_sub(dy) } else { None };
+                for y in [Some(j + dy), below].into_iter().flatten() {
+                    let Some(y) = y.checked_sub(radius).filter(|&y| y < h) else {
+                        continue;
+                    };
+                    let dst = &mut out[y * len..][..len];
+                    if j + dy == y + radius && dy == radius {
+                        // The topmost row of the disk: the first `y` meets.
+                        dst.copy_from_slice(spans);
+                    } else if dy == 0 {
+                        for (dst, &s) in dst.iter_mut().zip(spans) {
+                            *dst = pick::<T, MIN, ORDERED>(s, *dst);
+                        }
+                    } else {
+                        for (dst, &s) in dst.iter_mut().zip(spans) {
+                            *dst = pick::<T, MIN, ORDERED>(*dst, s);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}

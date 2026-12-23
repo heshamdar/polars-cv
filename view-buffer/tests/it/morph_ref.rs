@@ -9,7 +9,12 @@
 //! original: a NaN anywhere in the window is the result (the original kept a
 //! NaN incumbent but ignored a NaN candidate), numpy's rule, shared with
 //! every op that orders values.
+//!
+//! The references are defined on one plane. An image of several channels is
+//! each of its planes through them (`per_channel`), which is the ops'
+//! definition of a multi-channel image.
 
+use view_buffer::core::dtype::ViewType;
 use view_buffer::{DType, Footprint, ViewBuffer, ViewExpr};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -205,6 +210,67 @@ fn brute_disk(src: &[u8], h: usize, w: usize, r: i64, kind: Kind) -> Vec<u8> {
         }
     }
     out
+}
+
+/// `reference` applied to each of `c` interleaved channels on its own.
+fn per_channel<T: Copy>(src: &[T], c: usize, reference: impl Fn(&[T]) -> Vec<T>) -> Vec<T> {
+    let planes: Vec<Vec<T>> = (0..c)
+        .map(|k| reference(&src[k..].iter().copied().step_by(c).collect::<Vec<T>>()))
+        .collect();
+    (0..src.len()).map(|i| planes[i % c][i / c]).collect()
+}
+
+/// The naive reference of either footprint on an `[h, w, c]` image.
+fn reference<T: Default + Copy + PartialOrd>(
+    src: &[T],
+    [h, w, c]: [usize; 3],
+    ksize: u32,
+    iterations: u32,
+    kind: Kind,
+    footprint: Footprint,
+) -> Vec<T> {
+    per_channel(src, c, |plane| match footprint {
+        Footprint::Square => naive_morph_reference(plane, h, w, ksize, iterations, kind),
+        Footprint::Disk => naive_disk_reference(plane, h, w, ksize, iterations, kind),
+    })
+}
+
+/// Erode or dilate `data` and require the reference's bits.
+fn check_bits<T: ViewType + Default + PartialOrd>(
+    data: &[T],
+    shape: [usize; 3],
+    ksize: u32,
+    iterations: u32,
+    kind: Kind,
+    footprint: Footprint,
+) {
+    let buf = |v: Vec<T>| ViewBuffer::from_vec_with_shape(v, shape.to_vec());
+    let got = run_footprint(buf(data.to_vec()), ksize, iterations, kind, footprint);
+    let want = reference(data, shape, ksize, iterations, kind, footprint);
+    assert!(
+        got.to_blob() == buf(want).to_blob(),
+        "{:?} {shape:?} {footprint:?} ksize={ksize} iterations={iterations} {}",
+        T::DTYPE,
+        if kind == Kind::Min { "erode" } else { "dilate" },
+    );
+}
+
+/// `n` floats where the fold's order shows: NaNs of two payloads, zeros of
+/// both signs, infinities and repeats, at a rate that leaves most windows of
+/// a small footprint without a NaN.
+fn awkward_floats(n: usize, seed: u64) -> Vec<f64> {
+    seeded_values(n, seed)
+        .iter()
+        .map(|&v| match v {
+            0 => f64::NAN,
+            1 => -f64::NAN,
+            2 => f64::INFINITY,
+            3 => f64::NEG_INFINITY,
+            4..=60 => 0.0,
+            61..=120 => -0.0,
+            _ => (v % 7) as f64 - 3.0,
+        })
+        .collect()
 }
 
 /// Deterministic pseudo-random values in [0, 256) (LCG; no rand dep).
@@ -513,4 +579,26 @@ fn disk_iterations_are_passes_not_one_wider_disk() {
         Footprint::Disk,
     );
     assert_ne!(twice.as_slice::<u8>(), once_wide.as_slice::<u8>());
+}
+
+/// Every image from 1x1 to 70 wide or high, so each remainder of the row
+/// loops, each block remainder of the column pass and each image smaller than
+/// its window is met.
+#[test]
+fn every_small_size_matches_the_reference() {
+    for size in 1usize..=70 {
+        for (h, w) in [(size, 1 + size * 7 % 23), (1 + size * 5 % 19, size)] {
+            let vals = seeded_values(h * w, (h * 71 + w) as u64);
+            let bytes: Vec<u8> = vals.iter().map(|&v| v as u8).collect();
+            let floats = awkward_floats(h * w, (h * 73 + w) as u64);
+            for ksize in [3u32, 5, 7, 15, 31] {
+                for kind in [Kind::Min, Kind::Max] {
+                    for footprint in [Footprint::Square, Footprint::Disk] {
+                        check_bits(&bytes, [h, w, 1], ksize, 1, kind, footprint);
+                        check_bits(&floats, [h, w, 1], ksize, 1, kind, footprint);
+                    }
+                }
+            }
+        }
+    }
 }
