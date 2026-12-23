@@ -14,9 +14,15 @@ use std::cmp::Ordering;
 /// `f32::max`, and the answer depended on which side the NaN sat.
 #[inline(always)]
 pub(crate) fn displaces<T: PartialOrd>(a: &T, b: &T, want: Ordering) -> bool {
+    // Two comparisons and no branch, which a loop over it vectorises. Against
+    // a NaN `b`, `keeps` is false, so the NaN displaces.
+    let keeps = match want {
+        Ordering::Less => b >= a,
+        Ordering::Equal | Ordering::Greater => b <= a,
+    };
     #[allow(clippy::eq_op)]
-    let is_nan = |x: &T| x.partial_cmp(x).is_none();
-    !is_nan(a) && (is_nan(b) || b.partial_cmp(a) == Some(want))
+    let is_nan = a != a;
+    !is_nan & !keeps
 }
 
 /// The extreme of non-empty `values` in direction `want`, as folding them
@@ -120,6 +126,38 @@ mod extreme_tests {
                 _ => (next() % 9) as f64 - 4.0,
             })
             .collect()
+    }
+
+    /// The rule word for word, on every pair of awkward values.
+    #[test]
+    fn a_value_displaces_only_by_the_rule() {
+        fn rule(a: f64, b: f64, want: Ordering) -> bool {
+            !a.is_nan() && (b.is_nan() || b.partial_cmp(&a) == Some(want))
+        }
+        let values = [
+            f64::NAN,
+            -f64::NAN,
+            f64::NEG_INFINITY,
+            -1.0,
+            -0.0,
+            0.0,
+            1.0,
+            f64::INFINITY,
+        ];
+        for a in values {
+            for b in values {
+                for want in [Ordering::Less, Ordering::Greater] {
+                    assert_eq!(
+                        displaces(&a, &b, want),
+                        rule(a, b, want),
+                        "{a} {b} {want:?}"
+                    );
+                    let (a, b) = (a as f32, b as f32);
+                    let wide = rule(a.into(), b.into(), want);
+                    assert_eq!(displaces(&a, &b, want), wide, "{a} {b} {want:?}");
+                }
+            }
+        }
     }
 
     #[test]
