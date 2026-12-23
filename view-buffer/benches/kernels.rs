@@ -50,6 +50,19 @@ fn image_u8(size: usize, channels: usize) -> Vec<u8> {
     out
 }
 
+/// [`image_u8`] with every other block of it inverted, so there are outlines
+/// for an edge detector to find.
+fn blocks_u8(size: usize, channels: usize) -> Vec<u8> {
+    let mut out = image_u8(size, channels);
+    for (i, v) in out.iter_mut().enumerate() {
+        let (y, x) = (i / channels / size, i / channels % size);
+        if (x / 37 + y / 53) % 2 == 0 {
+            *v = 255 - *v;
+        }
+    }
+    out
+}
+
 fn owned_u8(data: &[u8], size: usize, channels: usize) -> ViewBuffer {
     ViewBuffer::from_vec_with_shape(data.to_vec(), vec![size, size, channels])
 }
@@ -388,6 +401,19 @@ fn spatial_kernels(c: &mut Criterion) {
     bench_sizes(c, "erode_k3_x3_f32", gray_f32, |b| {
         exec(b, |e| e.erode(3, 3, Footprint::Square))
     });
+    let gray_u16 = |s| owned_u16(&image_u8(s, 1), s, 1);
+    bench_sizes(c, "dilate_k15_u8", gray, |b| {
+        exec(b, |e| e.dilate(15, 1, Footprint::Square))
+    });
+    bench_sizes(c, "dilate_k15_u16", gray_u16, |b| {
+        exec(b, |e| e.dilate(15, 1, Footprint::Square))
+    });
+    bench_sizes(c, "dilate_k15_f32", gray_f32, |b| {
+        exec(b, |e| e.dilate(15, 1, Footprint::Square))
+    });
+    bench_sizes(c, "gradient_k3_u8", gray, |b| {
+        exec(b, |e| e.morph_gradient(3, Footprint::Square))
+    });
     // The disk's cost in its radius: linear since the spans grow
     // incrementally, where one image per half-width made it quadratic.
     bench_sizes(c, "dilate_disk_k15_u8", gray, |b| {
@@ -412,6 +438,20 @@ fn spatial_kernels(c: &mut Criterion) {
             })
         }
     };
+    // u8 runs in i16, 16-bit input in i32 and every other dtype in f64.
+    // Thresholds at the same share of each dtype's range.
+    let canny = |scale: f32| {
+        move |b| {
+            exec(b, |e| {
+                e.apply_op(ViewDto::Image(ImageOp {
+                    kind: ImageOpKind::Canny {
+                        low_threshold: 50.0 * scale,
+                        high_threshold: 150.0 * scale,
+                    },
+                }))
+            })
+        }
+    };
     bench_sizes(c, "median_k3_u8_gray", gray, rank(3, 50.0));
     bench_sizes(c, "median_k3_u8_rgb", rgb, rank(3, 50.0));
     bench_sizes(c, "median_k5_u8_rgb", rgb, rank(5, 50.0));
@@ -423,6 +463,14 @@ fn spatial_kernels(c: &mut Criterion) {
     bench_sizes(c, "median_k3_f32_gray", gray_f32, rank(3, 50.0));
     bench_sizes(c, "median_k5_f32_gray", gray_f32, rank(5, 50.0));
     bench_sizes(c, "median_k21_f32_gray", gray_f32, rank(21, 50.0));
+    let blocks = |s| owned_u8(&blocks_u8(s, 1), s, 1);
+    let blocks_rgb = |s| owned_u8(&blocks_u8(s, 3), s, 3);
+    let blocks_f32 = |s| owned_f32(&blocks_u8(s, 1), s, 1);
+    let blocks_u16 = |s| owned_u16(&blocks_u8(s, 1), s, 1);
+    bench_sizes(c, "canny_u8_gray", blocks, canny(1.0));
+    bench_sizes(c, "canny_u8_rgb", blocks_rgb, canny(1.0));
+    bench_sizes(c, "canny_u16_gray", blocks_u16, canny(257.0));
+    bench_sizes(c, "canny_f32_gray", blocks_f32, canny(1.0));
     // A histogram per channel, then each element through its channel's CDF.
     let equalize = || {
         ViewDto::Image(ImageOp {
