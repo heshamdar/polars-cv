@@ -105,12 +105,13 @@
   },
   {
     "name": "Domain",
-    "doc": "The kind of data a pipeline carries at one point: ``buffer`` (an image or array), ``contour`` (geometry), ``scalar`` or ``vector``.",
+    "doc": "The kind of data a pipeline carries at one point: ``buffer`` (an image or array), ``contour`` (geometry), ``scalar``, ``vector`` or ``buckets`` (a histogram's structs).",
     "variants": [
       "buffer",
       "contour",
       "scalar",
-      "vector"
+      "vector",
+      "buckets"
     ]
   },
   {

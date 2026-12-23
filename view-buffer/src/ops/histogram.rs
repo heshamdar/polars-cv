@@ -195,14 +195,15 @@ impl<M: Mode> HistogramOp<M> {
     }
 
     /// The domain of this histogram's result: `Quantized` maps pixels in
-    /// place (buffer); every other output mode yields a 1-D vector.
+    /// place (buffer), `Buckets` is a table of its own kind, and every other
+    /// output mode yields a 1-D vector.
     pub fn output_domain(&self) -> Domain {
         match M::lit(&self.output) {
             HistogramOutput::Quantized => Domain::Buffer,
-            HistogramOutput::Counts
-            | HistogramOutput::Normalized
-            | HistogramOutput::Edges
-            | HistogramOutput::Buckets => Domain::Vector,
+            HistogramOutput::Buckets => Domain::Buckets,
+            HistogramOutput::Counts | HistogramOutput::Normalized | HistogramOutput::Edges => {
+                Domain::Vector
+            }
         }
     }
 }

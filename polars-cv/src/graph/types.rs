@@ -53,10 +53,6 @@ pub struct OutputSpec {
     /// Planned channel count: 1 for an `[H, W]` buffer, axis 2's size for
     /// an `[H, W, C]` one, when known (with or without the other sizes).
     pub expected_channels: Option<usize>,
-    /// The output is histogram buckets: a `vector`-domain output encoded as
-    /// `List(Struct[lower_edge, upper_edge, count, normalized])` rather than by
-    /// its (domain, format) pair.
-    pub histogram_buckets: bool,
 }
 
 /// How an output's sink reads in a message: its format's name, or "its own
@@ -85,14 +81,14 @@ impl OutputSpec {
     }
 
     /// The spec for `out`, whose node the planner left in `planned`.
-    pub(crate) fn planned(out: &OutputRequest, planned: &State, histogram_buckets: bool) -> Self {
+    pub(crate) fn planned(out: &OutputRequest, planned: &State) -> Self {
         // A buffer's shape is published whenever its rank and every size are
-        // known, at any rank. Other domains ride a raw buffer whose shape is
-        // not the logical one (histogram buckets behind a rank-1 vector).
+        // known, at any rank; no other domain has one to publish.
         let expected_shape = match planned.domain {
             view_buffer::ops::Domain::Buffer => planned.shape.concrete(),
             view_buffer::ops::Domain::Vector
             | view_buffer::ops::Domain::Scalar
+            | view_buffer::ops::Domain::Buckets
             | view_buffer::ops::Domain::Contour => None,
         };
         OutputSpec {
@@ -107,7 +103,6 @@ impl OutputSpec {
                 (view_buffer::ops::Domain::Buffer, Some(3)) => planned.shape.sizes()[2],
                 _ => None,
             },
-            histogram_buckets,
         }
     }
 }
@@ -261,9 +256,8 @@ mod row_error_policy_tests {
         }
     }
 
-    /// Histogram buckets are recognised from the node's own last step (or its
-    /// lineage's, through an op-less node), not from a wire field Python had to
-    /// remember to set.
+    /// Histogram buckets are a domain of their own, which an op-less node
+    /// passes on.
     #[test]
     fn histogram_buckets_are_read_off_the_ops() {
         let graph = |ops: &str| {
@@ -278,9 +272,15 @@ mod row_error_policy_tests {
         };
         let buckets = r#"[{"op": "histogram", "bins": 4, "range": null, "closed": "left", "output": "buckets"}]"#;
         let specs = graph(buckets);
-        assert!(specs.iter().all(|(_, s)| s.histogram_buckets));
+        assert_eq!(specs.len(), 2);
+        assert!(specs
+            .iter()
+            .all(|(_, s)| s.expected_domain == view_buffer::ops::Domain::Buckets));
         let counts = buckets.replace("buckets", "counts");
-        assert!(!graph(&counts)[0].1.histogram_buckets);
+        assert_eq!(
+            graph(&counts)[0].1.expected_domain,
+            view_buffer::ops::Domain::Vector
+        );
     }
 
     /// An engine toggle the engine does not have is refused, not ignored:
@@ -437,24 +437,6 @@ impl UnifiedGraph {
         Ok(())
     }
 
-    /// Whether `node_id`'s buffer is histogram buckets: its last step, or, for
-    /// a node with no ops, its primary upstream's.
-    pub(crate) fn ends_in_histogram_buckets(&self, node_id: &str) -> bool {
-        let Some(node) = self.nodes.get(node_id) else {
-            return false;
-        };
-        match node.ops.last() {
-            Some(op) => matches!(
-                op,
-                crate::graph::step::GraphStep::Histogram(h)
-                    if h.output.get() == view_buffer::ops::HistogramOutput::Buckets
-            ),
-            None => node
-                .input
-                .node()
-                .is_some_and(|up| self.ends_in_histogram_buckets(up)),
-        }
-    }
     /// Check if this is a single-output graph (returns Binary instead of Struct).
     pub fn is_single_output(&self) -> bool {
         self.outputs.len() == 1 && self.outputs.contains_key("_output")

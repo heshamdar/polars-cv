@@ -1,0 +1,105 @@
+"""Ops on vectors: a hash, a histogram's counts and a measure are 1-D arrays.
+
+An op that maps each value of a 1-D buffer, from that value or a statistic of
+them all, maps a vector the same way and gives a vector back (its own contract
+decides). Histogram buckets are structs, which no op reads.
+"""
+
+from __future__ import annotations
+
+import io
+
+import numpy as np
+import polars as pl
+import pytest
+from PIL import Image
+
+from polars_cv import Pipeline
+from polars_cv._ops_generated import OP_DOMAINS
+from tests._op_cases import OP_CASES
+from tests.conftest import plugin_required
+
+
+def _png(seed: int) -> bytes:
+    rng = np.random.default_rng(seed)
+    out = io.BytesIO()
+    Image.fromarray(rng.integers(0, 256, (40, 30, 3), np.uint8)).save(out, "PNG")
+    return out.getvalue()
+
+
+FRAME = pl.DataFrame({"i": [_png(0), _png(1)]})
+SOURCE = Pipeline().source("image_bytes")
+
+#: A vector of each kind the engine makes: a u8 buffer, a u64 one, and the
+#: f64 list of a shape.
+VECTORS = {
+    "hash": (SOURCE.perceptual_hash(), "u8"),
+    "counts": (SOURCE.histogram(bins=6, range=(0, 256), output="counts"), "u64"),
+    "shape": (SOURCE.extract_shape(), "f64"),
+}
+
+#: The one-input ops the catalogue says keep a vector a vector.
+VECTOR_OPS = sorted(
+    op
+    for op, case in OP_CASES.items()
+    if case is not None
+    and {"input": "vector", "output": "vector"} in OP_DOMAINS.get(op, [])
+    and op != "assert_shape"
+)
+
+
+def test_the_sweep_sees_the_vector_ops() -> None:
+    assert {"scale", "invert", "cast", "clamp", "normalize"} <= set(VECTOR_OPS)
+    assert not {"blur", "flip", "resize", "normalize_preset"} & set(VECTOR_OPS)
+
+
+@plugin_required
+@pytest.mark.parametrize("kind", VECTORS)
+@pytest.mark.parametrize("op", VECTOR_OPS)
+def test_an_op_maps_a_vector_as_a_1d_buffer(op: str, kind: str) -> None:
+    vector, dtype = VECTORS[kind]
+    _, kwargs = OP_CASES[op]
+    mapped = getattr(vector, op)(**kwargs)
+    assert mapped.current_domain() == "vector"
+    got = FRAME.select(v=pl.col("i").cv.pipe(mapped).sink())["v"]
+
+    values = FRAME.select(v=pl.col("i").cv.pipe(vector).sink())
+    as_buffer = getattr(Pipeline().source("list", dtype=dtype), op)(**kwargs)
+    want = values.select(v=pl.col("v").cv.pipe(as_buffer).sink("list"))["v"]
+    assert got.dtype == want.dtype
+    np.testing.assert_array_equal(
+        got.explode().to_numpy(), want.explode().to_numpy(), strict=True
+    )
+
+
+@plugin_required
+def test_a_histogram_normalizes_and_reduces_in_the_pipeline() -> None:
+    counts, _ = VECTORS["counts"]
+    out = FRAME.select(
+        counts=pl.col("i").cv.pipe(counts).sink(),
+        unit=pl.col("i").cv.pipe(counts.normalize(method="minmax")).sink(),
+        most=pl.col("i").cv.pipe(counts.scale(0.5).reduce("max")).sink(),
+    )
+    for n, unit, most in out.iter_rows():
+        n = np.asarray(n, np.float64)
+        np.testing.assert_allclose(unit, (n - n.min()) / (n.max() - n.min()), rtol=1e-6)
+        assert most == n.max() / 2
+
+
+@pytest.mark.parametrize("op", sorted(OP_DOMAINS))
+def test_no_op_reads_buckets(op: str) -> None:
+    assert all(d["input"] != "buckets" for d in OP_DOMAINS[op])
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda p: p.reduce("sum"),
+        lambda p: p.scale(2.0),
+        lambda p: p.resize(height=2, width=2),
+    ],
+)
+def test_buckets_are_refused_where_the_op_is_written(call) -> None:
+    """``reduce("sum")`` used to add edges, counts and shares together."""
+    with pytest.raises(ValueError, match=r'in buckets domain.*output="counts"'):
+        call(SOURCE.histogram(bins=4))

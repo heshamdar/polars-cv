@@ -21,15 +21,13 @@ knowledge evaporating between sessions.
 
 Do **not** put a flaky or environment-dependent test here. `xfail` marks "known
 broken", never "sometimes fails".
+
+The module holds no test while every known gap is closed, as now.
 """
 
 from __future__ import annotations
 
-import numpy as np
-import polars as pl
 import pytest
-
-from tests.conftest import plugin_required
 
 # Each gap carries its own lane: a source scan is `structural` (pre-commit runs
 # it with no compiled extension), a runtime one `plugin_required`. Each names
@@ -45,32 +43,3 @@ def _gap(reason: str) -> pytest.MarkDecorator:
     than reading as the defect.
     """
     return pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason)
-
-
-@plugin_required
-@_gap("issue #211: the vector domain is a planner gate: buffer ops refuse a hash")
-def test_a_buffer_op_applies_to_a_hash_vector() -> None:
-    """A perceptual hash is a 1-D array of u8 bytes, so a rank-1 buffer op
-    such as ``invert`` should apply to it and give each byte's bitwise NOT
-    (``255 - x`` on u8). Today the planner refuses it: ``invert`` declares
-    ``buffer`` input and the hash plans as ``vector``, though it already
-    executes as a u8 buffer. Fixed when ``vector`` is a rank-1 buffer."""
-    import io
-
-    from PIL import Image
-
-    from polars_cv import Pipeline
-
-    yy, xx = np.mgrid[0:64, 0:64]
-    buf = io.BytesIO()
-    Image.fromarray(((xx * 3 + yy) % 256).astype(np.uint8)).save(buf, "PNG")
-    df = pl.DataFrame({"i": [buf.getvalue()]})
-    hashed = Pipeline().source("image_bytes").perceptual_hash()
-    try:
-        inverted = hashed.invert()
-    except ValueError as e:
-        raise AssertionError(f"invert() refused a hash vector: {e}") from e
-    h = df.select(pl.col("i").cv.pipe(hashed).sink("list")).to_series()
-    out = df.select(pl.col("i").cv.pipe(inverted).sink("list")).to_series()
-    assert out.dtype == pl.List(pl.UInt8), out.dtype
-    assert out.to_list() == [[255 - b for b in h.to_list()[0]]]

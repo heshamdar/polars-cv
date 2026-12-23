@@ -180,12 +180,13 @@ class DecodeFromPlan(str, Enum):
 
 
 class Domain(str, Enum):
-    """The kind of data a pipeline carries at one point: ``buffer`` (an image or array), ``contour`` (geometry), ``scalar`` or ``vector``."""
+    """The kind of data a pipeline carries at one point: ``buffer`` (an image or array), ``contour`` (geometry), ``scalar``, ``vector`` or ``buckets`` (a histogram's structs)."""
 
     BUFFER = "buffer"
     CONTOUR = "contour"
     SCALAR = "scalar"
     VECTOR = "vector"
+    BUCKETS = "buckets"
 
 
 class ExtractMode(str, Enum):
@@ -1728,6 +1729,7 @@ OP_DEFAULTS: dict[str, dict[str, Any]] = {
 OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
     "abs": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "add": [
@@ -1737,15 +1739,21 @@ OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
     ],
     "add_constant": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "adjust_brightness": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
-    "adjust_contrast": [{"input": "buffer", "output": "buffer"}],
+    "adjust_contrast": [
+        {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
+    ],
     "adjust_gamma": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "apply_lut": [{"input": "buffer", "output": "buffer"}],
@@ -1782,10 +1790,12 @@ OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
     "canny": [{"input": "buffer", "output": "buffer"}],
     "cast": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "ceil": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "channel_merge": [{"input": "buffer", "output": "buffer"}],
@@ -1796,14 +1806,17 @@ OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
     ],
     "clamp": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "clamp_max": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "clamp_min": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "contour_area": [{"input": "contour", "output": "vector"}],
@@ -1845,16 +1858,27 @@ OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
     "flip": [{"input": "buffer", "output": "buffer"}],
     "floor": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "grayscale": [{"input": "buffer", "output": "buffer"}],
     "histogram": [
-        {"input": "buffer", "output": "vector"},
+        {"input": "buffer", "output": "buckets"},
+        {
+            "with": [
+                '``output="counts"``',
+                '``output="normalized"``',
+                '``output="edges"``',
+            ],
+            "input": "buffer",
+            "output": "vector",
+        },
         {"with": ['``output="quantized"``'], "input": "buffer", "output": "buffer"},
     ],
     "intersection": [{"input": "contour", "output": "contour"}],
     "invert": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "label_reduce": [{"input": "buffer", "output": "vector"}],
@@ -1878,10 +1902,17 @@ OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
     ],
     "neg": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
-    "normalize": [{"input": "buffer", "output": "buffer"}],
-    "normalize_percentile": [{"input": "buffer", "output": "buffer"}],
+    "normalize": [
+        {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
+    ],
+    "normalize_percentile": [
+        {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
+    ],
     "normalize_percentile_masked": [{"input": "buffer", "output": "buffer"}],
     "normalize_preset": [
         {"input": "buffer", "output": "buffer"},
@@ -1889,6 +1920,7 @@ OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
     ],
     "normalize_range": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "pad": [{"input": "buffer", "output": "buffer"}],
@@ -1898,6 +1930,7 @@ OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
     "rasterize": [{"input": "contour", "output": "buffer"}],
     "reciprocal": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "reduce": [
@@ -1924,6 +1957,7 @@ OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
     ],
     "relu": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "reshape": [{"input": "buffer", "output": "buffer"}],
@@ -1938,22 +1972,27 @@ OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
     "rotate_and_scale": [{"input": "buffer", "output": "buffer"}],
     "round": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "scale": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "sign": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "sqrt": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "square": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "squeeze": [{"input": "buffer", "output": "buffer"}],
@@ -1964,6 +2003,7 @@ OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
     ],
     "subtract_constant": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "symmetric_difference": [{"input": "contour", "output": "contour"}],
@@ -1974,6 +2014,7 @@ OP_DOMAINS: dict[str, list[dict[str, Any]]] = {
     "transpose": [{"input": "buffer", "output": "buffer"}],
     "trunc": [
         {"input": "buffer", "output": "buffer"},
+        {"input": "vector", "output": "vector"},
         {"input": "scalar", "output": "scalar"},
     ],
     "union": [{"input": "contour", "output": "contour"}],
@@ -2288,14 +2329,14 @@ class _OpsMixin:
     def abs(self) -> Pipeline:
         """Absolute value (`|x|`).
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
         """
         return self._append_typed("abs", {})
 
     def add_constant(self, value: FloatOrThisOrExpr) -> Pipeline:
         """Add a constant to every value (`x + value`).
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
 
         Args:
             value: Constant addend (literal or per-row expression).
@@ -2310,7 +2351,7 @@ class _OpsMixin:
         The public `Pipeline.adjust_brightness` is sugar over this op that
         adds `preserve_dtype` (a trailing cast).
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
 
         Args:
             factor: Brightness factor. 1.0 = no change, >1 = brighter, <1 = darker.
@@ -2320,7 +2361,7 @@ class _OpsMixin:
     def adjust_contrast(self, factor: FloatOrThisOrExpr) -> Pipeline:
         """Adjust image contrast: `(pixel - mean) * factor + mean`.
 
-        Domain: buffer → buffer
+        Domain: buffer → buffer, vector → vector
 
         Args:
             factor: Contrast factor. 1.0 = no change, >1 = more contrast, <1 = less.
@@ -2334,7 +2375,7 @@ class _OpsMixin:
         """Apply gamma (power-law) correction: normalize to [0,1], raise to `gamma`,
         denormalize.
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
 
         Args:
             gamma: Gamma value. <1 = brighter, >1 = darker, 1.0 = no change.
@@ -2461,7 +2502,7 @@ class _OpsMixin:
     def cast(self, dtype: str) -> Pipeline:
         """Cast to a different data type.
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
 
         Args:
             dtype: Target data type (e.g., "f32", "u8").
@@ -2471,7 +2512,7 @@ class _OpsMixin:
     def ceil(self) -> Pipeline:
         """Round toward positive infinity.
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
         """
         return self._append_typed("ceil", {})
 
@@ -2518,7 +2559,7 @@ class _OpsMixin:
         The public `Pipeline.clamp` is sugar over this op that adds
         `out_dtype`/`preserve_dtype` (a trailing cast).
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
 
         Args:
             min: Minimum value (literal or expression).
@@ -2529,7 +2570,7 @@ class _OpsMixin:
     def clamp_max(self, value: FloatOrThisOrExpr) -> Pipeline:
         """Cap values at `value` (`min(x, value)`); one-sided clamp.
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
 
         Args:
             value: Upper bound (literal or per-row expression).
@@ -2539,7 +2580,7 @@ class _OpsMixin:
     def clamp_min(self, value: FloatOrThisOrExpr) -> Pipeline:
         """Floor values at `value` (`max(x, value)`); one-sided clamp.
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
 
         Args:
             value: Lower bound (literal or per-row expression).
@@ -3156,7 +3197,7 @@ class _OpsMixin:
     def floor(self) -> Pipeline:
         """Round toward negative infinity.
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
         """
         return self._append_typed("floor", {})
 
@@ -3189,7 +3230,9 @@ class _OpsMixin:
         last bin), as is NaN. Infinite outer edges are open bounds, e.g.
         ``bins=[-inf, 0, 10, inf]`` keeps every value.
 
-        Domain: buffer → vector; with ``output="quantized"``: buffer → buffer
+        Domain: buffer → buckets; with ``output="counts"`` / ``output="normalized"`` /
+            ``output="edges"``: buffer → vector; with ``output="quantized"``: buffer →
+            buffer
 
         Args:
             bins: Number of bins (default 256), a Polars expression for per-row dynamic
@@ -3213,7 +3256,7 @@ class _OpsMixin:
         """Invert values, keeping the dtype: `MAX + MIN - x` for an integer
         (`255 - x` for u8, `-1 - x` for a signed dtype), `1 - x` for a float.
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
         """
         return self._append_typed("invert", {})
 
@@ -3304,7 +3347,7 @@ class _OpsMixin:
     def neg(self) -> Pipeline:
         """Negate every value (`-x`).
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
         """
         return self._append_typed("neg", {})
 
@@ -3313,7 +3356,7 @@ class _OpsMixin:
     ) -> Pipeline:
         """Normalize values by the image's own statistics.
 
-        Domain: buffer → buffer
+        Domain: buffer → buffer, vector → vector
 
         Args:
             method: Normalization method: "minmax" scales values to [0, 1] using per-
@@ -3339,7 +3382,7 @@ class _OpsMixin:
         [0, 1], clipping outside it: windowing that adapts to each image, as
         across devices. An image with a NaN pixel has no window and is NaN.
 
-        Domain: buffer → buffer
+        Domain: buffer → buffer, vector → vector
 
         Args:
             low: The window's lower percentile, in [0, 100]. Accepts a Polars
@@ -3396,7 +3439,7 @@ class _OpsMixin:
     ) -> Pipeline:
         """Map the window ``[low, high]`` to [0, 1], clipping outside it.
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
 
         Args:
             low: The window's lower edge. Accepts a Polars expression. Read as f32,
@@ -3576,7 +3619,7 @@ class _OpsMixin:
     def reciprocal(self) -> Pipeline:
         """Reciprocal (`1 / x`; ±inf at zero).
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
         """
         return self._append_typed("reciprocal", {})
 
@@ -3639,7 +3682,7 @@ class _OpsMixin:
     def relu(self) -> Pipeline:
         """Apply ReLU activation (max(0, x)): negative values become zero.
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
         """
         return self._append_typed("relu", {})
 
@@ -3872,7 +3915,7 @@ class _OpsMixin:
     def round(self) -> Pipeline:
         """Round to nearest, ties to even (matches Polars/numpy).
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
         """
         return self._append_typed("round", {})
 
@@ -3882,7 +3925,7 @@ class _OpsMixin:
         The public `Pipeline.scale` is sugar over this op that adds
         `out_dtype`/`preserve_dtype` (a trailing cast).
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
 
         Args:
             factor: Scale factor.
@@ -3892,21 +3935,21 @@ class _OpsMixin:
     def sign(self) -> Pipeline:
         """Sign: `-1`/`0`/`+1` (`0` for ±0, NaN for NaN).
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
         """
         return self._append_typed("sign", {})
 
     def sqrt(self) -> Pipeline:
         """Square root (`sqrt(x)`; NaN for negative input).
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
         """
         return self._append_typed("sqrt", {})
 
     def square(self) -> Pipeline:
         """Square (`x * x`).
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
         """
         return self._append_typed("square", {})
 
@@ -3928,7 +3971,7 @@ class _OpsMixin:
     def subtract_constant(self, value: FloatOrThisOrExpr) -> Pipeline:
         """Subtract a constant from every value (`x - value`).
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
 
         Args:
             value: Constant subtrahend (literal or per-row expression).
@@ -3959,7 +4002,7 @@ class _OpsMixin:
     def trunc(self) -> Pipeline:
         """Round toward zero (drop the fractional part).
 
-        Domain: buffer → buffer, scalar → scalar
+        Domain: buffer → buffer, vector → vector, scalar → scalar
         """
         return self._append_typed("trunc", {})
 
@@ -4433,7 +4476,7 @@ class _LazyOpsMixin:
         [0, 1], clipping outside it: windowing that adapts to each image, as
         across devices. An image with a NaN pixel has no window and is NaN.
 
-        Domain: buffer → buffer
+        Domain: buffer → buffer, vector → vector
 
         Args:
             low: The window's lower percentile, in [0, 100]. Accepts a Polars

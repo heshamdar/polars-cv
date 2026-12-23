@@ -807,7 +807,7 @@ pub(super) fn run_segment(
     }
     // A scalar runs as a one-value buffer and comes back a scalar: the
     // planner admits only ops that map it value by value
-    // (`step::reads_a_scalar`).
+    // (`GraphStep::input_domains`).
     if let NodeOutput::Scalar(value) = output {
         let one = NodeOutput::from_buffer(ViewBuffer::from_scalar(value));
         let (out, planned) = run_segment(one, ops, cache, cfg)?;
@@ -826,6 +826,9 @@ pub(super) fn run_segment(
     // and in place was never possible.
     let source = match output {
         NodeOutput::Buffer(buf) => Arc::try_unwrap(buf).unwrap_or_else(|shared| (*shared).clone()),
+        NodeOutput::Vector(values) => {
+            ViewBuffer::from_vec(Arc::try_unwrap(values).unwrap_or_else(|shared| (*shared).clone()))
+        }
         other => {
             return Err(format!(
                 "Expected Buffer for pending ops, got {:?}",
@@ -938,7 +941,7 @@ fn validate_output_schema(
     }
 
     // Rank + per-dim shape, for plain buffer outputs only.
-    if spec.expected_domain == Domain::Buffer && !spec.histogram_buckets {
+    if spec.expected_domain == Domain::Buffer {
         let actual_shape = buf.shape();
         if let Some(expected_ndim) = spec.expected_ndim {
             if actual_shape.len() != expected_ndim {

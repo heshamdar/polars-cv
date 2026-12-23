@@ -56,6 +56,7 @@ SINK_FOR_DOMAIN: dict[str, str | None] = {
     "contour": None,
     "scalar": None,
     "vector": None,
+    "buckets": None,
 }
 
 

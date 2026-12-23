@@ -1380,7 +1380,6 @@ mod contour_sink_tests {
             expected_shape: None,
             expected_ndim: None,
             expected_channels: None,
-            histogram_buckets: false,
         }
     }
 

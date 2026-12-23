@@ -130,8 +130,7 @@ does not re-declare them. There is no Python contract
 table to keep in sync.
 
 The contract fields read by the planner are:
-- `output_domain` — buffer / scalar / vector / contour (`any` = identity, leaves
-  the domain unchanged)
+- `output_domain` — buffer / scalar / vector / contour / buckets
 - `output_dtype_rule` — resolved to a concrete dtype by `plan::step`
 - `shape` (`OpShape`) — the output shape over the input's; the rank is its
   length and the channel count its axis 2

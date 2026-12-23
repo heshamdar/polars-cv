@@ -85,6 +85,7 @@ _PIPELINES: dict[str, tuple[str, "callable", list[int] | None]] = {
         lambda: _base().perceptual_hash(hash_size=16),
         [2],
     ),
+    "buckets": ("buckets", lambda: _base().histogram(bins=4), None),
 }
 
 

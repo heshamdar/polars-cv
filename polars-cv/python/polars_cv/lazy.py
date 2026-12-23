@@ -329,7 +329,7 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
 
     def current_domain(self) -> str:
         """This node's planned domain: ``"buffer"``, ``"contour"``,
-        ``"scalar"`` or ``"vector"``."""
+        ``"scalar"``, ``"vector"`` or ``"buckets"``."""
         return self._pipeline._state.domain
 
     def output_dtype(self) -> str:

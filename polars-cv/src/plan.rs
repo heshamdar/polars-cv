@@ -21,7 +21,7 @@ use pyo3::prelude::*;
 
 use crate::formats::Format as _;
 use crate::py_value_error;
-use view_buffer::ops::{Dim, Domain, HistogramOutput};
+use view_buffer::ops::{Dim, Domain};
 use view_buffer::PlannedDType;
 
 use crate::graph::step::GraphStep;
@@ -466,10 +466,18 @@ pub(crate) fn step(
     let accepted = step.input_domains();
     if !accepted.contains(&state.domain) {
         let expected: Vec<&str> = accepted.iter().map(|d| d.name()).collect();
+        let instead = match state.domain {
+            Domain::Buckets => {
+                "Ask the histogram for numbers instead: \
+                 histogram(output=\"counts\", \"normalized\" or \"edges\")."
+            }
+            Domain::Buffer | Domain::Contour | Domain::Scalar | Domain::Vector => {
+                "Add a domain-converting operation (e.g., rasterize() for \
+                 contour→buffer, extract_contours() for buffer→contour)."
+            }
+        };
         return Err(format!(
-            "{}() expects {} input but pipeline is currently in {} domain. Add a \
-             domain-converting operation (e.g., rasterize() for contour→buffer, \
-             extract_contours() for buffer→contour).",
+            "{}() expects {} input but pipeline is currently in {} domain. {instead}",
             op.name(),
             expected.join(" or "),
             state.domain.name()
@@ -525,7 +533,7 @@ pub(crate) fn step(
     }
     let dtype = match (binary, operands.first()) {
         (Some(binary), Some(other)) => binary_dtype(binary, state.dtype, other.dtype),
-        _ => single_input_dtype(step, state.dtype),
+        _ => step.output_dtype_rule().resolve_planned(state.dtype),
     };
 
     // Every input's shape, symbolically where its rank is known.
@@ -559,7 +567,7 @@ pub(crate) fn step(
     let ndim = match out_domain {
         Domain::Scalar => Some(0),
         Domain::Vector => Some(1),
-        Domain::Buffer | Domain::Contour => shape.rank(&ranks),
+        Domain::Buffer | Domain::Contour | Domain::Buckets => shape.rank(&ranks),
     };
     let inputs: Vec<PlannedInput<'_>> = ranked
         .iter()
@@ -585,22 +593,6 @@ pub(crate) fn step(
         dtype,
         shape: planned,
     })
-}
-
-/// An op's output dtype from its own one-input rule, over the planned input
-/// dtype — the one dtype lattice ([`OutputDTypeRule::resolve_planned`]).
-///
-/// Histogram buckets are struct-encoded by the sink, so their element dtype is
-/// an encoding concern, not a schema one: unknown.
-///
-/// [`OutputDTypeRule::resolve_planned`]: view_buffer::OutputDTypeRule::resolve_planned
-fn single_input_dtype(step: &crate::catalog::TypedOp, dtype: PlannedDType) -> PlannedDType {
-    match step {
-        GraphStep::Histogram(h) if h.output.get() == HistogramOutput::Buckets => {
-            PlannedDType::Unknown
-        }
-        _ => step.output_dtype_rule().resolve_planned(dtype),
-    }
 }
 
 impl State {

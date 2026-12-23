@@ -81,30 +81,32 @@ impl SinkKind {
     pub(crate) fn resolve(spec: &OutputSpec) -> PolarsResult<Self> {
         let domain = spec.expected_domain;
         let Some(sink) = &spec.sink else {
-            return Self::own(domain, spec.histogram_buckets).ok_or_else(|| {
+            return Self::own(domain).ok_or_else(|| {
                 polars_err!(ComputeError:
                     "an image (buffer) output has no type of its own: choose how \
                      to encode it, sink(...) with one of {}",
-                    explicit_sinks(domain, false).join(", ")
+                    explicit_sinks(domain).join(", ")
                 )
             });
         };
-        match (domain, spec.histogram_buckets, sink) {
-            (Domain::Buffer, false, Sink::Tensor { .. }) => Ok(Self::Tensor),
-            (Domain::Buffer, false, Sink::Png | Sink::Jpeg { .. } | Sink::WebP | Sink::Tiff) => {
+        match (domain, sink) {
+            (Domain::Buffer, Sink::Tensor { .. }) => Ok(Self::Tensor),
+            (Domain::Buffer, Sink::Png | Sink::Jpeg { .. } | Sink::WebP | Sink::Tiff) => {
                 Ok(Self::EncodedImage)
             }
-            (Domain::Buffer, false, Sink::Blob) => Ok(Self::Blob),
-            (Domain::Buffer, false, Sink::List) => Ok(Self::BufferList),
-            (Domain::Buffer, false, Sink::Array { .. }) => Ok(Self::BufferArray),
-            (Domain::Buffer, false, Sink::Long { .. }) => Ok(Self::Long),
-            (Domain::Vector, false, Sink::Array { .. }) => Ok(Self::VectorArray),
-            (domain, buckets, sink) => {
-                let what = match buckets {
-                    true => "histogram(output=\"buckets\")".to_string(),
-                    false => format!("a {} output", domain.name()),
+            (Domain::Buffer, Sink::Blob) => Ok(Self::Blob),
+            (Domain::Buffer, Sink::List) => Ok(Self::BufferList),
+            (Domain::Buffer, Sink::Array { .. }) => Ok(Self::BufferArray),
+            (Domain::Buffer, Sink::Long { .. }) => Ok(Self::Long),
+            (Domain::Vector, Sink::Array { .. }) => Ok(Self::VectorArray),
+            (domain, sink) => {
+                let what = match domain {
+                    Domain::Buckets => "histogram(output=\"buckets\")".to_string(),
+                    Domain::Buffer | Domain::Contour | Domain::Scalar | Domain::Vector => {
+                        format!("a {} output", domain.name())
+                    }
                 };
-                let takes = explicit_sinks(domain, buckets);
+                let takes = explicit_sinks(domain);
                 let instead = match takes.is_empty() {
                     true => "it has one form, its own type: use sink() with no format".to_string(),
                     false => format!(
@@ -123,13 +125,13 @@ impl SinkKind {
     /// An output's own type: the kind `sink()` with no format gives. A
     /// buffer has none (an image is written as a tensor, a PNG, a list, ...:
     /// one is chosen).
-    fn own(domain: Domain, histogram_buckets: bool) -> Option<Self> {
-        match (domain, histogram_buckets) {
-            (_, true) => Some(Self::HistogramBuckets),
-            (Domain::Scalar, false) => Some(Self::Scalar),
-            (Domain::Vector, false) => Some(Self::VectorList),
-            (Domain::Contour, false) => Some(Self::Contours),
-            (Domain::Buffer, false) => None,
+    fn own(domain: Domain) -> Option<Self> {
+        match domain {
+            Domain::Buckets => Some(Self::HistogramBuckets),
+            Domain::Scalar => Some(Self::Scalar),
+            Domain::Vector => Some(Self::VectorList),
+            Domain::Contour => Some(Self::Contours),
+            Domain::Buffer => None,
         }
     }
 
@@ -147,13 +149,13 @@ impl SinkKind {
 /// The sinks an output takes beyond its own type, by name: what a refusal
 /// offers instead. Read off [`SinkKind::resolve`]'s arms (the test
 /// `explicit_sinks_are_the_resolvable_ones` holds the two together).
-pub(crate) fn explicit_sinks(domain: Domain, histogram_buckets: bool) -> &'static [&'static str] {
-    match (domain, histogram_buckets) {
-        (Domain::Buffer, false) => &[
+pub(crate) fn explicit_sinks(domain: Domain) -> &'static [&'static str] {
+    match domain {
+        Domain::Buffer => &[
             "tensor", "png", "jpeg", "webp", "tiff", "blob", "list", "array", "long",
         ],
-        (Domain::Vector, false) => &["array"],
-        (_, true) | (Domain::Scalar, false) | (Domain::Contour, false) => &[],
+        Domain::Vector => &["array"],
+        Domain::Buckets | Domain::Scalar | Domain::Contour => &[],
     }
 }
 
@@ -183,7 +185,6 @@ mod tests {
             expected_shape: None,
             expected_ndim: None,
             expected_channels: None,
-            histogram_buckets: false,
         }
     }
 
@@ -205,6 +206,7 @@ mod tests {
         ("vector", OWN, SinkKind::VectorList),
         ("vector", "array", SinkKind::VectorArray),
         ("contour", OWN, SinkKind::Contours),
+        ("buckets", OWN, SinkKind::HistogramBuckets),
     ];
 
     /// A spec each kind can actually build a column from (the array kinds
@@ -319,10 +321,7 @@ mod tests {
     /// constructible.
     #[test]
     fn every_kind_is_produced_by_some_pair() {
-        let mut produced: BTreeSet<&str> = PAIRS.iter().map(|&(_, _, k)| kind_name(k)).collect();
-        let mut buckets = spec("vector", OWN);
-        buckets.histogram_buckets = true;
-        produced.insert(kind_name(SinkKind::resolve(&buckets).unwrap()));
+        let produced: BTreeSet<&str> = PAIRS.iter().map(|&(_, _, k)| kind_name(k)).collect();
 
         let missing: Vec<String> = acknowledged_kinds()
             .into_iter()
@@ -337,27 +336,20 @@ mod tests {
 
     #[test]
     fn buckets_have_one_form_their_own_type() {
-        for (domain, format) in PAIRS.iter().map(|&(d, f, _)| (d, f)) {
-            let mut s = spec(domain, format);
-            s.histogram_buckets = true;
-            let resolved = SinkKind::resolve(&s);
-            if format == OWN {
-                assert_eq!(resolved.unwrap(), SinkKind::HistogramBuckets, "{domain}");
-            } else {
-                let err = resolved
-                    .expect_err(&format!("{domain} x {format}"))
-                    .to_string();
-                assert!(
-                    err.contains("use sink() with no format"),
-                    "{domain} x {format}: {err}"
-                );
-            }
+        for format in PAIRS.iter().map(|&(_, f, _)| f).filter(|&f| f != OWN) {
+            let err = SinkKind::resolve(&spec("buckets", format))
+                .expect_err(format)
+                .to_string();
+            assert!(
+                err.contains("histogram(output=\"buckets\")")
+                    && err.contains("use sink() with no format"),
+                "{format}: {err}"
+            );
         }
     }
 
     /// The sinks a refusal offers are exactly the ones that resolve: over
-    /// every domain, with and without the bucket encoding, and every sink the
-    /// catalogue declares.
+    /// every domain and every sink the catalogue declares.
     #[test]
     fn explicit_sinks_are_the_resolvable_ones() {
         let formats: Vec<&str> = <Sink as crate::formats::Format>::formats()
@@ -368,21 +360,14 @@ mod tests {
             formats.len() >= 9,
             "read only {formats:?} from the catalogue"
         );
-        for domain in ["buffer", "scalar", "vector", "contour"] {
-            for buckets in [false, true] {
-                let offered = explicit_sinks(
-                    view_buffer::naming::lookup(Domain::NAMED, domain).unwrap(),
-                    buckets,
+        for &(name, domain) in Domain::NAMED {
+            let offered = explicit_sinks(domain);
+            for &format in &formats {
+                assert_eq!(
+                    SinkKind::resolve(&spec(name, format)).is_ok(),
+                    offered.contains(&format),
+                    "{name} x {format}"
                 );
-                for &format in &formats {
-                    let mut s = spec(domain, format);
-                    s.histogram_buckets = buckets;
-                    assert_eq!(
-                        SinkKind::resolve(&s).is_ok(),
-                        offered.contains(&format),
-                        "{domain} (buckets: {buckets}) x {format}"
-                    );
-                }
             }
         }
     }

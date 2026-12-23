@@ -13,7 +13,8 @@ the pipeline is built, not when it runs. Each method's docstring in the
 | `buffer` | An N-dimensional array | Decoded pixels, masks, tensors, distance fields |
 | `contour` | Geometry: regions (with holes) and open lines, one or a set per row | Traced outlines, annotations, strokes |
 | `scalar` | A single number | A global `reduce("sum")`, `reduce("mean")` |
-| `vector` | A 1-D array of numbers | Histogram buckets, a perceptual hash, per-contour areas, a shape |
+| `vector` | A 1-D array of numbers | Histogram counts, a perceptual hash, per-contour areas, a shape |
+| `buckets` | A histogram's bins as structs: edges, count, share | `histogram(bins=8)` |
 
 ## Domain Transitions
 
@@ -22,15 +23,24 @@ flowchart LR
     Buffer["buffer"] -->|"extract_contours()"| Contour["contour"]
     Contour -->|"rasterize()"| Buffer
     Contour -->|"offset(), stroke(), smooth(), union_all(), ..."| Contour
-    Buffer -->|"histogram(), perceptual_hash(), label_reduce()"| Vector["vector"]
+    Buffer -->|"histogram(output='counts'), perceptual_hash(), label_reduce()"| Vector["vector"]
+    Buffer -->|"histogram()"| Buckets["buckets"]
     Contour -->|"area(), perimeter(), centroid(), bounding_box()"| Vector
     Buffer -->|"reduce('sum'), reduce('mean'), ..."| Scalar["scalar"]
     Scalar -->|"add_constant(), scale(), cast(), divide(other scalar), ..."| Scalar
+    Vector -->|"scale(), cast(), normalize(), add(other vector), ..."| Vector
+    Vector -->|"reduce('sum'), ..."| Scalar
 ```
 
 A scalar stays a pipeline value: a value-by-value op (`add_constant`, `scale`,
 `cast`, `abs`, ...) maps it as it maps each pixel, and a binary op combines
 two scalars. A scalar meets only a scalar.
+
+A vector does too, and also takes `normalize`, `normalize_percentile` and
+`adjust_contrast`, which map its values by a statistic of them all. So
+`histogram(bins=8, output="counts").normalize(method="minmax")` is a pipeline.
+Ops that read rows, columns or channels refuse one. `buckets` are structs, not
+numbers, and no op reads them.
 
 ### Buffer → Contour
 

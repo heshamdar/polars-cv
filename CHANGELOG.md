@@ -24,9 +24,14 @@ is in the git history of this file.
 - `erode`, `dilate`, `morphology_open`, `morphology_close` and
   `morphology_gradient` take any number of channels and filter each on its
   own, alpha included. They used to refuse anything but one channel.
+- `scale`, `cast`, `clamp`, `invert`, `normalize` and the other ops that map
+  values take a vector too: a hash, `histogram(output="counts")`, an area.
+- `histogram(output="buckets")` is in a domain of its own, `buckets`.
 
 ### Fixed
 
+- `histogram().reduce("sum")` is refused: it added the buckets' edges, counts
+  and shares together.
 - A 4:4:0 JPEG decoded as luma (`decode_from_plan="approximate"` before a
   `grayscale`) is no longer read twice over.
 

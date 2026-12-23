@@ -362,7 +362,7 @@ class Pipeline(_OpsMixin):
         Get the current data domain of the pipeline.
 
         Returns:
-            Current domain: "buffer", "contour", "scalar", or "vector".
+            Current domain: "buffer", "contour", "scalar", "vector" or "buckets".
         """
         return self._state.domain
 

@@ -87,13 +87,16 @@ pub enum Domain {
     Scalar,
     /// Multiple scalar values (bbox, centroid, etc.).
     Vector,
+    /// A histogram's buckets: a row of edges, count and share per bin.
+    Buckets,
 }
 
-crate::naming::named_variants!(Domain: "The kind of data a pipeline carries at one point: ``buffer`` (an image or array), ``contour`` (geometry), ``scalar`` or ``vector``." {
+crate::naming::named_variants!(Domain: "The kind of data a pipeline carries at one point: ``buffer`` (an image or array), ``contour`` (geometry), ``scalar``, ``vector`` or ``buckets`` (a histogram's structs)." {
     "buffer" => Buffer,
     "contour" => Contour,
     "scalar" => Scalar,
     "vector" => Vector,
+    "buckets" => Buckets,
 });
 
 impl Domain {

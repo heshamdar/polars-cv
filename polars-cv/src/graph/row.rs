@@ -487,6 +487,9 @@ fn operand_buffer(
 ///   runtime representation from being read as what the plan did not
 ///   check.)
 ///
+/// A `Buffer` step does not ask: its segment reads the vector
+/// (`compiled::run::run_segment`).
+///
 /// Exhaustive, so a new variant has to answer this question rather than
 /// inherit an answer.
 fn vector_reads_as_buffer(step: &GraphStep) -> bool {

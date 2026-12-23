@@ -20,7 +20,7 @@ the other senses, name the type (`ViewDto`, `ExecutionPlan`), not the bare word.
 | **graph** | The DAG of nodes and named outputs one `.sink()` serializes (`PipelineGraph` in Python, `UnifiedGraph` once Rust parses it, `CompiledGraph` once cached). | A `ViewExpr` chain |
 | **plan** | What the planner knows about a pipeline at every op boundary: domain, dtype and shape (`Plan`, its `PlanState`s, extended by `plan::step`). | How the engine will execute a buffer's ops (that is an `ExecutionPlan`) |
 | **kernel** | The loop that computes an op's output over a buffer, in `view-buffer/src/kernels/<kind>.rs` (an op's `execute` entry in `ops/<family>.rs` calls it). | A convolution kernel's weights, a `FusedKernel` (a lowered chain of scalar ops) or an `ExecutionPlan` step |
-| **domain** | The kind of value at one point of a pipeline: `buffer`, `contour`, `scalar` or `vector` (`Domain`). | A dtype |
+| **domain** | The kind of value at one point of a pipeline: `buffer`, `contour`, `scalar`, `vector` or `buckets` (`Domain`). | A dtype |
 | **sink** | How an output leaves the graph: its format, its planned Polars dtype and its encoding (`Sink` in `formats/sink.rs`; `SinkKind` in `graph/sink_kind.rs`; the dtype and per-row encode in `graph/encode.rs`). | |
 | **source** | How a node's input column becomes its first buffer (`Source` in `formats/source.rs`; the per-row decode in `graph/decode.rs`). | |
 

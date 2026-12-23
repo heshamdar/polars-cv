@@ -33,9 +33,9 @@ def _op_json(op: str, **params: object) -> str:
     [
         # cast: dtype comes from the op's own target parameter.
         (_op_json("cast", dtype="f32"), ("buffer", "u8", 3), ("buffer", "f32", 3)),
-        # histogram modes: quantized keeps a buffer; buckets are struct-encoded
-        # (dtype is an encoding concern -> "auto"); counts/normalized/edges are
-        # typed vectors.
+        # histogram modes: quantized keeps a buffer; buckets are a table of
+        # their own kind, a row per bin; counts/normalized/edges are typed
+        # vectors.
         (
             _op_json(
                 "histogram", bins=8, range=None, closed="left", output="quantized"
@@ -46,7 +46,7 @@ def _op_json(op: str, **params: object) -> str:
         (
             _op_json("histogram", bins=8, range=None, closed="left", output="buckets"),
             ("buffer", "u8", 3),
-            ("vector", "auto", 1),
+            ("buckets", "f64", 2),
         ),
         (
             _op_json("histogram", bins=8, range=None, closed="left", output="counts"),

@@ -469,16 +469,7 @@ pub(crate) fn resolved_output_specs(
         .iter()
         // Every output's node was planned: parsing refused an unknown one,
         // and the topological order starts from the outputs.
-        .map(|(alias, out)| {
-            (
-                alias.clone(),
-                OutputSpec::planned(
-                    out,
-                    &states[&out.node],
-                    graph.ends_in_histogram_buckets(&out.node),
-                ),
-            )
-        })
+        .map(|(alias, out)| (alias.clone(), OutputSpec::planned(out, &states[&out.node])))
         .collect();
     specs.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(specs)

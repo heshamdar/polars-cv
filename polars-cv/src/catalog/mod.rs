@@ -345,7 +345,7 @@ fn domain_cases(sample: &TypedOp, desc: &OpDesc) -> Vec<DomainCase> {
             add(sample, set.join(", "));
         }
     }
-    // Every value of a literal enum or bool field, the rest as sampled.
+    // Every value of a literal enum or bool field, the rest as in the base.
     for field in &desc.fields {
         let inner = match &field.ty {
             TypeDesc::Optional { inner } => inner.as_ref(),
@@ -363,7 +363,7 @@ fn domain_cases(sample: &TypedOp, desc: &OpDesc) -> Vec<DomainCase> {
             _ => continue,
         };
         for value in values {
-            let mut fields = sample.fields_json();
+            let mut fields = base.fields_json();
             fields[field.name] = value.clone();
             if let Some(op) = parse(fields) {
                 add(&op, format!("``{}={value}``", field.name));
@@ -967,13 +967,28 @@ mod tests {
         assert_eq!(domains("contour_area"), [case("", "contour", "vector")]);
         assert!(domains("reduce").contains(&case("", "buffer", "scalar")));
         assert!(domains("reduce").contains(&case("``axis``", "buffer", "buffer")));
-        assert!(domains("histogram").contains(&case("", "buffer", "vector")));
+        assert!(domains("histogram").contains(&case("", "buffer", "buckets")));
         assert!(domains("histogram").contains(&case(
             "``output=\"quantized\"``",
             "buffer",
             "buffer"
         )));
         assert!(domains("add").contains(&case("", "vector", "vector")));
+        // A value-by-value op reads every container of numbers; one that maps
+        // values by a statistic of them, no scalar; one that reads
+        // neighbours, axes or channels, only a buffer.
+        let kinds = |name| domains(name).into_iter().map(|c| c.1).collect::<Vec<_>>();
+        assert_eq!(kinds("scale"), ["buffer", "vector", "scalar"]);
+        assert_eq!(kinds("normalize"), ["buffer", "vector"]);
+        for op in [
+            "blur",
+            "flip",
+            "normalize_preset",
+            "rotate",
+            "equalize_histogram",
+        ] {
+            assert!(!kinds(op).contains(&"vector".to_string()), "{op}");
+        }
     }
 
     /// The committed catalogue is what `scripts/gen_ops.py` generates Python

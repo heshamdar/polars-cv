@@ -16,9 +16,9 @@ use polars_cv_macros::Resolve;
 use view_buffer::core::dtype::OutputDTypeRule;
 use view_buffer::mode::{Exec, Mode, NodeRef};
 use view_buffer::ops::phash::PerceptualHashOp;
-use view_buffer::ops::{Domain, OpShape, SpatialDependency};
+use view_buffer::ops::{Dim, Domain, OpShape, SpatialDependency};
 use view_buffer::ops::{HistogramOp, LutOp, ReductionOp};
-use view_buffer::{GeometryOp, IdentityRule, Op, ViewDto};
+use view_buffer::{GeometryOp, IdentityRule, Op, PlannedDType, ViewDto};
 
 use crate::catalog::graph::GraphOp;
 
@@ -32,7 +32,8 @@ pub enum GraphStep<M: Mode = Exec> {
     Geometry(GeometryOp<M>),
     /// Reduction: global → scalar, axis → smaller buffer.
     Reduction(ReductionOp<M>),
-    /// Histogram: quantized → buffer, other modes → vector.
+    /// Histogram: quantized → buffer, buckets → their own kind, other modes →
+    /// vector.
     Histogram(HistogramOp<M>),
     /// Lookup table: u8/u16 buffer → buffer, refusing a value past the table
     /// per row (a data error, which a `Buffer` op cannot report).
@@ -48,8 +49,23 @@ pub enum GraphStep<M: Mode = Exec> {
 /// the same shape. Such an op maps a scalar as it maps each pixel, so its
 /// contract, not a list, decides: an op that reads neighbours, a statistic or
 /// a shape change does not take one.
-pub(crate) fn reads_a_scalar(op: &dyn Op) -> bool {
+fn reads_a_scalar(op: &dyn Op) -> bool {
     op.spatial_dependency() == SpatialDependency::Pointwise && op.shape() == OpShape::Preserve
+}
+
+/// Whether a single-buffer engine op reads a vector: one that maps each value
+/// of a 1-D buffer to one of the same length, from that value alone or from a
+/// statistic of them all. Its contract decides, as for a scalar.
+fn reads_a_vector(op: &dyn Op) -> bool {
+    let of_values = match op.spatial_dependency() {
+        SpatialDependency::Pointwise | SpatialDependency::Global => true,
+        SpatialDependency::Neighborhood(_) | SpatialDependency::Geometric(_) => false,
+    };
+    of_values
+        && op.shape() == OpShape::Preserve
+        && op
+            .validate(&[&[Dim::Input(0)]], &[PlannedDType::Unknown])
+            .is_ok()
 }
 
 impl<M: Mode> GraphStep<M> {
@@ -90,14 +106,16 @@ impl<M: Mode> GraphStep<M> {
             // reduce_popcount` is the library's own hamming distance.
             GraphStep::Reduction(_) => vec![Domain::Buffer, Domain::Vector],
             GraphStep::Graph(op) => op.input_domains(),
-            // A value-by-value op maps a scalar as it maps each pixel.
-            GraphStep::Buffer(dto) if reads_a_scalar(dto.as_op()) => {
-                vec![Domain::Buffer, Domain::Scalar]
+            GraphStep::Buffer(dto) => {
+                let op = dto.as_op();
+                let mut domains = vec![Domain::Buffer];
+                domains.extend(reads_a_vector(op).then_some(Domain::Vector));
+                domains.extend(reads_a_scalar(op).then_some(Domain::Scalar));
+                domains
             }
-            GraphStep::Buffer(_)
-            | GraphStep::Histogram(_)
-            | GraphStep::Lut(_)
-            | GraphStep::PerceptualHash(_) => vec![Domain::Buffer],
+            GraphStep::Histogram(_) | GraphStep::Lut(_) | GraphStep::PerceptualHash(_) => {
+                vec![Domain::Buffer]
+            }
             GraphStep::Geometry(op) => vec![op.input_domain()],
         }
     }
@@ -105,10 +123,9 @@ impl<M: Mode> GraphStep<M> {
     /// The domain this step produces from an `input` in its accepted domains.
     pub fn output_domain(&self, input: Domain) -> Domain {
         match self {
-            // A single-buffer op maps a buffer to a buffer, and a scalar
-            // (when it reads one) to a scalar.
-            GraphStep::Buffer(_) if input == Domain::Scalar => Domain::Scalar,
-            GraphStep::Buffer(_) => Domain::Buffer,
+            // A single-buffer op maps a buffer to a buffer, a vector or a
+            // scalar (when it reads one) to its own kind.
+            GraphStep::Buffer(_) => input,
             GraphStep::Geometry(op) => op.output_domain(),
             GraphStep::Reduction(op) => op.output_domain(),
             GraphStep::Histogram(op) => op.output_domain(),
