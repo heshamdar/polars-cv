@@ -5,7 +5,7 @@
 //! "Bit for bit" treats any NaN as equal to any NaN: IEEE leaves a NaN
 //! result's sign and payload unspecified, and nothing downstream reads them.
 
-use super::{apply, legacy, strategy, Strategy};
+use super::{apply, legacy, stats, strategy, Strategy};
 use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{with_dtype, DType};
 use crate::ops::compute::{ComputeOp, NormalizeMethod};
@@ -721,6 +721,44 @@ fn zscore_uses_exact_statistics() {
                     &got,
                     &expected,
                     &format!("zscore {dtype:?} {layout} -> {out:?}"),
+                );
+            }
+        }
+    }
+}
+
+/// The extremes min-max reads, a block at a time, are one fold over the
+/// elements as f32: the same bits, zeros of either sign and NaNs included.
+#[test]
+fn float_extremes_are_one_fold_over_the_elements() {
+    use crate::ops::util::{maximum, minimum};
+    let special = [0.0, -0.0, f64::INFINITY, f64::NEG_INFINITY, 1e-60, f64::NAN];
+    for n in (0..=70).chain([1023, 1024, 1025, 3000]) {
+        for (kinds, spread) in (0..=special.len()).flat_map(|k| [(k, 0.0), (k, 9.0)]) {
+            let values: Vec<f64> = lcg(n, 77 + n as u64)
+                .iter()
+                .map(|&r| match special[..kinds].get((r >> 20) as usize % 19) {
+                    Some(&x) => x,
+                    None => ((r >> 40) % 1000) as f64 * spread - 3000.0 * spread / 9.0,
+                })
+                .collect();
+            let buf = ViewBuffer::from_vec_with_shape(values, vec![n]);
+            for buf in [
+                buf.cast_to(DType::F32),
+                buf.cast_to(DType::F32).flip(&[0]),
+                buf,
+            ] {
+                let packed = buf.cast_to(DType::F32).to_contiguous();
+                let each = packed.as_slice::<f32>().iter().copied();
+                let min = each.clone().fold(f32::INFINITY, minimum);
+                let max = each.fold(f32::NEG_INFINITY, maximum);
+                let got = stats::min_max_f32(&buf);
+                assert_eq!(
+                    (got.0.to_bits(), got.1.to_bits()),
+                    (min.to_bits(), max.to_bits()),
+                    "{n} {kinds} {spread} {:?}: {got:?} is not {:?}",
+                    buf.dtype(),
+                    (min, max)
                 );
             }
         }

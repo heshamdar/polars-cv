@@ -1135,7 +1135,7 @@ pub(crate) mod stats {
     /// Minimum and maximum of the elements as f32 read them. Integers take
     /// their integer extremes (`as f32` is monotone, so this equals a fold
     /// over the converted values); floats fold with the NaN rule
-    /// ([`crate::ops::util::minimum`]/`maximum`), so a NaN makes both NaN —
+    /// ([`minimum`]/[`maximum`]), so a NaN makes both NaN —
     /// and MinMax normalize NaN throughout, as ZScore's mean already was.
     /// `(inf, -inf)` for no elements.
     pub(crate) fn min_max_f32(buf: &ViewBuffer) -> (f32, f32) {
