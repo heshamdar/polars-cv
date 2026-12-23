@@ -30,6 +30,7 @@ pub(crate) mod pad;
 pub(crate) mod phash;
 pub(crate) mod pixel;
 pub(crate) mod rank;
+pub(crate) mod rank_network;
 pub(crate) mod reduction;
 pub(crate) mod resample;
 pub(crate) mod resize;
