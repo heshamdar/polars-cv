@@ -636,11 +636,30 @@ impl Passes {
     }
 
     /// Every op over `data`, whose first value is element `at` of the buffer.
-    #[inline(always)]
+    ///
+    /// Compiled once, and dispatched for each block it is given, not inlined
+    /// into the map of every pair of dtypes that calls it: a loop per op and
+    /// pattern, a hundred times over, took the fuzz build from 3 minutes to
+    /// more than 40.
+    #[inline(never)]
     fn run(&self, data: &mut [f32], at: usize) {
+        dispatch_mut(&PassesFrom { passes: self, at }, data);
+    }
+}
+
+/// [`Passes`] over values the first of which is element `at` of the buffer.
+struct PassesFrom<'a> {
+    passes: &'a Passes,
+    at: usize,
+}
+
+impl SimdKernelMut<f32> for PassesFrom<'_> {
+    #[inline(always)]
+    fn run_mut(&self, data: &mut [f32]) {
         use crate::ops::scalar::signum_numpy;
         use crate::ops::util::{maximum, minimum};
-        for (pass, [a, b]) in &self.0 {
+        let at = self.at;
+        for (pass, [a, b]) in &self.passes.0 {
             let (a, b) = (a.starting_at(at), b.starting_at(at));
             match pass {
                 Pass::SubDiv => map_block(data, a, b, |x, sub, div| (x - sub) / div),
@@ -704,13 +723,6 @@ fn map_block(data: &mut [f32], a: &[f32], b: &[f32], f: impl Fn(f32, f32, f32) -
                 *x = f(*x, a, b);
             }
         }
-    }
-}
-
-impl SimdKernelMut<f32> for Passes {
-    #[inline(always)]
-    fn run_mut(&self, data: &mut [f32]) {
-        self.run(data, 0);
     }
 }
 
@@ -962,7 +974,7 @@ where
         for kernel in kernels {
             let mut values = domain.clone();
             // Dispatched, so the wheels round a vector at a time.
-            dispatch_mut(&Passes::new(std::slice::from_ref(kernel)), &mut values);
+            Passes::new(std::slice::from_ref(kernel)).run(&mut values, 0);
             table.extend(convert_slice::<f32, D>(&values));
         }
         Lut::from_tables(table, kernels.len())
