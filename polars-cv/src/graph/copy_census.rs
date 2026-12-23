@@ -99,7 +99,7 @@ const KNOWN: &[(&str, [usize; 4], &str)] = &[
     ("pad_to_size", [0, 0, 1, 1], PACKED_ROWS_ONLY),
     ("perceptual_hash", [1, 1, 1, 1], PACKED_FIRST),
     ("block_reduce", [1, 1, 1, 1], PACKED_FIRST),
-    ("rank_filter", [1, 1, 1, 1], PACKED_FIRST),
+    ("rank_filter", [0, 0, 1, 1], PACKED_ROWS_ONLY),
     ("reduce", [1, 1, 1, 1], PACKED_FIRST),
     ("reduce_argmax", [1, 1, 1, 1], PACKED_FIRST),
     ("reduce_argmin", [1, 1, 1, 1], PACKED_FIRST),

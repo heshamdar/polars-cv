@@ -166,7 +166,8 @@ Row-wise kernels read a view where it lies through `ViewBuffer::dense_rows`
 An op whose kernel reads that way declares `MemoryEffect::RequiresDenseRows`:
 the planner packs only a layout without packed rows (a transpose, a
 horizontal flip) through `ViewBuffer::to_dense_rows`, and the kernel reads rows
-at the view's own stride (blur, erode/dilate/gradient, pad, channel swap).
+at the view's own stride (blur, erode/dilate/gradient, rank filter, pad,
+channel swap).
 `equalize_histogram` declares `StridePreserving` instead: a u8 input's rows
 are read where they lie, one without them is packed by the kernel and that
 copy becomes the output (written in place), so no layout costs an extra

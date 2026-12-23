@@ -679,6 +679,7 @@ impl<M: Mode> Op for ImageOp<M> {
             | ImageOpKind::Dilate { .. }
             | ImageOpKind::MorphGradient { .. }
             | ImageOpKind::DistanceTransform { .. }
+            | ImageOpKind::RankFilter { .. }
             | ImageOpKind::Pad { .. }
             | ImageOpKind::PadToSize { .. }
             | ImageOpKind::ChannelSwap { .. } => MemoryEffect::RequiresDenseRows,
@@ -694,8 +695,6 @@ impl<M: Mode> Op for ImageOp<M> {
             // horizontal flip first.
             ImageOpKind::Grayscale { .. } => MemoryEffect::StridePreserving,
             ImageOpKind::Canny { .. } => MemoryEffect::RequiresContiguous,
-            // Reads one packed f64 copy of its input (`apply_rank_filter`).
-            ImageOpKind::RankFilter { .. } => MemoryEffect::RequiresContiguous,
             // Reads only the shape: any layout, and nothing to pack.
             ImageOpKind::CoordinateGrid { .. } => MemoryEffect::StridePreserving,
         }

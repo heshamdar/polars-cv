@@ -52,10 +52,22 @@ fn image_op(kind: ImageOpKind) -> ViewDto {
     ViewDto::Image(ImageOp { kind })
 }
 
+fn rank_filter(height: u32, width: u32) -> ViewDto {
+    image_op(ImageOpKind::RankFilter {
+        height,
+        width,
+        q: view_buffer::ops::reduction::Percent::MEDIAN,
+        border: BorderMode::Reflect,
+    })
+}
+
 /// The dense-rows ops, as they are planned, for a `c`-channel image.
 fn ops(c: usize) -> Vec<(&'static str, ViewDto)> {
     let mut ops = vec![
         ("blur", image_op(ImageOpKind::Blur { sigma: 1.3 })),
+        // The two window sizes an 8-bit image filters differently for.
+        ("median", rank_filter(5, 3)),
+        ("median_large", rank_filter(17, 19)),
         (
             "pad",
             image_op(ImageOpKind::Pad {
