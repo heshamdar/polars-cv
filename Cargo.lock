@@ -4379,6 +4379,8 @@ dependencies = [
  "anyhow",
  "criterion",
  "fast_image_resize",
+ "fdeflate",
+ "flate2",
  "geo",
  "half",
  "i_overlay",

@@ -53,6 +53,10 @@ zune-jpeg = { version = "0.5.19", path = "../vendor/zune-jpeg" }
 # its faster lossy decode (vendor/image-webp/VENDORED.md).
 image-webp = { version = "0.2.5", path = "../vendor/image-webp" }
 tiff = { version = "0.11" }
+# The compressors of the TIFF encode (`interop::tiff`): the ones `png` and
+# `tiff` themselves use.
+fdeflate = "0.3"
+flate2 = "1.1"
 # Vendored with a convolution-coefficient cache (vendor/fast_image_resize/VENDORED.md).
 # A path dependency, not a [patch], so the sdist ships it and a version
 # mismatch fails the build instead of silently using the registry crate.

@@ -5,11 +5,46 @@ Tests the complete pipeline from Python to Rust and back, ensuring
 native floating-point TIFF encoding works correctly.
 """
 
+import io
 import struct
 
+import numpy as np
 import polars as pl
+import pytest
 
 from polars_cv import Pipeline
+
+COMPRESSION, PREDICTOR, EXTRA_SAMPLES = 259, 317, 338
+
+
+@pytest.mark.parametrize("channels", [1, 3, 4])
+@pytest.mark.parametrize("dtype", ["u8", "u16", "f32"])
+def test_other_readers_get_the_pixels(dtype: str, channels: int) -> None:
+    """OpenCV reads back what went in, and the strips are Deflate.
+
+    An 8-bit RGBA file leaves its alpha undeclared on purpose: OpenCV
+    multiplies the colours by an alpha that is declared.
+    """
+    cv2 = pytest.importorskip("cv2")
+    image_module = pytest.importorskip("PIL.Image")
+    if dtype == "f32" and channels > 1:
+        pytest.skip("TIFF stores floats greyscale only")
+    np_dtype = {"u8": np.uint8, "u16": np.uint16, "f32": np.float32}[dtype]
+    ramp = np.add.outer(np.arange(700) * 3, np.arange(900 * channels)) % 256
+    image = ramp.reshape(700, 900, channels).astype(np_dtype)
+    pipe = Pipeline().source("raw", dtype=dtype).reshape(list(image.shape))
+    df = pl.DataFrame({"data": [image.tobytes()]})
+    blob = df.select(t=pl.col("data").cv.pipe(pipe).sink("tiff"))["t"][0]
+
+    read = cv2.imdecode(np.frombuffer(blob, np.uint8), cv2.IMREAD_UNCHANGED)
+    want = image[..., [2, 1, 0, 3][:channels]] if channels > 1 else image[..., 0]
+    assert read.dtype == want.dtype
+    np.testing.assert_array_equal(read, want)
+
+    tags = image_module.open(io.BytesIO(blob)).tag_v2
+    assert tags[COMPRESSION] == 8
+    assert tags[PREDICTOR] == (1 if dtype == "f32" else 2)
+    assert EXTRA_SAMPLES not in tags
 
 
 class TestTiffSinkSupport:
@@ -175,7 +210,7 @@ class TestTiffSinkSupport:
         assert len(tiff_bytes) > 0
         assert tiff_bytes[:4] == b"II*\x00"
 
-        # With LZW compression, the checkerboard pattern should compress significantly
+        # Compressed, the checkerboard pattern should compress significantly
         # Raw data: 32x32x4 = 4096 bytes
         # Compressed should be much smaller (expect at least 2:1 compression)
         compression_ratio = len(raw_bytes) / len(tiff_bytes)

@@ -76,7 +76,7 @@ If you use `sink("list")` or `sink("array")`, dtype must be known at planning ti
 | `png` | Binary | PNG bytes; preserves bit depth (`u8` → 8-bit, `u16` → 16-bit) | `image_bytes` |
 | `jpeg` | Binary | JPEG bytes; 8-bit only, requires `u8` | `image_bytes` |
 | `webp` | Binary | WebP bytes; 8-bit only, requires `u8` | `image_bytes` |
-| `tiff` | Binary | TIFF bytes with LZW compression (supports floating-point) | `image_bytes` |
+| `tiff` | Binary | TIFF bytes, losslessly compressed with Deflate (supports floating-point) | `image_bytes` |
 | `blob` | Binary | Self-describing VIEW binary protocol | `blob` |
 | `list` | List | Polars nested List | `list` |
 | `array` | Array | Polars fixed-size Array | `array` |

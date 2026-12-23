@@ -207,9 +207,7 @@ impl ImageCodec {
                 }
             }
             // The tiff crate has a colour type per (dtype, channels) pair, and
-            // the float ones are greyscale only. Mirrors the match in
-            // `encode_tiff` — which is why that match's fallback arm defers
-            // here for its message rather than writing a second one.
+            // the float ones are greyscale only.
             Self::Tiff => {
                 let ok = match dtype {
                     DType::U8 | DType::U16 => true,
@@ -669,7 +667,7 @@ impl ImageAdapter {
         use image::error::UnsupportedErrorKind;
         use image::ExtendedColorType as C;
 
-        let channels = Self::check_encodable(buffer)?;
+        let channels = Self::check_encodable(ImageCodec::Png, buffer)?;
         let (h, w) = (buffer.shape()[0] as u32, buffer.shape()[1] as u32);
         let contiguous = buffer.to_contiguous();
         let (pixels, color): (&[u8], C) = match contiguous.dtype() {
@@ -699,132 +697,13 @@ impl ImageAdapter {
         }
     }
 
-    /// Encodes a ViewBuffer as TIFF with native support for floating-point data.
-    ///
-    /// This method supports both integer and floating-point data types,
-    /// making it suitable for medical imaging and scientific data.
-    /// Uses the tiff crate directly for native floating-point support with LZW compression.
+    /// Encodes a ViewBuffer as TIFF, integers and floats alike, losslessly
+    /// (`interop::tiff`).
     pub fn encode_tiff(buffer: &ViewBuffer) -> Result<Vec<u8>, image::ImageError> {
-        use std::io::Cursor;
-        use tiff::encoder::{colortype, Compression, TiffEncoder};
-
-        // Ensure buffer is contiguous
-        let contiguous = buffer.to_contiguous();
-        let shape = contiguous.shape();
-
-        let (h, w, channels) = match shape.len() {
-            2 => (shape[0] as u32, shape[1] as u32, 1),
-            3 if matches!(shape[2], 1..=4) => (shape[0] as u32, shape[1] as u32, shape[2]),
-            _ => {
-                return Err(image::ImageError::Parameter(
-                    image::error::ParameterError::from_kind(
-                        image::error::ParameterErrorKind::Generic(
-                            "TIFF encoder supports [H, W], [H, W, 1], [H, W, 2], [H, W, 3], or [H, W, 4]".to_string(),
-                        ),
-                    ),
-                ));
-            }
-        };
-
-        // Choose compression based on data type and characteristics
-        // LZW works well for most data types and provides good compression
-        // For floating-point data, LZW is preferred over Deflate as it handles
-        // the bit patterns in IEEE 754 floats more efficiently
-        let compression = Compression::Lzw;
-
-        // Setup encoder with lossless compression
-        let mut bytes = Vec::new();
-        let mut cursor = Cursor::new(&mut bytes);
-        let mut encoder = TiffEncoder::new(&mut cursor)
-            .map_err(|e| {
-                image::ImageError::IoError(std::io::Error::other(format!(
-                    "TIFF encoder creation failed: {e}"
-                )))
-            })?
-            .with_compression(compression);
-
-        // Helper to map tiff encoding errors
-        let tiff_err = |e: tiff::TiffError| -> image::ImageError {
+        let channels = Self::check_encodable(ImageCodec::Tiff, buffer)?;
+        crate::interop::tiff::encode(buffer, channels).map_err(|e| {
             image::ImageError::IoError(std::io::Error::other(format!("TIFF encoding failed: {e}")))
-        };
-
-        match (contiguous.dtype(), channels) {
-            (crate::core::dtype::DType::U8, 1) => {
-                encoder
-                    .write_image::<colortype::Gray8>(w, h, contiguous.as_slice::<u8>())
-                    .map_err(tiff_err)?;
-            }
-            (crate::core::dtype::DType::U8, 2) => {
-                write_gray_alpha::<GrayAlpha8, _>(&mut encoder, w, h, contiguous.as_slice::<u8>())
-                    .map_err(tiff_err)?;
-            }
-            (crate::core::dtype::DType::U8, 3) => {
-                encoder
-                    .write_image::<colortype::RGB8>(w, h, contiguous.as_slice::<u8>())
-                    .map_err(tiff_err)?;
-            }
-            (crate::core::dtype::DType::U8, 4) => {
-                encoder
-                    .write_image::<colortype::RGBA8>(w, h, contiguous.as_slice::<u8>())
-                    .map_err(tiff_err)?;
-            }
-            (crate::core::dtype::DType::U16, 1) => {
-                encoder
-                    .write_image::<colortype::Gray16>(w, h, contiguous.as_slice::<u16>())
-                    .map_err(tiff_err)?;
-            }
-            (crate::core::dtype::DType::U16, 2) => {
-                write_gray_alpha::<GrayAlpha16, _>(
-                    &mut encoder,
-                    w,
-                    h,
-                    contiguous.as_slice::<u16>(),
-                )
-                .map_err(tiff_err)?;
-            }
-            (crate::core::dtype::DType::U16, 3) => {
-                encoder
-                    .write_image::<colortype::RGB16>(w, h, contiguous.as_slice::<u16>())
-                    .map_err(tiff_err)?;
-            }
-            (crate::core::dtype::DType::U16, 4) => {
-                encoder
-                    .write_image::<colortype::RGBA16>(w, h, contiguous.as_slice::<u16>())
-                    .map_err(tiff_err)?;
-            }
-            (crate::core::dtype::DType::F32, 1) => {
-                encoder
-                    .write_image::<colortype::Gray32Float>(w, h, contiguous.as_slice::<f32>())
-                    .map_err(tiff_err)?;
-            }
-            (crate::core::dtype::DType::F64, 1) => {
-                encoder
-                    .write_image::<colortype::Gray64Float>(w, h, contiguous.as_slice::<f64>())
-                    .map_err(tiff_err)?;
-            }
-            (dtype, channels) => {
-                // Unreachable for anything `ImageCodec::Tiff` admits: the arms
-                // above cover exactly its table. Ask it for the message rather
-                // than writing a second one that could describe a different
-                // rule than the planner enforced.
-                let msg = ImageCodec::Tiff
-                    .check_support(Some(dtype), Some(shape.len()), Some(channels))
-                    .err()
-                    .unwrap_or_else(|| {
-                        format!(
-                            "TIFF encoding has no colour type for {dtype:?} with \
-                             {channels} channels"
-                        )
-                    });
-                return Err(image::ImageError::Parameter(
-                    image::error::ParameterError::from_kind(
-                        image::error::ParameterErrorKind::Generic(msg),
-                    ),
-                ));
-            }
-        }
-
-        Ok(bytes)
+        })
     }
 
     /// Decodes TIFF bytes with native support for floating-point data.
@@ -942,16 +821,16 @@ impl ImageAdapter {
         dynamic_image.save(path)
     }
 
-    /// The gate every 8/16-bit image encode passes, returning the buffer's
-    /// channel count (1 to 4).
+    /// The gate every image encode passes, returning the buffer's channel
+    /// count (1 to 4).
     ///
     /// The dtype/channel rule is ImageCodec's, not this function's: the
     /// planner refuses unencodable queries from the same table, and a second
     /// copy here is how the two would come to disagree. PNG is the widest of
-    /// the 8/16-bit codecs, so it is the right gate for the shared path; JPEG
-    /// and WebP narrow it further at their own entry points.
-    fn check_encodable(buffer: &ViewBuffer) -> Result<usize, image::ImageError> {
-        ImageCodec::Png
+    /// the 8/16-bit codecs, so it is the right gate for the path they share;
+    /// JPEG and WebP narrow it further at their own entry points.
+    fn check_encodable(codec: ImageCodec, buffer: &ViewBuffer) -> Result<usize, image::ImageError> {
+        codec
             .check_shape(
                 PlannedDType::Known(buffer.dtype()),
                 Some(buffer.shape()),
@@ -983,7 +862,7 @@ impl ImageAdapter {
     /// 16-bit buffer round-trips to a 16-bit PNG).
     pub fn to_dynamic_image(buffer: &ViewBuffer) -> Result<DynamicImage, image::ImageError> {
         let dtype = buffer.dtype();
-        let channels = Self::check_encodable(buffer)?;
+        let channels = Self::check_encodable(ImageCodec::Png, buffer)?;
         let shape = buffer.shape();
         let (h, w) = (shape[0] as u32, shape[1] as u32);
         let contiguous = buffer.to_contiguous();
@@ -1057,62 +936,6 @@ impl ImageAdapter {
             }
         }
     }
-}
-
-/// A gray + alpha TIFF colour type: BlackIsZero with two samples per pixel,
-/// the second declared alpha by [`write_gray_alpha`]'s ExtraSamples tag (the
-/// tiff crate's encoder has gray and RGBA types but no gray + alpha one).
-struct GrayAlpha<T>(std::marker::PhantomData<T>);
-type GrayAlpha8 = GrayAlpha<u8>;
-type GrayAlpha16 = GrayAlpha<u16>;
-
-macro_rules! gray_alpha_colortype {
-    ($t:ty, $bits:expr) => {
-        impl tiff::encoder::colortype::ColorType for GrayAlpha<$t> {
-            type Inner = $t;
-            const TIFF_VALUE: tiff::tags::PhotometricInterpretation =
-                tiff::tags::PhotometricInterpretation::BlackIsZero;
-            const BITS_PER_SAMPLE: &'static [u16] = &[$bits, $bits];
-            const SAMPLE_FORMAT: &'static [tiff::tags::SampleFormat] = &[
-                tiff::tags::SampleFormat::Uint,
-                tiff::tags::SampleFormat::Uint,
-            ];
-
-            /// Horizontal differencing, sample by sample (the predictor the
-            /// crate's own integer types use).
-            fn horizontal_predict(row: &[$t], result: &mut Vec<$t>) {
-                let n = Self::SAMPLE_FORMAT.len();
-                result.extend_from_slice(&row[..n.min(row.len())]);
-                result.extend(
-                    row.iter()
-                        .zip(row.iter().skip(n))
-                        .map(|(p, c)| c.wrapping_sub(*p)),
-                );
-            }
-        }
-    };
-}
-gray_alpha_colortype!(u8, 8);
-gray_alpha_colortype!(u16, 16);
-
-/// Write a gray + alpha image, declaring its second sample unassociated
-/// alpha (ExtraSamples = 2), so readers (OpenCV, Pillow) see `LA`.
-fn write_gray_alpha<C, W>(
-    encoder: &mut tiff::encoder::TiffEncoder<W>,
-    w: u32,
-    h: u32,
-    data: &[C::Inner],
-) -> tiff::TiffResult<()>
-where
-    C: tiff::encoder::colortype::ColorType,
-    W: std::io::Write + std::io::Seek,
-    [C::Inner]: tiff::encoder::TiffValue,
-{
-    let mut image = encoder.new_image::<C>(w, h)?;
-    image
-        .encoder()
-        .write_tag(tiff::tags::Tag::ExtraSamples, &[2u16][..])?;
-    image.write_data(data)
 }
 
 #[cfg(test)]

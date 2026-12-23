@@ -5,6 +5,7 @@
 //! - polars: polars-arrow buffer interop
 //! - image: Image processing library support
 //! - jpeg: the JPEG decode
+//! - tiff: the TIFF encode
 
 use crate::core::buffer::{BufferError, ViewBuffer};
 use crate::core::layout::ExternalLayout;
@@ -38,6 +39,8 @@ pub mod fir;
 pub mod image;
 
 pub mod jpeg;
+
+mod tiff;
 
 #[cfg(feature = "polars_interop")]
 pub mod polars;

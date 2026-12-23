@@ -84,6 +84,7 @@ RULES: tuple[tuple[str, str], ...] = (
     ("view-buffer/src/interop/**", "zero_copy,targeted:sink_*,targeted:blob_*"),
     ("view-buffer/src/interop/image.rs", f"{_OPS},targeted:codec_*"),
     ("view-buffer/src/interop/jpeg.rs", f"{_OPS},targeted:codec_*"),
+    ("view-buffer/src/interop/tiff.rs", "targeted:codec_*"),
     ("view-buffer/src/protocol.rs", "zero_copy,targeted:blob_*"),
     # --- polars-cv, the plugin ---
     ("polars-cv/src/lib.rs", _OPS),
