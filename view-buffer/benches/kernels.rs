@@ -841,8 +841,9 @@ fn sink_kernels(c: &mut Criterion) {
     });
 }
 
-/// Whole-image statistics of an RGB image, and the normalization that reads
-/// two of its percentiles.
+/// Statistics of an RGB image, whole and per axis (0 down each column, 2
+/// over each pixel's channels), and the normalization that reads two of its
+/// percentiles.
 fn statistic_kernels(c: &mut Criterion) {
     let rgb = |s| owned_u8(&image_u8(s, 3), s, 3);
     let rgb_f32 = |s| owned_f32(&image_u8(s, 3), s, 3);
@@ -861,6 +862,17 @@ fn statistic_kernels(c: &mut Criterion) {
             let op = reduce(name, None);
             bench_sizes(c, &format!("reduce_{name}_{dtype}"), make, |b| {
                 op.execute(&b)
+            });
+        }
+        for (name, axis) in [("mean", 0), ("mean", 2), ("std", 2), ("max", 0)] {
+            let op = reduce(name, Some(axis));
+            bench_sizes(c, &format!("reduce_{name}_{dtype}_axis{axis}"), make, |b| {
+                op.execute(&b)
+            });
+        }
+        for axis in [0, 2] {
+            bench_sizes(c, &format!("argmax_{dtype}_axis{axis}"), make, |b| {
+                ReductionOp::ArgMax { axis }.execute(&b)
             });
         }
         bench_sizes(c, &format!("normalize_percentile_{dtype}"), make, |b| {

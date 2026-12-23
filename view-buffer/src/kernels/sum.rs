@@ -95,6 +95,30 @@ pub(crate) fn sum_terms<T: ViewType, M: Term<T>>(start: f64, values: &[T], term:
     sum
 }
 
+/// [`sum`], compiled into the caller: for a kernel that is dispatched itself.
+#[inline(always)]
+pub(crate) fn sum_inline<T: ViewType>(start: f64, values: &[T]) -> f64
+where
+    f64: CastFrom<T>,
+    i64: CastFrom<T>,
+{
+    let mut sum = start;
+    for chunk in values.chunks(NARROW_CHUNK) {
+        sum = match exact_sum(sum, chunk) {
+            Some(sum) => sum,
+            None => in_order(sum, chunk, Value),
+        };
+    }
+    one_nan(sum)
+}
+
+/// [`sum_terms`], compiled into the caller: for a kernel that is dispatched
+/// itself.
+#[inline(always)]
+pub(crate) fn sum_terms_inline<T: Copy, M: Term<T>>(start: f64, values: &[T], term: M) -> f64 {
+    one_nan(in_order(start, values, term))
+}
+
 #[derive(Clone)]
 struct Values<'a, T> {
     start: f64,
@@ -110,14 +134,7 @@ where
 
     #[inline(always)]
     fn run(self) -> [f64; 1] {
-        let mut sum = self.start;
-        for chunk in self.values.chunks(NARROW_CHUNK) {
-            sum = match exact_sum(sum, chunk) {
-                Some(sum) => sum,
-                None => in_order(sum, chunk, Value),
-            };
-        }
-        [sum]
+        [sum_inline(self.start, self.values)]
     }
 }
 
@@ -133,7 +150,18 @@ impl<T: ViewType, M: Term<T>> SimdKernel for Terms<'_, T, M> {
 
     #[inline(always)]
     fn run(self) -> [f64; 1] {
-        [in_order(self.start, self.values, self.term)]
+        [sum_terms_inline(self.start, self.values, self.term)]
+    }
+}
+
+/// `total`, any NaN as `f64::NAN`: which of two NaNs an addition keeps is
+/// the order the compiler gave the operands, which differs between builds.
+#[inline(always)]
+pub(crate) fn one_nan(total: f64) -> f64 {
+    if total.is_nan() {
+        f64::NAN
+    } else {
+        total
     }
 }
 
@@ -494,6 +522,16 @@ mod tests {
         // The even neighbour, up from an odd sum and down from an even one.
         assert_eq!(sum(start, &block), start + 1.0);
         assert_eq!(sum(start + 1.0, &block), start + 1.0);
+    }
+
+    /// Four NaNs over a sum in `[1, 2)` are `2^62` units each, which wrap to
+    /// none: the block is refused for their magnitude, not their total.
+    #[test]
+    fn units_that_overflow_are_refused() {
+        let mut block = [0.0; BLOCK];
+        block[7..11].fill(f64::NAN);
+        assert_eq!(unit_sum(1.25, &block, Value), None);
+        assert!(sum(1.25, &block).is_nan());
     }
 
     #[test]

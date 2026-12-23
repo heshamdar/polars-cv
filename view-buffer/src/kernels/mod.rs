@@ -10,6 +10,7 @@
 use crate::core::dtype::DType;
 
 pub(crate) mod area;
+pub(crate) mod axis;
 pub(crate) mod bilinear;
 pub(crate) mod binary;
 pub(crate) mod blur;
