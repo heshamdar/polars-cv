@@ -587,19 +587,36 @@ fn binary_kernels(c: &mut Criterion) {
     group.finish();
 }
 
+/// `encode_jpeg_*` is `kernels::jpeg_encode`; `image_jpeg_*` is the encoder of
+/// the `image` crate, whose bytes it writes and which it replaced.
 fn codec_kernels(c: &mut Criterion) {
-    for (name, quality) in [
-        ("encode_jpeg_q90_rgb", Some(90u8)),
-        ("encode_png_rgb", None),
+    fn image_jpeg(buf: &ViewBuffer) -> Vec<u8> {
+        let (h, w) = (buf.shape()[0] as u32, buf.shape()[1] as u32);
+        let color = match buf.shape()[2] {
+            1 => image::ExtendedColorType::L8,
+            _ => image::ExtendedColorType::Rgb8,
+        };
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
+            .encode(buf.as_slice::<u8>(), w, h, color)
+            .unwrap();
+        bytes
+    }
+    type Encode = fn(&ViewBuffer) -> Vec<u8>;
+    let jpeg: Encode = |b| ImageAdapter::encode_jpeg(b, 90).unwrap();
+    let png: Encode = |b| ImageAdapter::encode(b, image::ImageFormat::Png).unwrap();
+    for (name, channels, encode) in [
+        ("encode_jpeg_q90_rgb", 3, jpeg),
+        ("image_jpeg_q90_rgb", 3, image_jpeg),
+        ("encode_jpeg_q90_gray", 1, jpeg),
+        ("image_jpeg_q90_gray", 1, image_jpeg),
+        ("encode_png_rgb", 3, png),
     ] {
         let mut group = c.benchmark_group(name);
         for size in SIZES {
-            let buf = owned_u8(&image_u8(size, 3), size, 3);
+            let buf = owned_u8(&image_u8(size, channels), size, channels);
             group.bench_with_input(BenchmarkId::from_parameter(size), &buf, |b, buf| {
-                b.iter(|| match quality {
-                    Some(q) => black_box(ImageAdapter::encode_jpeg(buf, q).unwrap()),
-                    None => black_box(ImageAdapter::encode(buf, image::ImageFormat::Png).unwrap()),
-                });
+                b.iter(|| black_box(encode(buf)));
             });
         }
         group.finish();
