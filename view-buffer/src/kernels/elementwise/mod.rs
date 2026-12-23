@@ -847,10 +847,8 @@ fn lookup_typed<S: LutIndex + CastFrom<f64>>(
 /// table over every possible value, for the fused kernels), it holds only
 /// what it was given and checks each index: `apply_lut` has range-checked
 /// its input, so the check never fails, and a caller that had not would
-/// panic rather than read past the table. Measured on a 1080p RGB u8 gather
-/// to f32: about 0.6 ms (~15%) over unchecked indexing, under a millisecond
-/// a frame; skipping it would rest an `unsafe` read on a check made in
-/// another module, so it stays.
+/// panic rather than read past the table. A table with an entry for every
+/// value ([`Entries::whole`]) needs no check, and its length says so.
 struct Entries<S, D> {
     table: Vec<D>,
     _source: PhantomData<fn(S)>,
@@ -865,13 +863,27 @@ impl<S, D> Entries<S, D> {
     }
 }
 
+impl<S: LutIndex, D> Entries<S, D> {
+    /// The table when it has an entry for every value of `S`: a slice of
+    /// `S::DOMAIN` entries, by which the compiler drops the index check.
+    #[inline(always)]
+    fn whole(&self) -> Option<&[D]> {
+        self.table.get(..S::DOMAIN)
+    }
+}
+
 // SAFETY: `map_into` writes every element of `dst` (one per `src` element).
 unsafe impl<S: LutIndex, D: ViewType> ElementMap<S, D> for Entries<S, D> {
     #[inline(always)]
     fn map_into(&self, src: &[S], dst: &mut [MaybeUninit<D>], _at: usize) {
-        let table: &[D] = &self.table;
-        for (d, &x) in dst.iter_mut().zip(src) {
-            d.write(table[x.index()]);
+        if let Some(whole) = self.whole() {
+            for (d, &x) in dst.iter_mut().zip(src) {
+                d.write(whole[x.index()]);
+            }
+        } else {
+            for (d, &x) in dst.iter_mut().zip(src) {
+                d.write(self.table[x.index()]);
+            }
         }
     }
 }
@@ -879,9 +891,14 @@ unsafe impl<S: LutIndex, D: ViewType> ElementMap<S, D> for Entries<S, D> {
 impl<S: LutIndex> ElementMapInPlace<S> for Entries<S, S> {
     #[inline(always)]
     fn map_in_place(&self, data: &mut [S]) {
-        let table: &[S] = &self.table;
-        for x in data.iter_mut() {
-            *x = table[x.index()];
+        if let Some(whole) = self.whole() {
+            for x in data.iter_mut() {
+                *x = whole[x.index()];
+            }
+        } else {
+            for x in data.iter_mut() {
+                *x = self.table[x.index()];
+            }
         }
     }
 }

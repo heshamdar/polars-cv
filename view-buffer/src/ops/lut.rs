@@ -321,6 +321,43 @@ mod tests {
         assert!(short.execute(&flipped).unwrap_err().contains("value 11"));
     }
 
+    /// Tables with an entry for every value of the type, one fewer and one
+    /// more, read alike; a value the shorter one lacks is refused wherever in
+    /// a buffer it lies.
+    #[test]
+    fn whole_and_partial_tables_read_the_same_entries() {
+        fn check<S: crate::core::dtype::ViewType>(domain: usize, value: impl Fn(usize) -> S) {
+            // Every value but the last.
+            let values: Vec<S> = (0..domain - 1).map(&value).collect();
+            for len in [domain - 1, domain, (domain + 1).min(MAX_ROWS)] {
+                let lut = |out_dtype| LutOp {
+                    table: (0..len).map(|v| vec![(v * 7 % 251) as f64]).collect(),
+                    out_dtype,
+                };
+                let buf = ViewBuffer::from_vec_with_shape(values.clone(), vec![1, domain - 1]);
+                for (step, view) in [(1isize, buf.clone()), (-1, buf.flip(&[1]))] {
+                    let at = |i: usize| if step > 0 { i } else { domain - 2 - i };
+                    // Into another dtype, and into the input's own.
+                    for out in [DType::F32, S::DTYPE] {
+                        let got = lut(out).execute(&view).unwrap().cast_to(DType::F32);
+                        for (i, &g) in got.as_slice::<f32>().iter().enumerate() {
+                            assert_eq!(g, (at(i) * 7 % 251) as f32, "{len} entries at {i}");
+                        }
+                    }
+                }
+                for at in [0, 1, 40, domain - 2] {
+                    let mut last = values.clone();
+                    last[at] = value(domain - 1);
+                    let buf = ViewBuffer::from_vec_with_shape(last, vec![1, domain - 1]);
+                    let refused = lut(DType::U8).execute(&buf).is_err();
+                    assert_eq!(refused, len < domain, "{len} entries, value at {at}");
+                }
+            }
+        }
+        check(256, |v| v as u8);
+        check(65_536, |v| v as u16);
+    }
+
     #[test]
     fn a_palette_reads_a_strided_view_in_logical_order() {
         // [2, 3, 1] flipped both ways: logical order 5, 4, 3, 2, 1, 0.

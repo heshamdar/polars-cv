@@ -9,12 +9,14 @@ use crate::core::dtype::DType;
 pub(crate) fn largest(buf: &ViewBuffer) -> Option<usize> {
     let mut max: Option<usize> = None;
     let mut fold = |m: Option<usize>| max = max.max(m);
+    // The maximum of the values, not of references to them: that one stays
+    // scalar, at three times the cost of the table read it guards.
     match buf.dtype() {
         DType::U8 => crate::core::map::for_each_run::<u8>(buf, |run| {
-            fold(run.iter().max().map(|&v| usize::from(v)))
+            fold(run.iter().copied().max().map(usize::from))
         }),
         DType::U16 => crate::core::map::for_each_run::<u16>(buf, |run| {
-            fold(run.iter().max().map(|&v| usize::from(v)))
+            fold(run.iter().copied().max().map(usize::from))
         }),
         _ => {}
     }
