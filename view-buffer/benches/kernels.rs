@@ -22,6 +22,7 @@ use std::hint::black_box;
 use std::time::Duration;
 use view_buffer::execution::ExecutionPlan;
 use view_buffer::ops::filter::{BorderMode, ConvolveOp};
+use view_buffer::ops::reduction::Percent;
 use view_buffer::ops::scalar::{FusedKernel, ScalarOp};
 use view_buffer::{
     BinaryOp, ColorConvertOp, ColorSpace, ComputeOp, DType, FilterType, Footprint, ImageAdapter,
@@ -395,6 +396,33 @@ fn spatial_kernels(c: &mut Criterion) {
     bench_sizes(c, "dilate_disk_k31_u8", gray, |b| {
         exec(b, |e| e.dilate(31, 1, Footprint::Disk))
     });
+    // A square window's median, or another percentile (`q`).
+    let gray_u16 = |s| owned_u16(&image_u8(s, 1), s, 1);
+    let rank = |side: u32, q: f64| {
+        move |b| {
+            exec(b, |e| {
+                e.apply_op(ViewDto::Image(ImageOp {
+                    kind: ImageOpKind::RankFilter {
+                        height: side,
+                        width: side,
+                        q: Percent::new(q).unwrap(),
+                        border: BorderMode::Replicate,
+                    },
+                }))
+            })
+        }
+    };
+    bench_sizes(c, "median_k3_u8_gray", gray, rank(3, 50.0));
+    bench_sizes(c, "median_k3_u8_rgb", rgb, rank(3, 50.0));
+    bench_sizes(c, "median_k5_u8_rgb", rgb, rank(5, 50.0));
+    bench_sizes(c, "median_k7_u8_gray", gray, rank(7, 50.0));
+    bench_sizes(c, "median_k21_u8_gray", gray, rank(21, 50.0));
+    // Between two order statistics: an interpolation per pixel.
+    bench_sizes(c, "percentile_90_k5_u8_gray", gray, rank(5, 90.0));
+    bench_sizes(c, "median_k7_u16_gray", gray_u16, rank(7, 50.0));
+    bench_sizes(c, "median_k3_f32_gray", gray_f32, rank(3, 50.0));
+    bench_sizes(c, "median_k5_f32_gray", gray_f32, rank(5, 50.0));
+    bench_sizes(c, "median_k21_f32_gray", gray_f32, rank(21, 50.0));
     // A histogram per channel, then each element through its channel's CDF.
     let equalize = || {
         ViewDto::Image(ImageOp {
