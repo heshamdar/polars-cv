@@ -447,29 +447,54 @@ impl Reduction {
     }
 }
 
-/// The `q`-th percentile of `values` (reordered in place) by NumPy's default
-/// linear interpolation; NaN if any value is NaN or there are none. The one
-/// interpolation every [`Reduction`] reads.
+/// Where a percentile lies among `n` ordered values, and its value once
+/// they are found: NumPy's default linear interpolation, the one every
+/// [`Reduction`] and `rank_filter` reads.
+#[derive(Clone, Copy)]
+pub(crate) struct PercentileAt {
+    /// The order statistic (0-based) at or below the percentile.
+    pub(crate) lo: usize,
+    /// How far it lies towards the next one, in `[0, 1)`.
+    pub(crate) frac: f64,
+}
+
+impl PercentileAt {
+    /// The `q`-th percentile of `n >= 1` values.
+    pub(crate) fn of(n: usize, q: f64) -> Self {
+        debug_assert!(
+            (0.0..=100.0).contains(&q),
+            "a percentile's q is checked where it is given, got {q}"
+        );
+        let pos = q / 100.0 * (n - 1) as f64;
+        let lo = pos.floor() as usize;
+        PercentileAt {
+            lo,
+            frac: pos - lo as f64,
+        }
+    }
+
+    /// The percentile, of the `lo`-th value and the next (none after the
+    /// last). The next counts at `frac` 0 too: an infinite one gives NaN.
+    #[inline(always)]
+    pub(crate) fn between(self, low: f64, high: Option<f64>) -> f64 {
+        match high {
+            Some(high) => low * (1.0 - self.frac) + high * self.frac,
+            None => low,
+        }
+    }
+}
+
+/// The `q`-th percentile of `values` (reordered in place, [`PercentileAt`]);
+/// NaN if any value is NaN or there are none.
 pub(crate) fn percentile_of(values: &mut [f64], q: f64) -> f64 {
     if values.is_empty() || q.is_nan() || values.iter().any(|v| v.is_nan()) {
         return f64::NAN;
     }
-    let n = values.len();
-    debug_assert!(
-        (0.0..=100.0).contains(&q),
-        "a percentile's q is checked where it is given, got {q}"
-    );
-    let pos = q / 100.0 * (n - 1) as f64;
-    let lo = pos.floor() as usize;
-    let frac = pos - lo as f64;
+    let at = PercentileAt::of(values.len(), q);
     // Selection, not a sort: the `lo`-th value in order, then the least of
-    // those after it is the next (O(n), where a sort is O(n log n) — per
-    // window in `rank_filter`).
-    let (_, &mut low, above) = values.select_nth_unstable_by(lo, f64::total_cmp);
-    match above.iter().copied().min_by(f64::total_cmp) {
-        Some(hi) => low * (1.0 - frac) + hi * frac,
-        None => low,
-    }
+    // those after it is the next (O(n), where a sort is O(n log n)).
+    let (_, &mut low, above) = values.select_nth_unstable_by(at.lo, f64::total_cmp);
+    at.between(low, above.iter().copied().min_by(f64::total_cmp))
 }
 
 /// [`reduce_masked`](crate::ops::reduction::reduce_masked) along `axis` 0 or
