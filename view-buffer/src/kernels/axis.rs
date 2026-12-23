@@ -11,6 +11,7 @@ use crate::core::buffer::ViewBuffer;
 use crate::core::convert::CastFrom;
 use crate::core::dispatch::{dispatch, SimdKernel};
 use crate::core::dtype::{DTypeCategory, ViewType};
+use crate::core::order::Ranked;
 use crate::kernels::sum::{
     is_narrow, one_nan, sum_inline, sum_terms_inline, SquaredFrom, NARROW_CHUNK, SUM_START,
 };
@@ -170,7 +171,7 @@ where
 }
 
 /// The f64 sum, in order, of each line's squared distances from its mean.
-pub(crate) fn squares<T: ViewType>(lines: Lines<T>, means: Vec<f64>) -> Vec<f64>
+pub(crate) fn squares<T: Ranked>(lines: Lines<T>, means: Vec<f64>) -> Vec<f64>
 where
     f64: CastFrom<T>,
 {
@@ -327,7 +328,7 @@ struct Squares<'a, T> {
     means: Vec<f64>,
 }
 
-impl<T: ViewType> SimdKernel for Squares<'_, T>
+impl<T: Ranked> SimdKernel for Squares<'_, T>
 where
     f64: CastFrom<T>,
 {

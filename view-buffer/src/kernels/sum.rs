@@ -10,11 +10,15 @@
 //! - integers of at most 32 bits add exactly while no partial sum passes
 //!   2^53 ([`exact_sum`]), so their order does not matter;
 //! - other terms are rounded as the in-order sum rounds them, after which
-//!   they too are integers ([`unit_sum`]).
+//!   they too are integers ([`unit_sum`]), an 8-bit type's once per value
+//!   ([`counted_sum`]).
 
 use crate::core::convert::CastFrom;
 use crate::core::dispatch::{dispatch, SimdKernel};
 use crate::core::dtype::{DType, ViewType};
+use crate::core::order::Ranked;
+use crate::core::strided::RunSink;
+use crate::kernels::counts::Counts;
 
 /// What a sum over nothing holds: `f64`'s `Sum` identity, so a sum carried
 /// from run to run adds exactly what one `sum()` over the elements would.
@@ -86,7 +90,7 @@ where
 }
 
 /// `start` with `term` of each of `values` added to it in turn.
-pub(crate) fn sum_terms<T: ViewType, M: Term<T>>(start: f64, values: &[T], term: M) -> f64 {
+pub(crate) fn sum_terms<T: Ranked, M: Term<T>>(start: f64, values: &[T], term: M) -> f64 {
     let [sum] = dispatch(Terms {
         start,
         values,
@@ -115,8 +119,24 @@ where
 /// [`sum_terms`], compiled into the caller: for a kernel that is dispatched
 /// itself.
 #[inline(always)]
-pub(crate) fn sum_terms_inline<T: Copy, M: Term<T>>(start: f64, values: &[T], term: M) -> f64 {
-    one_nan(in_order(start, values, term))
+pub(crate) fn sum_terms_inline<T: Ranked, M: Term<T>>(start: f64, values: &[T], term: M) -> f64 {
+    if T::DOMAIN != 256 {
+        return one_nan(in_order(start, values, term));
+    }
+    let mut sum = start;
+    for (i, chunk) in values.chunks(COUNTED).enumerate() {
+        // Counting is for a sum that stays in its power of two (`unit_sum`):
+        // where the chunk, adding twice what each before it did, would take
+        // it out, it is not tried. The first has nothing to go by.
+        let next = sum + 2.0 * (sum - start) / i as f64;
+        let counted = if power_of_two(next) == power_of_two(sum) {
+            counted_sum(sum, chunk, term)
+        } else {
+            None
+        };
+        sum = counted.unwrap_or_else(|| in_order(sum, chunk, term));
+    }
+    one_nan(sum)
 }
 
 #[derive(Clone)]
@@ -145,7 +165,7 @@ struct Terms<'a, T, M> {
     term: M,
 }
 
-impl<T: ViewType, M: Term<T>> SimdKernel for Terms<'_, T, M> {
+impl<T: Ranked, M: Term<T>> SimdKernel for Terms<'_, T, M> {
     type Output = [f64; 1];
 
     #[inline(always)]
@@ -233,7 +253,7 @@ fn in_order<T: Copy, M: Term<T>>(start: f64, values: &[T], term: M) -> f64 {
     let (mut wait, mut next_wait) = (if start == 0.0 { HEAD } else { 0 }, 1);
     for block in blocks {
         if wait == 0 {
-            if let Some(added) = unit_sum(sum, block, term) {
+            if let Some(added) = unit_sum(sum, block.iter().map(|&x| (x, 1)), BLOCK, term) {
                 (sum, next_wait) = (added, 1);
                 continue;
             }
@@ -246,8 +266,34 @@ fn in_order<T: Copy, M: Term<T>>(start: f64, values: &[T], term: M) -> f64 {
     one_by_one(sum, rest)
 }
 
-/// `start` with `term` of each value of `block` added to it in turn, counted
-/// in integers; `None` when the two cannot be shown to be the same bits.
+/// The 8-bit elements whose terms are counted by value at a time.
+const COUNTED: usize = 1 << 12;
+
+/// The power of two at or below `|x|`: 0 below the least normal one, and
+/// infinite for an infinity or a NaN.
+#[inline(always)]
+fn power_of_two(x: f64) -> f64 {
+    f64::from_bits(x.to_bits() & 0x7FF0_0000_0000_0000)
+}
+
+/// [`unit_sum`] of an 8-bit type's `chunk`, each value's term taken once and
+/// as many times as the value occurs.
+#[inline(always)]
+fn counted_sum<T: Ranked, M: Term<T>>(start: f64, chunk: &[T], term: M) -> Option<f64> {
+    if start == 0.0 || chunk.len() < COUNTED / 4 {
+        return None; // Refused anyway, or fewer than pay for the counters.
+    }
+    let mut counts = Counts::<T>::new(1);
+    counts.take(chunk);
+    let of_value = counts.per_channel().swap_remove(0);
+    let counted = of_value.iter().enumerate().filter(|&(_, &n)| n > 0);
+    let terms = counted.map(|(rank, &n)| (T::of_rank(rank), i64::from(n)));
+    unit_sum(start, terms, chunk.len(), term)
+}
+
+/// `start` with `term` of `count` values added to it in turn, counted in
+/// integers; `None` when the two cannot be shown to be the same bits. The
+/// values come with how many times each occurs, in any order.
 ///
 /// Say `|start|` is in `[2^k, 2^(k+1))`, where f64s are one unit,
 /// `2^(k-52)`, apart. While the running sum stays inside that range it is a
@@ -259,37 +305,41 @@ fn in_order<T: Copy, M: Term<T>>(start: f64, values: &[T], term: M) -> f64 {
 /// A term's units are read off the bits of `term + 1.5 · 2^k`, which rounds
 /// it the same way (consecutive f64s are consecutive integers). That holds
 /// for a term below `2^(k-1)`; any other, an infinity and a NaN included,
-/// reads as `2^51` units or more. The block is refused when a term is
-/// halfway, when a term has `LIMIT` units (below it no sum here overflows),
+/// reads as `2^51` units or more. The sum is refused when a term is
+/// halfway, when a term has `limit` units (below it no sum here overflows),
 /// and when the terms' magnitudes together (`size`) could take the running
 /// sum out of its range. Under a `start` of zero, or too small to have a
 /// unit, every term reads as halfway.
 #[inline(always)]
-fn unit_sum<T: Copy, M: Term<T>>(start: f64, block: &[T; BLOCK], term: M) -> Option<f64> {
-    const EXPONENT: u64 = 0x7FF0_0000_0000_0000;
-    const LIMIT: u64 = (1 << 51) / BLOCK as u64;
-    let floor = f64::from_bits(start.to_bits() & EXPONENT); // 2^k
+fn unit_sum<T, M: Term<T>>(
+    start: f64,
+    values: impl Iterator<Item = (T, i64)>,
+    count: usize,
+    term: M,
+) -> Option<f64> {
+    let limit = (1 << 51) / count as u64;
+    let floor = power_of_two(start); // 2^k
     let unit = floor * f64::EPSILON;
     let (anchor, half) = (1.5 * floor, 0.5 * unit);
     let (mut sum, mut size, mut magnitudes, mut halfway) = (0i64, 0u64, 0u64, false);
-    for &x in block {
+    for (x, times) in values {
         let t = term.of(x);
         let anchored = t + anchor;
         let units = (anchored.to_bits() as i64).wrapping_sub(anchor.to_bits() as i64);
         halfway |= (t - (anchored - anchor)).abs() == half;
-        sum = sum.wrapping_add(units);
+        sum = sum.wrapping_add(units.wrapping_mul(times));
         if M::NON_NEGATIVE {
             magnitudes |= units as u64;
         } else {
             magnitudes |= units.unsigned_abs();
-            size = size.wrapping_add(units.unsigned_abs());
+            size = size.wrapping_add(units.unsigned_abs().wrapping_mul(times as u64));
         }
     }
     if M::NON_NEGATIVE {
         size = sum as u64;
     }
     let from = (start.abs() / unit) as u64;
-    let proved = !halfway && magnitudes < LIMIT && from > (1 << 52) + size && from + size < 1 << 53;
+    let proved = !halfway && magnitudes < limit && from > (1 << 52) + size && from + size < 1 << 53;
     proved.then_some(start + sum as f64 * unit)
 }
 
@@ -349,6 +399,11 @@ mod tests {
     /// The oracle: `f64`'s own `Sum`, element by element.
     fn one_by_one<T: Copy, M: Term<T>>(start: f64, values: &[T], term: M) -> f64 {
         values.iter().fold(start, |sum, &x| sum + term.of(x))
+    }
+
+    /// [`unit_sum`] of a block, as [`in_order`] asks for it.
+    fn of_block(start: f64, block: &[f64; BLOCK], term: impl Term<f64>) -> Option<f64> {
+        unit_sum(start, block.iter().map(|&x| (x, 1)), BLOCK, term)
     }
 
     /// The same bits, or both NaN (which of several NaNs an addition keeps
@@ -503,7 +558,7 @@ mod tests {
         fn taken(values: &[f64], term: impl Term<f64>) -> usize {
             let (mut sum, mut taken) = (SUM_START, 0);
             for block in values.as_chunks::<BLOCK>().0 {
-                taken += usize::from(unit_sum(sum, block, term).is_some());
+                taken += usize::from(of_block(sum, block, term).is_some());
                 sum = one_by_one(sum, block, term);
             }
             taken
@@ -516,12 +571,44 @@ mod tests {
         // 2^52 + 1 is a multiple of its unit, 1; half of that is halfway.
         let start = 2f64.powi(52) + 1.0;
         let mut block = [0.0; BLOCK];
-        assert_eq!(unit_sum(start, &block, Value), Some(start));
+        assert_eq!(of_block(start, &block, Value), Some(start));
         block[9] = 0.5;
-        assert_eq!(unit_sum(start, &block, Value), None);
+        assert_eq!(of_block(start, &block, Value), None);
         // The even neighbour, up from an odd sum and down from an even one.
         assert_eq!(sum(start, &block), start + 1.0);
         assert_eq!(sum(start + 1.0, &block), start + 1.0);
+    }
+
+    /// Counting by value takes nearly every chunk of an 8-bit image too, where
+    /// the sum is not near a power of two, and refuses a halfway term.
+    #[test]
+    fn counts_take_an_images_chunks() {
+        let (name, image) = sets(256 * 1024, 3).swap_remove(0);
+        assert_eq!(name, "levels");
+        let levels: Vec<u8> = crate::core::convert::convert_slice(&image);
+        let term = SquaredFrom(127.3);
+        let (mut sum, mut taken) = (SUM_START, 0);
+        for chunk in levels.chunks(COUNTED) {
+            let want = one_by_one(sum, chunk, term);
+            if let Some(got) = counted_sum(sum, chunk, term) {
+                assert_same(got, want, "counted");
+                taken += 1;
+            }
+            sum = want;
+        }
+        assert!(taken > 50, "{taken} of 64");
+
+        // Units are 2 here: a square of 4 is two of them, one of 1 halfway.
+        let start = 2f64.powi(53) + 2002.0;
+        let (mut few, from_two) = (vec![2u8; COUNTED], SquaredFrom(2.0));
+        few[9] = 4;
+        assert_eq!(counted_sum(start, &few, from_two), Some(start + 4.0));
+        few[10] = 3;
+        assert_eq!(counted_sum(start, &few, from_two), None);
+        assert_eq!(
+            sum_terms(start, &few, from_two),
+            one_by_one(start, &few, from_two)
+        );
     }
 
     /// Four NaNs over a sum in `[1, 2)` are `2^62` units each, which wrap to
@@ -530,7 +617,7 @@ mod tests {
     fn units_that_overflow_are_refused() {
         let mut block = [0.0; BLOCK];
         block[7..11].fill(f64::NAN);
-        assert_eq!(unit_sum(1.25, &block, Value), None);
+        assert_eq!(of_block(1.25, &block, Value), None);
         assert!(sum(1.25, &block).is_nan());
     }
 
