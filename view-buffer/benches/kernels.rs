@@ -22,6 +22,7 @@ use std::hint::black_box;
 use std::time::Duration;
 use view_buffer::execution::ExecutionPlan;
 use view_buffer::ops::filter::{BorderMode, ConvolveOp};
+use view_buffer::ops::histogram::{HistogramOp, HistogramOutput};
 use view_buffer::ops::reduction::{Percent, Reduction, ReductionOp};
 use view_buffer::ops::scalar::{FusedKernel, ScalarOp};
 use view_buffer::ops::{LutOp, PadMode};
@@ -841,6 +842,32 @@ fn sink_kernels(c: &mut Criterion) {
     });
 }
 
+/// A 256-bin histogram of a gray image: over a given range, over the one it
+/// detects, and each pixel's bin.
+fn histogram_kernels(c: &mut Criterion) {
+    type Make = fn(usize) -> ViewBuffer;
+    let images: [(&str, Make); 3] = [
+        ("u8", |s| owned_u8(&image_u8(s, 1), s, 1)),
+        ("u16", |s| {
+            owned_u8(&image_u8(s, 1), s, 1).cast_to(DType::U16)
+        }),
+        ("f32", |s| owned_f32(&image_u8(s, 1), s, 1)),
+    ];
+    let ranged = HistogramOp::new(256).with_range(0.0, 256.0);
+    let ops = [
+        ("counts", ranged.clone()),
+        ("detected_range", HistogramOp::new(256)),
+        ("quantized", ranged.with_output(HistogramOutput::Quantized)),
+    ];
+    for (dtype, make) in images {
+        for (name, op) in &ops {
+            bench_sizes(c, &format!("histogram_{name}_{dtype}"), make, |b| {
+                op.execute(&b).unwrap()
+            });
+        }
+    }
+}
+
 /// Statistics of an RGB image, whole and per axis (0 down each column, 2
 /// over each pixel's channels), and the normalization that reads two of its
 /// percentiles.
@@ -897,6 +924,6 @@ fn config() -> Criterion {
 criterion_group! {
     name = benches;
     config = config();
-    targets = color_kernels, color_convert_kernels, value_kernels, layout_kernels, pad_kernels, spatial_kernels, binary_kernels, codec_kernels, sink_kernels, statistic_kernels
+    targets = color_kernels, color_convert_kernels, value_kernels, layout_kernels, pad_kernels, spatial_kernels, binary_kernels, codec_kernels, sink_kernels, statistic_kernels, histogram_kernels
 }
 criterion_main!(benches);

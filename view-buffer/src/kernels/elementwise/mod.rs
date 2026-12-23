@@ -918,6 +918,16 @@ pub(crate) fn apply_channel_tables_u8(
     map_owned::<u8, _>(buf, &Lut::<u8, u8>::from_tables(tables, channels))
 }
 
+/// Each element of `buf` through `table`, which holds an entry for every
+/// value of `S` in their order, into a new buffer: as
+/// [`apply_channel_tables_u8`], for any 8- or 16-bit type to any other.
+///
+/// # Panics
+/// Panics unless `table` holds `S::DOMAIN` entries.
+pub(crate) fn through_table<S: Ranked, D: ViewType>(buf: &ViewBuffer, table: Vec<D>) -> ViewBuffer {
+    map_new(buf, &Lut::<S, D>::from_tables(table, 1))
+}
+
 /// Table strategy: the kernels over every possible value of `S`, then a
 /// table read per element, in place when the output dtype is `S`.
 fn run_lut<S: Ranked + CastFrom<f32>>(buf: ViewBuffer, kernels: &[FusedKernel]) -> ViewBuffer

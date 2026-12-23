@@ -47,7 +47,11 @@ pub(crate) trait AgainstCut: Copy {
     fn above(self, cut: &Cut) -> bool;
     /// `self >= t`.
     fn reaches(self, cut: &Cut) -> bool;
-    fn is_nan(self) -> bool;
+    /// The least value above `t`, or that reaches it: `x` is past the
+    /// boundary iff `x >= first`, one comparison of two elements. `None` when
+    /// no value of the type is.
+    fn first_above(cut: &Cut) -> Option<Self>;
+    fn first_reaching(cut: &Cut) -> Option<Self>;
 }
 
 macro_rules! against_cut_int {
@@ -61,9 +65,11 @@ macro_rules! against_cut_int {
             fn reaches(self, cut: &Cut) -> bool {
                 i128::from(self) >= cut.ceil
             }
-            #[inline(always)]
-            fn is_nan(self) -> bool {
-                false
+            fn first_above(cut: &Cut) -> Option<Self> {
+                <$t>::try_from((cut.floor + 1).max(i128::from(<$t>::MIN))).ok()
+            }
+            fn first_reaching(cut: &Cut) -> Option<Self> {
+                <$t>::try_from(cut.ceil.max(i128::from(<$t>::MIN))).ok()
             }
         }
     )+};
@@ -81,9 +87,15 @@ macro_rules! against_cut_float {
             fn reaches(self, cut: &Cut) -> bool {
                 f64::from(self) >= cut.t
             }
-            #[inline(always)]
-            fn is_nan(self) -> bool {
-                <$t>::is_nan(self)
+            fn first_above(cut: &Cut) -> Option<Self> {
+                let near = cut.t as $t;
+                let first = if near.above(cut) { near } else { near.next_up() };
+                first.above(cut).then_some(first)
+            }
+            fn first_reaching(cut: &Cut) -> Option<Self> {
+                let near = cut.t as $t;
+                let first = if near.reaches(cut) { near } else { near.next_up() };
+                first.reaches(cut).then_some(first)
             }
         }
     )+};
@@ -106,6 +118,67 @@ mod tests {
         let half = Cut::of(2.5);
         assert!(!2i8.reaches(&half) && 3i8.reaches(&half) && 3i8.above(&half));
         assert!(!(-3i8).reaches(&Cut::of(-2.5)) && (-2i8).above(&Cut::of(-2.5)));
+    }
+
+    /// The first value past a boundary is past it, and the one before is not;
+    /// there is none exactly when the type's greatest value is not past it.
+    #[test]
+    fn the_first_value_past_a_boundary() {
+        fn check<T: AgainstCut + PartialOrd + std::fmt::Debug>(
+            greatest: T,
+            before: impl Fn(T) -> Option<T>,
+        ) {
+            let near = [
+                0.0,
+                1e-50,
+                1.0,
+                1.0 + f64::EPSILON,
+                2.5,
+                127.0,
+                254.5,
+                255.0,
+                65535.0,
+            ];
+            let far = [
+                2f64.powi(53) + 4.0,
+                2f64.powi(64),
+                3.5e38,
+                1e300,
+                f64::INFINITY,
+            ];
+            for t in near
+                .iter()
+                .chain(&far)
+                .flat_map(|&t| [t, -t])
+                .chain([f64::NAN])
+            {
+                let cut = Cut::of(t);
+                for (first, past) in [
+                    (T::first_above(&cut), T::above as fn(T, &Cut) -> bool),
+                    (T::first_reaching(&cut), T::reaches),
+                ] {
+                    assert_eq!(first.is_some(), past(greatest, &cut), "{t}");
+                    if let Some(first) = first {
+                        assert!(past(first, &cut), "{t}: {first:?}");
+                        assert!(
+                            !before(first).is_some_and(|x| past(x, &cut)),
+                            "{t}: {first:?}"
+                        );
+                    }
+                }
+            }
+        }
+        check(u8::MAX, |x| x.checked_sub(1));
+        check(i8::MAX, |x| x.checked_sub(1));
+        check(u16::MAX, |x| x.checked_sub(1));
+        check(i64::MAX, |x| x.checked_sub(1));
+        check(u64::MAX, |x| x.checked_sub(1));
+        check(f32::INFINITY, |x| {
+            (x > f32::NEG_INFINITY).then(|| x.next_down())
+        });
+        check(f64::INFINITY, |x| {
+            (x > f64::NEG_INFINITY).then(|| x.next_down())
+        });
     }
 
     /// Infinite and NaN boundaries, and boundaries beyond every dtype.
