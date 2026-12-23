@@ -41,6 +41,12 @@ is in the git history of this file.
   `ksize=3` and 3x to 5x at `ksize=15`.
 - `resize(filter="area")` shrinks 8-bit gray and RGB images 4x to 14x as
   fast, other images 1.5x.
+- Every other filtered `resize` of `u8` images, the default included, is 1.5x to
+  4.5x as fast on ARM (Apple silicon, Graviton).
+- `rotate` and `warp_affine` are about 1.5x as fast.
+- `normalize` with a preset or min-max is about 11x as fast on `f32` images and
+  1.4x to 1.9x on `u8`; casting `f32` to `u8` or `u16` is 4x as fast.
+- `apply_lut` with one entry per value is 3.5x as fast on `u8`.
 - `sink("jpeg")` encodes about 4x as fast; the files are byte for byte the same.
 - `sink("tiff")` encodes 8- and 16-bit photos about 10x as fast, floats 2x.
 

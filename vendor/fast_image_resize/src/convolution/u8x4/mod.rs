@@ -1,4 +1,6 @@
 use super::{Coefficients, Convolution};
+#[cfg(target_arch = "aarch64")]
+use crate::convolution::neon_dot::{self, GroupWeights};
 use crate::convolution::optimisations::Normalizer16;
 use crate::convolution::vertical_u8::vert_convolution_u8;
 use crate::pixels::U8x4;
@@ -77,7 +79,12 @@ fn horiz_convolution(
         #[cfg(target_arch = "x86_64")]
         CpuExtensions::Sse4_1 => sse4::horiz_convolution(src_view, dst_view, offset, normalizer),
         #[cfg(target_arch = "aarch64")]
-        CpuExtensions::Neon => neon::horiz_convolution(src_view, dst_view, offset, normalizer),
+        CpuExtensions::Neon => match GroupWeights::new(normalizer) {
+            Some(weights) => {
+                neon_dot::horiz_convolution::<_, 8>(src_view, dst_view, offset, &weights)
+            }
+            None => neon::horiz_convolution(src_view, dst_view, offset, normalizer),
+        },
         #[cfg(target_arch = "wasm32")]
         CpuExtensions::Simd128 => wasm32::horiz_convolution(src_view, dst_view, offset, normalizer),
         _ => native::horiz_convolution(src_view, dst_view, offset, normalizer),

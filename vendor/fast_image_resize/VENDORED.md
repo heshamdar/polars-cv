@@ -19,6 +19,12 @@ it in `cfg`s).
   returns a copy of what was computed, so results are bit-identical.
   `FilterType::Custom` bypasses the cache: its equality ignores the function.
   Guarded by `view-buffer/tests/it/resize_coefficient_cache.rs`.
+- On ARM CPUs with the dot product instructions, the u8 convolutions run in
+  `src/convolution/neon_dot.rs` instead of the `neon.rs` files, which remain
+  for other CPUs and for windows under four weights. Same integer sums, so the
+  same bytes: a 640x480 to 224x224 Lanczos3 resize takes 0.21 ms instead of
+  0.59 (RGB, M4 Max). Guarded by `view-buffer/tests/it/resize_simd.rs`, which
+  holds every CPU extension to the portable kernels.
 - The manifest declares an empty `[workspace]`, so the crate is its own
   workspace root wherever the checkout sits (see the comment there).
 

@@ -12,6 +12,8 @@ mod filters;
 mod optimisations;
 mod u8x4;
 mod vertical_u8;
+#[cfg(target_arch = "aarch64")]
+mod neon_dot;
 cfg_if::cfg_if! {
     if #[cfg(not(feature = "only_u8x4"))] {
         mod u8x1;

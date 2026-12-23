@@ -1,3 +1,5 @@
+#[cfg(target_arch = "aarch64")]
+use crate::convolution::neon_dot::{self, GroupWeights};
 use crate::convolution::optimisations::Normalizer16;
 use crate::pixels::InnerPixel;
 use crate::{CpuExtensions, ImageView, ImageViewMut};
@@ -29,7 +31,10 @@ pub(crate) fn vert_convolution_u8<T: InnerPixel<Component = u8>>(
         #[cfg(target_arch = "x86_64")]
         CpuExtensions::Sse4_1 => sse4::vert_convolution(src_view, dst_view, offset, normalizer),
         #[cfg(target_arch = "aarch64")]
-        CpuExtensions::Neon => neon::vert_convolution(src_view, dst_view, offset, normalizer),
+        CpuExtensions::Neon => match GroupWeights::new(normalizer) {
+            Some(weights) => neon_dot::vert_convolution(src_view, dst_view, offset, &weights),
+            None => neon::vert_convolution(src_view, dst_view, offset, normalizer),
+        },
         #[cfg(target_arch = "wasm32")]
         CpuExtensions::Simd128 => wasm32::vert_convolution(src_view, dst_view, offset, normalizer),
         _ => native::vert_convolution(src_view, dst_view, offset, normalizer),

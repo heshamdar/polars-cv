@@ -40,6 +40,7 @@ mod png_decode_eval;
 mod png_rows;
 mod polars_interop;
 mod resize_coefficient_cache;
+mod resize_simd;
 mod resize_views;
 mod rotation;
 mod stride_contract_fixes;
