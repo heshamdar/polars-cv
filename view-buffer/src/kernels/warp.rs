@@ -3,8 +3,11 @@
 //! Inverse mapping: each output pixel asks where it came from, and samples
 //! the input there (nearest, or bilinear in `f64`). The kernel is compiled per
 //! channel count (1–4, and one for any other count) and through the CPU
-//! dispatch (M1), and a bilinear sample whose four neighbours all lie inside
-//! the image reads two row slices instead of bounds-checking every one.
+//! dispatch (M1). Along an output row the source coordinates are two straight
+//! lines, so the pixels whose samples all lie inside the image are one span,
+//! found once per row: they are computed a block at a time, coordinates first,
+//! with no test per pixel. Only the pixels on the image's edge take the
+//! general path, and one that misses the image altogether is never visited.
 //!
 //! **Bit-identical to the kernel it replaced**, which the tests keep as their
 //! oracle: every source coordinate is `a * x + b * y + t`, added in that
@@ -15,6 +18,7 @@ use crate::core::convert::CastFrom;
 use crate::core::dispatch::{dispatch, SimdKernel};
 use crate::core::dtype::{with_dtype, ViewType};
 use crate::ops::affine::{AffineParams, InterpolationType};
+use std::ops::Range;
 
 /// Rotate `buf` about its centre, as `ComputeOp::RotateAffine` lowers it.
 ///
@@ -182,6 +186,126 @@ where
     T::cast_from(v)
 }
 
+/// Pixels of an output row handled together: their coordinates first, a loop
+/// the compiler vectorises, then their samples.
+const BLOCK: usize = 16;
+
+/// One source coordinate along an output row: `slope * x + row + shift`,
+/// added in that order. `row` is the output row's own term, the same value for
+/// every `x`, so it is computed once and never re-associated.
+#[derive(Clone, Copy, Debug)]
+struct Line {
+    slope: f64,
+    row: f64,
+    shift: f64,
+}
+
+impl Line {
+    #[inline(always)]
+    fn at(self, x: f64) -> f64 {
+        self.slope * x + self.row + self.shift
+    }
+
+    /// The `x` of `0..n` with `lo <= at(x) < hi`, for a line finite over them.
+    ///
+    /// Rounding keeps order, so `at` never turns back along the row, and each
+    /// bound is crossed once. Inverting the line finds the crossing to within
+    /// rounding; `at` itself then decides, so the span is exact.
+    #[inline(always)]
+    fn span(self, n: usize, lo: f64, hi: f64) -> Range<usize> {
+        if self.slope >= 0.0 {
+            self.first(n, lo, |v| v >= lo)..self.first(n, hi, |v| v >= hi)
+        } else {
+            self.first(n, hi, |v| v < hi)..self.first(n, lo, |v| v < lo)
+        }
+    }
+
+    /// The first `x` of `0..n` whose coordinate has crossed `bound`, `n` if
+    /// none has.
+    #[inline(always)]
+    fn first(self, n: usize, bound: f64, crossed: impl Fn(f64) -> bool) -> usize {
+        let guess = ((bound - self.row - self.shift) / self.slope).ceil();
+        let mut x = (guess as usize).min(n);
+        while x > 0 && crossed(self.at((x - 1) as f64)) {
+            x -= 1;
+        }
+        while x < n && !crossed(self.at(x as f64)) {
+            x += 1;
+        }
+        x
+    }
+}
+
+/// Where an output row samples the source: pixel `x` at `(u.at(x), v.at(x))`.
+#[derive(Clone, Copy)]
+struct RowMap {
+    u: Line,
+    v: Line,
+    /// The row's length.
+    n: usize,
+}
+
+impl RowMap {
+    /// Whether every coordinate is finite: a line that is at both ends is
+    /// between them.
+    #[inline(always)]
+    fn is_finite(self) -> bool {
+        let last = (self.n - 1) as f64;
+        [self.u, self.v]
+            .iter()
+            .all(|line| line.at(0.0).is_finite() && line.at(last).is_finite())
+    }
+
+    /// The pixels with `lo <= u < u_hi` and `lo <= v < v_hi`, for finite
+    /// coordinates.
+    #[inline(always)]
+    fn within(self, lo: f64, u_hi: f64, v_hi: f64) -> Range<usize> {
+        let (u, v) = (self.u.span(self.n, lo, u_hi), self.v.span(self.n, lo, v_hi));
+        let start = u.start.max(v.start);
+        start..u.end.min(v.end).max(start)
+    }
+
+    /// The coordinates of pixel `first + i`, `i` below [`BLOCK`]. The sum is
+    /// exact, as `(first + i) as f64` is, and `i` converts in 32-bit lanes.
+    #[inline(always)]
+    fn at(self, first: usize, i: usize) -> (f64, f64) {
+        let x = first as f64 + f64::from(i as i32);
+        (self.u.at(x), self.v.at(x))
+    }
+}
+
+/// The bilinear blend, in the one order every sample is computed in.
+#[inline(always)]
+fn lerp(dx: f64, dy: f64, v00: f64, v10: f64, v01: f64, v11: f64) -> f64 {
+    let v0 = v00 * (1.0 - dx) + v10 * dx;
+    let v1 = v01 * (1.0 - dx) + v11 * dx;
+    v0 * (1.0 - dy) + v1 * dy
+}
+
+/// One pixel blended from two rows of two.
+///
+/// A function for its signature: `px` is a `&mut` apart from the rows, so the
+/// compiler may blend channels side by side. Written out in the block's loop,
+/// each channel's store might have changed the next one's samples, and an f32
+/// RGB pixel took a third longer.
+#[inline(always)]
+fn blend<T: WarpElem>(px: &mut [T], top: &[T], bottom: &[T], dx: f64, dy: f64)
+where
+    f64: CastFrom<T>,
+{
+    let ch = px.len();
+    for k in 0..ch {
+        px[k] = store(lerp(
+            dx,
+            dy,
+            load(top[k]),
+            load(top[ch + k]),
+            load(bottom[k]),
+            load(bottom[ch + k]),
+        ));
+    }
+}
+
 impl<T: WarpElem, const C: usize> SimdKernel for Warp<'_, T, C>
 where
     f64: CastFrom<T>,
@@ -197,9 +321,16 @@ where
         if dst.is_empty() {
             return dst;
         }
-        match self.interpolation {
-            InterpolationType::Nearest => self.nearest(&mut dst, ch),
-            InterpolationType::Bilinear => self.bilinear(&mut dst, ch),
+        let [a, b, tx, c, d, ty] = self.inverse;
+        for (y, row) in dst.chunks_exact_mut(self.out_w * ch).enumerate() {
+            let y = y as f64;
+            let line = |slope, row, shift| Line { slope, row, shift };
+            let map = RowMap {
+                u: line(a, b * y, tx),
+                v: line(c, d * y, ty),
+                n: self.out_w,
+            };
+            self.warp_row(row, map, ch);
         }
         dst
     }
@@ -209,129 +340,162 @@ impl<T: WarpElem, const C: usize> Warp<'_, T, C>
 where
     f64: CastFrom<T>,
 {
-    /// Every output pixel as its source coordinates: `each(px, x_src, y_src)`.
-    /// `a * x + b * y + tx`, added in that order: `b * y` is the same value
-    /// for the whole row, so it is computed once per row, not re-associated.
-    /// `x` and `y` count in `f64` (exact below 2^53): the same values as
-    /// `x_dst as f64`, without an unsigned 64-bit conversion per pixel.
+    /// One output row, holding the border value: its pixels inside the image a
+    /// block at a time, with no bounds left to test, and those on the edge one
+    /// by one.
     #[inline(always)]
-    fn for_each_pixel(&self, dst: &mut [T], ch: usize, mut each: impl FnMut(&mut [T], f64, f64)) {
-        let [a, b, tx, c, d, ty] = self.inverse;
-        let mut y = 0.0f64;
-        for row in dst.chunks_exact_mut(self.out_w * ch) {
-            let by = b * y;
-            let dy = d * y;
-            let mut x = 0.0f64;
-            for px in row.chunks_exact_mut(ch) {
-                each(px, a * x + by + tx, c * x + dy + ty);
-                x += 1.0;
+    fn warp_row(&self, row: &mut [T], map: RowMap, ch: usize) {
+        let (reached, inside) = self.spans(map);
+        for x in (reached.start..inside.start).chain(inside.end..reached.end) {
+            let px = &mut row[x * ch..(x + 1) * ch];
+            let (u, v) = map.at(x, 0);
+            match self.interpolation {
+                InterpolationType::Nearest => self.nearest(px, u, v),
+                InterpolationType::Bilinear => self.bilinear(px, u, v),
             }
-            y += 1.0;
+        }
+        let mut x = inside.start;
+        while x < inside.end {
+            // The last block is a whole one too: it reaches back over pixels
+            // already written, with the values it writes again.
+            let first = x.min(inside.end - BLOCK);
+            let block = &mut row[first * ch..(first + BLOCK) * ch];
+            match self.interpolation {
+                InterpolationType::Nearest => self.nearest_block(block, map, first, ch),
+                InterpolationType::Bilinear => self.bilinear_block(block, map, first, ch),
+            }
+            x = first + BLOCK;
         }
     }
 
+    /// The pixels of a row that sample the image (`reached`; any other keeps
+    /// the border value) and, of those, the ones whose every sample lies
+    /// inside it (`inside`: empty, or at least a [`BLOCK`]). An `inside`
+    /// pixel's coordinates, rounded or floored, are column and row numbers of
+    /// the image, and below 2^31.
     #[inline(always)]
-    fn nearest(&self, dst: &mut [T], ch: usize) {
-        let (in_w, in_h, src) = (self.in_w, self.in_h, self.src);
-        // `round(v)` (half away from zero) lands in `0..n` exactly when
-        // `-0.5 < v < n - 0.5`; NaN fails both and takes the general path.
-        let (x_hi, y_hi) = (in_w as f64 - 0.5, in_h as f64 - 0.5);
-        self.for_each_pixel(dst, ch, |px, x_src, y_src| {
-            let at = if x_src > -0.5 && x_src < x_hi && y_src > -0.5 && y_src < y_hi {
-                // SAFETY: both rounded coordinates are integers in
-                // `0..in_w` / `0..in_h` (the test above), so finite and
-                // representable. Through `i64`: one signed conversion.
-                let (sx, sy): (i64, i64) = unsafe {
-                    (
-                        x_src.round().to_int_unchecked(),
-                        y_src.round().to_int_unchecked(),
-                    )
-                };
-                (sy as usize * in_w + sx as usize) * ch
-            } else {
-                let sx = x_src.round() as i64;
-                let sy = y_src.round() as i64;
-                if !(sx >= 0 && sy >= 0 && (sx as usize) < in_w && (sy as usize) < in_h) {
-                    return;
-                }
-                (sy as usize * in_w + sx as usize) * ch
-            };
-            px.copy_from_slice(&src[at..at + ch]);
-        });
+    fn spans(&self, map: RowMap) -> (Range<usize>, Range<usize>) {
+        let n = map.n;
+        // A coordinate that is not finite orders with nothing: every pixel
+        // takes the general path.
+        if !map.is_finite() || self.in_w.max(self.in_h) > i32::MAX as usize {
+            return (0..n, n..n);
+        }
+        let (w, h) = (self.in_w as f64, self.in_h as f64);
+        let (reached, inside) = match self.interpolation {
+            // `round(v)` (half away from zero) lands in `0..n` exactly when
+            // `-0.5 < v < n - 0.5`.
+            InterpolationType::Nearest => {
+                let inside = map.within((-0.5f64).next_up(), w - 0.5, h - 0.5);
+                (inside.clone(), inside)
+            }
+            // A neighbour lies inside when `-1 <= floor(v) < n`, both when
+            // `0 <= floor(v)` and `floor(v) + 1 < n`.
+            InterpolationType::Bilinear => {
+                (map.within(-1.0, w, h), map.within(0.0, w - 1.0, h - 1.0))
+            }
+        };
+        if inside.len() < BLOCK {
+            (reached.clone(), reached.end..reached.end)
+        } else {
+            (reached, inside)
+        }
     }
 
+    /// The block of `inside` pixels from `first`: each copies the pixel its
+    /// coordinates round to.
     #[inline(always)]
-    fn bilinear(&self, dst: &mut [T], ch: usize) {
-        let (in_w, in_h, src) = (self.in_w, self.in_h, self.src);
-        let (w, h) = (in_w as i64, in_h as i64);
-        let bv = self.border_value;
-        let row_len = in_w * ch;
-        // All four neighbours lie inside exactly when `0 <= floor(v)` and
-        // `floor(v) + 1 < n`, that is `0 <= v < n - 1` (`n - 1` is an exact
-        // integer). NaN fails the test and takes the general path.
-        let (x_hi, y_hi) = (in_w as f64 - 1.0, in_h as f64 - 1.0);
-        self.for_each_pixel(dst, ch, |px, x_src, y_src| {
-            let lerp = |dx: f64, dy: f64, v00: f64, v10: f64, v01: f64, v11: f64| {
-                let v0 = v00 * (1.0 - dx) + v10 * dx;
-                let v1 = v01 * (1.0 - dx) + v11 * dx;
-                v0 * (1.0 - dy) + v1 * dy
-            };
-            if x_src >= 0.0 && y_src >= 0.0 && x_src < x_hi && y_src < y_hi {
-                // Two rows of two pixels. `floor` is what `x0 as f64` was.
-                let (xf, yf) = (x_src.floor(), y_src.floor());
-                let (dx, dy) = (x_src - xf, y_src - yf);
-                // SAFETY: `xf`, `yf` are integers in `0..in_w - 1` /
-                // `0..in_h - 1` (the test above), so finite and representable.
-                // Through `i64`: one signed conversion.
-                let (x0, y0): (i64, i64) =
-                    unsafe { (xf.to_int_unchecked(), yf.to_int_unchecked()) };
-                let at = (y0 as usize * in_w + x0 as usize) * ch;
-                let top = &src[at..at + 2 * ch];
-                let bottom = &src[at + row_len..at + row_len + 2 * ch];
-                for k in 0..ch {
-                    px[k] = store(lerp(
-                        dx,
-                        dy,
-                        load(top[k]),
-                        load(top[ch + k]),
-                        load(bottom[k]),
-                        load(bottom[ch + k]),
-                    ));
-                }
-                return;
+    fn nearest_block(&self, block: &mut [T], map: RowMap, first: usize, ch: usize) {
+        // Rounding half away from zero, for a value above `-0.5`: add the
+        // largest number below one half and truncate. In vector lanes at every
+        // instruction set, which `round` is not.
+        const HALF: f64 = 0.5f64.next_down();
+        let (mut sx, mut sy) = ([0i32; BLOCK], [0i32; BLOCK]);
+        for i in 0..BLOCK {
+            let (u, v) = map.at(first, i);
+            // SAFETY: an `inside` coordinate rounds to a column or row of the
+            // image, below 2^31 (`spans`).
+            unsafe {
+                sx[i] = (u + HALF).to_int_unchecked();
+                sy[i] = (v + HALF).to_int_unchecked();
             }
-            // On the edge, off the image, or NaN: the general form.
-            let x0 = x_src.floor() as i64;
-            let y0 = y_src.floor() as i64;
-            // Saturating: a huge source coordinate saturates `as i64` to
-            // `i64::MAX`, which is off the image either way.
-            let x1 = x0.saturating_add(1);
-            let y1 = y0.saturating_add(1);
-            // Fully off the image: the pixel keeps the border value.
-            if x1 < 0 || y1 < 0 || x0 >= w || y0 >= h {
-                return;
+        }
+        for (i, px) in block.chunks_exact_mut(ch).enumerate() {
+            let at = (sy[i] as usize * self.in_w + sx[i] as usize) * ch;
+            px.copy_from_slice(&self.src[at..at + ch]);
+        }
+    }
+
+    /// The block of `inside` pixels from `first`: each blends two rows of two
+    /// pixels.
+    #[inline(always)]
+    fn bilinear_block(&self, block: &mut [T], map: RowMap, first: usize, ch: usize) {
+        let (mut x0, mut y0) = ([0i32; BLOCK], [0i32; BLOCK]);
+        let (mut dx, mut dy) = ([0.0f64; BLOCK], [0.0f64; BLOCK]);
+        for i in 0..BLOCK {
+            let (u, v) = map.at(first, i);
+            // SAFETY: an `inside` coordinate is at least 0 and below the
+            // image's last column or row, itself below 2^31 (`spans`).
+            unsafe {
+                x0[i] = u.to_int_unchecked();
+                y0[i] = v.to_int_unchecked();
             }
-            let dx = x_src - x0 as f64;
-            let dy = y_src - y0 as f64;
-            // A neighbour outside reads the border value.
-            let sample = |x: i64, y: i64, k: usize| {
-                if x >= 0 && y >= 0 && x < w && y < h {
-                    load(src[(y as usize * in_w + x as usize) * ch + k])
-                } else {
-                    bv
-                }
-            };
-            for (k, out) in px.iter_mut().enumerate() {
-                *out = store(lerp(
-                    dx,
-                    dy,
-                    sample(x0, y0, k),
-                    sample(x1, y0, k),
-                    sample(x0, y1, k),
-                    sample(x1, y1, k),
-                ));
+            dx[i] = u - f64::from(x0[i]);
+            dy[i] = v - f64::from(y0[i]);
+        }
+        for (i, px) in block.chunks_exact_mut(ch).enumerate() {
+            let at = (y0[i] as usize * self.in_w + x0[i] as usize) * ch;
+            let below = at + self.in_w * ch;
+            blend(
+                px,
+                &self.src[at..at + 2 * ch],
+                &self.src[below..below + 2 * ch],
+                dx[i],
+                dy[i],
+            );
+        }
+    }
+
+    /// One pixel at any coordinates: off the image, it keeps its value.
+    #[inline(always)]
+    fn nearest(&self, px: &mut [T], u: f64, v: f64) {
+        let (sx, sy) = (u.round() as i64, v.round() as i64);
+        if sx >= 0 && sy >= 0 && (sx as usize) < self.in_w && (sy as usize) < self.in_h {
+            let at = (sy as usize * self.in_w + sx as usize) * px.len();
+            px.copy_from_slice(&self.src[at..at + px.len()]);
+        }
+    }
+
+    /// One pixel at any coordinates: a neighbour off the image reads the
+    /// border value, and a pixel with none on it keeps its value.
+    #[inline(always)]
+    fn bilinear(&self, px: &mut [T], u: f64, v: f64) {
+        let (w, h, ch) = (self.in_w as i64, self.in_h as i64, px.len());
+        let (x0, y0) = (u.floor() as i64, v.floor() as i64);
+        // Saturating: a huge source coordinate saturates `as i64` to
+        // `i64::MAX`, which is off the image either way.
+        let (x1, y1) = (x0.saturating_add(1), y0.saturating_add(1));
+        if x1 < 0 || y1 < 0 || x0 >= w || y0 >= h {
+            return;
+        }
+        let (dx, dy) = (u - x0 as f64, v - y0 as f64);
+        let sample = |x: i64, y: i64, k: usize| {
+            if x >= 0 && y >= 0 && x < w && y < h {
+                load(self.src[(y as usize * self.in_w + x as usize) * ch + k])
+            } else {
+                self.border_value
             }
-        });
+        };
+        for (k, out) in px.iter_mut().enumerate() {
+            *out = store(lerp(
+                dx,
+                dy,
+                sample(x0, y0, k),
+                sample(x1, y0, k),
+                sample(x0, y1, k),
+                sample(x1, y1, k),
+            ));
+        }
     }
 }
 
@@ -645,6 +809,105 @@ mod tests {
                             assert_same(&got, &reference(buf.clone(), &params), &what);
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// Every size up to past four blocks, so that the pixels inside the image
+    /// are none, fewer than a block, whole blocks and every remainder; a real
+    /// size; and views. The angles put the edges at every slant: close to the
+    /// axes, where a coordinate barely moves along a row, and on them.
+    #[test]
+    fn every_size_matches_the_reference_kernel_bit_for_bit() {
+        let check = |buf: ViewBuffer, angle: f32, what: &str| {
+            let (h, w) = (buf.shape()[0] as u32, buf.shape()[1] as u32);
+            for interpolation in [InterpolationType::Bilinear, InterpolationType::Nearest] {
+                let params = AffineParams::from_rotation(angle, h, w, false, interpolation, 9.0);
+                let got = apply_affine_warp(buf.clone(), params.clone());
+                let what = format!("{what} {:?} {angle}° {interpolation:?}", buf.shape());
+                assert_same(&got, &reference(buf.clone(), &params), &what);
+            }
+        };
+        let angles = [17.0f32, -3.0, 0.01, 90.0, 89.99, 180.0, 179.9, 271.0];
+        for n in 1..=70 {
+            let buf = image(DType::U8, &[n, 71 - n, 3]);
+            for angle in angles {
+                check(buf.clone(), angle, "u8");
+            }
+            for (dtype, ch) in [(DType::U8, 1), (DType::F32, 3), (DType::U16, 4)] {
+                check(image(dtype, &[n, n, ch]), angles[n % 8], "square");
+            }
+        }
+        for dtype in [DType::U8, DType::U16, DType::F32] {
+            let buf = image(dtype, &[240, 319, 3]);
+            check(buf.clone(), 17.0, "real size");
+            check(buf.flip(&[1]), 17.0, "flipped");
+            check(buf.slice(&[3, 5, 0], &[200, 211, 2]), -40.0, "cropped");
+        }
+    }
+
+    /// The coordinates whose block arithmetic differs from the general path's
+    /// by one rounding: `-0.0`, whose fraction is `-0.0`, the largest number below one half, which rounds down, and NaN
+    /// on a row the image covers, which samples its first column.
+    #[test]
+    fn coordinates_on_a_rounding_edge_match_the_reference_kernel() {
+        let below_half = 0.5f64.next_down();
+        // Negative zeros over positive values: the blend is `-0.0` or `0.0` as
+        // the fraction is.
+        let zeros = |i: usize| if i < 60 { -0.0f32 } else { i as f32 };
+        let image = ViewBuffer::from_vec_with_shape((0..240).map(zeros).collect(), vec![4, 20, 3]);
+        for (what, matrix) in [
+            ("v = -0.0", [1.0, 0.0, 0.0, -0.0, -1.0, -0.0]),
+            (
+                "u = 0.5 - ulp",
+                [1.0, 0.0, -below_half, 0.0, 1.0, -below_half],
+            ),
+            ("u = NaN", [1e-7, 1e302, 0.0, 0.0, 1.0, 0.0]),
+        ] {
+            for interpolation in [InterpolationType::Bilinear, InterpolationType::Nearest] {
+                let params = AffineParams {
+                    matrix,
+                    output_height: 4,
+                    output_width: 20,
+                    interpolation,
+                    border_value: 2.5,
+                };
+                let got = apply_affine_warp(image.clone(), params.clone());
+                let want = reference(image.clone(), &params);
+                assert_same(&got, &want, &format!("{what} {interpolation:?}"));
+            }
+        }
+    }
+
+    /// A row's span is the pixels a test of each one's coordinate keeps, for
+    /// lines that rise, fall, stand still and cancel to rounding noise.
+    #[test]
+    fn a_span_is_the_pixels_whose_coordinate_is_within_bounds() {
+        let mut seed = 7u64;
+        let mut random = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        };
+        let slopes = [
+            0.0, -0.0, 1.0, -1.0, 0.3, -0.956, 1e-3, -1e-17, 1e-300, 40.0,
+        ];
+        for round in 0..2000 {
+            let slope = slopes[round % 10] * if round % 3 == 0 { 1.0 } else { random() };
+            let row = random() * [1.0, 100.0, 1e17][round % 7 % 3];
+            let line = Line {
+                slope,
+                row,
+                shift: random() * 60.0 - if round % 2 == 0 { row } else { 0.0 },
+            };
+            for n in [1, 2, 15, 64] {
+                for (lo, hi) in [(-1.0, 40.0), (0.0, 39.0), ((-0.5f64).next_up(), 39.5)] {
+                    let kept: Vec<usize> = (0..n)
+                        .filter(|&x| (lo..hi).contains(&line.at(x as f64)))
+                        .collect();
+                    let span = line.span(n, lo, hi);
+                    let what = format!("{line:?} over {n} in {lo}..{hi}");
+                    assert_eq!(span.collect::<Vec<_>>(), kept, "{what}");
                 }
             }
         }
