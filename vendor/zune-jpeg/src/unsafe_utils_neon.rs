@@ -6,7 +6,7 @@
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
 
-#![cfg(all(feature = "neon", target_arch = "aarch64"))]
+#![cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
 // TODO can this be extended to armv7
 
 //! This module provides unsafe ways to do some things
@@ -17,8 +17,9 @@ use core::ops::{Add, AddAssign, BitOr, BitOrAssign, Mul, MulAssign, Sub};
 
 pub type VecType = int32x4x2_t;
 
+#[inline(always)]
 pub unsafe fn loadu(src: *const i32) -> VecType {
-    unsafe { vld1q_s32_x2(src as *const _) }
+    unsafe { vld1q_s32_x2(src.cast()) }
 }
 
 /// An abstraction of an AVX ymm register that
@@ -45,6 +46,7 @@ impl YmmRegister {
         }
     }
 
+    #[allow(dead_code)]
     #[inline]
     pub fn all_zero(self) -> bool {
         unsafe {
@@ -274,6 +276,7 @@ mod tests {
 
     #[test]
     fn test_transpose() {
+        #[allow(clippy::cast_possible_wrap,clippy::cast_possible_truncation)]
         fn get_val(i: usize, j: usize) -> i32 {
             ((i * 8) / (j + 1)) as i32
         }
@@ -316,9 +319,7 @@ mod tests {
 
             for i in 0..8 {
                 for j in 0..i {
-                    let orig = vals[i * 8 + j];
-                    vals[i * 8 + j] = vals[j * 8 + i];
-                    vals[j * 8 + i] = orig;
+                    vals.swap(i * 8 + j, j * 8 + i);
                 }
             }
 

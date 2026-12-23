@@ -12,17 +12,17 @@ use libfuzzer_sys::fuzz_target;
 use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
-use zune_jpeg::{IdctScale, JpegDecoder};
+use zune_jpeg::{JpegDecoder, JpegScale};
 
 fuzz_target!(|input: &[u8]| {
     let Some((&mode, jpeg)) = input.split_first() else {
         return;
     };
     let scale = [
-        IdctScale::Full,
-        IdctScale::Half,
-        IdctScale::Quarter,
-        IdctScale::Eighth,
+        None,
+        Some(JpegScale::Half),
+        Some(JpegScale::Quarter),
+        Some(JpegScale::Eighth),
     ][(mode & 3) as usize];
     let out = if mode & 4 == 0 {
         ColorSpace::RGB
@@ -31,13 +31,13 @@ fuzz_target!(|input: &[u8]| {
     };
     let options = DecoderOptions::default()
         .jpeg_set_out_colorspace(out)
+        .jpeg_set_scale(scale)
         .set_max_width(4096)
         .set_max_height(4096);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
     if decoder.decode_headers().is_err() {
         return;
     }
-    decoder.set_idct_scale(scale);
     let Some(expected) = decoder.output_buffer_size() else {
         return;
     };

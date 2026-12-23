@@ -13,6 +13,23 @@ is in the git history of this file.
 
 ## [Unreleased]
 
+### Changed
+
+- JPEG pixels are now exactly libjpeg-turbo's (what OpenCV and Pillow give),
+  at full size and at every reduced scale. They used to differ by up to 8
+  levels in places, mostly at chroma edges.
+- `decode_max_size` applies to CMYK JPEGs too, which decoded in full before.
+
+### Fixed
+
+- A 4:4:0 JPEG decoded as luma (`decode_from_plan="approximate"` before a
+  `grayscale`) is no longer read twice over.
+
+### Performance
+
+- JPEG decoding is 1.5x as fast on photos, 1.7x to 2x with
+  `decode_max_size`, and up to 7x for a progressive JPEG at 1/8 scale.
+
 ## [0.44.0] — 2026-12-14
 
 Path and URL reads are hardened, a crop after a blur, morphology or a

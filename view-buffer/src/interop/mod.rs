@@ -4,6 +4,7 @@
 //! - ndarray: N-dimensional array support
 //! - polars: polars-arrow buffer interop
 //! - image: Image processing library support
+//! - jpeg: the JPEG decode
 
 use crate::core::buffer::{BufferError, ViewBuffer};
 use crate::core::layout::ExternalLayout;
@@ -35,6 +36,8 @@ pub mod ndarray;
 pub mod fir;
 
 pub mod image;
+
+pub mod jpeg;
 
 #[cfg(feature = "polars_interop")]
 pub mod polars;

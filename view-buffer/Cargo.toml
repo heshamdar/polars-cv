@@ -45,6 +45,10 @@ image = { workspace = true }
 # Row-limited PNG decoding (`ImageAdapter::decode_png_rows`): the same png
 # crate `image` decodes with, read directly so a decode can stop early.
 png = "0.18"
+# The JPEG decoder (`interop::jpeg`), the one `image` decodes with too.
+# Vendored with a faster entropy decode (vendor/zune-jpeg/VENDORED.md). A path
+# dependency so the sdist ships it.
+zune-jpeg = { version = "0.5.19", path = "../vendor/zune-jpeg" }
 tiff = { version = "0.11" }
 # Vendored with a convolution-coefficient cache (vendor/fast_image_resize/VENDORED.md).
 # A path dependency, not a [patch], so the sdist ships it and a version
@@ -82,10 +86,6 @@ criterion = { version = "0.8", features = ["html_reports"] }
 zune-png = "0.5"
 # Property tests for the hot kernels (tests/it/kernel_props.rs).
 proptest = "1.12.0"
-# Scaled JPEG decode (tests/it/jpeg_scaled.rs): the vendored zune-jpeg
-# directly, and jpeg-decoder for its timing comparison; dev-only, ships nothing.
-zune-jpeg = { version = "0.5.15", path = "../vendor/zune-jpeg" }
-jpeg-decoder = "0.3"
 
 [[bench]]
 # Kernel micro-benchmarks (`benches/kernels.rs`): the base-vs-head gate for a

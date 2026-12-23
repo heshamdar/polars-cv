@@ -1721,15 +1721,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jpeg-decoder"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
-dependencies = [
- "rayon",
-]
-
-[[package]]
 name = "js-sys"
 version = "0.3.106"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2466,7 +2457,6 @@ dependencies = [
  "futures",
  "half",
  "image",
- "jpeg-decoder",
  "libc",
  "object_store",
  "polars",
@@ -2486,8 +2476,6 @@ dependencies = [
  "thiserror",
  "url",
  "view-buffer",
- "zune-core",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -4398,7 +4386,6 @@ dependencies = [
  "i_overlay",
  "image",
  "image_hasher",
- "jpeg-decoder",
  "ndarray",
  "num-traits",
  "png",
@@ -4973,7 +4960,9 @@ dependencies = [
 
 [[package]]
 name = "zune-core"
-version = "0.5.4"
+version = "0.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a0c9618cb48dd637f299644aee840956c4e0a4c758e53740bed4f0a780c595a"
 
 [[package]]
 name = "zune-inflate"
@@ -4986,7 +4975,7 @@ dependencies = [
 
 [[package]]
 name = "zune-jpeg"
-version = "0.5.15"
+version = "0.5.19"
 dependencies = [
  "zune-core",
 ]

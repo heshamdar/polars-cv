@@ -3,8 +3,8 @@
 //! Provides Polars expression functions that extract width, height, channels,
 //! and dtype from image binary data without performing a full decode. Supports
 //! both the image formats the workspace's `image` features decode, via the
-//! `image` crate's header-only reader, and the VIEW binary protocol via
-//! direct header parsing.
+//! `image` crate's header-only reader (a JPEG's via the engine's `Jpeg`), and
+//! the VIEW binary protocol via direct header parsing.
 
 use image::ImageDecoder;
 use polars::prelude::*;
@@ -12,6 +12,7 @@ use pyo3_polars::derive::polars_expr;
 use std::io::Cursor;
 use view_buffer::protocol::{u8_to_dtype, HEADER_SIZE, MAGIC_BYTES};
 use view_buffer::DType as VbDType;
+use view_buffer::Jpeg;
 
 /// Parsed metadata from an image or VIEW blob header.
 struct ImageMeta {
@@ -78,9 +79,23 @@ fn try_view_header(bytes: &[u8]) -> Option<ImageMeta> {
     })
 }
 
-/// Try to extract metadata from an encoded image (PNG, JPEG, etc.) using
-/// header-only decoding via the `image` crate.
+/// Try to extract metadata from an encoded image's headers: a JPEG's through
+/// the engine's own reader, any other format's through the `image` crate.
 fn try_image_header(bytes: &[u8], with_orientation: bool) -> Option<ImageMeta> {
+    if Jpeg::is_jpeg(bytes) {
+        let jpeg = Jpeg::open(bytes).ok()?;
+        let (width, height) = jpeg.size();
+        return Some(ImageMeta {
+            width: width as u32,
+            height: height as u32,
+            channels: Some(jpeg.channels() as u32),
+            dtype: Some(VbDType::U8.numpy_name()),
+            orientation: match with_orientation {
+                true => jpeg.orientation(),
+                false => None,
+            },
+        });
+    }
     let cursor = Cursor::new(bytes);
     let reader = image::ImageReader::new(cursor).with_guessed_format().ok()?;
 
@@ -137,8 +152,8 @@ fn try_image_header(bytes: &[u8], with_orientation: bool) -> Option<ImageMeta> {
 
 /// Extract metadata by trying VIEW protocol first, then image format.
 ///
-/// `with_orientation` also reads the orientation tag, which costs a second
-/// pass over a JPEG's header: only `image_info` reports it, so only it asks.
+/// `with_orientation` also reads the orientation tag: only `image_info`
+/// reports it, so only it asks.
 fn extract_metadata(bytes: &[u8], with_orientation: bool) -> Option<ImageMeta> {
     try_view_header(bytes).or_else(|| try_image_header(bytes, with_orientation))
 }

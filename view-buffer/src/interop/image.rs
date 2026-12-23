@@ -7,6 +7,7 @@
 use crate::core::buffer::{BufferError, ViewBuffer};
 use crate::core::dtype::{DType, PlannedDType, ViewType};
 use crate::core::layout::ExternalLayout;
+use crate::interop::jpeg::Jpeg;
 use crate::interop::{validate_layout, ExternalView};
 use image::{DynamicImage, GenericImageView, ImageBuffer, Luma, LumaA, Pixel, Rgb, Rgba};
 use std::marker::PhantomData;
@@ -383,6 +384,9 @@ impl ImageAdapter {
         if Self::is_tiff(encoded_bytes) {
             return Self::tiff_orientation(encoded_bytes);
         }
+        if Jpeg::is_jpeg(encoded_bytes) {
+            return Jpeg::open(encoded_bytes).ok()?.orientation();
+        }
         let reader = image::ImageReader::new(std::io::Cursor::new(encoded_bytes))
             .with_guessed_format()
             .ok()?;
@@ -447,6 +451,8 @@ impl ImageAdapter {
         if Self::is_tiff(encoded_bytes) {
             // Use our custom TIFF decoder for floating-point support
             Self::decode_tiff(encoded_bytes)
+        } else if Jpeg::is_jpeg(encoded_bytes) {
+            Jpeg::open(encoded_bytes)?.decode()
         } else {
             // Use image crate for other formats
             let img = image::load_from_memory(encoded_bytes)?;

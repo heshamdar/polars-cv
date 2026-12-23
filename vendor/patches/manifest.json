@@ -17,26 +17,17 @@
       "tests"
     ]
   },
-  "zune-core": {
-    "version": "0.5.4",
-    "sha256": "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18",
-    "patch": "zune-core-0.5.4-local.patch",
-    "excluded": [
-      ".cargo_vcs_info.json",
-      "Cargo.lock",
-      "Cargo.toml.orig"
-    ]
-  },
   "zune-jpeg": {
-    "version": "0.5.15",
-    "sha256": "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296",
-    "patch": "zune-jpeg-0.5.15-local.patch",
+    "version": "0.5.19",
+    "sha256": "e39092388c778273591853da532df6a144145767ed5e4f7ab7c909e1bd59ca15",
+    "patch": "zune-jpeg-0.5.19-local.patch",
     "excluded": [
       ".cargo_vcs_info.json",
       ".gitignore",
       "Benches.md",
       "Cargo.lock",
-      "Cargo.toml.orig"
+      "Cargo.toml.orig",
+      "examples"
     ]
   }
 }

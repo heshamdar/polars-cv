@@ -1,7 +1,6 @@
 """Progressive JPEGs with restart markers decode like libjpeg-turbo.
 
-zune-jpeg (which ``image`` and so ``Pipeline().source("image_bytes")``
-decode JPEGs with) garbled these before 0.5.15: mean absolute differences
+zune-jpeg (which ``Pipeline().source("image_bytes")`` decodes JPEGs with) garbled these before 0.5.15: mean absolute differences
 of 25.6 and 15.3 from libjpeg-turbo at full size. Pillow cannot write a
 restart interval into a progressive file, so the files are view-buffer's
 committed fixtures (``view-buffer/tests/it/jpeg_scaled/generate.py``); the

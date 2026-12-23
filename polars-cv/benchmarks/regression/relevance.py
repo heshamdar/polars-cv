@@ -83,6 +83,7 @@ RULES: tuple[tuple[str, str], ...] = (
     ("view-buffer/src/geometry/**", _GEOM),
     ("view-buffer/src/interop/**", "zero_copy,targeted:sink_*,targeted:blob_*"),
     ("view-buffer/src/interop/image.rs", f"{_OPS},targeted:codec_*"),
+    ("view-buffer/src/interop/jpeg.rs", f"{_OPS},targeted:codec_*"),
     ("view-buffer/src/protocol.rs", "zero_copy,targeted:blob_*"),
     # --- polars-cv, the plugin ---
     ("polars-cv/src/lib.rs", _OPS),
@@ -106,8 +107,7 @@ RULES: tuple[tuple[str, str], ...] = (
     ),
     ("polars-cv/src/formats/**", f"{_OPS},zero_copy,targeted"),
     ("polars-cv/src/execute.rs", f"{_OPS},targeted:codec_*"),
-    # The vendored JPEG decoder (`[patch.crates-io]`): `image` and the
-    # `decode_from_plan` shortcuts decode every JPEG with it.
+    # The vendored JPEG decoder: every JPEG decode runs it.
     ("vendor/zune-jpeg/**", f"{_OPS},targeted:codec_*"),
     ("polars-cv/src/output.rs", f"{_OPS},zero_copy,targeted:blob_*"),
     ("polars-cv/src/ext_types.rs", _NONE),  # tagged (`ndarray`) outputs only

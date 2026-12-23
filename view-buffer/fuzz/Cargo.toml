@@ -10,20 +10,18 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 view-buffer = { path = ".." }
-# The vendored decoder itself (scaled output is `set_idct_scale`), as
-# `view-buffer/tests/it/jpeg_scaled.rs` reaches it.
-zune-jpeg = { version = "0.5.15", path = "../../vendor/zune-jpeg" }
+# The vendored decoder itself, as `view-buffer/tests/it/jpeg_scaled.rs`
+# reaches it.
+zune-jpeg = { version = "0.5.19", path = "../../vendor/zune-jpeg" }
 
 # Its own workspace root: the fuzz crate is not a member of the repository
 # workspace (and the root `exclude`s it), so clippy, deny and the sdist do not
-# see it. Its patches are the root's: `image` decodes JPEGs with the vendored
-# zune-jpeg, and the vendored zune-core is the byte reader behind it.
+# see it. Its patch is the root's: one zune-jpeg, the vendored one.
 [workspace]
 members = ["."]
 
 [patch.crates-io]
 zune-jpeg = { path = "../../vendor/zune-jpeg" }
-zune-core = { path = "../../vendor/zune-core" }
 
 [[bin]]
 name = "parse_blob"

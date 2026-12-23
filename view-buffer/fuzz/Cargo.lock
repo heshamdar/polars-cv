@@ -1297,6 +1297,7 @@ dependencies = [
  "smallvec",
  "thiserror",
  "tiff",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1408,7 +1409,9 @@ checksum = "e6d6085d62852e35540689d1f97ad663e3971fc19cf5eceab364d62c646ea167"
 
 [[package]]
 name = "zune-core"
-version = "0.5.4"
+version = "0.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a0c9618cb48dd637f299644aee840956c4e0a4c758e53740bed4f0a780c595a"
 
 [[package]]
 name = "zune-inflate"
@@ -1421,7 +1424,7 @@ dependencies = [
 
 [[package]]
 name = "zune-jpeg"
-version = "0.5.15"
+version = "0.5.19"
 dependencies = [
  "zune-core",
 ]

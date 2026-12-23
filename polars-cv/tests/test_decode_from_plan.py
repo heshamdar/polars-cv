@@ -269,8 +269,7 @@ class TestApproximate:
 
     def test_scaled_decode_of_a_progressive_jpeg(self) -> None:
         """A progressive file scales as a baseline one does: libjpeg-turbo's
-        1/4 decode resized, to within zune's colour conversion (measured
-        max 1), and close to "off" (PSNR 49.3 dB).
+        1/4 decode resized, and close to "off" (PSNR 49.3 dB).
         """
         data = _jpeg(1600, 1200, progressive=True)
         off = _run(data, _resize)
@@ -280,15 +279,14 @@ class TestApproximate:
         assert _psnr(approx, off) >= 30
         assert np.abs(approx.astype(int) - off.astype(int)).mean() <= 3
         reference = _run(_turbo_scaled(data, "RGB", (400, 300)), _resize)
-        assert np.abs(approx.astype(int) - reference.astype(int)).max() <= 2
+        assert np.array_equal(approx, reference)
 
     @pytest.mark.parametrize("mode", ["RGB", "L"])
     def test_one_eighth_decode_of_a_progressive_jpeg(self, mode: str) -> None:
         """2048x1536 -> 160x160 decodes at 1/8 (256x192), where a
         progressive file's AC scans the output does not read are skipped
-        unread: libjpeg-turbo's 1/8 decode resized, to within zune's colour
-        conversion (measured: max 1; luma identical). Its 1/4 decode resized
-        is 3 to 4 off.
+        unread: libjpeg-turbo's 1/8 decode resized. Its 1/4 decode resized is
+        3 to 4 off.
         """
         data = _jpeg(2048, 1536, progressive=True)
 
@@ -302,9 +300,7 @@ class TestApproximate:
             lambda p: p.resize(height=160, width=160),
         )
         assert approx.shape == reference.shape == (160, 160, 3 if mode == "RGB" else 1)
-        assert np.abs(approx.astype(int) - reference.astype(int)).max() <= 2
-        if mode == "L":
-            assert np.array_equal(approx, reference)
+        assert np.array_equal(approx, reference)
 
     @pytest.mark.parametrize("tag", [3, 6])
     @pytest.mark.parametrize("build", [_resize, _gray(False), _gray_resize])

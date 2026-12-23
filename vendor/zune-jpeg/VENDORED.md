@@ -1,52 +1,49 @@
-# Vendored `zune-jpeg` 0.5.15
+# Vendored `zune-jpeg` 0.5.19
 
-Source: crates.io `zune-jpeg` 0.5.15 (MIT OR Apache-2.0 OR Zlib, all three
+Source: crates.io `zune-jpeg` 0.5.19 (MIT OR Apache-2.0 OR Zlib, all three
 licence files kept), wired in by the workspace's `[patch.crates-io]`. It
 replaces the 0.5.x zune-jpeg `image` decodes JPEGs with as well as the one
-polars-cv calls directly; the 0.4.x zune-jpeg another dependency pulls in is
-untouched.
+polars-cv calls directly.
 
 Only `src/`, the licences, README and Changelog are vendored. The manifest
-drops the (empty) dev-dependencies; tests, benches and fuzz targets were
-never published. Every feature `src` names in `cfg`s is kept.
+drops the example and the (empty) dev-dependencies. Every feature `src` names
+in `cfg`s is kept.
 
 ## Local changes
 
-- Scaled output (`JpegDecoder::set_idct_scale`, `IdctScale`; new module
-  `src/scaled.rs`): decode at 1/2, 1/4 or 1/8 of each dimension, sizes
-  rounded up as libjpeg does (`ceil(len * n / 8)`), the libjpeg way. Each
-  8x8 block goes through a reduced IDCT straight to its 4x4, 2x2 or 1x1
-  output (libjpeg's `jidctred.c`; the 1x1 is zune's own DC arithmetic);
-  a subsampled component gets a larger IDCT where that lands it at the
-  output size (libjpeg's `jdmaster.c` rule), and what is left is
-  upsampled with libjpeg's `jdsample.c` filters; colour conversion is
-  zune's. Covers baseline and progressive, every subsampling with integral
-  expansion, restart intervals, and composes with Luma output. A baseline
-  file decodes through the full decode's MCU loop: one whose components
-  all arrive in the first scan one MCU row at a time, colour converted at
-  once where every component lands at the output size and copied into
-  whole-image planes otherwise; one with components in separate scans
-  straight into those planes. Scalar code, no `unsafe`.
-  `dimensions()` and `output_buffer_size()` report the scaled size.
-  Touches the MCU loop only to place a block by its component's
-  `block_size` (8 unless scaled) and to call its `scaled_idct`. Within a
-  step of libjpeg-turbo's scaled decode; the default, `IdctScale::Full`,
-  is byte-identical to the release. Guarded by
-  `view-buffer/tests/it/jpeg_scaled.rs`.
-- Progressive at 1/8 (`JpegDecoder::ac_coefficients_unread`,
-  `skip_entropy_coded_data` in `src/mcu_prog.rs`): an AC scan of a
-  component whose 1/8 IDCT is the 1x1 (its DC alone), or which the output
-  does not read, is skipped to the next marker that is not a restart
-  marker or stuffed byte, not Huffman-decoded; DC scans, refinements
-  included, and a subsampled chroma's AC scans (its 1/8 IDCT is the 2x2)
-  are decoded as before. On a valid file the output is byte-identical to
-  decoding every scan. Corrupt data in a skipped scan (or in a table only
-  a skipped scan uses) no longer fails or truncates the decode, and can
-  change the 1/8 pixels of a file the full decode still accepts: fuzzing
-  found 7 such files in 240,000 mutations. Only `IdctScale::Eighth` skips,
-  so only the opt-in scaled decode is affected. Guarded by the same test
-  file.
+None changes a pixel of a valid file: the release's output is
+libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
+`view-buffer/tests/it/jpeg_scaled.rs`.
+
+- **AC symbols two at a time** (new module `src/ac_pairs.rs`, one table a
+  baseline AC Huffman table, read by `decode_mcu_block_fast`): one lookup of
+  the 10-bit lookahead gives every whole symbol in it, up to two coefficients
+  or a coefficient and the end of block, for one shift and one branch. About
+  11% off a photo's whole decode (3.99 to 3.55 ns/px, Apple M4 Max, 100 COCO
+  photos). Costs 8 KiB and about 2.5 us a table, so an image under 128x128
+  pixels does without. Damaged data can come out differently: 5 of 94,500 decodes of
+  cut, flipped and marker-injected files did, all of one file whose scan held
+  a stray marker, where the release's own result hangs on how far its reader
+  is ahead.
+- **Unread progressive scans** (`scan_is_unread` in `src/mcu_prog.rs`): an AC
+  scan of a component the output leaves out (chroma, for luma output), or
+  that scaled output takes from its DC alone (1/8), is passed over, not
+  Huffman-decoded: 4.5 to 1.0 ns/px for a progressive file at 1/8. Damage in
+  such a scan, or a file cut inside one, no longer shows in the output. A
+  strict decode reads every scan.
+- **Luma of a 4:4:0 file** (`src/mcu.rs`, `src/mcu_prog.rs`): the release
+  counts such a file's MCU rows twice over when only its luma is asked for.
+  It reads past the image, so a strict decode fails with "Exhausted data in
+  the image" and a scaled one with "scaled block outside component"; the
+  full-size lenient decode is right, but slower. The count is left alone
+  here. Not reported upstream when this was written (2026-12-24).
+- **Huffman tables built faster** (`make_derived_table` in
+  `src/huffman.rs`, `parse_huffman` in `src/headers.rs`): the AC table is
+  filled a run of entries at a time, and a finished table is moved once, not
+  four times. Parsing the headers takes 4.2 us, not 7.5: all of a metadata
+  read, a sixth of a 64x64 decode.
 - The manifest declares an empty `[workspace]`, so the crate is its own
   workspace root wherever the checkout sits (see the comment there).
 
-Drop this directory and the patch once upstream ships an equivalent.
+Each is separate: drop one when upstream ships an equivalent, and the
+directory with the last.

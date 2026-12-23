@@ -11,8 +11,7 @@
 
 use polars::prelude::*;
 
-use view_buffer::{ImageAdapter, PlannedDType, ViewBuffer};
-use zune_jpeg::IdctScale;
+use view_buffer::{ImageAdapter, Jpeg, JpegScale, PlannedDType, ViewBuffer};
 
 use crate::formats::sink::Sink;
 use crate::formats::source::{ChannelLayout, Source};
@@ -41,189 +40,137 @@ pub struct DecodeHint {
     pub luma: bool,
 }
 
-/// How far a JPEG may be scaled down: the one choice of IDCT scale.
+/// How far a JPEG may be scaled down.
 #[derive(Debug, Clone, Copy)]
-enum JpegScale {
+enum ScaleRule {
     /// `decode_max_size`: the long side stays `>= min(max_size, original)`.
     LongSide(u32),
     /// `decode_from_plan` before a resize: both stored sides stay `>=` these.
     Cover { width: u32, height: u32 },
 }
 
-/// The smallest IDCT scale whose output covers `width` x `height` on both
-/// sides of a JPEG stored at `full` (`decode_from_plan`), or `None` when
-/// only the full size does.
-fn cover_scale(full: (usize, usize), width: u32, height: u32) -> Option<IdctScale> {
-    [IdctScale::Eighth, IdctScale::Quarter, IdctScale::Half]
-        .into_iter()
-        .find(|scale| {
-            scale.scaled(full.0) >= width as usize && scale.scaled(full.1) >= height as usize
-        })
+impl ScaleRule {
+    /// The one choice of IDCT scale: the smallest that keeps the rule for a
+    /// JPEG stored at `(width, height)`, or `None` when only the full size
+    /// does.
+    fn scale(self, (width, height): (usize, usize)) -> Option<JpegScale> {
+        [JpegScale::Eighth, JpegScale::Quarter, JpegScale::Half]
+            .into_iter()
+            .find(|scale| {
+                let covers = |side: usize, target: u32| {
+                    side.div_ceil(scale.denominator()) >= target as usize
+                };
+                match self {
+                    Self::LongSide(max_size) => covers(width.max(height), max_size),
+                    Self::Cover {
+                        width: target_w,
+                        height: target_h,
+                    } => covers(width, target_w) && covers(height, target_h),
+                }
+            })
+    }
 }
 
-/// Whether `bytes` start with the JPEG SOI marker.
-fn is_jpeg(bytes: &[u8]) -> bool {
-    bytes.starts_with(&[0xFF, 0xD8])
-}
-
-/// Decode a JPEG at a reduced IDCT scale for `decode_max_size`: the
-/// smallest of jpeg-decoder's factors (1/8, 1/4, 1/2) keeping the long side
-/// `>= min(max_size, original)`.
+/// The decode a JPEG's `rule` and `luma` (its Y channel alone, for a leading
+/// `grayscale`) allow in place of the full one, or `None` for the full
+/// decode: when that leaves nothing to skip, when it would exceed the decode
+/// budget, and on any decode error, which the full decode then reports.
 ///
-/// Returns `None` for pixel formats the scaled path does not cover (16-bit,
-/// CMYK, lossless), on any decode error, when the factor is 1, and when the
-/// scaled decode would exceed the decode allocation budget
-/// ([`long_side_decode_bytes`]): the caller falls back to the full decoder.
-/// A factor of 1 has no work to skip, and this
-/// decoder is not the full one: it is slower at full size (about 30%) and
-/// its pixels differ. So a `max_size` the image already meets is the full
-/// decode, byte for byte.
-fn decode_jpeg_long_side(bytes: &[u8], max_size: u32) -> Option<ViewBuffer> {
-    let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
-    // The stored size, read before `scale` replaces it with the scaled one.
-    decoder.read_info().ok()?;
-    let full = decoder.info()?;
-    let requested = max_size.min(u16::MAX as u32) as u16;
-    let (width, height) = decoder.scale(requested, requested).ok()?;
-    if (width, height) == (full.width, full.height) {
-        return None;
-    }
-    // Before `decode` allocates anything: jpeg-decoder checks its own size
-    // limit only after its planes are allocated and filled.
-    if !ImageAdapter::within_decode_budget(long_side_decode_bytes(&full, width, height)?) {
-        return None;
-    }
-    let pixels = decoder.decode().ok()?;
-    let info = decoder.info()?;
-    let (h, w) = (height as usize, width as usize);
-    // Shapes mirror ImageAdapter::decode: grayscale is [H, W, 1].
-    match info.pixel_format {
-        jpeg_decoder::PixelFormat::L8 => {
-            Some(ViewBuffer::from_vec_with_shape(pixels, vec![h, w, 1]))
-        }
-        jpeg_decoder::PixelFormat::RGB24 => {
-            Some(ViewBuffer::from_vec_with_shape(pixels, vec![h, w, 3]))
-        }
-        _ => None,
-    }
-}
-
-/// An upper bound on the bytes jpeg-decoder holds to decode the image `full`
-/// describes at `width` x `height`, the size its `scale` chose; `None` for a
-/// coding process the scaled path does not cover (lossless, which has no
-/// IDCT to scale and decodes at full size).
+/// `decode_max_size` asks for the reduced image, so what is held to the
+/// budget is the reduced decode. `decode_from_plan` is a shortcut to the
+/// result of the full decode, so that is: an image too large for it is
+/// refused with and without the shortcut.
 ///
-/// What it allocates: one plane per component at the scaled size, the
-/// interleaved output when there is more than one component (a single
-/// component's plane is the output), and, for a progressive file, every
-/// component's coefficients at the *full* size (64 `i16`s per 8x8 block,
-/// i.e. two bytes per stored sample) whatever the scale.
-fn long_side_decode_bytes(full: &jpeg_decoder::ImageInfo, width: u16, height: u16) -> Option<u64> {
-    use jpeg_decoder::{CodingProcess, PixelFormat};
-    let components: u64 = match full.pixel_format {
-        PixelFormat::L8 | PixelFormat::L16 => 1,
-        PixelFormat::RGB24 => 3,
-        PixelFormat::CMYK32 => 4,
-    };
-    let scaled = u64::from(width) * u64::from(height) * components;
-    let held = if components == 1 { scaled } else { scaled * 2 };
-    let coefficients = match full.coding_process {
-        CodingProcess::DctSequential => 0,
-        CodingProcess::DctProgressive => {
-            u64::from(full.width) * u64::from(full.height) * components * 2
+/// A luma decode lands as `[H, W, 1]`: the shape a gray JPEG decodes to,
+/// which `grayscale` maps exactly as it maps the full decode's `[H, W, 3]`
+/// under either `keepdims` (`[H, W, 1]` packed, or reshaped to `[H, W]`), so
+/// the node's output shape is the full decode's.
+fn decode_jpeg_reduced(jpeg: Jpeg, rule: Option<ScaleRule>, luma: bool) -> Option<ViewBuffer> {
+    let (width, height) = jpeg.size();
+    let scale = rule.and_then(|rule| rule.scale((width, height)));
+    if scale.is_none() && !(luma && jpeg.is_ycbcr()) {
+        return None;
+    }
+    let within_budget = match (rule, scale) {
+        (Some(ScaleRule::LongSide(_)), Some(scale)) => {
+            ImageAdapter::within_decode_budget(jpeg.scaled_bytes(scale)?)
         }
-        CodingProcess::Lossless => return None,
+        _ => jpeg.full_size_within_budget(),
     };
-    Some(held + coefficients)
-}
-
-/// `decode_from_plan`'s JPEG decode: zune-jpeg (the decoder `image` decodes
-/// every JPEG with, configured as it does) at the smallest IDCT scale
-/// covering `cover` and, under `luma`, the Y channel alone, in one decode.
-///
-/// Only YCbCr and grayscale files: the colour models whose first component
-/// is the luma and whose RGB output `image` also asks zune for. `None` when
-/// that leaves nothing to skip (the full decode is this one, byte for
-/// byte), on any decode error, for other colour models, and for an image
-/// whose full decode exceeds its allocation budget
-/// (`ImageAdapter::within_decode_budget`): the caller falls back to the full
-/// decoder, which reports what it reports without the shortcut. A luma decode lands as `[H, W, 1]`: the shape
-/// `ImageAdapter::decode` gives a gray JPEG, which `grayscale` maps exactly
-/// as it maps the full decode's `[H, W, 3]` under either `keepdims` (`[H, W,
-/// 1]` packed, or reshaped to `[H, W]`), so the node's output shape is the
-/// full decode's.
-fn decode_jpeg_planned(bytes: &[u8], cover: Option<(u32, u32)>, luma: bool) -> Option<ViewBuffer> {
-    use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
-    let options = DecoderOptions::default()
-        .set_strict_mode(false)
-        .set_max_width(usize::MAX)
-        .set_max_height(usize::MAX);
-    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
-    decoder.decode_headers().ok()?;
-    // The full decode's size against its budget: `image` lifts zune's own
-    // size limits as these options do, and holds the RGB (or gray) output it
-    // asks zune for to that budget instead.
-    let (width, height) = decoder.dimensions()?;
-    let full_channels: u64 = match decoder.input_colorspace()? {
-        ColorSpace::Luma => 1,
-        _ => 3,
-    };
-    if !ImageAdapter::within_decode_budget(
-        (width as u64 * height as u64).saturating_mul(full_channels),
-    ) {
+    if !within_budget {
         return None;
     }
-    let (out, drops_chroma) = match decoder.input_colorspace()? {
-        ColorSpace::YCbCr if luma => (ColorSpace::Luma, true),
-        ColorSpace::YCbCr => (ColorSpace::RGB, false),
-        ColorSpace::Luma => (ColorSpace::Luma, false),
-        _ => return None,
+    let buf = jpeg.decode_reduced(scale, luma).ok()?;
+    let (Some(ScaleRule::Cover { .. }), Some(scale)) = (rule, scale) else {
+        return Some(buf);
     };
-    let scale = cover
-        .and_then(|(width, height)| cover_scale(decoder.dimensions()?, width, height))
-        .unwrap_or(IdctScale::Full);
-    if scale == IdctScale::Full && !drops_chroma {
-        return None;
-    }
-    decoder.set_options(decoder.options().jpeg_set_out_colorspace(out));
-    decoder.set_idct_scale(scale);
-    let pixels = decoder.decode().ok()?;
-    let (w, h) = decoder.dimensions()?;
-    let channels = out.num_components();
-    if pixels.len() != w * h * channels {
-        return None;
-    }
-    let buf = ViewBuffer::from_vec_with_shape(pixels, vec![h, w, channels]);
-    // The image spans `stored * block / 8` of the rounded-up output; a
+    // The image spans `stored / denominator` of the rounded-up output; a
     // partial last block's pixel is mostly padding, resampled away
-    // (`stretch_decoded_region`). `width` x `height` is the stored size.
-    let block = scale.block_size() as f64;
-    let region = (width as f64 * block / 8.0, height as f64 * block / 8.0);
-    Some(match region == (w as f64, h as f64) {
-        true => buf,
-        false => view_buffer::ops::stretch_decoded_region(buf, region),
-    })
+    // (`stretch_decoded_region`).
+    let span = |side: usize| side as f64 / scale.denominator() as f64;
+    let region = (span(width), span(height));
+    Some(
+        match region == (buf.shape()[1] as f64, buf.shape()[0] as f64) {
+            true => buf,
+            false => view_buffer::ops::stretch_decoded_region(buf, region),
+        },
+    )
 }
 
-/// The decode a JPEG's leading steps allow in place of the full one, or
-/// `None` for the full decode: not a JPEG, nothing to skip, or a file the
-/// shortcut does not reproduce the shape of.
-///
-/// `decode_max_size` (`LongSide`) scales with jpeg-decoder;
-/// `decode_from_plan`'s `Cover` and `luma` both go through zune-jpeg, which
-/// does the two in one decode. The two options are refused together, so
-/// `luma` is never set beside `LongSide`.
-fn decode_jpeg_reduced(bytes: &[u8], scale: Option<JpegScale>, luma: bool) -> Option<ViewBuffer> {
-    if !is_jpeg(bytes) {
-        return None;
+/// A JPEG's decode, reduced as its source and leading steps allow, and its
+/// orientation tag when the source applies one.
+fn decode_jpeg(
+    bytes: &[u8],
+    source: &Source,
+    hint: &DecodeHint,
+) -> Result<(ViewBuffer, Option<u8>), image::ImageError> {
+    let jpeg = Jpeg::open(bytes)?;
+    let tag = match source.applies_orientation() {
+        true => jpeg.orientation(),
+        false => None,
+    };
+    // An explicit assertion, or a leading resize's target. The target is as
+    // displayed, so under a tag that transposes (5..=8) its width is a
+    // stored height.
+    let rule = match (source.decode_max_size(), hint.scale_to, tag) {
+        (Some(max_size), _, _) => Some(ScaleRule::LongSide(max_size)),
+        (None, Some((width, height)), Some(5..=8)) => Some(ScaleRule::Cover {
+            width: height,
+            height: width,
+        }),
+        (None, Some((width, height)), _) => Some(ScaleRule::Cover { width, height }),
+        (None, None, _) => None,
+    };
+    if rule.is_none() && !hint.luma {
+        return Ok((jpeg.decode()?, tag));
     }
-    match scale {
-        Some(JpegScale::LongSide(max_size)) => decode_jpeg_long_side(bytes, max_size),
-        Some(JpegScale::Cover { width, height }) => {
-            decode_jpeg_planned(bytes, Some((width, height)), luma)
-        }
-        None => decode_jpeg_planned(bytes, None, luma),
+    let buf = match decode_jpeg_reduced(jpeg, rule, hint.luma) {
+        Some(buf) => buf,
+        None => Jpeg::open(bytes)?.decode()?,
+    };
+    Ok((buf, tag))
+}
+
+/// Any other encoding's decode, down to the rows a leading crop reads for a
+/// PNG, and its orientation tag when the source applies one.
+fn decode_other(
+    bytes: &[u8],
+    source: &Source,
+    hint: &DecodeHint,
+) -> Result<(ViewBuffer, Option<u8>), image::ImageError> {
+    if source.applies_orientation() {
+        // Stored rows are not displayed rows, so none can be left out.
+        let tag = ImageAdapter::orientation(bytes);
+        return Ok((ImageAdapter::decode(bytes)?, tag));
     }
+    let partial = hint.rows_needed.and_then(|rows| {
+        ImageAdapter::decode_png_rows(bytes, rows as usize, hint.cols_needed as usize)
+    });
+    let buf = match partial {
+        Some(buf) => buf,
+        None => ImageAdapter::decode(bytes)?,
+    };
+    Ok((buf, None))
 }
 
 /// Decode encoded image bytes (PNG/JPEG/TIFF/…) into a ViewBuffer, honouring
@@ -246,34 +193,12 @@ pub fn decode_image_bytes(
     source: &Source,
     hint: &DecodeHint,
 ) -> PolarsResult<ViewBuffer> {
-    let tag = match source.applies_orientation() {
-        true => ImageAdapter::orientation(bytes),
-        false => None,
+    let decoded = match Jpeg::is_jpeg(bytes) {
+        true => decode_jpeg(bytes, source, hint),
+        false => decode_other(bytes, source, hint),
     };
-    // How far a JPEG may scale down: an explicit assertion, or a leading
-    // resize's target. The target is as displayed, so under a tag that
-    // transposes (5..=8) its width is a stored height.
-    let scale = match (source.decode_max_size(), hint.scale_to) {
-        (Some(max_size), _) => Some(JpegScale::LongSide(max_size)),
-        (None, Some((width, height))) => Some(match tag {
-            Some(5..=8) => JpegScale::Cover {
-                width: height,
-                height: width,
-            },
-            _ => JpegScale::Cover { width, height },
-        }),
-        (None, None) => None,
-    };
-    let reduced = || decode_jpeg_reduced(bytes, scale, hint.luma);
-    let partial = || {
-        let rows = hint.rows_needed.filter(|_| !source.applies_orientation())?;
-        ImageAdapter::decode_png_rows(bytes, rows as usize, hint.cols_needed as usize)
-    };
-    let buf = match reduced().or_else(partial) {
-        Some(buf) => buf,
-        None => ImageAdapter::decode(bytes)
-            .map_err(|e| polars_err!(ComputeError: "Failed to decode image: {}", e))?,
-    };
+    let (buf, tag) =
+        decoded.map_err(|e| polars_err!(ComputeError: "Failed to decode image: {}", e))?;
     // The file's orientation tag, when the source asks for the displayed
     // image: one step after either decoder, so a scaled decode (whose scale
     // was chosen from the stored size) is turned the same way.
@@ -342,80 +267,82 @@ pub fn encode_sink(buffer: &ViewBuffer, sink: &Sink) -> PolarsResult<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cover_scale, decode_jpeg_long_side, long_side_decode_bytes};
-    use view_buffer::{ImageAdapter, ViewBuffer};
-    use zune_jpeg::IdctScale;
+    use super::{decode_jpeg_reduced, ScaleRule};
+    use view_buffer::{ImageAdapter, Jpeg, JpegScale, ViewBuffer};
 
-    /// A small baseline JPEG whose frame header claims `width` x `height`.
-    fn jpeg_claiming(width: u16, height: u16) -> Vec<u8> {
+    /// A small JPEG whose frame header claims `width` x `height`.
+    fn jpeg_claiming(width: u16, height: u16, progressive: bool) -> Vec<u8> {
         let image = ViewBuffer::from_vec_with_shape(vec![128u8; 16 * 16 * 3], vec![16, 16, 3]);
         let mut bytes = ImageAdapter::encode_jpeg(&image, 90).unwrap();
         let sof = bytes.windows(2).position(|m| m == [0xFF, 0xC0]).unwrap();
         bytes[sof + 5..sof + 7].copy_from_slice(&height.to_be_bytes());
         bytes[sof + 7..sof + 9].copy_from_slice(&width.to_be_bytes());
+        if progressive {
+            bytes[sof + 1] = 0xC2;
+        }
         bytes
     }
 
     /// `decode_max_size` over a header claiming 30000 x 30000: the 1/2-scale
-    /// decode is 15000 x 15000 x 3 (675 MB, over the decode budget), so the
-    /// scaled path declines before jpeg-decoder allocates its planes and
-    /// output. It used to run the decode: jpeg-decoder checks its own size
-    /// limit only after allocating.
+    /// decode is 15000 x 15000 x 3 (675 MB, over the decode budget), so it is
+    /// declined before anything is allocated.
     #[test]
     fn a_scaled_jpeg_decode_over_the_budget_allocates_nothing() {
-        let bytes = jpeg_claiming(30000, 30000);
-        let (decoded, large) =
-            crate::test_alloc::large_allocations(64 << 20, || decode_jpeg_long_side(&bytes, 15000));
+        let bytes = jpeg_claiming(30000, 30000, false);
+        let (decoded, large) = crate::test_alloc::large_allocations(64 << 20, || {
+            let jpeg = Jpeg::open(&bytes).unwrap();
+            decode_jpeg_reduced(jpeg, Some(ScaleRule::LongSide(15000)), false)
+        });
         assert!(decoded.is_none(), "a decode over the budget was returned");
         assert_eq!(large, 0, "{large} allocations of 64 MiB or more");
     }
 
     /// The same file at a scale within the budget is still the scaled
-    /// path's to decode (1/8: 3750 x 3750 x 3 is 42 MB, twice held).
+    /// decode's (1/8: 3750 x 3750 x 3 is 42 MB, twice held), though the full
+    /// image is over it.
     #[test]
     fn a_scaled_jpeg_decode_within_the_budget_is_not_declined() {
-        let info = |coding_process| jpeg_decoder::ImageInfo {
-            width: 30000,
-            height: 30000,
-            pixel_format: jpeg_decoder::PixelFormat::RGB24,
-            coding_process,
-        };
-        let sequential = info(jpeg_decoder::CodingProcess::DctSequential);
-        let bytes = long_side_decode_bytes(&sequential, 3750, 3750).unwrap();
+        let baseline = jpeg_claiming(30000, 30000, false);
+        let jpeg = Jpeg::open(&baseline).unwrap();
+        assert!(!jpeg.full_size_within_budget());
+        let bytes = jpeg.scaled_bytes(JpegScale::Eighth).unwrap();
         assert_eq!(bytes, 3750 * 3750 * 3 * 2);
         assert!(ImageAdapter::within_decode_budget(bytes));
         // A progressive file's coefficients are held at the full size
         // whatever the scale: 30000 x 30000 x 3 samples of two bytes.
-        let progressive = info(jpeg_decoder::CodingProcess::DctProgressive);
-        let bytes = long_side_decode_bytes(&progressive, 3750, 3750).unwrap();
+        let progressive = jpeg_claiming(30000, 30000, true);
+        let jpeg = Jpeg::open(&progressive).unwrap();
+        let bytes = jpeg.scaled_bytes(JpegScale::Eighth).unwrap();
         assert_eq!(bytes, 3750 * 3750 * 3 * 2 + 30000 * 30000 * 3 * 2);
         assert!(!ImageAdapter::within_decode_budget(bytes));
-        // Lossless has no IDCT to scale.
-        let lossless = info(jpeg_decoder::CodingProcess::Lossless);
-        assert_eq!(long_side_decode_bytes(&lossless, 3750, 3750), None);
     }
 
-    /// The decoded size `cover_scale` picks for a JPEG stored at `full`.
-    fn cover_size(full: (usize, usize), width: u32, height: u32) -> Option<(usize, usize)> {
-        cover_scale(full, width, height).map(|s| (s.scaled(full.0), s.scaled(full.1)))
-    }
-
-    /// `decode_from_plan` covers the target on *both* sides; `decode_max_size`'s
-    /// rule needs only one.
+    /// `decode_from_plan` covers the target on *both* sides.
     #[test]
     fn a_cover_scale_keeps_both_sides_at_least_the_target() {
+        let scale = |full, width, height| ScaleRule::Cover { width, height }.scale(full);
         // 1600x1200 -> 224x224: 1/4 (400x300); 1/8 (200x150) is too small.
-        assert_eq!(cover_size((1600, 1200), 224, 224), Some((400, 300)));
-        assert_eq!(
-            cover_scale((1600, 1200), 224, 224),
-            Some(IdctScale::Quarter)
-        );
+        assert_eq!(scale((1600, 1200), 224, 224), Some(JpegScale::Quarter));
         // A wide target the long side alone would accept at 1/8 (200 >= 150)
         // but whose short side then falls short (150 < 160): 1/4.
-        assert_eq!(cover_size((1600, 1200), 150, 160), Some((400, 300)));
+        assert_eq!(scale((1600, 1200), 150, 160), Some(JpegScale::Quarter));
         // Odd sizes round up, as the decoder does: 1001/8 is 126.
-        assert_eq!(cover_size((1001, 1001), 126, 126), Some((126, 126)));
+        assert_eq!(scale((1001, 1001), 126, 126), Some(JpegScale::Eighth));
+        assert_eq!(scale((1001, 1001), 127, 126), Some(JpegScale::Quarter));
         // Nothing smaller than full size covers it.
-        assert_eq!(cover_size((400, 300), 224, 224), None);
+        assert_eq!(scale((400, 300), 224, 224), None);
+    }
+
+    /// `decode_max_size` keeps only the long side at least its size.
+    #[test]
+    fn a_long_side_scale_keeps_the_long_side_at_least_the_size() {
+        let scale = |full, max_size| ScaleRule::LongSide(max_size).scale(full);
+        assert_eq!(scale((1600, 1200), 200), Some(JpegScale::Eighth));
+        assert_eq!(scale((1200, 1600), 201), Some(JpegScale::Quarter));
+        assert_eq!(scale((1600, 1200), 800), Some(JpegScale::Half));
+        assert_eq!(scale((1001, 10), 501), Some(JpegScale::Half));
+        // Less than twice the size, or smaller than it: the full decode.
+        assert_eq!(scale((1600, 1200), 801), None);
+        assert_eq!(scale((1600, 1200), 5000), None);
     }
 }

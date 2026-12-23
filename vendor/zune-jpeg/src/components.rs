@@ -17,14 +17,14 @@ use alloc::{format, vec};
 use zune_core::log::trace;
 
 use crate::alloc::string::ToString;
-use crate::decoder::{IDCTPtr, MAX_COMPONENTS};
+use crate::alloc_util::try_resize_preserving;
+use crate::decoder::MAX_COMPONENTS;
 use crate::errors::DecodeErrors;
 use crate::upsampler::upsample_no_op;
 const MAX_SAMP_FACTOR: usize = 4;
 
 /// Represents an up-sampler function, this function will be called to upsample
 /// a down-sampled image
-
 pub type UpSampler = fn(
     input: &[i16],
     in_near: &[i16],
@@ -50,8 +50,19 @@ pub(crate) struct Components {
     pub quantization_table_number: u8,
     /// Specifies quantization table to use with this component
     pub quantization_table: [i32; 64],
+    /// Whether `quantization_table` holds the component's table, which it takes
+    /// from its DQT destination when its first scan begins.
+    pub quantization_table_set: bool,
     /// dc prediction for the component
     pub dc_pred: i32,
+    /// most recent difference in dc prediction for the component
+    pub dc_diff: i32,
+    /// Successive-approximation bits from accepted progressive scans, in zigzag order.
+    pub progressive_bits: [i8; 64],
+    /// Precision before the most recent scan touching this component.
+    pub progressive_previous_bits: [i8; 10],
+    /// At least one DC coefficient is backed by accepted entropy data.
+    pub progressive_dc_seen: bool,
     /// An up-sampling function, can be basic or SSE, depending
     /// on the platform
     pub up_sampler: UpSampler,
@@ -75,12 +86,6 @@ pub(crate) struct Components {
     pub w2: usize,
     pub y: usize,
     pub sample_ratio: SampleRatios,
-    /// Side of the block one IDCT writes for this component: 8, or 4, 2 or 1
-    /// under a scaled decode (`crate::scaled`).
-    pub block_size: usize,
-    /// The reduced IDCT writing `block_size` squared samples, when that is
-    /// not 8.
-    pub scaled_idct: Option<IDCTPtr>,
     // a very annoying bug
     pub fix_an_annoying_bug: usize
 }
@@ -148,11 +153,7 @@ impl Components {
             return Err(DecodeErrors::Format("Vertical sample is zero".to_string()));
         }
         trace!(
-            "Component ID:{:?} \tHS:{} VS:{} QT:{}",
-            id,
-            horizontal_sample,
-            vertical_sample,
-            quantization_table_number
+            "Component ID:{id:?} \tHS:{horizontal_sample} VS:{vertical_sample} QT:{quantization_table_number}"
         );
 
         Ok(Components {
@@ -165,7 +166,12 @@ impl Components {
             dc_huff_table: 0,
             ac_huff_table: 0,
             quantization_table: [0; 64],
+            quantization_table_set: false,
             dc_pred: 0,
+            dc_diff: 0,
+            progressive_bits: [-1; 64],
+            progressive_previous_bits: [-1; 10],
+            progressive_dc_seen: false,
             up_sampler: upsample_no_op,
             // set later
             width_stride: horizontal_sample,
@@ -180,8 +186,6 @@ impl Components {
             y: 0,
             w2: 0,
             sample_ratio: SampleRatios::None,
-            block_size: 8,
-            scaled_idct: None,
             fix_an_annoying_bug: 1
         })
     }
@@ -195,17 +199,55 @@ impl Components {
     ///
     /// # Requirements
     ///  - width stride of this element is set for the component.
-    pub fn setup_upsample_scanline(&mut self) {
-        self.row = vec![0; self.width_stride * self.vertical_sample];
-        self.row_up = vec![0; self.width_stride * self.vertical_sample];
-        self.first_row_upsample_dest =
-            vec![128; self.vertical_sample * self.width_stride * self.sample_ratio.sample()];
-        self.upsample_dest =
-            vec![0; self.width_stride * self.sample_ratio.sample() * self.fix_an_annoying_bug * 8];
+    pub fn setup_upsample_scanline(&mut self) -> Result<(), DecodeErrors> {
+        fn init_if_size_changed(
+            buffer: &mut Vec<i16>, len: usize, value: i16
+        ) -> Result<(), DecodeErrors> {
+            if buffer.len() != len {
+                try_resize_preserving(
+                    buffer,
+                    len,
+                    value,
+                    "Could not allocate upsampling scanline buffer"
+                )?;
+            }
+            Ok(())
+        }
+
+        let row_len = self
+            .width_stride
+            .checked_mul(self.vertical_sample)
+            .ok_or(DecodeErrors::FormatStatic(
+                "Upsampling scanline buffer size overflow"
+            ))?;
+        init_if_size_changed(&mut self.row, row_len, 0)?;
+        init_if_size_changed(&mut self.row_up, row_len, 0)?;
+
+        let first_row_len = self
+            .vertical_sample
+            .checked_mul(self.width_stride)
+            .and_then(|len| len.checked_mul(self.sample_ratio.sample()))
+            .ok_or(DecodeErrors::FormatStatic(
+                "Upsampling scanline buffer size overflow"
+            ))?;
+        init_if_size_changed(&mut self.first_row_upsample_dest, first_row_len, 128)?;
+
+        let upsample_len = self
+            .width_stride
+            .checked_mul(self.sample_ratio.sample())
+            .and_then(|len| len.checked_mul(self.fix_an_annoying_bug))
+            .and_then(|len| len.checked_mul(8))
+            .ok_or(DecodeErrors::FormatStatic(
+                "Upsampling scanline buffer size overflow"
+            ))?;
+        init_if_size_changed(&mut self.upsample_dest, upsample_len, 0)?;
+        Ok(())
     }
 }
 
-/// Component ID's
+/// Role of a component, given by its position in the SOF marker: the first
+/// component is `Y`, the second `Cb`, the third `Cr` and the fourth `Q`,
+/// whatever the image's colorspace.
 #[derive(Copy, Debug, Clone, PartialEq, Eq)]
 pub enum ComponentID {
     /// Luminance channel
@@ -229,6 +271,7 @@ pub enum SampleRatios {
 }
 
 impl SampleRatios {
+    #[must_use] 
     pub fn sample(self) -> usize {
         match self {
             SampleRatios::HV => 4,

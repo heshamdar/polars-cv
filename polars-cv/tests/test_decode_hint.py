@@ -118,10 +118,8 @@ class TestJpegScaledDecode:
     ) -> None:
         """An assertion the image already meets changes nothing.
 
-        The scaled path is another decoder, whose pixels differ from the full
-        one's (by up to 10 levels on a chroma-subsampled file) and which is
-        slower at scale 1. With no reduction to make, the row takes the full
-        path: byte-identical to leaving the option out.
+        With no reduction to make, the row is byte-identical to leaving the
+        option out.
         """
         jpg = _gray_jpeg(80, 60) if gray else _jpeg(80, 60)
         df = pl.DataFrame({"img": [jpg]})
@@ -137,6 +135,33 @@ class TestJpegScaledDecode:
         assert np.array_equal(hinted, full), (
             f"max difference {np.abs(hinted.astype(int) - full.astype(int)).max()}"
         )
+
+    @pytest.mark.parametrize("factor", [2, 4, 8])
+    @pytest.mark.parametrize("mode", ["RGB", "L", "CMYK"])
+    def test_a_reduced_decode_is_libjpeg_turbos(self, mode: str, factor: int) -> None:
+        """Pixel for pixel, at sizes that are not a multiple of the factor.
+
+        A CMYK file reduces like any other, to RGB as its full decode does;
+        libjpeg leaves the conversion to its caller, so there only the size
+        is libjpeg-turbo's to give.
+        """
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.open(io.BytesIO(_jpeg(405, 299))).convert(mode).save(buf, "JPEG")
+        jpg = buf.getvalue()
+        width, height = (-(-side // factor) for side in (405, 299))
+        reference = Image.open(io.BytesIO(jpg))
+        reference.draft(mode, (405 // factor, 299 // factor))
+        assert reference.size == (width, height)
+
+        pipe = Pipeline().source("image_bytes", decode_max_size=width)
+        df = pl.DataFrame({"img": [jpg]})
+        out = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        arr = numpy_from_struct(out["out"][0])
+        assert arr.shape == (height, width, 1 if mode == "L" else 3)
+        if mode != "CMYK":
+            assert np.array_equal(arr.squeeze(), np.asarray(reference))
 
     def test_grayscale_jpeg_shape_matches_full_decode(self) -> None:
         jpg = _gray_jpeg(400, 320)

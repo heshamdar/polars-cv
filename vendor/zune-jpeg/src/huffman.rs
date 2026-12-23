@@ -10,17 +10,18 @@
 //! stores Huffman tables needed during `BitStream` decoding.
 #![allow(clippy::similar_names, clippy::module_name_repetitions)]
 
+use alloc::boxed::Box;
 use alloc::string::ToString;
 
+use crate::ac_pairs::AcPairs;
 use crate::errors::DecodeErrors;
 
 /// Determines how many bits of lookahead we have for our bitstream decoder.
-
-pub const HUFF_LOOKAHEAD: u8 = 9;
+pub const HUFF_LOOKAHEAD: u8 = 10;
 
 /// A struct which contains necessary tables for decoding a JPEG
 /// huffman encoded bitstream
-
+#[derive(Clone)]
 pub struct HuffmanTable {
     // element `[0]` of each array is unused
     /// largest code of length k
@@ -40,6 +41,11 @@ pub struct HuffmanTable {
     /// do an equivalent of receive_extend
     pub(crate) ac_lookup: Option<[i16; 1 << HUFF_LOOKAHEAD]>,
 
+    /// `ac_lookup` for two symbols at a time, once
+    /// `JpegDecoder::build_ac_pairs` has seen a scan worth building it for
+    /// (polars-cv vendoring).
+    pub(crate) ac_pairs: Option<Box<AcPairs>>,
+
     /// Directly represent contents of a JPEG DHT marker
     ///
     /// \# number of symbols with codes of length `k` bits
@@ -52,16 +58,37 @@ impl HuffmanTable {
     pub fn new(
         codes: &[u8; 17], values: [u8; 256], is_dc: bool, is_progressive: bool
     ) -> Result<HuffmanTable, DecodeErrors> {
+        Self::new_with_dc_symbol_limit(codes, values, is_dc, is_progressive, 15)
+    }
+
+    pub(crate) fn new_lossless(
+        codes: &[u8; 17], values: [u8; 256]
+    ) -> Result<HuffmanTable, DecodeErrors> {
+        Self::new_with_dc_symbol_limit(codes, values, true, false, 16)
+    }
+
+    pub(crate) fn validate_dc_symbol_limit(&self, limit: u8) -> Result<(), DecodeErrors> {
+        if self.values.iter().any(|&symbol| symbol > limit) {
+            return Err(DecodeErrors::HuffmanDecode("Bad Huffman Table".to_string()));
+        }
+        Ok(())
+    }
+
+    fn new_with_dc_symbol_limit(
+        codes: &[u8; 17], values: [u8; 256], is_dc: bool, is_progressive: bool,
+        dc_symbol_limit: u8
+    ) -> Result<HuffmanTable, DecodeErrors> {
         let too_long_code = (i32::from(HUFF_LOOKAHEAD) + 1) << HUFF_LOOKAHEAD;
         let mut p = HuffmanTable {
             maxcode: [0; 18],
             offset: [0; 18],
             lookup: [too_long_code; 1 << HUFF_LOOKAHEAD],
             values,
-            ac_lookup: None
+            ac_lookup: None,
+            ac_pairs: None
         };
 
-        p.make_derived_table(is_dc, is_progressive, codes)?;
+        p.make_derived_table(is_dc, is_progressive, codes, dc_symbol_limit)?;
 
         Ok(p)
     }
@@ -84,10 +111,11 @@ impl HuffmanTable {
         clippy::cast_possible_wrap,
         clippy::cast_sign_loss,
         clippy::too_many_lines,
-        clippy::needless_range_loop
+        clippy::needless_range_loop,
+        clippy::explicit_counter_loop,
     )]
     fn make_derived_table(
-        &mut self, is_dc: bool, _is_progressive: bool, bits: &[u8; 17]
+        &mut self, is_dc: bool, _is_progressive: bool, bits: &[u8; 17], dc_symbol_limit: u8
     ) -> Result<(), DecodeErrors> {
         // build a list of code size
         let mut huff_size = [0; 257];
@@ -182,54 +210,33 @@ impl HuffmanTable {
         }
         // build an ac table that does an equivalent of decode and receive_extend
         if !is_dc {
-            let mut fast = [255; 1 << HUFF_LOOKAHEAD];
-            // Iterate over number of symbols
-            for i in 0..num_symbols {
-                // get code size for an item
-                let s = huff_size[i];
-
-                if s <= HUFF_LOOKAHEAD {
-                    // if it's lower than what we need for our lookup table create the table
-                    let c = (huff_code[i] << (HUFF_LOOKAHEAD - s)) as usize;
-                    let m = (1 << (HUFF_LOOKAHEAD - s)) as usize;
-
-                    for j in 0..m {
-                        fast[c + j] = i as i16;
-                    }
-                }
-            }
-
             // build a table that decodes both magnitude and value of small ACs in
             // one go.
             let mut fast_ac = [0; 1 << HUFF_LOOKAHEAD];
 
-            for i in 0..(1 << HUFF_LOOKAHEAD) {
-                let fast_v = fast[i];
-
-                if fast_v < 255 {
-                    // get symbol value from AC table
-                    let rs = self.values[fast_v as usize];
-                    // shift by 4 to get run length
-                    let run = i16::from((rs >> 4) & 15);
-                    // get magnitude bits stored at the lower 3 bits
-                    let mag_bits = i16::from(rs & 15);
-                    // length of the bit we've read
-                    let len = i16::from(huff_size[fast_v as usize]);
-
-                    if mag_bits != 0 && (len + mag_bits) <= i16::from(HUFF_LOOKAHEAD) {
-                        // magnitude code followed by receive_extend code
-                        let mut k = (((i as i16) << len) & ((1 << HUFF_LOOKAHEAD) - 1))
-                            >> (i16::from(HUFF_LOOKAHEAD) - mag_bits);
-                        let m = 1 << (mag_bits - 1);
-
-                        if k < m {
-                            k += (!0_i16 << mag_bits) + 1;
-                        };
-
-                        // if result is small enough fit into fast ac table
-                        if (-128..=127).contains(&k) {
-                            fast_ac[i] = (k << 8) + (run << 4) + (len + mag_bits);
-                        }
+            // polars-cv vendoring: a run of entries at a time, code by code and
+            // magnitude by magnitude, not entry by entry.
+            for i in 0..num_symbols {
+                let size = huff_size[i];
+                let run = i16::from(self.values[i] >> 4);
+                let mag_bits = self.values[i] & 15;
+                let len = size + mag_bits;
+                if mag_bits == 0 || len > HUFF_LOOKAHEAD {
+                    continue;
+                }
+                let first = (huff_code[i] as usize) << (HUFF_LOOKAHEAD - size);
+                let same = 1 << (HUFF_LOOKAHEAD - len);
+                let entries = fast_ac[first..].chunks_exact_mut(same);
+                for (magnitude, entries) in (0..1_i16 << mag_bits).zip(entries) {
+                    // receive_extend: a leading zero bit marks a negative value
+                    let k = if magnitude < 1 << (mag_bits - 1) {
+                        magnitude - (1 << mag_bits) + 1
+                    } else {
+                        magnitude
+                    };
+                    // if result is small enough fit into fast ac table
+                    if (-128..=127).contains(&k) {
+                        entries.fill((k << 8) + (run << 4) + i16::from(len));
                     }
                 }
             }
@@ -243,7 +250,7 @@ impl HuffmanTable {
             for i in 0..num_symbols {
                 let sym = self.values[i];
 
-                if sym > 15 {
+                if sym > dc_symbol_limit {
                     return Err(DecodeErrors::HuffmanDecode("Bad Huffman Table".to_string()));
                 }
             }

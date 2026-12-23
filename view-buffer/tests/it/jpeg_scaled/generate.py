@@ -4,10 +4,9 @@ Each `<name>.jpg` is a small synthetic image (sizes deliberately not
 multiples of 8 or 16) encoded by libjpeg-turbo: through Pillow for the
 baseline/progressive/restart/grayscale cases, through imagecodecs for the
 4:1:1 and 4:4:0 subsamplings Pillow cannot write. Each `<name>.s<f>.png` is
-libjpeg-turbo's own scaled decode of it at 1/f (Pillow's `draft`), the
-reference the vendored zune-jpeg's scaled output is held to; `.L.s<f>.png`
-is the same decode asked for grayscale (luma) output, and `.s1.png` the full
-decode, the reference for zune's full-size output.
+libjpeg-turbo's own decode of it at 1/f (Pillow's `draft`; `.s1.png` is the
+full one), which the vendored zune-jpeg's must equal; `.L.s<f>.png` is a
+colour file's decode asked for grayscale (luma) output.
 
 Run with: uv run --no-project --with pillow==12.0.0 --with imagecodecs \
     --with numpy python -I generate.py
@@ -24,7 +23,7 @@ import numpy as np
 from PIL import Image, features
 
 HERE = pathlib.Path(__file__).resolve().parent
-SCALES = (2, 4, 8)
+SCALES = (1, 2, 4, 8)
 
 
 def content(height: int, width: int, seed: int) -> np.ndarray:
@@ -44,7 +43,7 @@ def content(height: int, width: int, seed: int) -> np.ndarray:
 def pillow(img: np.ndarray, **save: object) -> bytes:
     out = io.BytesIO()
     mode = "L" if img.ndim == 2 else "RGB"
-    Image.fromarray(img, mode).save(out, "JPEG", quality=90, **save)
+    Image.fromarray(img, mode).save(out, "JPEG", **{"quality": 90, **save})
     return out.getvalue()
 
 
@@ -60,6 +59,10 @@ CASES: dict[str, bytes] = {
     "b420_17x9": pillow(content(9, 17, 5), subsampling="4:2:0"),
     "b420_rst_100x75": pillow(
         content(75, 100, 6), subsampling="4:2:0", restart_marker_blocks=3
+    ),
+    # Long codes and large coefficients, from tables fitted to the image.
+    "b420_q100_100x75": pillow(
+        content(75, 100, 20), subsampling="4:2:0", quality=100, optimize=True
     ),
     "b411_70x45": imagecodecs.jpeg8_encode(
         content(45, 70, 7), level=90, subsampling="411"
@@ -88,10 +91,8 @@ CASES: dict[str, bytes] = {
     "pgray_45x29": pillow(gray(content(29, 45, 14)), progressive=True),
 }
 
-# Larger progressive files for the 1/8 decode's DC-scan selection (only the
-# DC scans are entropy-decoded at 1/8): its output is pinned byte for byte to
-# the decode that read every scan (`dc_scan_digests.txt`), so these carry no
-# reference PNGs. libjpeg's progressive script has an interleaved first DC
+# Larger progressive files for the 1/8 decode, which entropy-decodes only the
+# scans it reads, so these carry the 1/8 references alone. libjpeg's progressive script has an interleaved first DC
 # scan (Al=1) and an interleaved DC refinement scan; `split_dc_scans` makes
 # a file whose DC scans are one per component instead.
 DC_SCAN_CASES: dict[str, bytes] = {
@@ -198,10 +199,6 @@ DC_SCAN_CASES["p444_dcsplit_100x75"] = split_dc_scans(
 )
 
 
-# Colour files whose luma-only scaled decode is also pinned.
-LUMA = ("b420_61x37", "p420_100x75", "b422_61x37")
-
-
 def reference(data: bytes, mode: str, factor: int) -> Image.Image:
     im = Image.open(io.BytesIO(data))
     width, height = im.size
@@ -218,16 +215,16 @@ def main() -> None:
         old.unlink()
     for old in HERE.glob("*.png"):
         old.unlink()
-    for name, data in CASES.items():
-        (HERE / f"{name}.jpg").write_bytes(data)
-        mode = "L" if name[1:5] == "gray" else "RGB"
-        reference(data, mode, 1).save(HERE / f"{name}.s1.png")
-        for factor in SCALES:
-            reference(data, mode, factor).save(HERE / f"{name}.s{factor}.png")
-            if name in LUMA:
-                reference(data, "L", factor).save(HERE / f"{name}.L.s{factor}.png")
-    for name, data in DC_SCAN_CASES.items():
-        (HERE / f"{name}.jpg").write_bytes(data)
+    for cases, factors in ((CASES, SCALES), (DC_SCAN_CASES, (8,))):
+        for name, data in cases.items():
+            (HERE / f"{name}.jpg").write_bytes(data)
+            gray_file = name[1:5] == "gray"
+            for factor in factors:
+                mode = "L" if gray_file else "RGB"
+                reference(data, mode, factor).save(HERE / f"{name}.s{factor}.png")
+                if not gray_file:
+                    luma = reference(data, "L", factor)
+                    luma.save(HERE / f"{name}.L.s{factor}.png")
     # The split file is a different stream of the same coefficients.
     split = Image.open(io.BytesIO(DC_SCAN_CASES["p444_dcsplit_100x75"]))
     unsplit = Image.open(
