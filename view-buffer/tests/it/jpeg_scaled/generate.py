@@ -17,6 +17,7 @@ from __future__ import annotations
 import io
 import math
 import pathlib
+import subprocess
 
 import imagecodecs
 import numpy as np
@@ -47,6 +48,13 @@ def pillow(img: np.ndarray, **save: object) -> bytes:
     return out.getvalue()
 
 
+def cjpeg(img: np.ndarray, sample: str) -> bytes:
+    """libjpeg-turbo's own encoder: each component's sampling factors."""
+    ppm = b"P6 %d %d 255\n" % (img.shape[1], img.shape[0]) + img.tobytes()
+    run = ["cjpeg", "-quality", "95", "-sample", sample]
+    return subprocess.run(run, input=ppm, capture_output=True, check=True).stdout
+
+
 def gray(img: np.ndarray) -> np.ndarray:
     return np.asarray(Image.fromarray(img, "RGB").convert("L"))
 
@@ -72,9 +80,7 @@ CASES: dict[str, bytes] = {
     ),
     "p444_61x37": pillow(content(37, 61, 9), subsampling="4:4:4", progressive=True),
     "p422_53x41": pillow(content(41, 53, 10), subsampling="4:2:2", progressive=True),
-    "p420_100x75": pillow(
-        content(75, 100, 11), subsampling="4:2:0", progressive=True
-    ),
+    "p420_100x75": pillow(content(75, 100, 11), subsampling="4:2:0", progressive=True),
     "p420_rst_77x50": pillow(
         content(50, 77, 12),
         subsampling="4:2:0",
@@ -107,6 +113,10 @@ DC_SCAN_CASES: dict[str, bytes] = {
     ),
     "pgray_256x192": pillow(gray(content(192, 256, 18)), progressive=True),
 }
+
+# Luma at half the chroma's size, one MCU row high: its luma is not the
+# image's gray, whatever the decoder makes of it.
+HALF_LUMA = ("bhalfluma_130x1", cjpeg(content(1, 130, 21), "1x1,2x2,2x2"))
 
 
 def split_dc_scans(data: bytes) -> bytes:
@@ -225,6 +235,9 @@ def main() -> None:
                 if not gray_file:
                     luma = reference(data, "L", factor)
                     luma.save(HERE / f"{name}.L.s{factor}.png")
+    name, data = HALF_LUMA
+    (HERE / f"{name}.jpg").write_bytes(data)
+    reference(data, "RGB", 1).save(HERE / f"{name}.s1.png")
     # The split file is a different stream of the same coefficients.
     split = Image.open(io.BytesIO(DC_SCAN_CASES["p444_dcsplit_100x75"]))
     unsplit = Image.open(

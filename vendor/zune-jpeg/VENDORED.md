@@ -37,6 +37,11 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
   the image" and a scaled one with "scaled block outside component"; the
   full-size lenient decode is right, but slower. The count is left alone
   here. Not reported upstream when this was written (2026-12-24).
+- **`first_component_is_full_size`** (`src/decoder.rs`): asks whether luma is
+  the largest component. The release's luma-only output of a file whose luma is
+  subsampled reads past its short rows: wrong pixels where the image is one MCU
+  row high, "Missing samples" elsewhere. Such a file is decoded in full here.
+  Not reported upstream when this was written (2026-12-24).
 - **Huffman tables built faster** (`make_derived_table` in
   `src/huffman.rs`, `parse_huffman` in `src/headers.rs`): the AC table is
   filled a run of entries at a time, and a finished table is moved once, not

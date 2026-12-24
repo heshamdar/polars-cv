@@ -79,10 +79,11 @@ impl<'a> Jpeg<'a> {
         Some(tag.to_exif())
     }
 
-    /// Whether the file stores colour as luma and chroma, so that its luma
-    /// can be decoded alone.
-    pub fn is_ycbcr(&self) -> bool {
+    /// Whether the file's luma can be decoded alone: it stores colour as luma
+    /// and chroma, the luma at full size.
+    pub fn has_plain_luma(&self) -> bool {
         self.stored == ColorSpace::YCbCr
+            && self.decoder.first_component_is_full_size() == Some(true)
     }
 
     fn output(&self) -> ColorSpace {
@@ -113,8 +114,8 @@ impl<'a> Jpeg<'a> {
     }
 
     /// The image at `scale` of its size, each side rounded up, as libjpeg's
-    /// scaled decode gives it, and with `luma` a YCbCr file's Y channel alone
-    /// (`[H, W, 1]`): in one decode that skips the work the result does not
+    /// scaled decode gives it, and with `luma` a file's Y channel alone
+    /// (`[H, W, 1]`) where it [has a plain one](Self::has_plain_luma): in one decode that skips the work the result does not
     /// need. `None` as `scale` is the full size.
     ///
     /// Holds itself to no budget: see
@@ -125,7 +126,7 @@ impl<'a> Jpeg<'a> {
         scale: Option<JpegScale>,
         luma: bool,
     ) -> Result<ViewBuffer, ImageError> {
-        let output = match luma && self.is_ycbcr() {
+        let output = match luma && self.has_plain_luma() {
             true => ColorSpace::Luma,
             false => self.output(),
         };

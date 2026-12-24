@@ -20,7 +20,12 @@ is in the git history of this file.
   levels in places, mostly at chroma edges.
 - `decode_max_size` applies to CMYK JPEGs too, which decoded in full before.
 - `sink("tiff")` compresses with Deflate, not LZW. The pixels are the same and
-  8-bit photos take about a quarter less space.
+  most files smaller; masks and label maps are up to twice as large.
+- A damaged JPEG more often decodes as far as it goes, where it failed the row.
+- `decode_max_size` refuses JPEGs with a sampling factor of 3, as a full-size
+  decode always has.
+- Animated WebP frames with alpha blend as libwebp's do; they were one level
+  off.
 - `erode`, `dilate`, `morphology_open`, `morphology_close` and
   `morphology_gradient` take any number of channels and filter each on its
   own, alpha included. They used to refuse anything but one channel.
@@ -32,6 +37,8 @@ is in the git history of this file.
 
 ### Fixed
 
+- `flip` with an axis named twice (`flip([0, 0])`) is refused; it read memory
+  outside the image, giving stray bytes or crashing the process.
 - `histogram().reduce("sum")` is refused: it added the buckets' edges, counts
   and shares together.
 - Paths with `s3a://`, `gcs://`, `azure://` or `adl://` are read from cloud
@@ -39,7 +46,8 @@ is in the git history of this file.
 - An out-of-bounds crop after a filter is refused with the crop as written, not
   with the optimizer's grown window.
 - A 4:4:0 JPEG decoded as luma (`decode_from_plan="approximate"` before a
-  `grayscale`) is no longer read twice over.
+  `grayscale`) is no longer read twice over, and one whose luma is stored
+  smaller than its chroma no longer gives wrong pixels.
 
 ### Performance
 

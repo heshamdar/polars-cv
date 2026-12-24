@@ -77,9 +77,10 @@ impl ScaleRule {
 /// budget, and on any decode error, which the full decode then reports.
 ///
 /// `decode_max_size` asks for the reduced image, so what is held to the
-/// budget is the reduced decode. `decode_from_plan` is a shortcut to the
-/// result of the full decode, so that is: an image too large for it is
-/// refused with and without the shortcut.
+/// budget is the reduced decode, unless the full one is within it: that holds
+/// more of everything (the same coefficients, a larger output).
+/// `decode_from_plan` is a shortcut to the result of the full decode, so that
+/// is: an image too large for it is refused with and without the shortcut.
 ///
 /// A luma decode lands as `[H, W, 1]`: the shape a gray JPEG decodes to,
 /// which `grayscale` maps exactly as it maps the full decode's `[H, W, 3]`
@@ -88,15 +89,16 @@ impl ScaleRule {
 fn decode_jpeg_reduced(jpeg: Jpeg, rule: Option<ScaleRule>, luma: bool) -> Option<ViewBuffer> {
     let (width, height) = jpeg.size();
     let scale = rule.and_then(|rule| rule.scale((width, height)));
-    if scale.is_none() && !(luma && jpeg.is_ycbcr()) {
+    if scale.is_none() && !(luma && jpeg.has_plain_luma()) {
         return None;
     }
-    let within_budget = match (rule, scale) {
-        (Some(ScaleRule::LongSide(_)), Some(scale)) => {
-            ImageAdapter::within_decode_budget(jpeg.scaled_bytes(scale)?)
-        }
-        _ => jpeg.full_size_within_budget(),
-    };
+    let within_budget = jpeg.full_size_within_budget()
+        || match (rule, scale) {
+            (Some(ScaleRule::LongSide(_)), Some(scale)) => {
+                ImageAdapter::within_decode_budget(jpeg.scaled_bytes(scale)?)
+            }
+            _ => false,
+        };
     if !within_budget {
         return None;
     }
@@ -315,6 +317,24 @@ mod tests {
         let bytes = jpeg.scaled_bytes(JpegScale::Eighth).unwrap();
         assert_eq!(bytes, 3750 * 3750 * 3 * 2 + 30000 * 30000 * 3 * 2);
         assert!(!ImageAdapter::within_decode_budget(bytes));
+    }
+
+    /// Coefficients kept for the whole image can pass the budget where the
+    /// full image is within it (12000 x 9000: 648 MB of them, 324 MB of
+    /// pixels). The full decode keeps them too, so the reduced one is never
+    /// given up for it.
+    #[test]
+    fn a_reduced_decode_is_not_swapped_for_a_larger_full_one() {
+        let bytes = jpeg_claiming(12000, 9000, true);
+        let jpeg = Jpeg::open(&bytes).unwrap();
+        assert!(jpeg.full_size_within_budget());
+        let held = jpeg.scaled_bytes(JpegScale::Eighth).unwrap();
+        assert!(!ImageAdapter::within_decode_budget(held));
+        let decoded = decode_jpeg_reduced(jpeg, Some(ScaleRule::LongSide(1500)), false);
+        assert_eq!(
+            decoded.expect("the reduced decode").shape(),
+            [1125, 1500, 3]
+        );
     }
 
     /// `decode_from_plan` covers the target on *both* sides.

@@ -1,6 +1,6 @@
 diff -ruN a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml	2006-07-24 10:21:28
-+++ b/Cargo.toml	2026-12-24 01:20:08
++++ b/Cargo.toml	2026-12-24 00:59:23
 @@ -1,3 +1,6 @@
 +# Vendored from crates.io zune-jpeg 0.5.19 (MIT OR Apache-2.0 OR Zlib).
 +# Tests, benches, examples and dev-dependencies are not vendored (see
@@ -39,8 +39,8 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  level = "warn"
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-24 01:20:08
-@@ -0,0 +1,49 @@
++++ b/VENDORED.md	2026-12-24 09:00:00
+@@ -0,0 +1,54 @@
 +# Vendored `zune-jpeg` 0.5.19
 +
 +Source: crates.io `zune-jpeg` 0.5.19 (MIT OR Apache-2.0 OR Zlib, all three
@@ -80,6 +80,11 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +  the image" and a scaled one with "scaled block outside component"; the
 +  full-size lenient decode is right, but slower. The count is left alone
 +  here. Not reported upstream when this was written (2026-12-24).
++- **`first_component_is_full_size`** (`src/decoder.rs`): asks whether luma is
++  the largest component. The release's luma-only output of a file whose luma is
++  subsampled reads past its short rows: wrong pixels where the image is one MCU
++  row high, "Missing samples" elsewhere. Such a file is decoded in full here.
++  Not reported upstream when this was written (2026-12-24).
 +- **Huffman tables built faster** (`make_derived_table` in
 +  `src/huffman.rs`, `parse_huffman` in `src/headers.rs`): the AC table is
 +  filled a run of entries at a time, and a finished table is moved once, not
@@ -92,7 +97,7 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +directory with the last.
 diff -ruN a/src/ac_pairs.rs b/src/ac_pairs.rs
 --- a/src/ac_pairs.rs	1970-01-01 09:00:00
-+++ b/src/ac_pairs.rs	2026-12-24 01:20:08
++++ b/src/ac_pairs.rs	2026-12-24 01:17:28
 @@ -0,0 +1,111 @@
 +//! AC symbols looked up two at a time (polars-cv vendoring).
 +//!
@@ -207,7 +212,7 @@ diff -ruN a/src/ac_pairs.rs b/src/ac_pairs.rs
 +}
 diff -ruN a/src/bitstream.rs b/src/bitstream.rs
 --- a/src/bitstream.rs	2006-07-24 10:21:28
-+++ b/src/bitstream.rs	2026-12-24 01:20:08
++++ b/src/bitstream.rs	2026-12-24 00:59:05
 @@ -1185,6 +1185,7 @@
          let Some(ac_lookup) = ac_table.ac_lookup.as_ref() else {
              return -1;
@@ -261,7 +266,7 @@ diff -ruN a/src/bitstream.rs b/src/bitstream.rs
              if fast_ac != 0 {
 diff -ruN a/src/decoder.rs b/src/decoder.rs
 --- a/src/decoder.rs	2006-07-24 10:21:28
-+++ b/src/decoder.rs	2026-12-24 01:20:08
++++ b/src/decoder.rs	2026-12-24 09:00:00
 @@ -551,6 +551,15 @@
          matches!(self, Self::RawPlanes(_))
      }
@@ -278,9 +283,30 @@ diff -ruN a/src/decoder.rs b/src/decoder.rs
      pub(crate) fn pixels_mut(&mut self) -> Option<&mut [u8]> {
          match self {
              Self::Pixels(pixels) => Some(pixels),
+@@ -2508,6 +2517,20 @@
+             return None;
+         }
+         Some(self.must_buffer_all_coefficients())
++    }
++
++    /// Whether the first component (the luma of a YCbCr file) is stored at
++    /// the image's full size: no other has a larger sampling factor.
++    ///
++    /// Returns `None` until headers are decoded.
++    #[must_use]
++    pub fn first_component_is_full_size(&self) -> Option<bool> {
++        let layout = self.raw_planar_layout()?;
++        let (first, rest) = layout.split_first()?;
++        Some(rest.iter().all(|other| {
++            other.horizontal_sampling_factor <= first.horizontal_sampling_factor
++                && other.vertical_sampling_factor <= first.vertical_sampling_factor
++        }))
+     }
+ 
+     /// Return the number of output bytes currently holding a progressive
 diff -ruN a/src/headers.rs b/src/headers.rs
 --- a/src/headers.rs	2006-07-24 10:21:28
-+++ b/src/headers.rs	2026-12-24 01:20:08
++++ b/src/headers.rs	2026-12-24 01:18:33
 @@ -148,7 +148,7 @@
          // Parse the body in two passes so we never mutate `decoder` if the body
          // turns out to be malformed: first build all tables into a local Vec,
@@ -310,7 +336,7 @@ diff -ruN a/src/headers.rs b/src/headers.rs
              } else {
 diff -ruN a/src/huffman.rs b/src/huffman.rs
 --- a/src/huffman.rs	2006-07-24 10:21:28
-+++ b/src/huffman.rs	2026-12-24 01:20:08
++++ b/src/huffman.rs	2026-12-24 01:19:22
 @@ -10,8 +10,10 @@
  //! stores Huffman tables needed during `BitStream` decoding.
  #![allow(clippy::similar_names, clippy::module_name_repetitions)]
@@ -424,7 +450,7 @@ diff -ruN a/src/huffman.rs b/src/huffman.rs
              }
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs	2006-07-24 10:21:28
-+++ b/src/lib.rs	2026-12-24 01:20:08
++++ b/src/lib.rs	2026-12-24 00:59:05
 @@ -345,6 +345,7 @@
  };
  pub use crate::marker::Marker;
@@ -435,7 +461,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  #[cfg(feature = "arith")]
 diff -ruN a/src/mcu.rs b/src/mcu.rs
 --- a/src/mcu.rs	2006-07-24 10:21:28
-+++ b/src/mcu.rs	2026-12-24 01:20:08
++++ b/src/mcu.rs	2026-12-24 01:17:39
 @@ -7,6 +7,7 @@
   */
  
@@ -507,7 +533,7 @@ diff -ruN a/src/mcu.rs b/src/mcu.rs
              let scan_components = self.z_order;
 diff -ruN a/src/mcu_prog.rs b/src/mcu_prog.rs
 --- a/src/mcu_prog.rs	2006-07-24 10:21:28
-+++ b/src/mcu_prog.rs	2026-12-24 01:20:08
++++ b/src/mcu_prog.rs	2026-12-24 01:05:54
 @@ -349,7 +349,7 @@
          scan_block: &mut [ProgressiveCoefficients; MAX_COMPONENTS], upsampler_scratch: &mut Vec<i16>
      ) -> Result<(), DecodeErrors> {
@@ -595,7 +621,7 @@ diff -ruN a/src/mcu_prog.rs b/src/mcu_prog.rs
              if matches!(e, DecodeErrors::Cancelled) {
 diff -ruN a/src/scaled.rs b/src/scaled.rs
 --- a/src/scaled.rs	2006-07-24 10:21:28
-+++ b/src/scaled.rs	2026-12-24 01:20:08
++++ b/src/scaled.rs	2026-12-24 00:59:05
 @@ -272,6 +272,14 @@
          })
      }

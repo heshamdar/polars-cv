@@ -2519,6 +2519,20 @@ where
         Some(self.must_buffer_all_coefficients())
     }
 
+    /// Whether the first component (the luma of a YCbCr file) is stored at
+    /// the image's full size: no other has a larger sampling factor.
+    ///
+    /// Returns `None` until headers are decoded.
+    #[must_use]
+    pub fn first_component_is_full_size(&self) -> Option<bool> {
+        let layout = self.raw_planar_layout()?;
+        let (first, rest) = layout.split_first()?;
+        Some(rest.iter().all(|other| {
+            other.horizontal_sampling_factor <= first.horizontal_sampling_factor
+                && other.vertical_sampling_factor <= first.vertical_sampling_factor
+        }))
+    }
+
     /// Return the number of output bytes currently holding a progressive
     /// preview image.
     ///

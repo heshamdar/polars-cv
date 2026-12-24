@@ -60,6 +60,9 @@ const SCALES: [Scale; 4] = [
     EIGHTH,
 ];
 
+/// Luma stored at half the chroma's size, in one MCU row.
+const HALF_LUMA: &str = "bhalfluma_130x1";
+
 fn read(name: &str) -> Vec<u8> {
     std::fs::read(fixture(&format!("{name}.jpg"))).unwrap()
 }
@@ -224,4 +227,19 @@ fn a_progressive_decode_does_not_read_unneeded_ac_scans() {
             );
         }
     }
+}
+
+/// Only a luma plane as large as the image is its gray: a file whose chroma
+/// is larger is decoded in full, colour and all, when its luma is asked for.
+#[test]
+fn a_subsampled_luma_is_not_decoded_alone() {
+    for name in CASES.iter().chain(EIGHTH_CASES) {
+        let plain = Jpeg::open(&read(name)).unwrap().has_plain_luma();
+        assert_eq!(plain, !is_gray(name), "{name}");
+    }
+    let bytes = read(HALF_LUMA);
+    let jpeg = Jpeg::open(&bytes).unwrap();
+    assert!(!jpeg.has_plain_luma());
+    let got = jpeg.decode_reduced(None, true).unwrap();
+    assert_eq!(difference(&got, &reference(HALF_LUMA, 1, false)), None);
 }
