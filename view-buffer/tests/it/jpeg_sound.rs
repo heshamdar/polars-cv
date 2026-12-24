@@ -337,6 +337,8 @@ fn decoder(
 ) -> Option<JpegDecoder<ZCursor<&[u8]>>> {
     let options = DecoderOptions::default()
         .set_strict_mode(false)
+        .set_max_width(2048)
+        .set_max_height(2048)
         .jpeg_set_out_colorspace(colour)
         .jpeg_set_scale(scale);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
@@ -414,10 +416,13 @@ fn a_damaged_file_has_the_pixels_of_decode_or_is_left_to_it() {
             .position(|pair| pair == [0xFF, 0xDA])
             .unwrap()
             + 14;
-        for damage in 0..60 {
+        for damage in 0..100 {
             let mut bytes = whole.clone();
-            let at = scan + random.below(bytes.len() - scan);
-            match damage % 6 {
+            let at = match damage % 4 {
+                0 => 2 + random.below(scan - 2),
+                _ => scan + random.below(bytes.len() - scan),
+            };
+            match random.below(6) {
                 0 => bytes.truncate(at),
                 1 | 2 => bytes[at] ^= 1 << random.below(8),
                 3 => drop(bytes.drain(at..(at + 1 + random.below(9)).min(whole.len()))),

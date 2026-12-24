@@ -133,6 +133,13 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         if !full_or_half || chroma.iter().any(|chroma| sampling(chroma) != (1, 1)) {
             return None;
         }
+        // The release asks for that of a component it does not output too.
+        let quantization = |component: &Components| {
+            *self.qt_tables.get(usize::from(component.quantization_table_number))?
+        };
+        if !self.components.iter().all(|component| quantization(component).is_some()) {
+            return None;
+        }
         let mut mcu = Vec::new();
         for &component in &self.z_order[..self.components.len()] {
             let (across, down) = sampling(self.components.get(component)?);
@@ -167,7 +174,6 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             if pixels.0 == 2 && width < 5 {
                 return None;
             }
-            let table = usize::from(component.quantization_table_number);
             components.push(Component {
                 across,
                 size,
@@ -176,7 +182,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 height: height.div_ceil(pixels.1),
                 stride: (mcus * across * size.0).next_multiple_of(TOGETHER),
                 lines: down * size.1,
-                quantization: (*self.qt_tables.get(table)?)?
+                quantization: quantization(component)?
             });
         }
         let interval = match self.restart_interval {
