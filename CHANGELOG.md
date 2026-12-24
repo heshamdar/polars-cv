@@ -15,9 +15,9 @@ is in the git history of this file.
 
 ### Added
 
-- `polars_cv.StreamingEngine(rows=16)`: Polars' streaming engine with a few
-  rows per morsel. Streaming photos into tensors is 1.2x as fast in under a
-  third of the memory. Pass it as `engine=` to `collect`, `collect_batches` and
+- `polars_cv.StreamingEngine(rows=12)`: Polars' streaming engine with a few
+  rows per morsel. Streaming photos into tensors is 1.3x as fast in a quarter
+  of the memory. Pass it as `engine=` to `collect`, `collect_batches` and
   the sinks, in place of `pl.Config.set_streaming_chunk_size`.
 
 ### Changed
@@ -81,6 +81,8 @@ is in the git history of this file.
 - `convert_color` from Lab to Lab no longer fails on images that are not `f32`.
 - `block_reduce` with a block far larger than the image no longer aborts the
   process for lack of memory.
+- Tiled TIFF files with LZW compression decode; some failed with "no lzw end
+  code found".
 - An out-of-bounds crop after a filter is refused with the crop as written, not
   with the optimizer's grown window.
 - A 4:4:0 JPEG decoded as luma (`decode_from_plan="approximate"` before a
@@ -90,8 +92,16 @@ is in the git history of this file.
 ### Performance
 
 - JPEG decoding is 1.5x as fast on photos, 1.7x to 2x with
-  `decode_max_size`, and up to 7x for a progressive JPEG at 1/8 scale.
-- Lossy WebP decoding is 1.6x as fast.
+  `decode_max_size`, and up to 7x for a progressive JPEG at 1/8 scale. On Apple
+  silicon it is 2.3x to 2.7x, 4x to 5x and 15x, and 4x for a progressive JPEG at
+  full size.
+- On Apple silicon idle threads share the decode of a JPEG of over about a
+  megapixel: one of 11 megapixels takes 4 ms on 14 cores, not 25.
+- PNG decoding is 1.8x to 2.4x as fast on Apple silicon, and about 1.4x on other
+  ARM processors.
+- Lossy WebP decoding is 1.8x as fast.
+- TIFF files with LZW compression decode 4x to 5x as fast, with Deflate 2.5x on
+  Apple silicon.
 - `median_filter` and `rank_filter` are 8x to 270x as fast on images, 2x to 8x
   on thumbnails of 28 pixels a side or fewer.
 - `canny` is 4x to 10x as fast on `u8` images, 1.6x to 6x on others.
@@ -133,6 +143,7 @@ is in the git history of this file.
   percentile normalization 3x to 9x.
 - `sink("jpeg")` encodes about 4x as fast; the files are byte for byte the same.
 - `sink("tiff")` encodes 8- and 16-bit photos 6x to 8x as fast, floats 2x.
+- `sink("png")` encodes 1.2x as fast on ARM.
 
 ## [0.44.0] — 2026-12-14
 

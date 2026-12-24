@@ -170,7 +170,8 @@ class StreamingEngine(pl.StreamingEngine):
     (``write_parquet(row_group_size=...)``).
 
     Args:
-        rows: Rows per morsel. Fewer for outputs of many megabytes each.
+        rows: Rows per morsel. Fewer for outputs of over 0.7 MB each: the
+            fastest size keeps a morsel's output under 8 MiB.
         monitoring: As ``pl.StreamingEngine``'s.
 
     Example:
@@ -183,7 +184,7 @@ class StreamingEngine(pl.StreamingEngine):
         ```
     """
 
-    def __init__(self, rows: int = 16, *, monitoring: bool | None = None) -> None:
+    def __init__(self, rows: int = 12, *, monitoring: bool | None = None) -> None:
         if isinstance(rows, bool) or not isinstance(rows, int) or rows < 1:
             msg = f"StreamingEngine: rows must be an int of at least 1, got {rows!r}"
             raise ValueError(msg)

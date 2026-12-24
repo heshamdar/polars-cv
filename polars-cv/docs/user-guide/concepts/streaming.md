@@ -154,11 +154,11 @@ Polars sizes morsels by **rows**, not bytes (`POLARS_IDEAL_MORSEL_SIZE`,
 
 Two things bound it:
 
-1. **A few rows per morsel**, with `polars_cv.StreamingEngine(rows=16)` in place
+1. **A few rows per morsel**, with `polars_cv.StreamingEngine(rows=12)` in place
    of `engine="streaming"`, wherever Polars takes an engine:
 
     ```python
-    engine = polars_cv.StreamingEngine()  # 16 rows per morsel
+    engine = polars_cv.StreamingEngine()  # 12 rows per morsel
     lf.sink_parquet("out.parquet", engine=engine)
     for batch in lf.collect_batches(chunk_size=256, engine=engine):
         ...
@@ -183,18 +183,23 @@ Two things bound it:
 
     | Rows per morsel | 224×224 `f32` tensors | Peak memory | JPEG thumbnails | Peak memory |
     |---|---:|---:|---:|---:|
-    | 500 (the row group) | 7,274 img/s | 13.3 GB | 8,125 img/s | 3.7 GB |
-    | 64 | 8,233 | 6.4 GB | 8,377 | 2.8 GB |
-    | 16 | 8,881 | 3.7 GB | 8,345 | 2.6 GB |
-    | 4 | 9,254 | 3.0 GB | 8,291 | 2.4 GB |
-    | 1 | 9,235 | 2.8 GB | 8,182 | 2.3 GB |
+    | 500 (the row group) | 11,318 img/s | 16.0 GB | 13,954 img/s | 4.4 GB |
+    | 64 | 12,411 | 7.5 GB | 13,851 | 3.4 GB |
+    | 16 | 14,029 | 4.4 GB | 13,809 | 3.0 GB |
+    | 12 | 15,251 | 4.0 GB | 13,800 | 3.0 GB |
+    | 4 | 15,561 | 3.6 GB | 13,797 | 3.0 GB |
+    | 1 | 14,523 | 3.1 GB | 12,665 | 2.6 GB |
 
-    16 is the default because it is never much worse than Polars' own size:
+    12 is the default because it is never much worse than Polars' own size:
     over seven jobs of the
     [comparison suite](https://github.com/heshamdar/polars-cv/tree/main/benchmarks),
-    from memory and from files, it is 1% slower at worst, 24% faster at best and
-    7% faster on average. At 4 rows some jobs lose 7%. Go lower where each
-    output is many megabytes.
+    from memory and from files, it is 7% slower at worst, 37% faster at best and
+    8% faster on average.
+
+    The fastest sizes keep a morsel's output under 8 MiB, as 12 of those tensors
+    are: Polars' allocator gives a larger block back to the system as soon as it
+    is free, and each new one costs page faults. So go lower where a row's output
+    is over 0.7 MB.
 
     Use it for the query that runs the images, not for everything. A morsel
     costs a few microseconds: nothing beside an image, a lot beside a number.
