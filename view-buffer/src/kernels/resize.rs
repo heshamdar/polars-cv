@@ -34,7 +34,8 @@ fn to_fir_algorithm(filter: &FilterType) -> fir::ResizeAlg {
 /// channels are fast_image_resize's own pixel types ([`resize_pixels`]). i8
 /// and i16 are resized as F32 (which holds them exactly) and cast back; the
 /// 32/64-bit integers and f64 are resampled in f64 by `kernels::resample`.
-/// The output keeps the input's dtype and rank.
+/// The output keeps the input's dtype and rank, and is the input, its data
+/// shared, where that has the target's size.
 pub(crate) fn resize_strided(
     buf: ViewBuffer,
     target_width: u32,
@@ -43,6 +44,10 @@ pub(crate) fn resize_strided(
 ) -> ViewBuffer {
     use fir::pixels::{F32x2, F32x3, F32x4, U16x2, U16x3, U16x4, U8x2, U8x3, U8x4, F32, U16, U8};
     let (w, h) = (target_width, target_height);
+    // To the size it has, whatever the filter or the dtype: the image itself.
+    if buf.shape()[..2] == [h as usize, w as usize] {
+        return buf.to_contiguous();
+    }
     if filter == FilterType::Nearest {
         return super::resample::nearest(&buf, w as usize, h as usize);
     }
@@ -282,6 +287,31 @@ mod tests {
                     assert_premultiplied(&view, 17, 23, filter);
                 }
             }
+        }
+    }
+
+    /// Every filter hands back an image that has the size asked for: its data
+    /// shared, what an alpha of 0 hides and a 64-bit value f64 cannot hold
+    /// included.
+    #[test]
+    fn a_resize_to_the_same_size_shares_the_image() {
+        let filters = FILTERS.into_iter();
+        for filter in filters.chain([FilterType::Nearest, FilterType::Area]) {
+            let img = image(5, 7, 4, |i| (i % 3) as u8);
+            let same = resize_strided(img.clone(), 7, 5, filter);
+            assert_eq!(
+                same.as_slice::<u8>().as_ptr(),
+                img.as_slice::<u8>().as_ptr()
+            );
+            let flipped = resize_strided(img.flip(&[1]), 7, 5, filter);
+            assert_eq!(
+                flipped.as_slice::<u8>(),
+                img.flip(&[1]).to_contiguous().as_slice::<u8>()
+            );
+            let large = vec![i64::MAX - 1, i64::MIN + 1, 0, 1];
+            let large = ViewBuffer::from_vec_with_shape(large, vec![2, 2]);
+            let same = resize_strided(large.clone(), 2, 2, filter);
+            assert_eq!(same.as_slice::<i64>(), large.as_slice::<i64>());
         }
     }
 

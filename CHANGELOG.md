@@ -37,6 +37,9 @@ is in the git history of this file.
 
 ### Fixed
 
+- A `resize` to the size an image already has returns it unchanged, at no
+  cost. `area` cleared the colours under an alpha of 0, and 64-bit integers
+  above 2^53 were rounded.
 - `flip` with an axis named twice (`flip([0, 0])`) is refused; it read memory
   outside the image, giving stray bytes or crashing the process.
 - `histogram().reduce("sum")` is refused: it added the buckets' edges, counts

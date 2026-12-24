@@ -104,7 +104,12 @@ const KNOWN: &[(&str, [usize; 4], &str)] = &[
     ("warp_affine", [1, 1, 1, 1], PACKED_FIRST),
     ("letterbox", [0, 0, 1, 1], PACKED_ROWS_ONLY),
     ("resize", [0, 0, 1, 1], PACKED_ROWS_ONLY),
-    ("resize_like", [0, 0, 1, 1], PACKED_ROWS_ONLY),
+    (
+        "resize_like",
+        [1, 1, 1, 1],
+        "the census resizes the image to its own size: the image itself, for \
+         no copy, or packed when it is a view",
+    ),
     ("resize_max", [0, 0, 1, 1], PACKED_ROWS_ONLY),
     ("resize_min", [0, 0, 1, 1], PACKED_ROWS_ONLY),
     ("resize_scale", [0, 0, 1, 1], PACKED_ROWS_ONLY),
