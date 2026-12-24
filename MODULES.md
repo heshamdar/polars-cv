@@ -188,7 +188,7 @@ has no usable header. The rest of each header (in the file) says more.
 - [`mod.rs`](view-buffer/src/interop/mod.rs): External library interoperability.
 - [`ndarray.rs`](view-buffer/src/interop/ndarray.rs): ndarray interoperability: zero-copy views between `ViewBuffer` and `ndarray`, negative strides included.
 - [`polars.rs`](view-buffer/src/interop/polars.rs): Polars interoperability for zero-copy data ingestion.
-- [`tiff.rs`](view-buffer/src/interop/tiff.rs): TIFF encoding: a buffer as one image of zlib-compressed strips.
+- [`tiff.rs`](view-buffer/src/interop/tiff.rs): TIFF: a buffer as one image of zlib-compressed strips, and the strips and tiles of others.
 
 ### `view-buffer/src/kernels/`
 
@@ -209,6 +209,7 @@ has no usable header. The rest of each header (in the file) says more.
 - [`histogram.rs`](view-buffer/src/kernels/histogram.rs): Histogram binning: which bin a value is in, every comparison exact, and the edges, counting and quantizing loops behind `HistogramOp::execute`.
 - [`jpeg_encode.rs`](view-buffer/src/kernels/jpeg_encode.rs): Baseline JPEG encoding of 8-bit images, byte for byte the file `image` writes.
 - [`lut.rs`](view-buffer/src/kernels/lut.rs): Lookup-table reads of a u8/u16 buffer: its largest value, for the range check, and a palette's pixels.
+- [`lzw.rs`](view-buffer/src/kernels/lzw.rs): Unpacking the LZW of TIFF files.
 - [`mask.rs`](view-buffer/src/kernels/mask.rs): Mask application kernels: a mask broadcast across channels, inverted.
 - [`mod.rs`](view-buffer/src/kernels/mod.rs): Kernels: the loops that compute an op's output, one module per kind of computation.
 - [`morph.rs`](view-buffer/src/kernels/morph.rs): Morphology: erode, dilate and the gradient, over a square or a disk.

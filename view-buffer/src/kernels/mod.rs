@@ -27,6 +27,7 @@ pub(crate) mod grid;
 pub(crate) mod histogram;
 pub(crate) mod jpeg_encode;
 pub(crate) mod lut;
+pub(crate) mod lzw;
 pub(crate) mod mask;
 pub(crate) mod morph;
 pub(crate) mod pad;

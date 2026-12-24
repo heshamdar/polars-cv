@@ -1,21 +1,25 @@
-//! TIFF encoding: a buffer as one image of zlib-compressed strips.
+//! TIFF: a buffer as one image of zlib-compressed strips, and the strips and tiles
+//! of others.
 //!
-//! The `tiff` crate writes the file, and its directory; the strips are made
-//! here, because the crate's own compressors are an order of magnitude slower
-//! on photos (LZW: 40 ns per RGB pixel against 3) and write larger files.
+//! The `tiff` crate writes and reads the file and its directory. The strips are
+//! made here, because the crate's own compressors are an order of magnitude slower
+//! on photos (LZW: 40 ns per RGB pixel against 3) and write larger files; and the
+//! common ones are unpacked here, in a quarter of the time that the crate takes.
 
 use std::io::{Cursor, Write};
 
-use num_traits::{ToBytes, WrappingSub, Zero};
+use num_traits::{ToBytes, WrappingAdd, WrappingSub, Zero};
+use tiff::decoder::{ChunkType, Decoder, DecodingResult, Limits};
 use tiff::encoder::{Rational, TiffEncoder};
 use tiff::tags::{
-    CompressionMethod, ExtraSamples, PhotometricInterpretation, Predictor, ResolutionUnit,
-    SampleFormat, Tag,
+    ByteOrder, CompressionMethod, ExtraSamples, PhotometricInterpretation, PlanarConfiguration,
+    Predictor, ResolutionUnit, SampleFormat, Tag, Type,
 };
-use tiff::{TiffError, TiffFormatError, TiffResult};
+use tiff::{ColorType, TiffError, TiffFormatError, TiffResult};
 
 use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{DType, ViewType};
+use crate::kernels::lzw::Lzw;
 use crate::ops::color::{color_channels, has_alpha};
 
 /// The uncompressed size a strip reaches before the next one starts.
@@ -179,6 +183,169 @@ fn floats<T: ViewType + ToBytes>(rows: &[&[T]]) -> Vec<u8> {
     zlib.finish().expect("writing to a Vec")
 }
 
+/// What [`Decoder::read_image`] gives for `file`.
+///
+/// The usual kinds of compressed file are unpacked here. The crate decodes the
+/// others, and decodes or refuses what is damaged.
+pub(super) fn read_image(
+    decoder: &mut Decoder<Cursor<&[u8]>>,
+    file: &[u8],
+) -> TiffResult<DecodingResult> {
+    match unpack(decoder, file) {
+        Some(image) => Ok(image),
+        None => decoder.read_image(),
+    }
+}
+
+/// Unpacks a strip or tile into what it is to fill.
+type Unpack = dyn FnMut(&[u8], &mut [u8]) -> Option<()>;
+
+fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingResult> {
+    let mut tag = |tag, default: u16| -> Option<u16> {
+        let value = decoder.find_tag_unsigned(tag).ok()?;
+        Some(value.unwrap_or(default))
+    };
+    let mut unpack: Box<Unpack> = match CompressionMethod::from_u16(tag(Tag::Compression, 1)?)? {
+        CompressionMethod::LZW => {
+            let mut lzw = Lzw::default();
+            Box::new(move |packed, out| lzw.unpack(packed, out))
+        }
+        CompressionMethod::Deflate | CompressionMethod::OldDeflate => Box::new(inflate),
+        _ => return None,
+    };
+    let predictor = Predictor::from_u16(tag(Tag::Predictor, 1)?)?;
+    let samples = tag(Tag::SamplesPerPixel, 1)?;
+    let planar = tag(Tag::PlanarConfiguration, 1)?;
+    let photometric = tag(Tag::PhotometricInterpretation, 0)?;
+    let (bits, channels) = match decoder.colortype().ok()? {
+        ColorType::Gray(bits) => (bits, 1),
+        ColorType::Multiband {
+            bit_depth,
+            num_samples: 2,
+        } => (bit_depth, 2),
+        ColorType::RGB(bits) => (bits, 3),
+        ColorType::RGBA(bits) => (bits, 4),
+        _ => return None,
+    };
+    let kind = match bits {
+        8 => Type::BYTE,
+        16 => Type::SHORT,
+        32 => Type::LONG,
+        64 => Type::LONG8,
+        _ => return None,
+    };
+    // The crate leaves out samples that are no colour, and inverts the last kind.
+    if samples != channels
+        || planar != PlanarConfiguration::Chunky.to_u16()
+        || photometric == PhotometricInterpretation::WhiteIsZero.to_u16()
+    {
+        return None;
+    }
+
+    let is_tiled = decoder.get_chunk_type() == ChunkType::Tile;
+    let (offsets, sizes) = match is_tiled {
+        true => (Tag::TileOffsets, Tag::TileByteCounts),
+        false => (Tag::StripOffsets, Tag::StripByteCounts),
+    };
+    let offsets = decoder.get_tag_u64_vec(offsets).ok()?;
+    let sizes = decoder.get_tag_u64_vec(sizes).ok()?;
+    let (width, height) = decoder.chunk_dimensions();
+    let (width, height) = (width as usize, height as usize);
+    let tile_row = width * usize::from(channels) * usize::from(bits / 8);
+
+    let limits = Limits::default();
+    let mut image = DecodingResult::U8(Vec::new());
+    let layout = decoder.image_buffer_layout().ok()?;
+    image.resize_to(&layout, &limits).ok()?;
+    let row = layout.row_stride?.get();
+    let across = row.div_ceil(tile_row);
+    let mut buffer = image.as_buffer(0);
+    let bytes = buffer.as_bytes_mut();
+    let mut tile = Vec::new();
+    for (index, (&offset, &size)) in offsets.iter().zip(&sizes).enumerate() {
+        let packed = file.get(usize::try_from(offset).ok()?..)?;
+        let packed = packed.get(..usize::try_from(size).ok()?)?;
+        let rows = decoder.chunk_data_dimensions(index as u32).1 as usize;
+        let out = &mut bytes[index / across * height * row..][..rows * row];
+        // Tiles go on past the edges of the image, strips do not.
+        let tile_rows = if is_tiled { height } else { rows };
+        if (tile_row, tile_rows) == (row, rows) {
+            unpack(packed, out)?;
+            continue;
+        }
+        let size = tile_rows.checked_mul(tile_row)?;
+        if size > limits.intermediate_buffer_size {
+            return None;
+        }
+        tile.resize(size, 0);
+        unpack(packed, &mut tile)?;
+        let from = index % across * tile_row;
+        let to = row.min(from + tile_row);
+        for (out, line) in out.chunks_exact_mut(row).zip(tile.chunks_exact(tile_row)) {
+            out[from..to].copy_from_slice(&line[..to - from]);
+        }
+    }
+
+    let order = decoder.byte_order();
+    order.convert(kind, bytes, ByteOrder::native());
+    match (predictor, &mut image) {
+        (Predictor::None, _) => {}
+        (Predictor::Horizontal, DecodingResult::U8(image)) => {
+            add_up(image, channels, row, tile_row);
+        }
+        (Predictor::Horizontal, DecodingResult::U16(image)) => {
+            add_up(image, channels, row, tile_row);
+        }
+        _ => return None,
+    }
+    Some(image)
+}
+
+/// Unpacks the zlib stream `packed`; `None` if it is damaged or does not just fill
+/// `out`.
+fn inflate(packed: &[u8], out: &mut [u8]) -> Option<()> {
+    let mut decompressor = fdeflate::Decompressor::new();
+    let (mut read, mut written) = (0, 0);
+    while !decompressor.is_done() {
+        let (more_read, more_written) = decompressor
+            .read(&packed[read..], out, written, true)
+            .ok()?;
+        if (more_read, more_written) == (0, 0) {
+            return None;
+        }
+        read += more_read;
+        written += more_written;
+    }
+    (written == out.len()).then_some(())
+}
+
+/// Undoes [`Predictor::Horizontal`] in every tile's part of every row, so many
+/// bytes long.
+fn add_up<T>(image: &mut [T], channels: u16, row: usize, tile_row: usize)
+where
+    T: Copy + WrappingAdd + Zero,
+{
+    fn add_up<T: Copy + WrappingAdd + Zero, const CHANNELS: usize>(line: &mut [T]) {
+        let mut sums = [T::zero(); CHANNELS];
+        for pixel in line.chunks_exact_mut(CHANNELS) {
+            for (sum, sample) in sums.iter_mut().zip(pixel) {
+                *sum = sum.wrapping_add(sample);
+                *sample = *sum;
+            }
+        }
+    }
+    let (row, tile_row) = (row / size_of::<T>(), tile_row / size_of::<T>());
+    let lines = image
+        .chunks_mut(row)
+        .flat_map(|row| row.chunks_mut(tile_row));
+    lines.for_each(match channels {
+        1 => add_up::<T, 1>,
+        2 => add_up::<T, 2>,
+        3 => add_up::<T, 3>,
+        _ => add_up::<T, 4>,
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,19 +397,250 @@ mod tests {
         }
     }
 
-    /// Noise is about its own size, not expanded by a code for small residues.
-    #[test]
-    fn noise_does_not_grow() {
+    /// Random numbers, the same ones every run.
+    fn random() -> impl FnMut(usize) -> usize {
         let mut x = 1u32;
-        let mut noise = || {
+        move |end| {
             x ^= x << 13;
             x ^= x >> 17;
             x ^= x << 5;
-            x as u8
-        };
-        let data: Vec<u8> = (0..500 * 500 * 3).map(|_| noise()).collect();
+            x as usize % end
+        }
+    }
+
+    /// Noise is about its own size, not expanded by a code for small residues.
+    #[test]
+    fn noise_does_not_grow() {
+        let mut random = random();
+        let data: Vec<u8> = (0..500 * 500 * 3).map(|_| random(256) as u8).collect();
         let size = data.len();
         let image = ViewBuffer::from_vec_with_shape(data, vec![500, 500, 3]);
         assert!(round_trips::<u8>(&image) < size + 1000);
+    }
+
+    /// A file as other programs write them.
+    struct File {
+        order: ByteOrder,
+        method: CompressionMethod,
+        predictor: Predictor,
+        width: usize,
+        height: usize,
+        channels: usize,
+        /// Bytes to a sample.
+        sample: usize,
+        format: SampleFormat,
+        photometric: PhotometricInterpretation,
+        extra: Option<ExtraSamples>,
+        /// Width and height of a tile, or the rows of a strip.
+        tile: (Option<usize>, usize),
+    }
+
+    impl File {
+        /// The samples of a tile as they are compressed.
+        fn tile(&self, image: &[u8], left: usize, top: usize) -> Vec<u8> {
+            let (width, rows) = match self.tile {
+                (Some(width), rows) => (width, rows),
+                (None, rows) => (self.width, rows.min(self.height - top)),
+            };
+            let at = |y: usize, x: usize, channel: usize| {
+                let mut value = [0; 8];
+                if x < self.width && y < self.height {
+                    let at = ((y * self.width + x) * self.channels + channel) * self.sample;
+                    value[..self.sample].copy_from_slice(&image[at..at + self.sample]);
+                }
+                u64::from_le_bytes(value)
+            };
+            let mut tile = Vec::new();
+            for y in top..top + rows {
+                for x in left..left + width {
+                    for channel in 0..self.channels {
+                        let mut value = at(y, x, channel);
+                        if self.predictor == Predictor::Horizontal && x > left {
+                            value = value.wrapping_sub(at(y, x - 1, channel));
+                        }
+                        match self.order {
+                            ByteOrder::LittleEndian => {
+                                tile.extend(&value.to_le_bytes()[..self.sample]);
+                            }
+                            ByteOrder::BigEndian => {
+                                tile.extend(&value.to_be_bytes()[8 - self.sample..]);
+                            }
+                        }
+                    }
+                }
+            }
+            tile
+        }
+
+        fn write(&self, image: &[u8]) -> Vec<u8> {
+            use tiff::encoder::compression::{CompressionAlgorithm, Deflate, Lzw, Packbits};
+            let short = |value: u16| match self.order {
+                ByteOrder::LittleEndian => value.to_le_bytes(),
+                ByteOrder::BigEndian => value.to_be_bytes(),
+            };
+            let long = |value: usize| match self.order {
+                ByteOrder::LittleEndian => (value as u32).to_le_bytes(),
+                ByteOrder::BigEndian => (value as u32).to_be_bytes(),
+            };
+            let mut file = match self.order {
+                ByteOrder::LittleEndian => b"II".to_vec(),
+                ByteOrder::BigEndian => b"MM".to_vec(),
+            };
+            file.extend(short(42));
+            file.extend([0; 4]);
+            let (mut offsets, mut sizes) = (Vec::new(), Vec::new());
+            let (width, rows) = (self.tile.0.unwrap_or(self.width), self.tile.1);
+            for top in (0..self.height).step_by(rows) {
+                for left in (0..self.width).step_by(width) {
+                    let tile = self.tile(image, left, top);
+                    offsets.push(file.len());
+                    match self.method {
+                        CompressionMethod::LZW => Lzw.write_to(&mut file, &tile),
+                        CompressionMethod::PackBits => Packbits.write_to(&mut file, &tile),
+                        _ => Deflate::default().write_to(&mut file, &tile),
+                    }
+                    .unwrap();
+                    sizes.push(file.len() - offsets[sizes.len()]);
+                }
+            }
+            let samples = vec![8 * self.sample; self.channels];
+            let formats = vec![usize::from(self.format.to_u16()); self.channels];
+            let mut tags = vec![
+                (Tag::ImageWidth, vec![self.width]),
+                (Tag::ImageLength, vec![self.height]),
+                (Tag::BitsPerSample, samples),
+                (Tag::Compression, vec![self.method.to_u16().into()]),
+                (
+                    Tag::PhotometricInterpretation,
+                    vec![self.photometric.to_u16().into()],
+                ),
+                (Tag::SamplesPerPixel, vec![self.channels]),
+                (Tag::Predictor, vec![self.predictor.to_u16().into()]),
+                (Tag::SampleFormat, formats),
+            ];
+            tags.extend(
+                self.extra
+                    .map(|extra| (Tag::ExtraSamples, vec![extra.to_u16().into()])),
+            );
+            match self.tile {
+                (Some(width), rows) => tags.extend([
+                    (Tag::TileWidth, vec![width]),
+                    (Tag::TileLength, vec![rows]),
+                    (Tag::TileOffsets, offsets),
+                    (Tag::TileByteCounts, sizes),
+                ]),
+                (None, rows) => tags.extend([
+                    (Tag::StripOffsets, offsets),
+                    (Tag::RowsPerStrip, vec![rows]),
+                    (Tag::StripByteCounts, sizes),
+                ]),
+            }
+            tags.sort_by_key(|(tag, _)| tag.to_u16());
+            let mut directory = short(tags.len() as u16).to_vec();
+            for (tag, values) in tags {
+                let is_short = values.iter().all(|&value| value < 1 << 16);
+                let kind = if is_short { Type::SHORT } else { Type::LONG };
+                let mut bytes: Vec<u8> = match kind {
+                    Type::SHORT => values.iter().flat_map(|&v| short(v as u16)).collect(),
+                    _ => values.iter().flat_map(|&value| long(value)).collect(),
+                };
+                directory.extend(short(tag.to_u16()));
+                directory.extend(short(kind.to_u16()));
+                directory.extend(long(values.len()));
+                if bytes.len() > 4 {
+                    directory.extend(long(file.len()));
+                    file.append(&mut bytes);
+                } else {
+                    bytes.resize(4, 0);
+                    directory.extend(bytes);
+                }
+            }
+            let at = long(file.len());
+            file[4..8].copy_from_slice(&at);
+            file.extend(directory);
+            file.extend([0; 4]);
+            file
+        }
+    }
+
+    /// The type and the bytes of what is unpacked here, and of what the crate reads.
+    fn both(file: &[u8]) -> [Option<(std::mem::Discriminant<DecodingResult>, Vec<u8>)>; 2] {
+        let decoder = || Decoder::new(Cursor::new(file)).ok();
+        let bytes = |mut image: DecodingResult| {
+            let kind = std::mem::discriminant(&image);
+            (kind, image.as_buffer(0).as_bytes().to_vec())
+        };
+        let ours = decoder().and_then(|mut decoder| unpack(&mut decoder, file));
+        let theirs = decoder().and_then(|mut decoder| decoder.read_image().ok());
+        [ours.map(bytes), theirs.map(bytes)]
+    }
+
+    /// Strips and tiles of every kind that is unpacked here, sound and damaged, are
+    /// what the crate reads. It refuses some sound tiles of LZW.
+    #[test]
+    fn compressed_files_are_as_the_crate_reads_them() {
+        let mut random = random();
+        for _ in 0..300 {
+            let (sample, format) = [
+                (1, SampleFormat::Uint),
+                (2, SampleFormat::Uint),
+                (4, SampleFormat::IEEEFP),
+                (8, SampleFormat::IEEEFP),
+            ][random(4)];
+            let (photometric, extra, channels) = [
+                (PhotometricInterpretation::BlackIsZero, None, 1),
+                (
+                    PhotometricInterpretation::BlackIsZero,
+                    Some(ExtraSamples::UnassociatedAlpha),
+                    2,
+                ),
+                (PhotometricInterpretation::RGB, None, 3),
+                (
+                    PhotometricInterpretation::RGB,
+                    Some(ExtraSamples::AssociatedAlpha),
+                    4,
+                ),
+            ][random(4)];
+            let tile = [None, Some(16 * (1 + random(5)))][random(2)];
+            let file = File {
+                order: [ByteOrder::LittleEndian, ByteOrder::BigEndian][random(2)],
+                method: [
+                    CompressionMethod::LZW,
+                    CompressionMethod::Deflate,
+                    CompressionMethod::OldDeflate,
+                ][random(3)],
+                predictor: match format {
+                    SampleFormat::Uint => [Predictor::None, Predictor::Horizontal][random(2)],
+                    _ => Predictor::None,
+                },
+                width: 1 + random(120),
+                height: 1 + random(120),
+                channels,
+                sample,
+                format,
+                photometric,
+                extra,
+                tile: (tile, tile.map_or(1 + random(130), |_| 16 * (1 + random(5)))),
+            };
+            let count = file.width * file.height * channels * sample;
+            let most = [1, 3, 30, 256][random(4)];
+            let image: Vec<u8> = (0..count).map(|_| random(most) as u8).collect();
+            let written = file.write(&image);
+            let is_refused = tile.is_some() && file.method == CompressionMethod::LZW;
+            let [ours, theirs] = both(&written);
+            assert_eq!(ours.as_ref().expect("a usual file").1, image);
+            assert!(ours == theirs || theirs.is_none() && is_refused);
+            for _ in 0..20 {
+                let mut damaged = written.clone();
+                let at = random(damaged.len());
+                match random(3) {
+                    0 => damaged.truncate(at),
+                    1 => damaged[at] ^= 1 << random(8),
+                    _ => damaged[at] = random(256) as u8,
+                }
+                let [ours, theirs] = both(&damaged);
+                assert!(ours.is_none() || ours == theirs || theirs.is_none() && is_refused);
+            }
+        }
     }
 }

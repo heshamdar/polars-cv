@@ -738,8 +738,7 @@ impl ImageAdapter {
         use std::io::Cursor;
         use tiff::decoder::{Decoder, DecodingResult};
 
-        let mut cursor = Cursor::new(encoded_bytes);
-        let mut decoder = Decoder::new(&mut cursor).map_err(|e| {
+        let mut decoder = Decoder::new(Cursor::new(encoded_bytes)).map_err(|e| {
             image::ImageError::IoError(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("TIFF decoder creation failed: {e}"),
@@ -762,12 +761,13 @@ impl ImageAdapter {
         })?;
 
         // Decode the image data
-        let decoding_result = decoder.read_image().map_err(|e| {
-            image::ImageError::IoError(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("TIFF decoding failed: {e}"),
-            ))
-        })?;
+        let decoding_result = crate::interop::tiff::read_image(&mut decoder, encoded_bytes)
+            .map_err(|e| {
+                image::ImageError::IoError(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("TIFF decoding failed: {e}"),
+                ))
+            })?;
 
         // Helper: determine channel count from TIFF color type
         let channels_for =
