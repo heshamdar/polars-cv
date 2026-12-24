@@ -4,32 +4,14 @@
 use std::ops::Range;
 
 use crate::core::buffer::ViewBuffer;
+use crate::core::convert::CastFrom;
 use crate::core::dtype::ViewType;
+use crate::ops::filter::BorderMode;
 use crate::ops::pad::PadMode;
 
-/// Convert the user-facing fill value into the element type. The value is an
-/// `f64`, so it is exact in an `f64` buffer and in every integer one up to
-/// 2^53.
-///
-/// Float→int `as` casts saturate in Rust, matching the old explicit
-/// `clamp(0.0, 255.0)` behavior for u8 and extending it to every dtype.
-pub(crate) trait FillValue: ViewType + Copy {
-    fn from_f64(v: f64) -> Self;
-}
-
-macro_rules! impl_fill_value {
-    ($($t:ty),+ $(,)?) => {
-        $(impl FillValue for $t {
-            #[inline]
-            fn from_f64(v: f64) -> Self {
-                v as $t
-            }
-        })+
-    };
-}
-impl_fill_value!(u8, i8, u16, i16, u32, i32, u64, i64, f32, f64);
-
-pub(crate) fn pad_generic<T: FillValue>(
+/// `buffer` with a border around it: of `value`, stored in the image's dtype
+/// by the one conversion rule ([`CastFrom`]), or of the image's own pixels.
+pub(crate) fn pad_generic<T: ViewType + CastFrom<f64>>(
     buffer: &ViewBuffer,
     top: u32,
     bottom: u32,
@@ -62,7 +44,7 @@ pub(crate) fn pad_generic<T: FillValue>(
         .expect("a rank-2 or rank-3 buffer has packed rows after to_dense_rows");
     let source: fn(isize, usize) -> usize = match mode {
         PadMode::Constant => {
-            let mut output = vec![T::from_f64(value); output_h * output_w * channels];
+            let mut output = vec![T::cast_from(value); output_h * output_w * channels];
             // Interior rows are memcpy'd; the fill initialization covers borders.
             for (y, row) in rows.iter().enumerate() {
                 let dst = ((y + top) * output_w + left) * channels;
@@ -70,9 +52,9 @@ pub(crate) fn pad_generic<T: FillValue>(
             }
             return ViewBuffer::from_vec_with_shape(output, out_shape);
         }
-        PadMode::Edge => edge_index,
-        PadMode::Reflect => |idx, len| reflect_index(idx, len, false),
-        PadMode::Symmetric => |idx, len| reflect_index(idx, len, true),
+        PadMode::Edge => |i, n| border_index(BorderMode::Replicate, i, n),
+        PadMode::Symmetric => |i, n| border_index(BorderMode::Reflect, i, n),
+        PadMode::Reflect => reflect_index,
     };
     // An empty input is extended only by "constant" (the op's contract), so
     // under any other mode its output is empty too: nothing to read or write.
@@ -153,29 +135,22 @@ impl Borders {
     }
 }
 
-/// The input index an "edge" border copies: the nearest one.
-fn edge_index(idx: isize, len: usize) -> usize {
-    idx.clamp(0, len as isize - 1) as usize
+/// The input index `border` copies to index `i` of an axis of `n`.
+fn border_index(border: BorderMode, i: isize, n: usize) -> usize {
+    border
+        .index(i, n)
+        .expect("a border of the image's own pixels has one everywhere")
 }
 
-/// Compute the reflected source index for a given output coordinate.
-///
-/// `symmetric=false` (reflect, NumPy `mode="reflect"`): mirror without edge
-/// repetition. Input `[a, b, c, d]` → `[d, c, b, | a, b, c, d | c, b, a]`
-///
-/// `symmetric=true` (NumPy `mode="symmetric"`): mirror with edge repetition.
-/// Input `[a, b, c, d]` → `[c, b, a, | a, b, c, d | d, c, b]`
-fn reflect_index(idx: isize, len: usize, symmetric: bool) -> usize {
-    if len <= 1 {
+/// The input index a "reflect" border copies: mirrored without repeating the
+/// edge (NumPy's `mode="reflect"`, `dcb|abcd|cba`), over and over.
+fn reflect_index(i: isize, n: usize) -> usize {
+    let last = n as isize - 1;
+    if last == 0 {
         return 0;
     }
-    let n = len as isize;
-    let period = if symmetric { 2 * n } else { 2 * (n - 1) };
-    let mut i = ((idx % period) + period) % period;
-    if i >= n {
-        i = if symmetric { 2 * n - 1 - i } else { period - i };
-    }
-    i.clamp(0, n - 1) as usize
+    let at = i.rem_euclid(2 * last);
+    at.min(2 * last - at) as usize
 }
 
 #[cfg(test)]
@@ -207,8 +182,19 @@ mod tests {
             match mode {
                 PadMode::Constant => unreachable!("not an extending mode"),
                 PadMode::Edge => i.max(0).min(len as isize - 1) as usize,
-                PadMode::Reflect => reflect_index(i, len, false),
-                PadMode::Symmetric => reflect_index(i, len, true),
+                // Mirrored at the edge it passed until it falls inside.
+                PadMode::Reflect | PadMode::Symmetric => {
+                    let (mut i, last) = (i, len as isize - 1);
+                    let repeated = isize::from(mode == PadMode::Symmetric);
+                    while last > 0 && !(0..=last).contains(&i) {
+                        i = if i < 0 {
+                            -i - repeated
+                        } else {
+                            2 * last + repeated - i
+                        };
+                    }
+                    i.clamp(0, last) as usize
+                }
             }
         };
         let mut out = Vec::new();
@@ -219,6 +205,22 @@ mod tests {
             }
         }
         out
+    }
+
+    /// A fill the image's dtype cannot hold is rounded and saturated, as a
+    /// warp's border is.
+    #[test]
+    fn the_fill_is_stored_by_the_conversion_rule() {
+        let filled = |dtype: DType, value: f64| {
+            let image = ViewBuffer::from_vec_with_shape(vec![1u8], vec![1, 1]).cast(dtype);
+            let out = crate::ops::pad::pad(&image, 1, 0, 0, 0, value, PadMode::Constant);
+            out.cast(DType::F64).as_slice::<f64>()[0]
+        };
+        for (value, stored) in [(7.5, 8.0), (7.4, 7.0), (254.9, 255.0), (300.0, 255.0)] {
+            assert_eq!(filled(DType::U8, value), stored);
+        }
+        assert_eq!(filled(DType::I16, -7.6), -8.0);
+        assert_eq!(filled(DType::F64, 7.5), 7.5);
     }
 
     /// Every mode that extends the image is its per-pixel definition, bit for

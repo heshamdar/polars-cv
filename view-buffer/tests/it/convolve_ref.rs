@@ -2,8 +2,8 @@
 //!
 //! The production kernel uses an interior/border split with per-tap
 //! shifted-slice accumulation. These tests preserve the original per-pixel
-//! gather implementation verbatim as `naive_convolve_reference` and assert
-//! **bit-exact** equality: the optimized kernel visits taps in the same
+//! gather implementation as `naive_convolve_reference` (its reflected index
+//! corrected to go on reflecting) and assert **bit-exact** equality: the optimized kernel visits taps in the same
 //! `ky`-outer/`kx`-inner order and applies `norm_factor` as the same final
 //! multiply, so no floating-point divergence is permitted.
 
@@ -14,18 +14,17 @@ use view_buffer::ops::filter::{apply_convolve2d, BorderMode, ConvolveOp};
 use view_buffer::{DType, ViewBuffer, ViewDto, ViewExpr};
 
 // ---------------------------------------------------------------------------
-// Reference implementation (the pre-optimization code, verbatim semantics)
+// Reference implementation (the pre-optimization code)
 // ---------------------------------------------------------------------------
 
-fn ref_reflect_index(idx: i64, size: usize) -> usize {
-    if idx < 0 {
-        (-idx - 1).min(size as i64 - 1) as usize
-    } else if idx >= size as i64 {
-        let reflected = 2 * size as i64 - idx - 1;
-        reflected.max(0) as usize
-    } else {
-        idx as usize
+/// `dcba|abcd|dcba`, over and over: an index outside is mirrored at the edge
+/// it passed until it falls inside.
+fn ref_reflect_index(mut idx: i64, size: usize) -> usize {
+    let n = size as i64;
+    while !(0..n).contains(&idx) {
+        idx = if idx < 0 { -idx - 1 } else { 2 * n - 1 - idx };
     }
+    idx as usize
 }
 
 /// The float the reference accumulates in: f32, or f64 for f64 and the
@@ -283,6 +282,31 @@ fn convolve_matches_naive_reference_bit_exact() {
                             );
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// A kernel that reaches past the first mirror image of a small one, and past
+/// the second.
+#[test]
+fn a_kernel_wider_than_the_image_goes_on_reading_its_border() {
+    for (h, w) in [(1, 2), (2, 3), (3, 3), (5, 4)] {
+        for ksize in [9, 13, 21] {
+            let img = seeded_image(h, w, 3, (h * 10 + w) as u64);
+            for (kname, kernel) in test_kernels(ksize) {
+                for border in [BorderMode::Replicate, BorderMode::Zero, BorderMode::Reflect] {
+                    let op = ConvolveOp {
+                        kernel: kernel.iter().copied().map(f64::from).collect(),
+                        normalize: false,
+                        border,
+                    };
+                    assert_bit_exact(
+                        &apply_convolve2d(&img, &op),
+                        &naive_convolve_reference(&img, &op),
+                        &format!("h={h} w={w} ksize={ksize} kernel={kname} border={border:?}"),
+                    );
                 }
             }
         }

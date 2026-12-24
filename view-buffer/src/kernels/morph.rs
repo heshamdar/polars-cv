@@ -428,9 +428,11 @@ impl<T: MorphElement, const MIN: bool, const ORDERED: bool> SimdKernel
         let (h, len) = (rows.len(), rows[0].len());
         // A tap further out than the far edge is that edge again.
         let widest = radius.min(len / channels - 1);
-        let half: Vec<usize> = (0..=radius)
-            .map(|dy| (radius * radius - dy * dy).isqrt().min(widest))
-            .collect();
+        let reach_at = |dy: usize| (radius * radius - dy * dy).isqrt().min(widest);
+        // Looked up as far as the image has rows, and past them computed: a
+        // disk may be far larger than the image.
+        let table: Vec<usize> = (0..=radius.min(h)).map(reach_at).collect();
+        let half = |dy: usize| table.get(dy).copied().unwrap_or_else(|| reach_at(dy));
 
         let mut padded = vec![T::default(); len + 2 * widest * channels];
         let mut span = vec![T::default(); len];
@@ -442,7 +444,7 @@ impl<T: MorphElement, const MIN: bool, const ORDERED: bool> SimdKernel
             // The output rows lie from `near` to `far` rows away.
             let near = source - j;
             let far = radius.min(near + h - 1);
-            let is_new = |dy: usize| dy == radius || half[dy] != half[dy + 1];
+            let is_new = |dy: usize| dy == radius || half(dy) != half(dy + 1);
             if near > 0 && !(near..=far).any(is_new) {
                 continue;
             }
@@ -451,7 +453,7 @@ impl<T: MorphElement, const MIN: bool, const ORDERED: bool> SimdKernel
             span.copy_from_slice(row);
             let mut reach = 0;
             for dy in (near..=far).rev() {
-                while reach < half[dy] {
+                while reach < half(dy) {
                     reach += 1;
                     let left = &padded[(widest - reach) * channels..][..len];
                     let right = &padded[(widest + reach) * channels..][..len];

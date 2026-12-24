@@ -18,11 +18,12 @@
 //! Everything is built from one primitive, Batcher's odd-even merge, and a
 //! step whose result nothing reads is left out, which is what makes a
 //! selection of the last merges. Any window, any rank and any dtype (through
-//! [`Ranked::Key`]) is one more circuit, not one more kernel.
+//! [`Ranked::Key`](crate::core::order::Ranked::Key)) is one more circuit, not
+//! one more kernel.
 
 use std::ops::Range;
 
-use super::rank::{Image, Ranked};
+use super::rank::{Image, Selected};
 use super::reduction::PercentileAt;
 use crate::core::dispatch::SimdKernel;
 
@@ -227,6 +228,12 @@ struct Step {
     beyond: usize,
 }
 
+/// How many of an image's `rows` output rows are computed together under a
+/// window of `height`.
+fn tile(height: usize, rows: usize) -> usize {
+    (1 << height.div_ceil(2).ilog2()).min(MAX_TILE).min(rows)
+}
+
 /// A window's order statistics as min/max steps over registers.
 pub(super) struct Circuit {
     height: usize,
@@ -244,7 +251,7 @@ impl Circuit {
     /// `height` x `width` window, and the one after it if `next`, over an
     /// image of `rows` rows.
     pub(super) fn new(height: usize, width: usize, rank: usize, next: bool, rows: usize) -> Self {
-        let tile = (1 << height.div_ceil(2).ilog2()).min(MAX_TILE).min(rows);
+        let tile = tile(height, rows);
         let mut builder = Builder {
             height,
             width,
@@ -404,7 +411,33 @@ pub(super) fn scratch_bytes<T>(image: &Image<'_, T>, height: usize, width: usize
     registers.saturating_add(height.saturating_mul(bytes(image.width + width)))
 }
 
-impl<T: Ranked> SimdKernel for Select<'_, T> {
+/// About how long the network of a `height` x `width` window takes over
+/// `image`, building it included, in ns of an M4 core: a time to weigh the
+/// other ways' against. Over 2,300 windows of up to 120 x 120, 1 x 301 and
+/// 301 x 1 and images of up to 1080 x 1920, the way that is chosen by it is 1%
+/// slower than the faster one on average, and never three times.
+///
+/// What decides is that a step is built in as long as it takes to run ten
+/// times, and runs over a few lanes in as long as over a hundred: a small or a
+/// narrow image makes little use of either. A wide window's steps compute
+/// lanes past the row's end, too.
+pub(super) fn time<T>(image: &Image<'_, T>, height: usize, width: usize) -> f64 {
+    const BUILD: f64 = 25.0;
+    const STEP: f64 = 2.5;
+    const BYTE: f64 = 1.0 / 60.0;
+    let bytes = |pixels: usize| (pixels * image.channels * size_of::<T>()) as f64;
+    let (rows, row) = (image.rows.len(), bytes(image.width));
+    let tile = tile(height, rows);
+    let pixels = height as f64 * width as f64;
+    // Fitted to the circuits themselves.
+    let steps = 0.4 * pixels * (pixels.log2().floor() + 1.0) * f64::from(2 + tile.ilog2());
+    let chunks = (row / REGISTER_BYTES as f64).ceil();
+    let past_the_end = 0.2 * bytes(width);
+    let a_tile = chunks * (STEP + BYTE * past_the_end) + BYTE * row;
+    steps * (BUILD + rows.div_ceil(tile) as f64 * a_tile)
+}
+
+impl<T: Selected> SimdKernel for Select<'_, T> {
     type Output = Vec<T>;
 
     #[inline(always)]

@@ -1,29 +1,26 @@
 //! The rank filter: each pixel's window percentile.
 //!
-//! Three ways to the same bits, by the window's size ([`apply_rank_filter`]):
-//! a selection network up to [`NETWORK_PIXELS`] (`rank_network`, any dtype),
-//! column histograms past it for 8-bit elements ([`Columns`]), whose cost no
-//! longer depends on the window, and for a wider element the network still,
-//! until its scratch would outgrow [`SCRATCH`], then a selection per window
-//! ([`rank_filter_values`]). An image too small to repay building a network
-//! ([`compares`]) goes without.
+//! Three ways to the same bits, the one taken being the cheaper
+//! ([`apply_rank_filter`]): a selection network (`rank_network`, any dtype),
+//! whose cost grows with the window; and otherwise, for 8-bit elements, column
+//! histograms ([`Columns`]), whose cost hardly does, for wider ones a
+//! selection per window ([`rank_filter_values`]), which an image too small to
+//! repay building a network takes, and a window whose network's scratch would
+//! outgrow [`SCRATCH`].
 
 use std::marker::PhantomData;
+
+use num_traits::{Bounded, PrimInt};
 
 use crate::core::buffer::ViewBuffer;
 use crate::core::convert::CastFrom;
 use crate::core::dispatch::{dispatch, SimdKernel};
-use crate::core::dtype::{with_dtype, DType, ViewType};
+use crate::core::dtype::{with_dtype, DType};
 use crate::core::layout::Dims;
-use crate::kernels::rank_network::{scratch_bytes, Circuit, Select};
+use crate::core::order::Ranked;
+use crate::kernels::rank_network::{scratch_bytes, time, Circuit, Select};
 use crate::kernels::reduction::PercentileAt;
 use crate::ops::filter::BorderMode;
-
-/// The largest window, in pixels, an 8-bit image is filtered by a network
-/// for: 15 x 15. There the two cost the same (9.7 against 9.3 ns per pixel;
-/// 13 x 13 7.3 against 9.4, 17 x 17 12.6 against 9.3), and a flat or a tall
-/// window of as many pixels is within a third of its cheaper way.
-const NETWORK_PIXELS: usize = 15 * 15;
 
 /// The most scratch a filter takes, in bytes, where another way takes less.
 /// Networks of 127 x 127 windows over three f64 channels fit, past it each
@@ -43,42 +40,64 @@ pub(crate) fn apply_rank_filter(
     border: BorderMode,
 ) -> ViewBuffer {
     let buf = buf.to_dense_rows();
-    let pixels = height.saturating_mul(width);
-    let elements: usize = buf.shape().iter().product();
-    // An element costs the histograms and the largest network the same, and
-    // building a network costs about as much as it has compares.
-    if pixels > NETWORK_PIXELS || elements < compares(pixels) {
-        if buf.dtype() == DType::U8 {
-            return over_rows::<u8>(&buf, border, |image| in_strips(image, height, width, q));
-        }
-        if buf.dtype() == DType::I8 {
-            return over_rows::<i8>(&buf, border, |image| in_strips(image, height, width, q));
-        }
+    match buf.dtype() {
+        DType::U8 => over_rows::<u8>(&buf, border, |image| {
+            by_network_or(image, height, width, q, columns_time, in_strips)
+        }),
+        DType::I8 => over_rows::<i8>(&buf, border, |image| {
+            by_network_or(image, height, width, q, columns_time, in_strips)
+        }),
+        dtype => with_dtype!(dtype, T => over_rows::<T>(&buf, border, |image| {
+            by_network_or(image, height, width, q, selection_time, |_, height, width, q| {
+                rank_filter_values(&buf, height, width, q, border)
+                    .into_iter()
+                    .map(T::cast_from)
+                    .collect()
+            })
+        })),
     }
-    // A window selected on its own costs about three steps a value.
-    let repaid = elements.saturating_mul(pixels) >= 2 * compares(pixels);
-    with_dtype!(buf.dtype(), T => over_rows::<T>(&buf, border, |image| {
-        if repaid && scratch_bytes(&image, height, width) <= SCRATCH {
-            network(image, height, width, q)
-        } else {
-            rank_filter_values(&buf, height, width, q, border)
-                .into_iter()
-                .map(T::cast_from)
-                .collect()
-        }
-    }))
 }
 
-/// About how many compares the network of a window of `pixels` has: a merge
-/// sort's `n * log2(n)^2 / 4`.
-fn compares(pixels: usize) -> usize {
-    let levels = pixels.ilog2() as usize + 1;
-    pixels.saturating_mul(levels * levels) / 4
+/// The rank filter by its network, or in the `other` way where that takes
+/// less time (`other_time`) or the network more than [`SCRATCH`].
+fn by_network_or<T: Selected>(
+    image: Image<'_, T>,
+    height: usize,
+    width: usize,
+    q: f64,
+    other_time: impl Fn(&Image<'_, T>, usize, usize) -> f64,
+    other: impl FnOnce(Image<'_, T>, usize, usize, f64) -> Vec<T>,
+) -> Vec<T> {
+    let faster = time(&image, height, width) <= other_time(&image, height, width);
+    if faster && scratch_bytes(&image, height, width) <= SCRATCH {
+        network(image, height, width, q)
+    } else {
+        other(image, height, width, q)
+    }
+}
+
+/// About how long [`Columns`] take over `image`, in ns, as `rank_network`'s
+/// [`time`] counts them: a constant per element (9 on a photograph, up to 20
+/// on noise), the window's rows counted into the columns once, and its columns
+/// added up at the start of each row.
+fn columns_time<T>(image: &Image<'_, T>, height: usize, width: usize) -> f64 {
+    let (rows, row) = (
+        image.rows.len() as f64,
+        (image.width * image.channels) as f64,
+    );
+    let starts = height as f64 * row + rows * (width * image.channels) as f64;
+    12.0 * rows * row + 1.5 * starts
+}
+
+/// About how long [`rank_filter_values`] takes, in the same ns.
+fn selection_time<T>(image: &Image<'_, T>, height: usize, width: usize) -> f64 {
+    let elements = image.rows.len() * image.width * image.channels;
+    4.0 * elements as f64 * height as f64 * width as f64
 }
 
 /// The buffer `filter` makes of the image `buf` (its elements `T`, its rows
 /// packed), in its shape.
-fn over_rows<T: Ranked>(
+fn over_rows<T: Selected>(
     buf: &ViewBuffer,
     border: BorderMode,
     filter: impl FnOnce(Image<'_, T>) -> Vec<T>,
@@ -102,19 +121,34 @@ fn over_rows<T: Ranked>(
     ViewBuffer::from_vec_with_shape(out, Dims::from_slice(shape))
 }
 
-/// An element as the rank filter orders it: by an integer key, whose order
-/// is `f64::total_cmp`'s over the elements as `f64` (the order
-/// `percentile_of` selects by), so that a compare is an integer min or max.
-pub(super) trait Ranked: ViewType + Default + PartialOrd + CastFrom<f64> {
-    type Key: Copy + Ord + Default + Send + Sync;
+/// An element the rank filter selects by its [`Ranked`] key: the order
+/// `percentile_of` selects by, each compare an integer min or max.
+pub(super) trait Selected: Ranked + Default + PartialOrd + CastFrom<f64> {
     /// Whether an order statistic is the percentile where nothing lies
     /// between two (`frac` 0). Not of a 64-bit integer, which `f64` rounds,
     /// nor of a float, where the next value counts even then: an infinite
     /// one makes the percentile NaN, and a positive one makes -0.0 0.0.
     const WHOLE: bool;
-    fn key(self) -> Self::Key;
-    fn of_key(key: Self::Key) -> Self;
     fn to_f64(self) -> f64;
+
+    /// Whether this is a NaN.
+    #[inline(always)]
+    fn is_nan(self) -> bool {
+        #[allow(clippy::eq_op)]
+        let unordered = self != self;
+        unordered
+    }
+
+    /// Its key, and for any NaN the largest, so that a window holds one
+    /// exactly where its maximum is one.
+    #[inline(always)]
+    fn key_nan_last(self) -> Self::Key {
+        if self.is_nan() {
+            Self::Key::max_value()
+        } else {
+            self.key()
+        }
+    }
 
     /// The percentile between two order statistics (the lower alone where
     /// [`next_counts`] says so), rounded to the element's dtype.
@@ -152,62 +186,25 @@ pub(super) trait Ranked: ViewType + Default + PartialOrd + CastFrom<f64> {
     }
 }
 
-macro_rules! ranked {
-    ($($t:ty: $whole:expr, $key:ty, |$v:ident| $to:expr, |$k:ident| $of:expr;)+) => {$(
-        impl Ranked for $t {
-            type Key = $key;
+macro_rules! selected {
+    ($($whole:literal: $($t:ty)+;)+) => {$($(
+        impl Selected for $t {
             const WHOLE: bool = $whole;
-            #[inline(always)]
-            fn key(self) -> $key {
-                let $v = self;
-                $to
-            }
-            #[inline(always)]
-            fn of_key($k: $key) -> $t {
-                $of
-            }
             #[inline(always)]
             fn to_f64(self) -> f64 {
                 f64::cast_from(self)
             }
         }
-    )+};
+    )+)+};
 }
-
-// Four keys for ten dtypes. An integer of the key's other signedness has its
-// top bit flipped (signed keys past 8 bits: SSE2 has a signed 16-bit min and
-// no unsigned one). A float is `total_cmp`'s own key, its bits with all but
-// the sign flipped where it is negative, and every NaN the largest key.
-ranked! {
-    u8: true, u8, |v| v, |k| k;
-    i8: true, u8, |v| v as u8 ^ 0x80, |k| (k ^ 0x80) as i8;
-    i16: true, i16, |v| v, |k| k;
-    u16: true, i16, |v| (v ^ 0x8000) as i16, |k| k as u16 ^ 0x8000;
-    i32: true, i32, |v| v, |k| k;
-    u32: true, i32, |v| (v ^ 0x8000_0000) as i32, |k| k as u32 ^ 0x8000_0000;
-    i64: false, i64, |v| v, |k| k;
-    u64: false, i64, |v| (v ^ 1 << 63) as i64, |k| k as u64 ^ 1 << 63;
-    f32: false, i32, |v| if v.is_nan() { i32::MAX } else { flip32(v.to_bits() as i32) },
-        |k| f32::from_bits(flip32(k) as u32);
-    f64: false, i64, |v| if v.is_nan() { i64::MAX } else { flip64(v.to_bits() as i64) },
-        |k| f64::from_bits(flip64(k) as u64);
-}
-
-/// All but the sign bit flipped where the sign is set; its own inverse.
-#[inline(always)]
-fn flip32(bits: i32) -> i32 {
-    bits ^ ((bits >> 31) as u32 >> 1) as i32
-}
-
-/// [`flip32`] for an f64's bits.
-#[inline(always)]
-fn flip64(bits: i64) -> i64 {
-    bits ^ ((bits >> 63) as u64 >> 1) as i64
+selected! {
+    true: u8 i8 u16 i16 u32 i32;
+    false: u64 i64 f32 f64;
 }
 
 /// Whether the percentile at `at` reads the order statistic after its own,
 /// among `n` of them.
-fn next_counts<T: Ranked>(at: PercentileAt, n: usize) -> bool {
+fn next_counts<T: Selected>(at: PercentileAt, n: usize) -> bool {
     at.lo + 1 < n && (at.frac != 0.0 || !T::WHOLE)
 }
 
@@ -220,25 +217,25 @@ pub(super) struct Image<'a, T> {
     pub(super) border: BorderMode,
 }
 
-impl<T: Ranked> Image<'_, T> {
+impl<T: Selected> Image<'_, T> {
     /// Row `y`, in the image or out of it, as keys with `pad` columns either
     /// side, into the front of `dst`.
     #[inline(always)]
     pub(super) fn padded_row(&self, y: isize, pad: usize, dst: &mut [T::Key]) {
         let zero = T::default().key();
-        let Some(y) = rank_border(self.border, y, self.rows.len()) else {
+        let Some(y) = self.border.index(y, self.rows.len()) else {
             return dst.fill(zero);
         };
         let (w, c) = (self.width, self.channels);
         for (key, &v) in dst[pad * c..].iter_mut().zip(self.rows[y]) {
-            *key = v.key();
+            *key = v.key_nan_last();
         }
         for i in 0..pad {
             for (at, x) in [
                 (i, i as isize - pad as isize),
                 (pad + w + i, (w + i) as isize),
             ] {
-                match rank_border(self.border, x, w) {
+                match self.border.index(x, w) {
                     Some(x) => dst.copy_within((pad + x) * c..(pad + x + 1) * c, at * c),
                     None => dst[at * c..][..c].fill(zero),
                 }
@@ -247,26 +244,12 @@ impl<T: Ranked> Image<'_, T> {
     }
 }
 
-/// The in-image index an out-of-image one `i` reads on an axis of `n`, or
-/// `None` for a zero (`BorderMode::Zero`).
-fn rank_border(border: BorderMode, i: isize, n: usize) -> Option<usize> {
-    let n_i = n as isize;
-    match border {
-        BorderMode::Zero => (0..n_i).contains(&i).then_some(i as usize),
-        BorderMode::Replicate => Some(i.clamp(0, n_i - 1) as usize),
-        // `dcba|abcd|dcba`, repeated for a window wider than the image.
-        BorderMode::Reflect => {
-            let period = 2 * n_i;
-            let m = i.rem_euclid(period);
-            Some(if m < n_i { m } else { period - 1 - m } as usize)
-        }
-    }
-}
-
 /// The rank filter by a selection network. A NaN makes every percentile of
 /// a window that holds it NaN; as keys they are the largest, so those are
 /// the windows whose maximum is one.
-fn network<T: Ranked>(image: Image<'_, T>, height: usize, width: usize, q: f64) -> Vec<T> {
+fn network<T: Selected>(image: Image<'_, T>, height: usize, width: usize, q: f64) -> Vec<T> {
+    #[cfg(test)]
+    rank_filter_tests::NETWORKS.with(|n| n.set(n.get() + 1));
     let n = height * width;
     let select = |at: PercentileAt| {
         let next = next_counts::<T>(at, n);
@@ -278,12 +261,10 @@ fn network<T: Ranked>(image: Image<'_, T>, height: usize, width: usize, q: f64) 
         })
     };
     let mut out = select(PercentileAt::of(n, q));
-    #[allow(clippy::eq_op)]
-    let is_nan = |v: T| v != v;
-    let any_nan = |row: &[T]| row.iter().fold(false, |any, &v| any | is_nan(v));
+    let any_nan = |row: &[T]| row.iter().fold(false, |any, v| any | v.is_nan());
     if image.rows.iter().any(|row| any_nan(row)) {
         let maxima = select(PercentileAt::of(n, 100.0));
-        for (out, _) in out.iter_mut().zip(maxima).filter(|&(_, max)| is_nan(max)) {
+        for (out, _) in out.iter_mut().zip(maxima).filter(|(_, max)| max.is_nan()) {
             *out = T::cast_from(f64::NAN);
         }
     }
@@ -312,15 +293,10 @@ fn rank_filter_values(
                 window.clear();
                 for dy in -ry..=ry {
                     for dx in -rx..=rx {
-                        window.push(
-                            match (
-                                rank_border(border, y + dy, h),
-                                rank_border(border, x + dx, w),
-                            ) {
-                                (Some(sy), Some(sx)) => values[(sy * w + sx) * c + ch],
-                                _ => 0.0,
-                            },
-                        );
+                        window.push(match (border.index(y + dy, h), border.index(x + dx, w)) {
+                            (Some(sy), Some(sx)) => values[(sy * w + sx) * c + ch],
+                            _ => 0.0,
+                        });
                     }
                 }
                 out.push(crate::kernels::reduction::percentile_of(&mut window, q));
@@ -336,7 +312,7 @@ const BINS: usize = 16;
 /// [`columns`], over vertical strips of the image where the histograms of a
 /// whole row's columns would outgrow [`SCRATCH`]. Each strip is filtered with
 /// the columns its windows reach either side, which are then left out.
-fn in_strips<T: Ranked<Key = u8>>(
+fn in_strips<T: Selected<Key = u8>>(
     image: Image<'_, T>,
     height: usize,
     width: usize,
@@ -370,7 +346,7 @@ fn in_strips<T: Ranked<Key = u8>>(
 }
 
 /// The rank filter of 8-bit elements by [`Columns`].
-fn columns<T: Ranked<Key = u8>>(
+fn columns<T: Selected<Key = u8>>(
     image: Image<'_, T>,
     height: usize,
     width: usize,
@@ -406,7 +382,7 @@ struct Columns<'a, T, N> {
     _count: PhantomData<N>,
 }
 
-impl<'a, T: Ranked, N> Columns<'a, T, N> {
+impl<'a, T: Selected, N> Columns<'a, T, N> {
     fn of(image: Image<'a, T>, height: usize, width: usize, q: f64) -> Self {
         Columns {
             image,
@@ -420,7 +396,7 @@ impl<'a, T: Ranked, N> Columns<'a, T, N> {
 
 /// `bins` less `out`, which it includes, plus `new`.
 #[inline(always)]
-fn moved<N: num_traits::PrimInt>(bins: &mut [N; BINS], out: &[N; BINS], new: &[N; BINS]) {
+fn moved<N: PrimInt>(bins: &mut [N; BINS], out: &[N; BINS], new: &[N; BINS]) {
     // By value: through the references the compiler keeps 16 scalar adds.
     let (mut sum, out, new) = (*bins, *out, *new);
     for ((sum, out), new) in sum.iter_mut().zip(out).zip(new) {
@@ -432,7 +408,7 @@ fn moved<N: num_traits::PrimInt>(bins: &mut [N; BINS], out: &[N; BINS], new: &[N
 /// The bin of cumulative `bins` that holds rank `rank`, and how many values
 /// lie below it.
 #[inline(always)]
-fn bin_of<N: num_traits::PrimInt>(bins: &[N; BINS], rank: N) -> (usize, N) {
+fn bin_of<N: PrimInt>(bins: &[N; BINS], rank: N) -> (usize, N) {
     let mut passed = [0u8; BINS];
     for (passed, &count) in passed.iter_mut().zip(bins) {
         *passed = u8::from(count <= rank);
@@ -441,14 +417,46 @@ fn bin_of<N: num_traits::PrimInt>(bins: &[N; BINS], rank: N) -> (usize, N) {
     (bin, if bin == 0 { N::zero() } else { bins[bin - 1] })
 }
 
-impl<T: Ranked<Key = u8>, N> SimdKernel for Columns<'_, T, N>
+/// The widest window whose columns are looked up in a table, not found again
+/// each time: past it the table would be as long as the window, which may be
+/// any size, whatever the image's.
+const TABLED: usize = 1 << 14;
+
+impl<T: Selected<Key = u8>, N> SimdKernel for Columns<'_, T, N>
 where
-    N: num_traits::PrimInt + CastFrom<u32> + Send,
+    N: PrimInt + CastFrom<u32> + Send,
 {
     type Output = Vec<T>;
 
     #[inline(always)]
     fn run(self) -> Vec<T> {
+        let Image {
+            width: w,
+            channels: c,
+            border,
+            ..
+        } = self.image;
+        let reach = (self.width / 2) as isize;
+        // Where the window's column `x - reach` is, by `x`: past the last one
+        // for those a zero border has outside the image.
+        let find = |x: usize| border.index(x as isize - reach, w).unwrap_or(w) * c;
+        if self.width <= TABLED {
+            let table: Vec<usize> = (0..w + self.width - 1).map(find).collect();
+            self.filter(|x| table[x])
+        } else {
+            self.filter(find)
+        }
+    }
+}
+
+impl<T: Selected<Key = u8>, N> Columns<'_, T, N>
+where
+    N: PrimInt + CastFrom<u32> + Send,
+{
+    /// The filter, the window's `x`-th column of all it slides over being
+    /// `column(x)`.
+    #[inline(always)]
+    fn filter(self, column: impl Fn(usize) -> usize) -> Vec<T> {
         let Columns {
             image,
             height,
@@ -457,7 +465,7 @@ where
             ..
         } = self;
         let (h, w, c) = (image.rows.len(), image.width, image.channels);
-        let (ry, rx) = ((height / 2) as isize, (width / 2) as isize);
+        let ry = (height / 2) as isize;
         let count = |n: usize| N::cast_from(n as u32);
         let none = [N::zero(); BINS];
         // One value in bin `b`, cumulative.
@@ -474,12 +482,13 @@ where
         let zero = usize::from(T::default().key());
         coarse[w * c..].fill(one[zero >> 4].map(|n| n * count(height)));
         fine[(zero >> 4) * stride + w * c..][..c].fill(one[zero & 15].map(|n| n * count(height)));
-        // Where the window's column `x - rx` is, by `x`.
-        let column: Vec<usize> = (-rx..w as isize + rx)
-            .map(|x| rank_border(image.border, x, w).unwrap_or(w) * c)
-            .collect();
         let zeros = vec![T::default(); w * c];
-        let row = |y: isize| rank_border(image.border, y, h).map_or(&zeros[..], |y| image.rows[y]);
+        let row = |y: isize| {
+            image
+                .border
+                .index(y, h)
+                .map_or(&zeros[..], |y| image.rows[y])
+        };
 
         for y in -ry..=ry {
             for (j, v) in row(y).iter().enumerate() {
@@ -503,15 +512,15 @@ where
             }
             for ch in 0..c {
                 let mut window = none;
-                for &j in &column[..width] {
-                    moved(&mut window, &none, &coarse[j + ch]);
+                for x in 0..width {
+                    moved(&mut window, &none, &coarse[column(x) + ch]);
                 }
                 let mut segments = [none; BINS];
                 // The pixel each segment was brought up to, plus one.
                 let mut fresh = [0; BINS];
                 for x in 0..w {
                     if x > 0 {
-                        let (left, right) = (column[x - 1], column[x + width - 1]);
+                        let (left, right) = (column(x - 1), column(x + width - 1));
                         moved(&mut window, &coarse[left + ch], &coarse[right + ch]);
                     }
                     let mut found = [0u8; 2];
@@ -522,12 +531,12 @@ where
                         let behind = x + 1 - fresh[high];
                         if fresh[high] == 0 || 2 * behind >= width {
                             *segment = none;
-                            for &j in &column[x..x + width] {
-                                moved(segment, &none, &fine[j + ch]);
+                            for x in x..x + width {
+                                moved(segment, &none, &fine[column(x) + ch]);
                             }
                         } else {
                             for x in fresh[high]..x + 1 {
-                                let (left, right) = (column[x - 1], column[x + width - 1]);
+                                let (left, right) = (column(x - 1), column(x + width - 1));
                                 moved(segment, &fine[left + ch], &fine[right + ch]);
                             }
                         }
@@ -548,6 +557,13 @@ where
 mod rank_filter_tests {
     use super::*;
     use crate::core::dispatch::KernelOutput;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Networks run on this thread, so a test can see which way a filter
+        /// took.
+        pub(super) static NETWORKS: Cell<usize> = const { Cell::new(0) };
+    }
 
     /// A generator (xorshift).
     struct Random(u64);
@@ -737,8 +753,53 @@ mod rank_filter_tests {
         }
     }
 
-    /// A window past [`NETWORK_PIXELS`] in every dtype, one whose counts
-    /// outgrow 16 bits, and one whose scratch outgrows [`SCRATCH`].
+    /// The way taken where the two differ most (measured, network against the
+    /// other in ns an element): neither the window's size alone nor the
+    /// image's says which is faster.
+    #[test]
+    fn the_faster_way_is_taken() {
+        let networks = |dtype: DType, shape: [usize; 3], (wh, ww): (usize, usize)| {
+            let zeros =
+                ViewBuffer::from_vec_with_shape(vec![0u8; shape.iter().product()], shape.to_vec());
+            let before = NETWORKS.with(Cell::get);
+            apply_rank_filter(&zeros.cast(dtype), wh, ww, 50.0, BorderMode::Zero);
+            NETWORKS.with(Cell::get) - before
+        };
+        for (dtype, image, window, taken) in [
+            (DType::U8, [512, 512, 1], (9, 9), 1),   // 3.4, 15
+            (DType::U8, [512, 512, 1], (75, 3), 1),  // 3.2, 15
+            (DType::U8, [512, 512, 1], (3, 75), 0),  // 23, 11
+            (DType::I8, [512, 8, 1], (75, 3), 0),    // 54, 10
+            (DType::U8, [512, 8, 1], (3, 3), 1),     // 5.3, 10
+            (DType::U8, [64, 64, 1], (15, 15), 0),   // 38, 11
+            (DType::I8, [28, 28, 1], (3, 3), 1),     // 3.9, 8.6
+            (DType::U8, [224, 224, 3], (13, 13), 1), // 6.9, 8.5
+            (DType::U8, [512, 512, 3], (17, 17), 0), // 13, 7.6
+            (DType::F32, [64, 64, 1], (5, 5), 1),    // 6, 140
+            (DType::F32, [64, 64, 1], (15, 15), 1),  // 62, 990
+            (DType::F32, [8, 8, 1], (1, 301), 0),    // 3400, 1200
+            (DType::F32, [2, 3, 1], (5, 5), 0),      // 660, 120
+        ] {
+            assert_eq!(
+                networks(dtype, image, window),
+                taken,
+                "{dtype:?} {image:?} {window:?}"
+            );
+        }
+        // Faster, by the estimate, but for its scratch.
+        let (image, (wh, ww)) = ([12, 12, 3], (151, 151));
+        let buf = ViewBuffer::from_vec_with_shape(vec![0f64; 12 * 12 * 3], image.to_vec());
+        over_rows::<f64>(&buf, BorderMode::Zero, |image| {
+            assert!(time(&image, wh, ww) < selection_time(&image, wh, ww));
+            assert!(scratch_bytes(&image, wh, ww) > SCRATCH);
+            image.rows.concat()
+        });
+        assert_eq!(networks(DType::F64, image, (wh, ww)), 0);
+    }
+
+    /// A window that no small image repays a network for, in every dtype, one
+    /// whose counts outgrow 16 bits, one wider than any table of its columns
+    /// ([`TABLED`]), and one whose scratch outgrows [`SCRATCH`].
     #[test]
     fn large_windows_are_the_selection() {
         let mut random = Random(0x94d0_49bb_1331_11eb);
@@ -749,6 +810,9 @@ mod rank_filter_tests {
         let buf = image(DType::U8, [3, 4, 1], false, &mut random);
         assert!(257 * 257 > usize::from(u16::MAX));
         assert_selected(&buf, (257, 257), &[50.0], filtered);
+        for window in [(1, TABLED + 1), (TABLED + 1, 1)] {
+            assert_selected(&buf, window, &[50.0], by_columns);
+        }
         let buf = image(DType::F32, [2, 3, 1], false, &mut random);
         over_rows::<f32>(&buf, BorderMode::Zero, |image| {
             assert!(scratch_bytes(&image, 251, 251) > SCRATCH);
@@ -806,20 +870,6 @@ mod rank_filter_tests {
         }
     }
 
-    /// Spelled out, since the selection reads its border through the same
-    /// function: five pixels either side of `abc`.
-    #[test]
-    fn a_border_reads_these_pixels() {
-        for (border, want) in [
-            (BorderMode::Zero, ".....abc....."),
-            (BorderMode::Replicate, "aaaaaabcccccc"),
-            (BorderMode::Reflect, "bccbaabccbaab"),
-        ] {
-            let read = |i| rank_border(border, i, 3).map_or('.', |i| ['a', 'b', 'c'][i]);
-            assert_eq!((-5..8).map(read).collect::<String>(), want, "{border:?}");
-        }
-    }
-
     #[test]
     fn an_empty_image_has_no_window() {
         for shape in [vec![5, 0, 1], vec![0, 4, 3], vec![0, 4], vec![3, 4, 0]] {
@@ -831,23 +881,16 @@ mod rank_filter_tests {
         }
     }
 
-    /// The keys order as the f64 the selection reads, and give the element
-    /// back.
+    /// A NaN of either sign is selected last, and every other value by its
+    /// own key.
     #[test]
-    fn a_key_orders_as_the_element() {
-        let mut random = Random(0x9e6c_63d0_876a_3f6b);
-        for &dtype in DType::ALL {
-            let buf = image(dtype, [400, 1, 1], false, &mut random);
-            with_dtype!(dtype, T => {
-                let values = buf.as_slice::<T>();
-                for pair in values.windows(2) {
-                    let [a, b] = [pair[0], pair[1]];
-                    assert_eq!(a.key().cmp(&b.key()), a.to_f64().total_cmp(&b.to_f64()));
-                    assert_eq!(T::of_key(a.key()).to_f64().to_bits(), a.to_f64().to_bits());
-                }
-            });
+    fn every_nan_is_selected_last() {
+        for nan in [f32::NAN, -f32::NAN] {
+            assert!(nan.key_nan_last() > f32::INFINITY.key_nan_last());
+            assert!(f32::of_key(nan.key_nan_last()).is_nan());
         }
-        assert!(f32::NAN.key() > f32::INFINITY.key());
-        assert!((-f64::NAN).key() > f64::INFINITY.key());
+        for x in [f32::NEG_INFINITY, -0.0, 0.0, f32::INFINITY] {
+            assert_eq!(x.key_nan_last(), x.key());
+        }
     }
 }

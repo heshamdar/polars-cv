@@ -62,8 +62,9 @@ impl<F: Acc> Lane<F> for i16 {
 /// copied whole.
 ///
 /// Output row `y` reads source rows `y - half ..= y + half` only, each
-/// replicated or reflected into `0..h` (which lands no further from `y`), so
-/// rows `..min(y + half + 1, h)` loaded and the last `ksize` of them kept
+/// replicated or reflected into `0..h` (which lands no further from `y`, or
+/// anywhere under a kernel taller than the image, whose rows are all kept),
+/// so rows `..min(y + half + 1, h)` loaded and the last `ksize` of them kept
 /// are every row it needs.
 enum Rows<'a, T, F> {
     InPlace(Vec<&'a [F]>),
@@ -514,7 +515,7 @@ fn convolve_gather_row<T: ViewType, F: Acc + CastFrom<T>>(
     i16: CastFrom<T>,
 {
     let ksize = op.side();
-    let half = (ksize / 2) as i64;
+    let half = (ksize / 2) as isize;
     // The rows the taps read, each placed in `0..h` by the border rule once
     // for the whole output row (`None`: a zero border's row outside the
     // image); a sample is then an index into one. Looking a row up per
@@ -522,12 +523,7 @@ fn convolve_gather_row<T: ViewType, F: Acc + CastFrom<T>>(
     // Inline up to a 15x15 kernel: no allocation per call on small images.
     let window: smallvec::SmallVec<[Option<&[F]>; 15]> = (0..ksize)
         .map(|ky| {
-            let sy = y as i64 + ky as i64 - half;
-            let sy = match op.border {
-                BorderMode::Zero => (0..h as i64).contains(&sy).then_some(sy as usize),
-                BorderMode::Replicate => Some(sy.clamp(0, h as i64 - 1) as usize),
-                BorderMode::Reflect => Some(reflect_index(sy, h)),
-            };
+            let sy = op.border.index(y as isize + ky as isize - half, h);
             sy.map(|sy| rows.row(sy))
         })
         .collect();
@@ -537,7 +533,7 @@ fn convolve_gather_row<T: ViewType, F: Acc + CastFrom<T>>(
             let mut sum = F::zero();
             for (ky, row) in window.iter().enumerate() {
                 for kx in 0..ksize {
-                    let sx = x as i64 + kx as i64 - half;
+                    let sx = x as isize + kx as isize - half;
                     let pixel = sample_pixel(*row, w, c, ch, sx, op.border);
                     sum += kernel[ky * ksize + kx] * pixel;
                 }
@@ -555,34 +551,11 @@ fn sample_pixel<F: Acc>(
     w: usize,
     c: usize,
     ch: usize,
-    x: i64,
+    x: isize,
     border: BorderMode,
 ) -> F {
-    let Some(row) = row else {
-        return F::zero();
-    };
-    let sx = match border {
-        BorderMode::Zero => {
-            if x < 0 || x >= w as i64 {
-                return F::zero();
-            }
-            x as usize
-        }
-        BorderMode::Replicate => x.clamp(0, w as i64 - 1) as usize,
-        BorderMode::Reflect => reflect_index(x, w),
-    };
-    row[sx * c + ch]
-}
-
-/// Reflect an index about the edge: dcba|abcd|dcba
-#[inline]
-fn reflect_index(idx: i64, size: usize) -> usize {
-    if idx < 0 {
-        (-idx - 1).min(size as i64 - 1) as usize
-    } else if idx >= size as i64 {
-        let reflected = 2 * size as i64 - idx - 1;
-        reflected.max(0) as usize
-    } else {
-        idx as usize
+    match (row, border.index(x, w)) {
+        (Some(row), Some(x)) => row[x * c + ch],
+        _ => F::zero(),
     }
 }

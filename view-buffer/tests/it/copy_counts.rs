@@ -876,3 +876,37 @@ fn a_short_table_on_u16_allocates_no_domain_sized_table() {
         assert_eq!(count, 0, "{dtype:?}: {count} table-sized allocations");
     }
 }
+
+use view_buffer::ops::filter::BorderMode;
+use view_buffer::ops::reduction::Percent;
+use view_buffer::ops::Footprint;
+use view_buffer::{ImageOp, ImageOpKind, ViewDto};
+
+/// How far a window reaches past a small image is no reason to allocate: a
+/// `ksize` or a `width` comes from a column, and one value of it must not take
+/// memory for the whole process. (Of `u8` images: a rank filter of a wider
+/// dtype holds a window's values, however many.)
+#[test]
+fn a_window_far_larger_than_the_image_allocates_no_table() {
+    let image = ViewBuffer::from_vec((0..48).collect::<Vec<u8>>()).reshape(vec![4, 4, 3]);
+    let run = |kind: ImageOpKind| {
+        let expr = ViewExpr::new_source(image.clone()).apply_op(ViewDto::Image(ImageOp { kind }));
+        let (out, large) = large_allocations(1 << 20, || expr.plan().execute());
+        assert_eq!(out.shape(), image.shape());
+        large
+    };
+    let disk = |ksize| ImageOpKind::Dilate {
+        ksize,
+        iterations: 1,
+        footprint: Footprint::Disk,
+    };
+    assert_eq!(run(disk(20_000_001)), 0, "disk");
+    let wide = |height, width| ImageOpKind::RankFilter {
+        height,
+        width,
+        q: Percent::MEDIAN,
+        border: BorderMode::Reflect,
+    };
+    assert_eq!(run(wide(1, 200_001)), 0, "wide");
+    assert_eq!(run(wide(200_001, 1)), 0, "tall");
+}

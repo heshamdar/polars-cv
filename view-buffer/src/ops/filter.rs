@@ -31,6 +31,26 @@ crate::naming::named_variants!(BorderMode: "Border-handling mode for 2D convolut
     "reflect" => Reflect,
 });
 
+impl BorderMode {
+    /// The index inside an axis of `n >= 1` that index `i` reads, in it or
+    /// out of it; `None` for a zero. **The one reading of a border**: a
+    /// convolution, a rank filter and a `symmetric` pad all ask here, so a
+    /// window wider than the image goes on reflecting in each of them.
+    #[inline(always)]
+    pub(crate) fn index(self, i: isize, n: usize) -> Option<usize> {
+        let end = n as isize;
+        match self {
+            _ if (0..end).contains(&i) => Some(i as usize),
+            BorderMode::Zero => None,
+            BorderMode::Replicate => Some(i.clamp(0, end - 1) as usize),
+            BorderMode::Reflect => {
+                let at = i.rem_euclid(2 * end);
+                Some(at.min(2 * end - 1 - at) as usize)
+            }
+        }
+    }
+}
+
 /// Apply generic 2D convolution with an arbitrary kernel.
 ///
 /// Example:
@@ -188,5 +208,24 @@ pub fn apply_convolve2d(buf: &ViewBuffer, op: &ConvolveOp) -> ViewBuffer {
         out
     } else {
         out.cast(out_dtype)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Eight pixels either side of `abc`, spelled out: a window reaching past
+    /// the first reflection goes on reflecting.
+    #[test]
+    fn a_border_reads_these_pixels() {
+        for (border, want) in [
+            (BorderMode::Zero, "........abc........"),
+            (BorderMode::Replicate, "aaaaaaaaabccccccccc"),
+            (BorderMode::Reflect, "baabccbaabccbaabccb"),
+        ] {
+            let read = |i| border.index(i, 3).map_or('.', |i| ['a', 'b', 'c'][i]);
+            assert_eq!((-8..11).map(read).collect::<String>(), want, "{border:?}");
+        }
     }
 }

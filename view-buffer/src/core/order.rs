@@ -1,18 +1,21 @@
 //! The place of a value in its type's order: **the one mapping between an
 //! element and an integer that orders as it does.**
 //!
-//! A percentile selects by it, and an 8- or 16-bit element is counted
-//! ([`crate::kernels::counts`]) and looked up in a table by it.
+//! A percentile and a rank filter select by it, and an 8- or 16-bit element is
+//! counted ([`crate::kernels::counts`]) and looked up in a table by it.
+
+use num_traits::PrimInt;
 
 use crate::core::dtype::ViewType;
 
 /// An element type whose values are in one total order: the numbers', with
 /// `-0.0` before `0.0` and the NaNs outside the infinities (`total_cmp`'s).
 pub(crate) trait Ranked: ViewType {
-    /// An integer per value, in the values' order: the integers themselves,
-    /// a float's bits rearranged. Comparing two is one instruction, where
-    /// `total_cmp` is several.
-    type Key: Ord + Copy;
+    /// An integer per value, in the values' order: an integer moved to the
+    /// key's range, a float's bits rearranged. Comparing two is one
+    /// instruction, where `total_cmp` is several. Signed past 8 bits: SSE2
+    /// has a signed 16-bit min and max and no unsigned ones.
+    type Key: PrimInt + Send + Sync;
     /// How many values the type has, for a table with an entry for each;
     /// `usize::MAX`, more than any table holds, for the 32- and 64-bit types.
     const DOMAIN: usize;
@@ -33,17 +36,18 @@ const fn domain(bytes: usize) -> usize {
 }
 
 macro_rules! ranked_int {
-    ($($t:ty, $bits:ty;)+) => {$(
+    ($($t:ty, $key:ty, $bits:ty;)+) => {$(
         impl Ranked for $t {
-            type Key = $t;
+            type Key = $key;
             const DOMAIN: usize = domain(size_of::<$t>());
             #[inline(always)]
-            fn key(self) -> $t {
-                self
+            fn key(self) -> $key {
+                // The rank, counted from the key type's least value.
+                (self.wrapping_sub(<$t>::MIN) as $key).wrapping_add(<$key>::MIN)
             }
             #[inline(always)]
-            fn of_key(key: $t) -> $t {
-                key
+            fn of_key(key: $key) -> $t {
+                (key.wrapping_sub(<$key>::MIN) as $t).wrapping_add(<$t>::MIN)
             }
             #[inline(always)]
             fn rank(self) -> usize {
@@ -56,7 +60,12 @@ macro_rules! ranked_int {
         }
     )+};
 }
-ranked_int! { u8, u8; i8, u8; u16, u16; i16, u16; u32, u32; i32, u32; u64, u64; i64, u64; }
+ranked_int! {
+    u8, u8, u8; i8, u8, u8;
+    u16, i16, u16; i16, i16, u16;
+    u32, i32, u32; i32, i32, u32;
+    u64, i64, u64; i64, i64, u64;
+}
 
 macro_rules! ranked_float {
     ($($t:ty, $key:ty, $bits:ty;)+) => {$(
@@ -99,6 +108,7 @@ mod tests {
             let values: Vec<T> = (0..T::DOMAIN).map(T::of_rank).collect();
             assert!(values.windows(2).all(|w| w[0] < w[1]));
             assert!(values[0] == least && values[T::DOMAIN - 1] == greatest);
+            assert!(values.windows(2).all(|w| w[0].key() < w[1].key()));
             for (rank, &x) in values.iter().enumerate() {
                 assert_eq!(x.rank(), rank);
                 assert!(T::of_key(x.key()) == x);
@@ -108,6 +118,23 @@ mod tests {
         check(i8::MIN, i8::MAX);
         check(u16::MIN, u16::MAX);
         check(i16::MIN, i16::MAX);
+    }
+
+    /// A wider integer's keys order as it does, and give it back.
+    #[test]
+    fn a_wide_integers_key_orders_as_it_does() {
+        fn check<T: Ranked + Ord + std::fmt::Debug>(values: &[T]) {
+            for a in values {
+                assert_eq!(T::of_key(a.key()), *a);
+                for b in values {
+                    assert_eq!(a.key().cmp(&b.key()), a.cmp(b), "{a:?} {b:?}");
+                }
+            }
+        }
+        check(&[0, 1, i32::MAX as u32, 1 << 31, u32::MAX]);
+        check(&[i32::MIN, -1, 0, 1, i32::MAX]);
+        check(&[0, 1, i64::MAX as u64, 1 << 63, u64::MAX]);
+        check(&[i64::MIN, -1, 0, 1, i64::MAX]);
     }
 
     /// A float's keys order as `total_cmp` does, and give its bits back.
