@@ -704,21 +704,6 @@ impl ViewBuffer {
         }
     }
 
-    /// Read a single-element buffer's value as `f64`, whatever its dtype.
-    ///
-    /// The dtype-dispatched counterpart of `as_slice::<T>()[0]` for callers
-    /// that treat one-element results as scalars (e.g. global reductions).
-    /// Returns `None` when the buffer does not hold exactly one element.
-    pub fn scalar_f64(&self) -> Option<f64> {
-        if self.layout.shape.iter().product::<usize>() != 1 {
-            return None;
-        }
-        let contig = self.to_contiguous();
-        Some(with_dtype!(contig.dtype(), T => {
-            <f64 as crate::core::convert::CastFrom<T>>::cast_from(contig.as_slice::<T>()[0])
-        }))
-    }
-
     /// Returns a unique identifier for the underlying storage.
     /// Used for zero-copy verification in tests.
     pub fn storage_id(&self) -> usize {

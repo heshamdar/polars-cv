@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
 use crate::graph::node_output::NodeOutput;
+use crate::graph::types::OutputSpec;
 use view_buffer::ops::Domain;
 use view_buffer::{ViewBuffer, ViewDto};
 
@@ -1736,4 +1737,30 @@ fn a_shared_decode_takes_the_widest_window_of_its_readers() {
     let operand = r#"[{"op": "crop", "top": 0, "left": 0, "height": 5, "width": 4},
                       {"op": "resize_like", "like": "n0", "filter": "nearest"}]"#;
     assert_eq!(shared_hint(&[TOP, operand], false), DecodeHint::default());
+}
+
+/// A scalar's dtype is held to the plan, as a buffer's is: its column would
+/// take an f32 planned as an f64, already rounded, without a word.
+#[test]
+fn a_scalar_of_another_dtype_than_planned_is_refused() {
+    use view_buffer::{DType, PlannedDType};
+    let spec = |expected_dtype| OutputSpec {
+        node: "n".to_string(),
+        sink: None,
+        expected_domain: Domain::Scalar,
+        expected_dtype,
+        expected_shape: None,
+        expected_ndim: None,
+        expected_channels: None,
+    };
+    let one = NodeOutput::from_one_value(ViewBuffer::from_vec(vec![0.1f32])).unwrap();
+    let check = |dtype| validate_output_schema("_output", &spec(dtype), &one);
+    check(PlannedDType::Known(DType::F32)).unwrap();
+    check(PlannedDType::SomeFloat).unwrap();
+    check(PlannedDType::Unknown).unwrap();
+    let refused = check(PlannedDType::Known(DType::F64)).unwrap_err();
+    assert!(
+        refused.contains("planned dtype f64 but execution produced F32"),
+        "{refused}"
+    );
 }

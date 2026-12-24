@@ -83,8 +83,7 @@ pub(crate) fn check_output_before_column(
 }
 
 /// A scalar output's column dtype: its planned dtype (a count cast to `u32`
-/// is a `UInt32` column), or Float64 when the plan does not know it. Every
-/// scalar travels as an f64 per row, which holds the value it was cast to.
+/// is a `UInt32` column), or Float64 when the plan does not know it.
 fn scalar_dtype(spec: &OutputSpec) -> DataType {
     match spec.expected_dtype {
         view_buffer::PlannedDType::Known(dtype) => crate::graph::decode::polars_dtype_for(dtype),
@@ -407,9 +406,12 @@ pub(crate) fn build_series_from_spec(
                 RowResult::Scalar(s) => Ok(s),
                 other => Err(other.variant_name()),
             })?;
-            Float64Chunked::from_iter_options(name, rows.into_iter())
-                .into_series()
-                .cast(&scalar_dtype(spec))
+            let values: Vec<AnyValue> = rows
+                .into_iter()
+                .map(|row| row.unwrap_or(AnyValue::Null))
+                .collect();
+            // Every value has the planned dtype: `validate_output_schema`.
+            Series::from_any_values_and_dtype(name, &values, &scalar_dtype(spec), true)
         }
         SinkKind::VectorList => {
             let rows: Vec<TypedListRow> = convert_rows(kind, data, |r| match r {
@@ -776,6 +778,27 @@ pub(super) fn build_typed_array_series_from_rows_with_dtype(
     }
     Series::from_arrow(name, array)
 }
+/// The value a scalar's buffer holds, in its own dtype.
+fn one_value(one: &ViewBuffer) -> Result<AnyValue<'static>, String> {
+    if element_count(one) != 1 {
+        return Err(format!("internal: a scalar of shape {:?}", one.shape()));
+    }
+    // One element is packed, whatever its strides.
+    let one = one.to_contiguous();
+    Ok(match one.dtype() {
+        DType::U8 => one.as_slice::<u8>()[0].into(),
+        DType::I8 => one.as_slice::<i8>()[0].into(),
+        DType::U16 => one.as_slice::<u16>()[0].into(),
+        DType::I16 => one.as_slice::<i16>()[0].into(),
+        DType::U32 => one.as_slice::<u32>()[0].into(),
+        DType::I32 => one.as_slice::<i32>()[0].into(),
+        DType::U64 => one.as_slice::<u64>()[0].into(),
+        DType::I64 => one.as_slice::<i64>()[0].into(),
+        DType::F32 => one.as_slice::<f32>()[0].into(),
+        DType::F64 => one.as_slice::<f64>()[0].into(),
+    })
+}
+
 /// The buffer behind a node output, or an error naming what was there instead.
 fn require_buffer<'a>(
     output: &'a NodeOutput,
@@ -917,7 +940,16 @@ pub(crate) fn encode_node_output(
             ),
         },
         SinkKind::Scalar => match output {
-            NodeOutput::Scalar(val) => Ok(OutputValue::Scalar(*val)),
+            NodeOutput::Scalar(one) => {
+                // Published as Float64 where the plan does not know the dtype.
+                match spec.expected_dtype {
+                    PlannedDType::Known(_) => one_value(one),
+                    PlannedDType::SomeFloat | PlannedDType::Unknown => {
+                        one_value(&one.cast_to(DType::F64))
+                    }
+                }
+                .map(OutputValue::Scalar)
+            }
             _ => Err(format!(
                 "the output's own type planned a scalar output, but execution produced {:?}.",
                 output.domain()

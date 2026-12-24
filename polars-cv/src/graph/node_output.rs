@@ -24,8 +24,9 @@ pub(crate) enum NodeOutput {
         members: Arc<Vec<Outline>>,
         dropped_nulls: usize,
     },
-    /// Single scalar value.
-    Scalar(f64),
+    /// A single value: a buffer of one element, in its own dtype, so that an
+    /// op in the next node reads what it would have read in this one.
+    Scalar(Arc<ViewBuffer>),
     /// Multiple scalar values (bbox, centroid, etc.).
     Vector(Arc<Vec<f64>>),
 }
@@ -90,9 +91,21 @@ impl NodeOutput {
         }
     }
 
-    /// Create a Scalar output.
+    /// Create a Scalar output from the one-value buffer an op gave; any other
+    /// buffer is an internal error, reported by its shape.
+    pub(crate) fn from_one_value(one: ViewBuffer) -> Result<Self, String> {
+        match one.shape().iter().product() {
+            1usize => Ok(NodeOutput::Scalar(Arc::new(one))),
+            _ => Err(format!(
+                "internal: an op over scalars gave shape {:?}",
+                one.shape()
+            )),
+        }
+    }
+
+    /// Create a Scalar output of a measure, in f64.
     pub(crate) fn from_scalar(val: f64) -> Self {
-        NodeOutput::Scalar(val)
+        NodeOutput::Scalar(Arc::new(ViewBuffer::from_scalar(val)))
     }
 
     /// Create a Vector output.

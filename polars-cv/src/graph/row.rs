@@ -206,12 +206,7 @@ pub(crate) fn run_step(
             // planner reads) decides scalar vs buffer — not the result's
             // shape, which is also [1] for an axis reduction of a 1-D buffer.
             if op.output_domain() == Domain::Scalar {
-                result.scalar_f64().map(NodeOutput::Scalar).ok_or_else(|| {
-                    named(format!(
-                        "a scalar reduction produced shape {:?}",
-                        result.shape()
-                    ))
-                })
+                NodeOutput::from_one_value(result).map_err(named)
             } else {
                 Ok(NodeOutput::from_buffer(result))
             }
@@ -243,9 +238,7 @@ pub(crate) fn run_step(
                 let [a, b] = exactly(name, buffers()?)?;
                 let out = op.execute(&a, &b);
                 if scalar {
-                    out.scalar_f64()
-                        .map(NodeOutput::Scalar)
-                        .ok_or_else(|| named(format!("two scalars gave shape {:?}", out.shape())))
+                    NodeOutput::from_one_value(out).map_err(named)
                 } else {
                     Ok(NodeOutput::from_buffer(out))
                 }
@@ -482,9 +475,7 @@ fn read_buffer(
         NodeOutput::Buffer(buf) => Ok(Arc::clone(buf)),
         // A scalar, where the step declares it reads one, is a one-value
         // buffer; the step gives a scalar back.
-        NodeOutput::Scalar(value) if accepted.contains(&Domain::Scalar) => {
-            Ok(Arc::new(ViewBuffer::from_scalar(*value)))
-        }
+        NodeOutput::Scalar(one) if accepted.contains(&Domain::Scalar) => Ok(Arc::clone(one)),
         NodeOutput::Vector(vals) if accepted.contains(&Domain::Vector) => {
             Ok(Arc::new(ViewBuffer::from_vec(vals.as_ref().clone())))
         }

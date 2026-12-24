@@ -14,8 +14,8 @@
 //! other two ended in `_ => Binary`, so a pair added to the first two and
 //! forgotten in the last two published (say) `List(Float64)` at plan time and
 //! produced an all-null **Binary** column at execution — with
-//! `validate_output_schema` unable to see it, because it returns early for any
-//! non-buffer output. That is not hypothetical: the `("vector", "array")` pair
+//! `validate_output_schema` unable to see it, because it returns early for a
+//! vector or a contour. That is not hypothetical: the `("vector", "array")` pair
 //! was once added to the schema half without the encode half, and the comment
 //! on `encode_node_output` records that "the pairs that did work did so by
 //! coincidence of the two dispatches agreeing, not by construction."
@@ -54,7 +54,7 @@ pub(crate) enum SinkKind {
     BufferList,
     /// `buffer` × `array` — fixed-shape `Array`.
     BufferArray,
-    /// A scalar's own type — `Float64`.
+    /// A scalar's own type — its planned dtype, `Float64` unless cast.
     Scalar,
     /// A vector's own type — a `List`.
     VectorList,
@@ -234,7 +234,7 @@ mod tests {
             let foreign = if kind == SinkKind::Scalar {
                 RowResult::Binary(Some(vec![1]))
             } else {
-                RowResult::Scalar(Some(1.0))
+                RowResult::Scalar(Some(1.0.into()))
             };
             let result = build_series_from_spec("o".into(), &spec, vec![vec![foreign]], None);
             assert!(

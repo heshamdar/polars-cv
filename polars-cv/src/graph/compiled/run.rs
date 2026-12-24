@@ -808,17 +808,15 @@ pub(super) fn run_segment(
     // A scalar runs as a one-value buffer and comes back a scalar: the
     // planner admits only ops that map it value by value
     // (`GraphStep::input_domains`).
-    if let NodeOutput::Scalar(value) = output {
-        let one = NodeOutput::from_buffer(ViewBuffer::from_scalar(value));
-        let (out, planned) = run_segment(one, ops, cache, cfg)?;
-        let value = out
-            .as_buffer()
-            .and_then(|b| b.scalar_f64())
-            .ok_or_else(|| {
-                "internal: a value-by-value segment over a scalar gave more than one value"
-                    .to_string()
-            })?;
-        return Ok((NodeOutput::Scalar(value), planned));
+    if let NodeOutput::Scalar(one) = output {
+        let (out, planned) = run_segment(NodeOutput::Buffer(one), ops, cache, cfg)?;
+        return match out {
+            NodeOutput::Buffer(one) => Ok((NodeOutput::Scalar(one), planned)),
+            other => Err(format!(
+                "internal: a segment over a scalar gave a {:?}",
+                other.domain()
+            )),
+        };
     }
     // Taken by value, so a buffer nothing else holds reaches the segment as
     // its sole owner and a fused kernel can write it in place. Cloning it out
@@ -905,7 +903,7 @@ pub(super) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-/// Validate that a buffer output's produced schema matches the plan.
+/// Validate that a buffer's or a scalar's produced schema matches the plan.
 ///
 /// This is the runtime `plan == data` guard: the schema the Python planner
 /// inferred from the ops' view-buffer contracts (dtype, rank, per-dim shape)
@@ -914,16 +912,15 @@ pub(super) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 /// condition — so it hard-errors.
 ///
 /// Only known facts are checked (`"auto"`/`None` = genuinely unknown, skipped).
-/// Restricted to buffer-domain outputs without a re-encoding: vector/scalar/
-/// contour outputs ride a raw buffer whose rank differs from the logical one
-/// (e.g. histogram buckets = `[n, fields]` behind a rank-1 vector), so their raw
-/// buffer shape is intentionally not the planned schema.
-fn validate_output_schema(
+/// Rank and shape are checked of buffer-domain outputs only: no other domain
+/// has a planned shape ([`OutputSpec::planned`]), and a scalar, of rank 0 in the
+/// plan, is a buffer of one element.
+pub(super) fn validate_output_schema(
     alias: &str,
     spec: &OutputSpec,
     output: &NodeOutput,
 ) -> Result<(), String> {
-    let Some(buf) = output.as_buffer() else {
+    let (NodeOutput::Buffer(buf) | NodeOutput::Scalar(buf)) = output else {
         return Ok(());
     };
 

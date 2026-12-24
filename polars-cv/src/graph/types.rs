@@ -114,8 +114,8 @@ impl OutputSpec {
 pub(crate) enum RowResult {
     /// Binary data (images, blobs, etc.)
     Binary(Option<Vec<u8>>),
-    /// Scalar value (reduce operations)
-    Scalar(Option<f64>),
+    /// Scalar value (reduce operations), as `OutputValue::Scalar`.
+    Scalar(Option<AnyValue<'static>>),
     /// Vector of f64 values
     Vector(Option<Vec<f64>>),
     /// Contour geometry data
@@ -572,7 +572,9 @@ impl UnifiedGraph {
 pub(crate) enum OutputValue {
     Binary(Vec<u8>),
     Contours(Arc<Vec<Outline>>),
-    Scalar(f64),
+    /// The value in its own dtype, never by way of an f64, which rounds an
+    /// integer past 2^53.
+    Scalar(AnyValue<'static>),
     Vector(Arc<Vec<f64>>),
     /// A row of the "list" sink: its buffer, in any layout and shape. The
     /// elements are copied once, straight into the column's values

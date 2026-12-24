@@ -658,13 +658,13 @@ mod tests {
         };
         for dtype in [DType::U8, DType::I16, DType::F32, DType::F64] {
             let buf = ViewBuffer::from_vec_with_shape(data.clone(), vec![331]).cast(dtype);
-            let alone = |name: &str| op(name, None).execute(&buf).scalar_f64().unwrap().to_bits();
+            let alone = |name: &str| op(name, None).execute(&buf).as_slice::<f64>()[0].to_bits();
             for first in 0..all.len() {
                 let sum = SharedSum::default();
                 for name in all.iter().cycle().skip(first).take(all.len()) {
                     let shared = op(name, None).execute_sharing(&buf, &sum);
                     assert_eq!(
-                        shared.scalar_f64().unwrap().to_bits(),
+                        shared.as_slice::<f64>()[0].to_bits(),
                         alone(name),
                         "{name} {dtype:?}"
                     );
@@ -675,8 +675,7 @@ mod tests {
                 let planted = SharedSum::new(Some(12345.0));
                 let got = op(name, None)
                     .execute_sharing(&buf, &planted)
-                    .scalar_f64()
-                    .unwrap();
+                    .as_slice::<f64>()[0];
                 let starts_from_it = ["sum", "mean", "std", "sample_std"].contains(&name);
                 assert_eq!(
                     got.to_bits() != alone(name),
@@ -686,7 +685,7 @@ mod tests {
                 // Along an axis each line has its own sum.
                 let lines = op(name, Some(0)).execute_sharing(&buf, &planted);
                 assert_eq!(
-                    lines.scalar_f64().unwrap().to_bits(),
+                    lines.as_slice::<f64>()[0].to_bits(),
                     alone(name),
                     "{name} along an axis"
                 );
@@ -851,7 +850,7 @@ mod tests {
                     for view in layouts(&base) {
                         let all = view.to_contiguous();
                         for &reduction in &reductions {
-                            let got = reduce_by(&view, reduction, None, None).scalar_f64().unwrap();
+                            let got = reduce_by(&view, reduction, None, None).as_slice::<f64>()[0];
                             let want = one_line(all.as_slice::<T>(), reduction);
                             assert!(same(got, want), "{reduction:?} {dtype:?} {shape:?}: {got} is not {want}");
                         }

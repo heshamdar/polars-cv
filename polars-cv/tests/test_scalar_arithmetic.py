@@ -12,14 +12,22 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 import pytest
+from polars.testing import assert_series_equal
 
-from polars_cv import Pipeline
+from polars_cv import OptFlags, Pipeline
 from polars_cv._ops_generated import OP_DOMAINS
 from polars_cv.lazy import LazyPipelineExpr
 from tests._op_cases import OP_CASES
 from tests.conftest import plugin_required
 
 VALUES = [[3.0, -1.5, 4.25], [0.0, 2.0, 0.5]]
+PL_DTYPES = {
+    "u8": pl.UInt8,
+    "i8": pl.Int8,
+    "i32": pl.Int32,
+    "u64": pl.UInt64,
+    "i64": pl.Int64,
+}
 
 
 def _frame() -> pl.DataFrame:
@@ -94,6 +102,90 @@ def test_two_scalars_combine(op: str, fn) -> None:
     out = _frame().select(v=getattr(a, op)(b).sink())["v"]
     want = [fn(np.sum(x), np.max(y)) for x, y in zip(VALUES, _frame()["b"].to_list())]
     np.testing.assert_array_equal(out.to_numpy(), np.asarray(want, np.float64))
+
+
+#: Integers for scalars: some that wrap or saturate, and for 64 bits some whose
+#: results an f64 rounds.
+INTEGERS = {
+    "u8": [0, 127, 200],
+    "i8": [-128, 5, 127],
+    "i32": [-7, 2**31 - 1],
+    "u64": [5, 2**53, 2**63],
+    "i64": [-(2**63), 2**53],
+}
+
+
+@plugin_required
+@pytest.mark.parametrize("dtype", INTEGERS)
+@pytest.mark.parametrize("op", SCALAR_OPS)
+def test_an_op_maps_an_integer_scalar_as_a_one_value_buffer(
+    op: str, dtype: str
+) -> None:
+    """In its own dtype, there and in the column: neither by way of an f64."""
+    _, kwargs = OP_CASES[op]
+    frame = pl.DataFrame(
+        {"a": [[v] for v in INTEGERS[dtype]]}, schema={"a": pl.List(PL_DTYPES[dtype])}
+    )
+    one = pl.col("a").cv.pipe(Pipeline().source("list", dtype=dtype))
+    try:
+        got = getattr(one.reduce("max").cast(dtype), op)(**kwargs)
+    except ValueError:
+        return  # Refused where it is built: the test above holds how.
+    out = frame.select(v=got.sink(opt_flags=OptFlags.none()))["v"]
+    want = frame.select(v=getattr(one, op)(**kwargs).sink("list"))["v"].list.first()
+    assert_series_equal(out, want, check_exact=True)
+
+
+#: Ops on a scalar cast to an integer dtype, each giving another value of the
+#: same number in f64.
+CAST_SCALARS = {
+    "u8 to i8 wraps": (Pipeline().reduce("max").cast("u8"), Pipeline().cast("i8"), -56),
+    "i32 invert": (Pipeline().reduce("min").cast("i32"), Pipeline().invert(), -128),
+    "u8 gamma": (
+        Pipeline().reduce("max").cast("u8"),
+        Pipeline().adjust_gamma(1.5).cast("f32"),
+        177.12,
+    ),
+}
+
+
+@plugin_required
+@pytest.mark.parametrize("name", CAST_SCALARS)
+def test_a_scalar_keeps_its_dtype_from_node_to_node(name: str) -> None:
+    """However the graph is cut into nodes: one fused pipeline, one with every
+    pass off, and one whose cast scalar is an output of its own."""
+    first, then, want = CAST_SCALARS[name]
+    frame = pl.DataFrame({"a": [[127, 200]]}, schema={"a": pl.List(pl.UInt8)})
+    image = pl.col("a").cv.pipe(Pipeline().source("list", dtype="u8"))
+    cast = image.pipe(first).alias("cast")
+    value = cast.pipe(then).alias("value")
+    got = [
+        frame.select(o=value.sink())["o"][0],
+        frame.select(o=value.sink(opt_flags=OptFlags.none()))["o"][0],
+        frame.select(o=cast.merge_pipe(value).sink())["o"][0]["value"],
+    ]
+    assert got == pytest.approx([want] * 3, abs=0.01)
+
+
+@plugin_required
+@pytest.mark.parametrize(
+    ("dtype", "x", "y"), [("u8", 127, 200), ("i64", 2**53, 1), ("u64", 2**63, 1)]
+)
+@pytest.mark.parametrize(
+    "op", ["add", "subtract", "multiply", "blend", "bitwise_and", "bitwise_or"]
+)
+def test_two_cast_scalars_combine_as_one_value_buffers(
+    op: str, dtype: str, x: int, y: int
+) -> None:
+    """In their own dtype: 127 + 200 in f64 is no u8, and was null."""
+    lists = pl.List(PL_DTYPES[dtype])
+    frame = pl.DataFrame({"a": [[x]], "b": [[y]]}, schema={"a": lists, "b": lists})
+    a, b = (pl.col(c).cv.pipe(Pipeline().source("list", dtype=dtype)) for c in "ab")
+    left, right = (one.reduce("max").cast(dtype) for one in (a, b))
+    buffers = getattr(a, op)(b).sink("list")
+    one = getattr(left, op)(right).sink()
+    row = frame.select(buffers=buffers, one=one)
+    assert row["one"].to_list() == row["buffers"][0].to_list()
 
 
 @plugin_required
