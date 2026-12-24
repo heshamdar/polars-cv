@@ -303,7 +303,8 @@ pub(crate) fn pool_blocks(
     let values = buf.cast_to(DType::F64).to_contiguous();
     let values = values.as_slice::<f64>();
     let mut out = Vec::with_capacity(oh * ow * c);
-    let mut block = Vec::with_capacity(bh * bw);
+    // A block past the image holds the image, not its own size.
+    let mut block = Vec::with_capacity(bh.min(h) * bw.min(w));
     for by in 0..oh {
         for bx in 0..ow {
             for ch in 0..c {
@@ -790,8 +791,12 @@ mod tests {
         // more 16-bit values than an i32 adds up.
         &[6, 5, 4],
         &[5, 3],
+        &[60, 7],
+        &[60, 8],
         &[300, 16],
         &[40, 17],
+        &[5, 256],
+        &[5, 700],
         &[2, 70, 3],
         &[70_000, 2],
         &[64, 48, 3],

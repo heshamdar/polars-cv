@@ -49,6 +49,8 @@ is in the git history of this file.
 - `add`, `divide` and the other two-input ops work on areas, perimeters,
   shapes and `label_reduce` scores; they failed on every row.
 - `convert_color` from Lab to Lab no longer fails on images that are not `f32`.
+- `block_reduce` with a block far larger than the image no longer aborts the
+  process for lack of memory.
 - An out-of-bounds crop after a filter is refused with the crop as written, not
   with the optimizer's grown window.
 - A 4:4:0 JPEG decoded as luma (`decode_from_plan="approximate"` before a
@@ -60,7 +62,8 @@ is in the git history of this file.
 - JPEG decoding is 1.5x as fast on photos, 1.7x to 2x with
   `decode_max_size`, and up to 7x for a progressive JPEG at 1/8 scale.
 - Lossy WebP decoding is 1.6x as fast.
-- `median_filter` and `rank_filter` are 8x to 270x as fast.
+- `median_filter` and `rank_filter` are 8x to 270x as fast on images, 2x to 8x
+  on thumbnails of 28 pixels a side or fewer.
 - `canny` is 4x to 10x as fast on `u8` images, 1.6x to 6x on others.
 - `erode`, `dilate` and the other morphology ops are 1.7x as fast at
   `ksize=3` and 3x to 5x at `ksize=15`.

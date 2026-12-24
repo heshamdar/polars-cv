@@ -377,3 +377,35 @@ fn a_flip_names_each_axis_once() {
     let empty = ViewBuffer::from_vec_with_shape(Vec::<u8>::new(), vec![0, 3]);
     assert!(empty.flip(&[0]).to_contiguous().as_slice::<u8>().is_empty());
 }
+
+/// A block or a window has no pixels but the image's: one of any size is
+/// reduced for what the image holds, or refused, not allocated.
+#[test]
+fn a_block_far_larger_than_the_image_is_the_image() {
+    use view_buffer::ops::reduction::{Percent, Reduction, ReductionOp, Statistic};
+    use view_buffer::ops::BorderMode;
+    use view_buffer::{ImageOpKind, ViewBuffer};
+    let image = ViewBuffer::from_vec_with_shape((0..12u8).collect(), vec![3, 4]);
+    let blocks = ReductionOp::Blocks {
+        height: u32::MAX,
+        width: u32::MAX,
+        reduction: Reduction::Named(Statistic::Mean),
+    };
+    let mean = blocks.execute(&image);
+    assert_eq!(
+        (mean.shape(), mean.as_slice::<f64>()),
+        (&[1, 1][..], &[5.5][..])
+    );
+    let filter = |height, width| {
+        let filter: ImageOpKind = ImageOpKind::RankFilter {
+            height,
+            width,
+            q: Percent::MEDIAN,
+            border: BorderMode::Replicate,
+        };
+        filter.check()
+    };
+    assert!(filter(65_535, 65_535).is_ok());
+    let refused = filter(65_537, 65_537).unwrap_err();
+    assert!(refused.contains("65537 x 65537"), "{refused}");
+}
