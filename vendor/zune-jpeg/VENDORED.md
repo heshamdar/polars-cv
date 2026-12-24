@@ -15,36 +15,43 @@ None changes a pixel of a valid file: the release's output is
 libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
 `view-buffer/tests/it/jpeg_scaled.rs`.
 
-- **`JpegDecoder::decode_sound`** (new modules `src/baseline.rs`,
-  `src/lanes.rs` with `src/lanes/shared.rs`, `src/idct/neon_rows.rs`,
-  `src/idct/neon_reduced.rs`, `src/team.rs`; 64-bit ARM only): a second decode
-  beside the release's, for undamaged baseline files in one scan, with 4:4:4,
-  4:2:2, 4:4:0 or 4:2:0 chroma or none: most photos. It gives `decode`'s
-  pixels, or `None` and leaves the decoder as it was, so a file it gives up on
-  is the release's to decode, damage and all. Two to three times as fast (one
-  core of an Apple M4 Max, us a file: COCO photos 931 to 424, 4:2:0 ones of the
-  same size 550 to 278, at half the size 508 to 211, 11 megapixels 17,600 to
-  9,000). Four parts:
-  - *The scan* is decoded by five lanes in one loop on one core, each in its
-    own part, which fill each other's waits. A lane that starts in the middle
+- **`JpegDecoder::decode_sound`** (new modules `src/baseline.rs`, `src/lanes.rs`
+  with `src/lanes/shared.rs`, `src/idct/neon_rows.rs`,
+  `src/idct/neon_reduced.rs`, `src/progressive.rs`, `src/scans.rs`,
+  `src/team.rs`; 64-bit ARM only): a second decode beside the release's, for
+  undamaged files, baseline in one scan or progressive, with 4:4:4, 4:2:2, 4:4:0
+  or 4:2:0 chroma or none: most photos. It gives `decode`'s pixels, or `None`
+  and leaves the decoder as it was, so a file it gives up on is the release's to
+  decode, damage and all. Two to three times as fast (one core of an Apple M4
+  Max, us a file: COCO photos 931 to 424, 4:2:0 ones of the same size 550 to
+  278, at half the size 508 to 211, progressive ones 1560 to 500, 11 megapixels
+  17,600 to 9,000). Five parts:
+  - *The scan* is decoded by five lanes in one loop on one core, each in its own
+    part, which fill each other's waits. A lane that starts in the middle
     guesses where a block starts and is believed from where the lane before it
-    meets it (Klein and Wiseman, "Parallel Huffman Decoding with Applications
-    to JPEG Files", 2003); restart intervals need no guess. No unsafe code.
+    meets it (Klein and Wiseman, "Parallel Huffman Decoding with Applications to
+    JPEG Files", 2003); restart intervals need no guess. No unsafe code.
   - *The inverse DCT* runs over a row of MCUs at a time, sorted by how many
     coefficients the blocks have, columns first from the file's own order: 42
-    cycles a block where the kernels for one block take about 85. It has
-    kernels for 8x8, 4x4, 2x2 and 1x1 samples a block, for the full size and a
-    half, a quarter and an eighth of it.
+    cycles a block where the kernels for one block take about 85. It has kernels
+    for 8x8, 4x4, 2x2 and 1x1 samples a block, for the full size and a half, a
+    quarter and an eighth of it.
   - *Upsampling and colour* are the release's, a row of MCUs at a time.
-  - *A megapixel or more* is shared between the caller's threads (`Team`), if it
-    has any idle: each decodes a stretch of the scan from a guess, the stretches
-    are joined, and bands of rows are rendered. 11 megapixels take 2.1 ms on 14
-    cores. That holds the image's coefficients: as much memory as its pixels, or
-    twice that where chroma is not subsampled.
+  - *Progressive files*: the scans go on together, 128 blocks at a time, each
+    after those it refines, so that the blocks stay in the cache. Up to three of
+    them run in one loop on one core. For a refinement it is counted beforehand
+    how many coefficients come before each zero of a block, so that a symbol
+    takes a lookup and no branch.
+  - *A baseline file of a megapixel or more* is shared between the caller's
+    threads (`Team`), if it has any idle: each decodes a stretch of the scan
+    from a guess, the stretches are joined, and bands of rows are rendered. 11
+    megapixels take 2.1 ms on 14 cores. That holds the image's coefficients: as
+    much memory as its pixels, or twice that where chroma is not subsampled.
 
-  Guarded by `view-buffer/tests/it/jpeg_sound.rs`: random files, extreme
-  values and damaged files held to `decode`, at every size and shared or not.
-  When it was written, 158,000 damaged photos gave no other pixel either.
+  Guarded by `view-buffer/tests/it/jpeg_sound.rs` and `jpeg_progressive.rs`:
+  random files, extreme values and damaged files held to `decode`, at every size
+  and shared or not. When they were written, a million damaged files gave no
+  other pixel either.
 - **AC symbols two at a time** (new module `src/ac_pairs.rs`, one table a
   baseline AC Huffman table, read by `decode_mcu_block_fast`): one lookup of
   the 10-bit lookahead gives every whole symbol in it, up to two coefficients

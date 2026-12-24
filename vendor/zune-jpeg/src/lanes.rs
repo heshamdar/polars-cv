@@ -686,7 +686,7 @@ const MOST_BYTES: usize = 1 << 29;
 
 /// Append `bytes` to `data` without the zero after each 0xFF, up to an 0xFF
 /// that has another byte after it, or none: how many bytes that takes in.
-fn unstuff(bytes: &[u8], data: &mut Vec<u8>) -> usize {
+pub(crate) fn unstuff(bytes: &[u8], data: &mut Vec<u8>) -> usize {
     let start = data.len();
     data.resize(start + bytes.len(), 0);
     let out = &mut data[start..];

@@ -29,6 +29,7 @@ mod gamma_dtype_range;
 mod identity_rule_contract;
 mod inflate;
 mod integration_plan;
+mod jpeg_progressive;
 mod jpeg_scaled;
 mod jpeg_sound;
 mod kernel_golden;

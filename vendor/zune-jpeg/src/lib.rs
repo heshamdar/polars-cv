@@ -389,10 +389,28 @@ mod marker;
 mod mcu;
 mod mcu_prog;
 mod misc;
+#[cfg(all(
+    feature = "std",
+    feature = "scaled",
+    feature = "neon",
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+mod progressive;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(feature = "scaled")]
 mod scaled;
+#[cfg(all(
+    feature = "std",
+    feature = "scaled",
+    feature = "neon",
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+mod scans;
 mod team;
 mod unsafe_utils;
 mod unsafe_utils_avx2;

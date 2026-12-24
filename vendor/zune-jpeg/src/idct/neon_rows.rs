@@ -341,7 +341,7 @@ impl Lists {
 
 /// Eight values from `at` on.
 #[inline]
-pub(super) fn load(values: &[i16; 64], at: usize) -> int16x8_t {
+pub(crate) fn load(values: &[i16; 64], at: usize) -> int16x8_t {
     let values = &values[at..at + 8];
     // SAFETY: eight values are read, which `values` has.
     unsafe { vld1q_s16(values.as_ptr()) }
@@ -354,7 +354,7 @@ fn load_words(values: &[i16; 8]) -> int16x8_t {
 }
 
 #[inline]
-pub(super) fn load_bytes(values: &[u8; 16]) -> uint8x16_t {
+pub(crate) fn load_bytes(values: &[u8; 16]) -> uint8x16_t {
     // SAFETY: sixteen bytes are read, which `values` has.
     unsafe { vld1q_u8(values.as_ptr()) }
 }

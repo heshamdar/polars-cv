@@ -96,7 +96,10 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         }
         let frame = self.sound_frame()?;
         let start = self.stream.position().ok()?;
-        let pixels = with_room(|room| self.decode_frame(&frame, room, team));
+        let pixels = match self.is_progressive {
+            true => self.decode_scans(&frame),
+            false => with_room(|room| self.decode_frame(&frame, room, team))
+        };
         self.stream.set_position(start as usize).ok()?;
         pixels
     }
@@ -111,19 +114,21 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             _ => return None
         };
         let sof = &self.info.sof;
-        let baseline = self.info.pixel_density == 8
-            && !self.is_arithmetic
-            && matches!(sof, SOFMarkers::BaselineDct | SOFMarkers::ExtendedSequentialHuffman);
+        let baseline =
+            matches!(sof, SOFMarkers::BaselineDct | SOFMarkers::ExtendedSequentialHuffman)
+                && usize::from(self.num_scans) == self.components.len()
+                && width * height > WORTHWHILE_PIXELS;
+        let progressive =
+            matches!(sof, SOFMarkers::ProgressiveDctHuffman) && self.restart_interval == 0;
+        let huffman = (baseline || progressive)
+            && self.info.pixel_density == 8
+            && !self.is_arithmetic;
         // What the release's loop does besides decoding.
         let watched = self.options.strict_mode()
             || self.incremental_mode()
             || self.cancel.is_some()
             || self.scan_starts_with_unknown_height();
-        if !baseline
-            || watched
-            || usize::from(self.num_scans) != self.components.len()
-            || width * height <= WORTHWHILE_PIXELS
-        {
+        if !huffman || watched {
             return None;
         }
 
@@ -147,14 +152,25 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         if !self.components.iter().all(|component| quantization(component).is_some()) {
             return None;
         }
+        let (rows, mcus) = (height.div_ceil(8 * most_down), width.div_ceil(8 * most_across));
         let mut mcu = Vec::new();
-        for &component in &self.z_order[..self.components.len()] {
-            let (across, down) = sampling(self.components.get(component)?);
-            for row in 0..down {
-                mcu.extend((0..across).map(|column| Block { component, column, row }));
+        if self.is_progressive {
+            // Its blocks come component by component, as if a row of MCUs were one.
+            for (at, component) in self.components.iter().enumerate().take(needed) {
+                let (across, down) = sampling(component);
+                for row in 0..down {
+                    let columns = 0..(width * across).div_ceil(8 * most_across);
+                    mcu.extend(columns.map(|column| Block { component: at, column, row }));
+                }
+            }
+        } else {
+            for &component in &self.z_order[..self.components.len()] {
+                let (across, down) = sampling(self.components.get(component)?);
+                for row in 0..down {
+                    mcu.extend((0..across).map(|column| Block { component, column, row }));
+                }
             }
         }
-        let (rows, mcus) = (height.div_ceil(8 * most_down), width.div_ceil(8 * most_across));
 
         // Samples to a side of a block of luma.
         let side = match self.options.jpeg_get_scale() {
@@ -197,7 +213,16 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             interval => interval
         };
         let width = width.max(TOGETHER);
+        let mcus = if self.is_progressive { 1 } else { mcus };
         Some(Frame { width, height, rows, mcus, components, mcu, interval })
+    }
+
+    /// Decode a progressive file.
+    fn decode_scans(&mut self, frame: &Frame) -> Option<Vec<u8>> {
+        // At an eighth all but chroma that becomes twice as large is DC values.
+        let reads_ac = |component: &Component| !matches!(component.size, (1, _) | (_, 1));
+        let reads_ac: Vec<_> = frame.components.iter().map(reads_ac).collect();
+        self.with_progressive(&reads_ac, |_, blocks| frame.decode(blocks))
     }
 
     fn decode_frame(

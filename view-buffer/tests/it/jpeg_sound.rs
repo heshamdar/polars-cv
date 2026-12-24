@@ -1,5 +1,6 @@
 //! `JpegDecoder::decode_sound`, the vendored zune-jpeg's fast decode of sound
-//! baseline files (`vendor/zune-jpeg/src/baseline.rs`), held to `decode`.
+//! files, held to `decode`: baseline ones here (`vendor/zune-jpeg/src/baseline.rs`),
+//! progressive ones in `jpeg_progressive.rs`.
 //!
 //! Its contract: the pixels `decode` gives, or `None` and a decoder as if it
 //! had not been asked. So a wrong pixel is the one way to fail, and a sound
@@ -24,15 +25,15 @@ use crate::random::Random;
 
 /// A Huffman table: how many codes there are of each length, and the symbols in
 /// the order of their codes.
-struct Table {
-    counts: [u8; 16],
-    symbols: Vec<u8>,
+pub struct Table {
+    pub counts: [u8; 16],
+    pub symbols: Vec<u8>,
 }
 
 impl Table {
     /// Random code lengths for `symbols`: about equal for a `skew` of 0, from 1
     /// to 16 bits for one near 100.
-    fn random(random: &mut Random, mut symbols: Vec<u8>, skew: usize) -> Table {
+    pub fn random(random: &mut Random, mut symbols: Vec<u8>, skew: usize) -> Table {
         // One more than there are symbols: a code of all ones is not allowed.
         let leaves = random.code_lengths(symbols.len() + 1, 16, skew);
         let mut counts = [0; 16];
@@ -44,7 +45,7 @@ impl Table {
     }
 
     /// The code of `symbol` and its length.
-    fn code(&self, symbol: u8) -> (u32, u32) {
+    pub fn code(&self, symbol: u8) -> (u32, u32) {
         let at = self
             .symbols
             .iter()
@@ -167,14 +168,14 @@ impl File {
 
 /// Entropy-coded data being written.
 #[derive(Default)]
-struct Bits {
-    bytes: Vec<u8>,
+pub struct Bits {
+    pub bytes: Vec<u8>,
     held: u64,
     count: u32,
 }
 
 impl Bits {
-    fn push(&mut self, bits: u32, count: u32) {
+    pub fn push(&mut self, bits: u32, count: u32) {
         self.held = self.held << count | u64::from(bits);
         self.count += count;
         while self.count >= 8 {
@@ -188,7 +189,7 @@ impl Bits {
     }
 
     /// Fill the last byte with ones.
-    fn end(&mut self) {
+    pub fn end(&mut self) {
         self.push(0x7F, 7);
         self.count = 0;
     }
@@ -276,8 +277,24 @@ fn random_file(random: &mut Random, kind: &Kind) -> File {
     }
 }
 
+/// Damage of the kinds files come with, at a byte or from there on: an end cut off,
+/// bits flipped, bytes lost, markers in a scan, noise.
+pub fn damage(random: &mut Random, bytes: &mut Vec<u8>, at: usize) {
+    let end = bytes.len();
+    match random.below(6) {
+        0 => bytes.truncate(at),
+        1 | 2 => bytes[at] ^= 1 << random.below(8),
+        3 => drop(bytes.drain(at..(at + 1 + random.below(9)).min(end))),
+        4 => drop(bytes.splice(at..at, [0xFF, random.pick(&[0xD0, 0xD9, 0xC4, 0xFF])])),
+        _ => bytes[at..]
+            .iter_mut()
+            .take(20)
+            .for_each(|byte| *byte = random.next() as u8),
+    }
+}
+
 /// Every output a decode is asked for.
-fn outputs() -> impl Iterator<Item = (ColorSpace, Option<JpegScale>)> {
+pub fn outputs() -> impl Iterator<Item = (ColorSpace, Option<JpegScale>)> {
     let scales = [
         None,
         Some(JpegScale::Half),
@@ -310,7 +327,7 @@ fn decoder(
 
 /// Whether `bytes` were decoded without `decode`, whose pixels they then have to
 /// be. That still gives the same afterwards, asked of the same decoder.
-fn is_sound(bytes: &[u8], output: (ColorSpace, Option<JpegScale>), name: &str) -> bool {
+pub fn is_sound(bytes: &[u8], output: (ColorSpace, Option<JpegScale>), name: &str) -> bool {
     let Some(mut asked) = decoder(bytes, output) else {
         return false;
     };
@@ -375,22 +392,13 @@ fn a_damaged_file_has_the_pixels_of_decode_or_is_left_to_it() {
             .position(|pair| pair == [0xFF, 0xDA])
             .unwrap()
             + 14;
-        for damage in 0..100 {
+        for kind in 0..100 {
             let mut bytes = whole.clone();
-            let at = match damage % 4 {
+            let at = match kind % 4 {
                 0 => 2 + random.below(scan - 2),
                 _ => scan + random.below(bytes.len() - scan),
             };
-            match random.below(6) {
-                0 => bytes.truncate(at),
-                1 | 2 => bytes[at] ^= 1 << random.below(8),
-                3 => drop(bytes.drain(at..(at + 1 + random.below(9)).min(whole.len()))),
-                4 => drop(bytes.splice(at..at, [0xFF, random.pick(&[0xD0, 0xD9, 0xC4, 0xFF])])),
-                _ => bytes[at..]
-                    .iter_mut()
-                    .take(20)
-                    .for_each(|byte| *byte = random.next() as u8),
-            }
+            damage(&mut random, &mut bytes, at);
             let output = outputs().nth(random.below(8)).unwrap();
             sound += usize::from(is_sound(&bytes, output, "a damaged file"));
         }
@@ -419,15 +427,25 @@ fn other_files_are_left_to_decode() {
         }
     }
     sound.sort();
-    // The rest are progressive, have a scan a component or other sampling, or are
-    // too small.
+    // The rest have a scan a component or other sampling, are progressive with
+    // restart markers, or too small.
     let photos = [
         "b420_130x97",
         "b420_137x121",
         "b420_q100_100x75",
         "b420_q100_137x121",
+        "b420_rst_100x75",
     ];
-    assert_eq!(sound, [&photos[..], &["b420_rst_100x75"]].concat());
+    let progressive = [
+        "p420_100x75",
+        "p420_512x384",
+        "p422_53x41",
+        "p444_61x37",
+        "p444_dcsplit_100x75",
+        "pgray_256x192",
+        "pgray_45x29",
+    ];
+    assert_eq!(sound, [&photos[..], &progressive].concat());
 }
 
 /// A thread for every piece of work, whatever size it says it has, and how many
