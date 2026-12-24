@@ -28,9 +28,12 @@ pub(crate) struct Lines<'a, T> {
     inner: usize,
 }
 
-/// The longest lines of adjacent elements (a pixel's channels) summed side
-/// by side; a longer one is summed on its own, a block at a time.
+/// The longest lines of adjacent elements (a pixel's channels) folded side
+/// by side; a longer one is folded on its own, a block at a time.
 const SHORT: usize = 16;
+
+/// [`SHORT`] for a sum of floats, whose additions are in f64.
+const SHORT_FLOATS: usize = 7;
 
 impl<'a, T: ViewType> Lines<'a, T> {
     /// The lines of `packed` along `axis`, or all of it as one. No axis is
@@ -69,6 +72,13 @@ impl<'a, T: ViewType> Lines<'a, T> {
     #[inline(always)]
     fn are_long(&self) -> bool {
         self.inner == 1 && self.len > SHORT
+    }
+
+    /// [`are_long`](Self::are_long), to sum.
+    #[inline(always)]
+    fn are_long_to_sum(&self) -> bool {
+        let floats = DTypeCategory::Float.accepts(T::DTYPE);
+        self.are_long() || (floats && self.inner == 1 && self.len > SHORT_FLOATS)
     }
 
     /// Steps `a[line]` and `b[line]` through each line's elements in order.
@@ -301,7 +311,7 @@ where
     #[inline(always)]
     fn run(self) -> Vec<f64> {
         let lines = self.0;
-        if lines.are_long() {
+        if lines.are_long_to_sum() {
             let mut totals = Vec::with_capacity(lines.count());
             for line in lines.data.chunks_exact(lines.len) {
                 totals.push(sum_inline(SUM_START, line));
@@ -337,7 +347,7 @@ where
     #[inline(always)]
     fn run(self) -> Vec<f64> {
         let Squares { lines, mut means } = self;
-        if lines.are_long() {
+        if lines.are_long_to_sum() {
             for (line, mean) in lines.data.chunks_exact(lines.len).zip(&mut means) {
                 *mean = sum_terms_inline(SUM_START, line, SquaredFrom(*mean));
             }
@@ -373,6 +383,34 @@ impl<T: ViewType + PartialOrd, const MAX: bool> SimdKernel for ArgExtremes<'_, T
 
     #[inline(always)]
     fn run(self) -> Vec<u32> {
+        let Lines { data, len, .. } = self.0;
+        const BLOCK: usize = 64;
+        if self.0.inner == 1 && len > 4 * BLOCK {
+            // Few elements displace the best of those before them: a block is
+            // compared with the best as it stands, which vectorises, and only
+            // one that holds a better is searched, for each better in turn.
+            // (An ascending line has one in each: 1.5 times a plain loop.)
+            let wanted = if MAX { Greater } else { Less };
+            let first = |line: &[T]| {
+                let (mut best, mut at) = (line[0], 0);
+                for (block, start) in line.chunks(BLOCK).zip((0..).step_by(BLOCK)) {
+                    let better = |any, x| any | displaces(&best, x, wanted);
+                    if !block.iter().fold(false, better) {
+                        continue;
+                    }
+                    let mut from = 0;
+                    while let Some(next) = block[from..]
+                        .iter()
+                        .position(|x| displaces(&best, x, wanted))
+                    {
+                        (best, at) = (block[from + next], start + from + next);
+                        from += next + 1;
+                    }
+                }
+                at as u32
+            };
+            return data.chunks_exact(len).map(first).collect();
+        }
         let mut best = self.0.firsts();
         let mut at = vec![0; self.0.count()];
         self.0.fold(KeepAt::<MAX>, &mut best, &mut at);
