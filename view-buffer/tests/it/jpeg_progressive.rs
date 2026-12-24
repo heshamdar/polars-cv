@@ -76,6 +76,8 @@ struct File {
     quantization: [[u8; 64]; 2],
     components: Vec<Component>,
     scans: Vec<Scan>,
+    /// Of a hundred blocks, how many end in a run that goes on past their band.
+    overstepping: usize,
 }
 
 impl File {
@@ -122,7 +124,9 @@ impl File {
                 let mut last = [0; 3];
                 for (at, block) in blocks {
                     let shifted = block[0] >> scan.low;
-                    let (size, bits) = value(shifted - last[at]);
+                    // The sum of the differences wraps.
+                    let difference = (shifted - last[at]) as i16;
+                    let (size, bits) = value(i32::from(difference).max(-32_767));
                     parts.extend([Part::Symbol(at.min(1), size), bits]);
                     last[at] = shifted;
                 }
@@ -136,11 +140,22 @@ impl File {
                 let early = random.pick(&[0, 0, 1, 30]);
                 let mut ends = Ends::default();
                 for (_, block) in blocks {
-                    match high {
-                        None => first(&block[scan.band.clone()], scan.low, &mut ends, &mut parts),
-                        Some(_) => {
-                            refine(&block[scan.band.clone()], scan.low, &mut ends, &mut parts);
+                    let write = if high.is_none() { first } else { refine };
+                    let left = write(&block[scan.band.clone()], scan.low, &mut ends, &mut parts);
+                    match left {
+                        Some((run @ ..=15, corrections))
+                            if random.below(100) < self.overstepping =>
+                        {
+                            ends.write(&mut parts);
+                            let run = random.pick(&[run, 15]) as u8;
+                            parts.extend([Part::Symbol(0, run << 4 | 1), Part::Bits(1, 1)]);
+                            parts.extend(corrections);
                         }
+                        Some((_, corrections)) => {
+                            ends.blocks += 1;
+                            ends.corrections.extend(corrections);
+                        }
+                        None => {}
                     }
                     if ends.blocks == 0x7FFF || random.below(100) < early {
                         ends.write(&mut parts);
@@ -220,8 +235,11 @@ impl File {
     }
 }
 
-/// The first scan of a block's band.
-fn first(band: &[i32], low: u32, ends: &mut Ends, parts: &mut Vec<Part>) {
+/// The zeros at the end of a block's band, and the corrections among them.
+type Left = Option<(usize, Vec<Part>)>;
+
+/// The first scan of a block's band, but for its end.
+fn first(band: &[i32], low: u32, ends: &mut Ends, parts: &mut Vec<Part>) -> Left {
     let mut run = 0;
     for &coefficient in band {
         let shifted = coefficient / (1 << low);
@@ -237,11 +255,11 @@ fn first(band: &[i32], low: u32, ends: &mut Ends, parts: &mut Vec<Part>) {
         parts.extend([Part::Symbol(0, (run as u8 % 16) << 4 | size), bits]);
         run = 0;
     }
-    ends.blocks += usize::from(run > 0);
+    (run > 0).then(|| (run, Vec::new()))
 }
 
-/// A refinement of a block's band.
-fn refine(band: &[i32], low: u32, ends: &mut Ends, parts: &mut Vec<Part>) {
+/// A refinement of a block's band, but for its end.
+fn refine(band: &[i32], low: u32, ends: &mut Ends, parts: &mut Vec<Part>) -> Left {
     let shifted: Vec<_> = band
         .iter()
         .map(|value| value.unsigned_abs() >> low)
@@ -269,10 +287,7 @@ fn refine(band: &[i32], low: u32, ends: &mut Ends, parts: &mut Vec<Part>) {
         parts.append(&mut corrections);
         run = 0;
     }
-    if run > 0 || !corrections.is_empty() {
-        ends.blocks += 1;
-        ends.corrections.append(&mut corrections);
-    }
+    (run > 0 || !corrections.is_empty()).then_some((run, corrections))
 }
 
 /// Scans that bring every bit of every coefficient, in some order.
@@ -357,7 +372,7 @@ fn random_file(random: &mut Random, kind: &Kind) -> File {
     let mut component = |at: usize| {
         let of_pixels = if at == 0 { (across, down) } else { (1, 1) };
         let quantization: &[[u8; 64]; 2] = &quantization;
-        let most_dc = (kind.most_dc / i32::from(quantization[at.min(1)][0])).min(1023);
+        let most_dc = (kind.most_dc / i32::from(quantization[at.min(1)][0])).min(32_767);
         // Some blocks in a row have DC values alone, others none of these.
         let mut empty = 0;
         let often = random.pick(&[0, 2, 20]);
@@ -406,6 +421,7 @@ fn random_file(random: &mut Random, kind: &Kind) -> File {
         quantization,
         components,
         scans,
+        overstepping: 0,
     }
 }
 
@@ -429,7 +445,7 @@ fn extreme_values_of_a_progressive_file_have_the_pixels_of_decode() {
     for at in 0..100 {
         let kind = Kind {
             most: random.pick(&[300, 1023]),
-            most_dc: random.pick(&[4096, 65_536, 300_000]),
+            most_dc: random.pick(&[4096, 65_536, 4_000_000]),
             quantizer: 255,
         };
         let bytes = random_file(&mut random, &kind).write(&mut random);
@@ -437,6 +453,48 @@ fn extreme_values_of_a_progressive_file_have_the_pixels_of_decode() {
         sound[usize::from(is_sound(&bytes, output, &format!("file {at}")))] += 1;
     }
     assert!(sound[1] > 30, "{sound:?}");
+}
+
+/// A run past the end of a band is no more than the end of its block to `decode`.
+#[test]
+fn a_run_past_its_band_has_the_pixels_of_decode_or_is_left_to_it() {
+    let mut random = Random(15);
+    for at in 0..200 {
+        let mut file = random_file(&mut random, &ORDINARY);
+        file.overstepping = random.pick(&[1, 10, 100]);
+        let output = outputs().nth(random.below(8)).unwrap();
+        is_sound(&file.write(&mut random), output, &format!("file {at}"));
+    }
+}
+
+/// `decode` takes a hundred scans: here one a coefficient, and some refined.
+#[test]
+fn a_progressive_file_has_as_many_scans_as_decode_takes() {
+    let mut random = Random(16);
+    let gray = |random: &mut Random| loop {
+        let file = random_file(random, &ORDINARY);
+        if file.components.len() == 1 {
+            break file;
+        }
+    };
+    for count in [99, 100, 101] {
+        let mut file = gray(&mut random);
+        let refined = 1..count - 63;
+        let scan = |place: usize, high: Option<u32>, low| Scan {
+            components: vec![0],
+            band: place..place + 1,
+            high,
+            low,
+        };
+        let first = (0..64).map(|place| scan(place, None, u32::from(refined.contains(&place))));
+        let second = refined.clone().map(|place| scan(place, Some(1), 0));
+        file.scans = first.chain(second).collect();
+        assert_eq!(file.scans.len(), count);
+        let bytes = file.write(&mut random);
+        for output in outputs() {
+            assert_eq!(is_sound(&bytes, output, "many scans"), count <= 100);
+        }
+    }
 }
 
 /// A file without its last scan, or with two of its scans in the wrong order, is

@@ -337,6 +337,8 @@ pub fn is_sound(bytes: &[u8], output: (ColorSpace, Option<JpegScale>), name: &st
         asked.decode().ok() == decoded,
         "{name} {output:?}: `decode` after `decode_sound`"
     );
+    // The first decode has left the stream at some scan's end.
+    assert!(asked.decode_sound(&Alone).is_none(), "{name} {output:?}");
     if let Some(sound) = &sound {
         assert!(
             decoded.as_ref() == Some(sound),

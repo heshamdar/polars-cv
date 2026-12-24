@@ -38,7 +38,8 @@ on what is running at that moment:
 - **A call of a few huge images** has threads its rows cannot use. They share
   the decode of each JPEG of a megapixel or more, on Apple silicon: 11
   megapixels take 2 ms on 14 cores, not 9 on one. That holds as much memory
-  again as the pixels do. Every other step of a row runs on one thread.
+  again as the pixels do. Every other step of a row runs on one thread, as
+  does the decode of a progressive JPEG.
 
 Threads running polars-cv rows stay within `POLARS_MAX_THREADS`, except that
 each concurrent call always runs on its own thread, and a pool thread that

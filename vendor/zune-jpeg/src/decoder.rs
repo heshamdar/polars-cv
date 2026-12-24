@@ -474,7 +474,7 @@ pub struct JpegDecoder<T> {
     /// after an explicit `decode_headers` call. This flag tracks the narrower
     /// condition needed for default checkpoint gating: a previous
     /// `decode_into` scan attempt actually ran.
-    scan_decode_attempted:                  bool,
+    pub(crate) scan_decode_attempted:       bool,
     /// Scratch buffer that header marker parsers fill with the marker body
     /// before mutating decoder state.
     ///

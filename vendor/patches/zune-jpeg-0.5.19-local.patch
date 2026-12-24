@@ -259,8 +259,8 @@ diff -ruN a/src/ac_pairs.rs b/src/ac_pairs.rs
 +}
 diff -ruN a/src/baseline.rs b/src/baseline.rs
 --- a/src/baseline.rs	1970-01-01 09:00:00
-+++ b/src/baseline.rs	2026-12-25 04:56:19
-@@ -0,0 +1,497 @@
++++ b/src/baseline.rs	2026-12-25 05:47:05
+@@ -0,0 +1,498 @@
 +//! A sound baseline file, from its scan to its pixels (polars-cv vendoring).
 +//!
 +//! [`JpegDecoder::decode_sound`] gives the pixels [`JpegDecoder::decode`] does in
@@ -354,7 +354,8 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +    ///
 +    /// A large image is shared out between the threads of `team`.
 +    pub fn decode_sound(&mut self, team: &dyn Team) -> Option<Vec<u8>> {
-+        if !self.headers_decoded {
++        // A decode leaves the stream and the tables at the last scan it came to.
++        if !self.headers_decoded || self.scan_decode_attempted {
 +            return None;
 +        }
 +        let frame = self.sound_frame()?;
@@ -2056,7 +2057,16 @@ diff -ruN a/src/color_convert.rs b/src/color_convert.rs
          }
 diff -ruN a/src/decoder.rs b/src/decoder.rs
 --- a/src/decoder.rs	2006-07-24 10:21:28
-+++ b/src/decoder.rs	2026-12-25 00:34:28
++++ b/src/decoder.rs	2026-12-25 05:47:05
+@@ -474,7 +474,7 @@
+     /// after an explicit `decode_headers` call. This flag tracks the narrower
+     /// condition needed for default checkpoint gating: a previous
+     /// `decode_into` scan attempt actually ran.
+-    scan_decode_attempted:                  bool,
++    pub(crate) scan_decode_attempted:       bool,
+     /// Scratch buffer that header marker parsers fill with the marker body
+     /// before mutating decoder state.
+     ///
 @@ -551,6 +551,15 @@
          matches!(self, Self::RawPlanes(_))
      }
@@ -4879,7 +4889,7 @@ diff -ruN a/src/mcu_prog.rs b/src/mcu_prog.rs
              if matches!(e, DecodeErrors::Cancelled) {
 diff -ruN a/src/progressive.rs b/src/progressive.rs
 --- a/src/progressive.rs	1970-01-01 09:00:00
-+++ b/src/progressive.rs	2026-12-25 04:56:19
++++ b/src/progressive.rs	2026-12-25 05:49:12
 @@ -0,0 +1,714 @@
 +//! The blocks of a sound progressive file (polars-cv vendoring).
 +//!
@@ -5615,8 +5625,8 @@ diff -ruN a/src/scaled.rs b/src/scaled.rs
          coefficient_count: u16
 diff -ruN a/src/scans.rs b/src/scans.rs
 --- a/src/scans.rs	1970-01-01 09:00:00
-+++ b/src/scans.rs	2026-12-25 04:56:19
-@@ -0,0 +1,926 @@
++++ b/src/scans.rs	2026-12-25 05:50:38
+@@ -0,0 +1,928 @@
 +//! The AC scans of a progressive file, decoded by several lanes on one core
 +//! (polars-cv vendoring).
 +//!
@@ -5761,8 +5771,10 @@ diff -ruN a/src/scans.rs b/src/scans.rs
 +    pub(super) const FAR: u32 = 8 << 12;
 +}
 +
-+/// The most bits of a value of 8-bit samples.
++/// The most bits of a value of 8-bit samples. After two of them with symbols in
++/// sight there are still enough of 57 bits for a lookup.
 +const MOST_BITS: u32 = 11;
++const _: () = assert!(2 * (LOOKAHEAD - 1 + MOST_BITS) + LOOKAHEAD <= 57);
 +
 +/// Fill in the entries for a value after a run.
 +fn fill_values(entries: &mut [u32], code: u32, length: u32, run: u32, size: u32) {

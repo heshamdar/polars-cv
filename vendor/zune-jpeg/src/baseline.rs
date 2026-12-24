@@ -91,7 +91,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     ///
     /// A large image is shared out between the threads of `team`.
     pub fn decode_sound(&mut self, team: &dyn Team) -> Option<Vec<u8>> {
-        if !self.headers_decoded {
+        // A decode leaves the stream and the tables at the last scan it came to.
+        if !self.headers_decoded || self.scan_decode_attempted {
             return None;
         }
         let frame = self.sound_frame()?;

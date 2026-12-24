@@ -142,8 +142,10 @@ mod refinement {
     pub(super) const FAR: u32 = 8 << 12;
 }
 
-/// The most bits of a value of 8-bit samples.
+/// The most bits of a value of 8-bit samples. After two of them with symbols in
+/// sight there are still enough of 57 bits for a lookup.
 const MOST_BITS: u32 = 11;
+const _: () = assert!(2 * (LOOKAHEAD - 1 + MOST_BITS) + LOOKAHEAD <= 57);
 
 /// Fill in the entries for a value after a run.
 fn fill_values(entries: &mut [u32], code: u32, length: u32, run: u32, size: u32) {
