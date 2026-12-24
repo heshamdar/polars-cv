@@ -4,8 +4,9 @@ Three lists must be one: the ``image`` crate features the workspace enables
 (root ``Cargo.toml``, ``[workspace.dependencies]``), the committed fixtures
 under ``tests/fixtures/formats/`` (``sample.<feature>``, one per feature), and
 the table in ``docs/user-guide/concepts/sources.md``. Every fixture is decoded
-through the pipeline, so removing a feature fails its decode here, and adding
-one without a fixture and a row in the docs fails the set comparison.
+through the pipeline, so removing a feature fails its decode here (JPEG and
+TIFF, which have decoders of their own, fail the set comparison instead), and
+adding one without a fixture and a row in the docs fails the set comparison.
 
 The fixtures hold one 16x16 image (``fixtures/formats/generate.py``); what the
 decode is compared with is that image, written out again below.

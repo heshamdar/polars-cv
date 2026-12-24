@@ -313,6 +313,18 @@ class TestApproximate:
         assert not np.array_equal(approx, off)
         assert _psnr(approx, off) >= 30
 
+    def test_orientation_swaps_the_sides_a_scale_must_cover(self) -> None:
+        """Stored 1600x900 and tagged a quarter turn, the image is 900 wide:
+        800 across needs all of it, though the stored width would do at 1/2."""
+        data = _jpeg(1600, 900, tag=6)
+
+        def build(p: Pipeline) -> Pipeline:
+            return p.resize(height=100, width=800)
+
+        off = _run(data, build, orientation="exif")
+        approx = _run(data, build, orientation="exif", decode_from_plan="approximate")
+        assert np.array_equal(approx, off)
+
     def test_auto_and_file_path_take_it(self, tmp_path) -> None:
         data = _jpeg(1600, 1200)
         path = tmp_path / "a.jpg"

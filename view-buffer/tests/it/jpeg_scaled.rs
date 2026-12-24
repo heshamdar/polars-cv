@@ -5,11 +5,12 @@
 //! `decode_max_size` and `decode_from_plan="approximate"` at 1/2, 1/4 or 1/8
 //! scale and of the luma alone. The fixtures in `jpeg_scaled/` (regenerate
 //! with its `generate.py`) span the subsamplings (4:4:4, 4:2:2, 4:2:0, 4:1:1,
-//! 4:4:0), baseline and progressive, restart intervals, optimized Huffman
-//! tables, grayscale and sizes that are not multiples of 8 or 16; each comes
-//! with libjpeg-turbo's own decode at every scale, in colour and as luma. The
+//! 4:4:0), baseline (in one scan or one per channel) and progressive, restart
+//! intervals, optimized Huffman tables, component ids that spell RGB,
+//! grayscale and sizes that are not multiples of 8 or 16; each comes with
+//! libjpeg-turbo's own decode at every scale, in colour and as luma. The
 //! pixels must be those, so nothing the vendored patch does (two AC symbols a
-//! lookup, progressive scans left unread) may show.
+//! lookup, in the 137x121 files; progressive scans left unread) may show.
 
 use std::path::{Path, PathBuf};
 
@@ -28,6 +29,10 @@ const CASES: &[&str] = &[
     "b420_17x9",
     "b420_rst_100x75",
     "b420_q100_100x75",
+    "b420_137x121",
+    "b420_q100_137x121",
+    "b420_scans_61x37",
+    "b444_ids_61x37",
     "b411_70x45",
     "b440_70x45",
     "p444_61x37",
@@ -139,6 +144,10 @@ fn every_decode_is_libjpeg_turbos() {
 /// The strict decode reads every scan of a progressive file, whatever the
 /// output needs, and gives the same pixels.
 #[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the engine's decode is not strict"
+)]
 fn a_strict_decode_is_libjpeg_turbos() {
     let decode = |bytes: &[u8], scale: Option<JpegScale>, luma: bool| {
         let gray = Jpeg::open(bytes).unwrap().channels() == 1;

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import io
+from base64 import b64decode
 from typing import TYPE_CHECKING, Callable
 
 import numpy as np
 import polars as pl
+import pytest
 
-import polars_cv  # noqa: F401 — registers .cv namespace
+from polars_cv import Pipeline
 from tests._rows import assert_names_row
 from tests.conftest import plugin_required
 
@@ -108,6 +110,50 @@ class TestImageWidth:
         df = pl.DataFrame({"img": [b"not an image"]})
         result = df.select(pl.col("img").cv.width())
         assert result["img"][0] is None
+
+
+#: 4x4 gray JPEGs of samples no decode takes (`cjpeg -precision 12`, and
+#: `-precision 16 -lossless 1`).
+_JPEG_12_BIT = (
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0a"
+    "HBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wQALDAAEAAQBAREA/8QAFAABAAAAAAAA"
+    "AAAAAAAAAAAACv/EAB8QAAADCQAAAAAAAAAAAAAAAAADUgQGCQoLGChEZP/aAAgBAQAAPwBpcMam"
+    "OyuFjTmYLK3GJBfGP//Z"
+)
+_JPEG_16_BIT = (
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/wwALEAAEAAQBAREA/8QAFgABAQEAAAAAAAAAAAAAAAAADQ8Q"
+    "/9oACAEBAAEAAMgIICCAhQEBAQQEEBCgICAggIICFAQEBBAQQEP/2Q=="
+)
+
+
+def _without_height() -> bytes:
+    """A JPEG whose frame header has height 0."""
+    data = bytearray(_encode_jpeg(np.zeros((16, 24, 3), dtype=np.uint8)))
+    frame = data.index(b"\xff\xc0")
+    data[frame + 5 : frame + 7] = b"\0\0"
+    return bytes(data)
+
+
+@plugin_required
+@pytest.mark.parametrize(
+    "jpeg",
+    [b64decode(_JPEG_12_BIT), b64decode(_JPEG_16_BIT), _without_height()],
+    ids=["12-bit", "16-bit", "no height"],
+)
+def test_a_jpeg_no_source_reads_has_no_metadata(jpeg: bytes) -> None:
+    """Null, as for any file it does not know: "uint8" is not what a 16-bit
+    scan holds, and a size would pass a filter the decode then fails."""
+    img = pl.DataFrame({"img": [jpeg]}).lazy().select(pl.col("img"))
+    facts = img.select(
+        width=pl.col("img").cv.width(),
+        height=pl.col("img").cv.height(),
+        channels=pl.col("img").cv.channels(),
+        dtype=pl.col("img").cv.image_dtype(),
+    )
+    assert facts.collect().row(0) == (None,) * 4
+    decoded = pl.col("img").cv.pipe(Pipeline().source("image_bytes")).sink("tensor")
+    with pytest.raises(pl.exceptions.ComputeError, match="Failed to decode"):
+        img.select(decoded).collect()
 
 
 @plugin_required

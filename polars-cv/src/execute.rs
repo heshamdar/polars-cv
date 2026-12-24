@@ -317,6 +317,16 @@ mod tests {
         let bytes = jpeg.scaled_bytes(JpegScale::Eighth).unwrap();
         assert_eq!(bytes, 3750 * 3750 * 3 * 2 + 30000 * 30000 * 3 * 2);
         assert!(!ImageAdapter::within_decode_budget(bytes));
+        // So are those of a baseline file with a scan for each channel, in
+        // four bytes: here the first scan names one of the three.
+        let mut separate = baseline;
+        let scan = [0xFF, 0xDA, 0, 12, 3, 1];
+        let sos = separate.windows(6).position(|m| m == scan).unwrap();
+        separate.splice(sos + 3..sos + 11, [8, 1, 1, 0]);
+        let jpeg = Jpeg::open(&separate).unwrap();
+        let bytes = jpeg.scaled_bytes(JpegScale::Eighth).unwrap();
+        assert_eq!(bytes, 3750 * 3750 * 3 * 2 + 30000 * 30000 * 3 * 4);
+        assert!(!ImageAdapter::within_decode_budget(bytes));
     }
 
     /// Coefficients kept for the whole image can pass the budget where the

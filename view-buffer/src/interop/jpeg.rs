@@ -40,7 +40,14 @@ impl<'a> Jpeg<'a> {
         bytes.starts_with(&[0xFF, 0xD8, 0xFF])
     }
 
-    /// Parse the headers. Damage further on shows only in a decode.
+    /// Parse the headers. Damage further on shows only in a decode; a file
+    /// no decode takes is refused here, so that nothing is said of its
+    /// pixels: one of 12- or 16-bit samples, or of no height (it is stored
+    /// after the pixels, or missing).
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the one place that decodes a JPEG"
+    )]
     pub fn open(bytes: &'a [u8]) -> Result<Self, ImageError> {
         // The size limit is `decode`'s budget, not zune's own; damaged data
         // decodes as far as it goes, as libjpeg's does.
@@ -50,7 +57,15 @@ impl<'a> Jpeg<'a> {
             .set_max_height(usize::MAX);
         let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
         decoder.decode_headers().map_err(error)?;
+        // zune's name for the samples' precision.
+        let bits = decoder.info().map_or(8, |info| info.pixel_density);
+        if bits != 8 {
+            return Err(error(format!(
+                "{bits}-bit samples; only 8-bit ones are decoded"
+            )));
+        }
         match (decoder.dimensions(), decoder.input_colorspace()) {
+            (Some((_, 0)), _) => Err(error("no height in the frame header")),
             (Some((width, height)), Some(stored)) => Ok(Self {
                 decoder,
                 width,
@@ -115,8 +130,9 @@ impl<'a> Jpeg<'a> {
 
     /// The image at `scale` of its size, each side rounded up, as libjpeg's
     /// scaled decode gives it, and with `luma` a file's Y channel alone
-    /// (`[H, W, 1]`) where it [has a plain one](Self::has_plain_luma): in one decode that skips the work the result does not
-    /// need. `None` as `scale` is the full size.
+    /// (`[H, W, 1]`) where it [has a plain one](Self::has_plain_luma): in one
+    /// decode that skips the work the result does not need. `None` as `scale`
+    /// is the full size.
     ///
     /// Holds itself to no budget: see
     /// [`full_size_within_budget`](Self::full_size_within_budget) and
@@ -134,8 +150,7 @@ impl<'a> Jpeg<'a> {
     }
 
     /// The `(width, height)` of a decode at `scale`; `None` for a file that
-    /// has no scaled decode (lossless, or its height is stored after its
-    /// pixels).
+    /// has no scaled decode (a lossless one).
     pub fn scaled_size(&self, scale: JpegScale) -> Option<(usize, usize)> {
         self.decoder.scaled_dimensions(scale)
     }

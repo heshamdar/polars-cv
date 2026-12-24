@@ -33,6 +33,10 @@ disallowed-methods = [
     # `std::fs::read` is not listed: credential files, the build script and
     # test fixtures read with it.
     { path = "std::fs::File::open", reason = "open a user's path with fetch::LocalFile::open, which holds it to allowed_roots (clippy.toml)" },
+    # One JPEG decoder: `view_buffer::Jpeg` parses a file once, holds it to the
+    # decode budget and refuses the samples no decode takes.
+    { path = "zune_jpeg::JpegDecoder::new", reason = "decode with view_buffer::Jpeg, the one way a JPEG's bytes become pixels (clippy.toml)" },
+    { path = "zune_jpeg::JpegDecoder::new_with_options", reason = "decode with view_buffer::Jpeg, the one way a JPEG's bytes become pixels (clippy.toml)" },
     # One child process: `cloud_auth::run_token_command` gives it no stdin, no
     # shell, a timeout and a bound on what it may print.
     { path = "std::process::Command::new", reason = "use cloud_auth::run_token_command, which bounds the child's time and output (clippy.toml)" },

@@ -3,7 +3,8 @@
 Each `<name>.jpg` is a small synthetic image (sizes deliberately not
 multiples of 8 or 16) encoded by libjpeg-turbo: through Pillow for the
 baseline/progressive/restart/grayscale cases, through imagecodecs for the
-4:1:1 and 4:4:0 subsamplings Pillow cannot write. Each `<name>.s<f>.png` is
+4:1:1 and 4:4:0 subsamplings Pillow cannot write, and through `cjpeg` for a
+baseline file in separate scans. Each `<name>.s<f>.png` is
 libjpeg-turbo's own decode of it at 1/f (Pillow's `draft`; `.s1.png` is the
 full one), which the vendored zune-jpeg's must equal; `.L.s<f>.png` is a
 colour file's decode asked for grayscale (luma) output.
@@ -18,6 +19,7 @@ import io
 import math
 import pathlib
 import subprocess
+import tempfile
 
 import imagecodecs
 import numpy as np
@@ -48,11 +50,30 @@ def pillow(img: np.ndarray, **save: object) -> bytes:
     return out.getvalue()
 
 
-def cjpeg(img: np.ndarray, sample: str) -> bytes:
+def cjpeg(img: np.ndarray, sample: str, *options: str) -> bytes:
     """libjpeg-turbo's own encoder: each component's sampling factors."""
     ppm = b"P6 %d %d 255\n" % (img.shape[1], img.shape[0]) + img.tobytes()
-    run = ["cjpeg", "-quality", "95", "-sample", sample]
+    run = ["cjpeg", "-quality", "95", "-sample", sample, *options]
     return subprocess.run(run, input=ppm, capture_output=True, check=True).stdout
+
+
+def separate_scans(img: np.ndarray) -> bytes:
+    """A baseline 4:2:0 file with a scan for each component."""
+    with tempfile.NamedTemporaryFile("w", suffix=".scans") as script:
+        script.write("0;\n1;\n2;\n")
+        script.flush()
+        return cjpeg(img, "2x2,1x1,1x1", "-scans", script.name)
+
+
+def ids_of_rgb(data: bytes) -> bytes:
+    """`data`, a JFIF file, its components renamed from 1, 2, 3 to R, G, B.
+    They are still luma and chroma: JFIF says so, whatever their names."""
+    out = bytearray(data)
+    frame, scan = data.index(b"\xff\xc0"), data.index(b"\xff\xda")
+    for k, name in enumerate(b"RGB"):
+        assert out[frame + 10 + 3 * k] == out[scan + 5 + 2 * k] == k + 1
+        out[frame + 10 + 3 * k] = out[scan + 5 + 2 * k] = name
+    return bytes(out)
 
 
 def gray(img: np.ndarray) -> np.ndarray:
@@ -72,6 +93,14 @@ CASES: dict[str, bytes] = {
     "b420_q100_100x75": pillow(
         content(75, 100, 20), subsampling="4:2:0", quality=100, optimize=True
     ),
+    # Large enough for the decoder to build its table of two AC symbols a
+    # lookup, which a small image does not repay.
+    "b420_137x121": pillow(content(121, 137, 22), subsampling="4:2:0"),
+    "b420_q100_137x121": pillow(
+        content(121, 137, 23), subsampling="4:2:0", quality=100, optimize=True
+    ),
+    "b420_scans_61x37": separate_scans(content(37, 61, 24)),
+    "b444_ids_61x37": ids_of_rgb(pillow(content(37, 61, 25), subsampling="4:4:4")),
     "b411_70x45": imagecodecs.jpeg8_encode(
         content(45, 70, 7), level=90, subsampling="411"
     ),
