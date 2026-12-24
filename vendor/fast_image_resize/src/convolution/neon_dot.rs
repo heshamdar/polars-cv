@@ -201,17 +201,19 @@ unsafe fn vert_convolution_rows<'a>(
     let mut taken = Vec::with_capacity(slots);
 
     for (dst, (position, row_weights)) in dst_rows.zip(weights.iter()) {
-        taken.clear();
         for g in position.first..position.first + slots {
             let slot = g % slots;
-            let group = &mut groups[slot * slot_len..][..slot_len];
             if held[slot] != g {
                 let row = |i: usize| src_rows[(4 * g + i).min(src_rows.len() - 1)];
+                let group = &mut groups[slot * slot_len..][..slot_len];
                 interleave_rows([row(0), row(1), row(2), row(3)], group);
                 held[slot] = g;
             }
-            taken.push(group.as_ptr());
         }
+        // Once all are filled: a borrow to fill one would end these pointers.
+        taken.clear();
+        let taken_slots = (position.first..position.first + slots).map(|g| g % slots);
+        taken.extend(taken_slots.map(|slot| groups[slot * slot_len..][..slot_len].as_ptr()));
         let sums = |x: usize| {
             sum_groups::<{ COLUMNS / 4 }>(
                 taken.iter().map(|group| group.add(4 * x)),
