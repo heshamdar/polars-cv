@@ -69,7 +69,12 @@ pub(crate) fn resize(buf: &ViewBuffer, width: usize, height: usize) -> ViewBuffe
             wider.extend_from_slice(row);
             wider.resize(wider.len().next_multiple_of(REGISTER), 0);
         }
-        rows = wider.chunks_exact(REGISTER).collect();
+        rows = wider
+            .as_chunks::<REGISTER>()
+            .0
+            .iter()
+            .map(|row| &row[..])
+            .collect();
     }
     let job = Job {
         rows: &rows,

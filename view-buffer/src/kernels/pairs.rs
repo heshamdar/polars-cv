@@ -357,7 +357,7 @@ impl<S: PairSum<L>, const L: usize, const N: usize> Block<S, L, N> {
     unsafe fn load(&self, row: &[u8]) -> [[u8; REGISTER]; 2] {
         let mut bytes = [[0; REGISTER]; 2];
         for (register, windows) in bytes.iter_mut().zip(&self.windows) {
-            for (to, &from) in register.chunks_exact_mut(Self::WINDOW).zip(windows) {
+            for (to, &from) in register.chunks_mut(Self::WINDOW).zip(windows) {
                 debug_assert!(from + Self::WINDOW <= row.len());
                 // SAFETY: `new` lays every window inside such a row.
                 unsafe {
