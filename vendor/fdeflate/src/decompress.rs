@@ -1,5 +1,7 @@
 use simd_adler32::Adler32;
 
+#[cfg(target_arch = "aarch64")]
+use crate::lanes::{self, OnDemand, Stop};
 use crate::{
     huffman::{self, build_table},
     tables::{
@@ -9,7 +11,7 @@ use crate::{
 };
 
 /// An error encountered while decompressing a deflate stream.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DecompressionError {
     /// The zlib header is corrupt.
     BadZlibHeader,
@@ -98,35 +100,6 @@ struct Cursor {
 }
 
 impl Cursor {
-    /// At a bit of the input, which needs 16 more bytes.
-    fn new(input: &[u8], position: usize) -> Self {
-        let start = position / 8;
-        let bytes: [u8; 8] = input[start..start + 8].try_into().unwrap();
-        let mut cursor = Cursor {
-            buffer: u64::from_le_bytes(bytes) >> (position % 8),
-            nbits: 56 - (position % 8) as u32,
-            input_index: start + 7,
-            output_index: 0,
-        };
-        cursor.refill(input);
-        cursor
-    }
-
-    /// The number of bits consumed since the start of the input; below 0 if some of the bits in
-    /// the buffer are from the input before.
-    fn position(&self) -> isize {
-        self.input_index as isize * 8 - (self.nbits & 63) as isize
-    }
-
-    /// Whether there is enough input and output for literals in `step`.
-    fn has_room(&self, input: &[u8], output: &[u8]) -> bool {
-        self.input_index + 8 <= input.len() && self.output_index + 8 <= output.len()
-    }
-
-    fn at_literal(&self, block: &CompressedBlock) -> bool {
-        block.litlen_table[(self.buffer & 0xfff) as usize] & LITERAL_ENTRY != 0
-    }
-
     #[inline(always)]
     fn refill(&mut self, input: &[u8]) {
         let nbits = self.nbits & 63;
@@ -142,79 +115,6 @@ impl Cursor {
     fn consume(&mut self, bits: u32) {
         self.buffer >>= bits & 63;
         self.nbits = self.nbits.wrapping_sub(bits);
-    }
-
-    /// Decodes up to `N` (at most 4) entries with literals, or one longer literal, or one run.
-    /// Returns `false` and stays in place if there is something else or it does not fit.
-    #[inline(always)]
-    fn step<const N: usize>(
-        &mut self,
-        block: &CompressedBlock,
-        input: &[u8],
-        output: &mut [u8],
-    ) -> bool {
-        let mut entry = block.litlen_table[(self.buffer & 0xfff) as usize];
-        if entry & LITERAL_ENTRY != 0 {
-            for i in 0..N {
-                output[self.output_index..self.output_index + 2]
-                    .copy_from_slice(&((entry >> 16) as u16).to_le_bytes());
-                self.output_index += ((entry >> 8) & 0xf) as usize;
-                self.consume(entry);
-                if i + 1 < N {
-                    entry = block.litlen_table[(self.buffer & 0xfff) as usize];
-                    if entry & LITERAL_ENTRY == 0 {
-                        break;
-                    }
-                }
-            }
-            self.refill(input);
-            return true;
-        }
-
-        let mut next = *self;
-        let (length_base, length_extra_bits) = if entry & EXCEPTIONAL_ENTRY == 0 {
-            next.consume(entry & 0xff);
-            (entry >> 16, entry >> 8 & 0xff)
-        } else if entry & SECONDARY_TABLE_ENTRY != 0 {
-            let index = (entry >> 16) + ((self.buffer >> 12) as u32 & (entry & 0xff));
-            let secondary_entry = block.secondary_table[index as usize];
-            let symbol = usize::from(secondary_entry >> 4);
-            next.consume(u32::from(secondary_entry & 0xf));
-            if symbol < 256 {
-                output[next.output_index] = symbol as u8;
-                next.output_index += 1;
-                next.refill(input);
-                *self = next;
-                return true;
-            } else if symbol == 256 {
-                return false;
-            }
-            (
-                LEN_SYM_TO_LEN_BASE[symbol - 257] as u32,
-                u32::from(LEN_SYM_TO_LEN_EXTRA[symbol - 257]),
-            )
-        } else {
-            return false;
-        };
-        let length = length_base as usize + (next.buffer & ((1 << length_extra_bits) - 1)) as usize;
-        next.consume(length_extra_bits);
-
-        let dist_entry = block.dist_table[(next.buffer & 0x1ff) as usize];
-        if dist_entry & !0xff != 1 << 16 | LITERAL_ENTRY // Distance 1.
-            || next.output_index == 0
-            || next.output_index + length + 15 > output.len()
-        {
-            return false;
-        }
-        next.consume(dist_entry & 0xff);
-        let run = [output[next.output_index - 1]; 16];
-        for i in (next.output_index..next.output_index + length).step_by(16) {
-            output[i..i + 16].copy_from_slice(&run);
-        }
-        next.output_index += length;
-        next.refill(input);
-        *self = next;
-        true
     }
 }
 
@@ -235,15 +135,15 @@ pub struct Decompressor {
     last_block: bool,
     fixed_table: bool,
 
-    /// Whether the block has no codes for distances above 2. When only distance 1 is in use, zlib
-    /// makes up a code for distance 2, as one code alone is not a complete set.
-    runs_only: bool,
-    /// 64 times the bits of input per byte of output, as last seen in a block with `runs_only`.
-    density: usize,
-    /// Output of the second cursor in `read_ahead`.
-    ahead: Vec<u8>,
+    /// What decodes the block if `in_lanes`; `compression` has no tables of it then.
+    #[cfg(target_arch = "aarch64")]
+    lanes: OnDemand,
+    #[cfg(target_arch = "aarch64")]
+    in_lanes: bool,
 
     state: State,
+    /// What is wrong with the input after the output so far.
+    error: Option<DecompressionError>,
     checksum: Adler32,
     ignore_adler32: bool,
 }
@@ -282,12 +182,14 @@ impl Decompressor {
             queued_backref: None,
             checksum: Adler32::new(),
             state: State::ZlibHeader,
+            error: None,
             last_block: false,
             ignore_adler32: false,
             fixed_table: false,
-            runs_only: false,
-            density: 5 * 64,
-            ahead: Vec::new(),
+            #[cfg(target_arch = "aarch64")]
+            lanes: OnDemand::default(),
+            #[cfg(target_arch = "aarch64")]
+            in_lanes: false,
         }
     }
 
@@ -375,10 +277,14 @@ impl Decompressor {
                     return self.read_block_header(remaining_input);
                 }
 
+                // With these codes it takes a lane too long to fall into step.
+                #[cfg(target_arch = "aarch64")]
+                {
+                    self.in_lanes = false;
+                }
                 // Build decoding tables if the previous block wasn't also a fixed block.
                 if !self.fixed_table {
                     self.fixed_table = true;
-                    self.runs_only = false;
                     for chunk in self.compression.litlen_table.chunks_exact_mut(512) {
                         chunk.copy_from_slice(&FIXED_LITLEN_TABLE);
                     }
@@ -460,7 +366,10 @@ impl Decompressor {
     fn read_code_lengths(&mut self, remaining_input: &mut &[u8]) -> Result<(), DecompressionError> {
         let total_lengths = self.header.hlit + self.header.hdist;
         while self.header.num_lengths_read < total_lengths {
-            self.fill_buffer(remaining_input);
+            // As many as one of them takes.
+            if self.nbits < 14 {
+                self.fill_buffer(remaining_input);
+            }
             if self.nbits < 7 {
                 return Ok(());
             }
@@ -529,14 +438,33 @@ impl Decompressor {
             self.header.code_lengths[i] = 0;
         }
 
+        #[cfg(target_arch = "aarch64")]
+        {
+            self.start_lanes(remaining_input);
+            if self.in_lanes {
+                self.state = State::CompressedData;
+                return Ok(());
+            }
+        }
+        self.build_block_tables()?;
+        self.state = State::CompressedData;
+        Ok(())
+    }
+
+    /// Have the lanes decode the block that the header is of, if it is one for them.
+    #[cfg(target_arch = "aarch64")]
+    fn start_lanes(&mut self, remaining_input: &[u8]) {
+        self.in_lanes = remaining_input.len() >= lanes::WORTHWHILE
+            && self.lanes.get().start(&self.header.code_lengths);
+    }
+
+    /// Build the tables for the block that the header is of.
+    fn build_block_tables(&mut self) -> Result<(), DecompressionError> {
         Self::build_tables(
             self.header.hlit,
             &self.header.code_lengths,
             &mut self.compression,
-        )?;
-        self.runs_only = self.header.code_lengths[290..320] == [0; 30];
-        self.state = State::CompressedData;
-        Ok(())
+        )
     }
 
     fn build_tables(
@@ -590,92 +518,70 @@ impl Decompressor {
         Ok(())
     }
 
-    /// Decodes two parts of a block at the same time.
-    ///
-    /// The time that a literal takes is the latency of a chain of table lookups, and the processor
-    /// has room for a second such chain. So a second cursor starts further on in the input, at a
-    /// guessed position. It will most likely read garbage at first, but Huffman codes synchronize
-    /// themselves: after some symbols it is on the boundary of a symbol, and from then on it reads
-    /// what the first cursor would (Klein and Wiseman, "Parallel Huffman decoding with applications
-    /// to JPEG files", 2003). When the first cursor gets there and comes to a position where the
-    /// second one was too, everything the second one wrote from that position on is right.
-    ///
-    /// This only pays off with many literals, and works only without references to output that the
-    /// second cursor does not have, so it is used for blocks with runs of one byte only. Such are
-    /// written with zlib's strategies `Z_RLE` (OpenCV's default) and `Z_HUFFMAN_ONLY`.
-    ///
-    /// The cursors stop before anything but literals and runs. Returns whether to go on like this.
-    fn read_ahead(&mut self, input: &[u8], output: &mut [u8], first: &mut Cursor) -> bool {
-        let block = &self.compression;
-        let space = (output.len() - first.output_index).min(32 * 1024);
-        let position = first.position();
-        let bits_left = (input.len() as isize * 8 - position - 256).max(0);
-        let bits = (space * self.density / 64).min(bits_left as usize);
-        // Slightly less than half, so that both parts will probably fit into the output.
-        let start = position + (bits * 15 / 32) as isize;
-        // Less than a bit per byte means long runs, which are fast enough.
-        if start < position + 2048 || self.density < 64 {
-            return false;
+    /// Decodes the block, or its next part, in several places at once: the output's end. `None` if
+    /// what comes next is not for the lanes: something is wrong with it, or it does not fit.
+    #[cfg(target_arch = "aarch64")]
+    fn read_in_lanes(
+        &mut self,
+        remaining_input: &mut &[u8],
+        output: &mut [u8],
+        output_index: usize,
+    ) -> Option<usize> {
+        // Without any input, all there is has to come out at once.
+        if remaining_input.is_empty() {
+            return None;
         }
+        let held = usize::from(self.nbits);
+        let bits = self.buffer & !u64::MAX.checked_shl(held as u32).unwrap_or(0);
+        let (taken, output_index, stop) =
+            self.lanes
+                .get()
+                .decode((bits, held), remaining_input, output, output_index);
 
-        // The byte before the first one stands for the unknown one, see below.
-        if self.ahead.len() < space + 1 {
-            self.ahead.resize(space + 1, 0);
-        }
-        let ahead = &mut self.ahead[..space + 1];
-        let mut second = Cursor::new(input, start as usize);
-        second.output_index = 1;
-        // Where the second cursor was. Not if a run comes next, as that repeats the byte before.
-        let mut marks = [(0, 0); 32];
-        let mut num_marks = 0;
-        // Where the second cursor was when it had three quarters of what is expected of it.
-        let mut saved = second;
-        let mut going = true;
-        while first.position() < start {
-            if num_marks < marks.len() && second.at_literal(block) {
-                marks[num_marks] = (second.position(), second.output_index);
-                num_marks += 1;
-            }
-            if second.output_index < space * 3 / 8 {
-                saved = second;
-            }
-            going = going && second.has_room(input, ahead) && second.step::<4>(block, input, ahead);
-            if !first.has_room(input, output) || !first.step::<4>(block, input, output) {
-                return false;
-            }
-        }
-
-        for &(position, output_index) in &marks[..num_marks] {
-            while first.position() < position {
-                if !first.has_room(input, output) || !first.step::<1>(block, input, output) {
-                    return false;
+        // The rest of the byte that the next symbol starts in goes to the bit buffer.
+        match taken.checked_sub(held) {
+            Some(bits) => {
+                let rest = bits.next_multiple_of(8) - bits;
+                *remaining_input = &remaining_input[bits / 8..];
+                (self.buffer, self.nbits) = (0, 0);
+                if let (1.., [byte, after @ ..]) = (rest, *remaining_input) {
+                    (self.buffer, self.nbits) = (u64::from(byte >> (8 - rest)), rest as u8);
+                    *remaining_input = after;
                 }
             }
-            if first.position() == position {
-                let space = output.len() - first.output_index;
-                if second.output_index - output_index > space {
-                    second = saved;
-                }
-                if second.output_index < output_index || second.output_index - output_index > space
-                {
-                    return false;
-                }
-                let new = &ahead[output_index..second.output_index];
-                output[first.output_index..][..new.len()].copy_from_slice(new);
-                second.output_index = first.output_index + new.len();
-                *first = second;
-                return true;
-            }
+            None => self.consume_bits(taken as u8),
         }
-        false
+        match stop {
+            Stop::End => {
+                self.state = match self.last_block {
+                    true => State::Checksum,
+                    false => State::BlockHeader,
+                };
+            }
+            Stop::Input if !remaining_input.is_empty() => self.fill_buffer(remaining_input),
+            _ if taken > 0 => {}
+            _ => return None,
+        }
+        Some(output_index)
     }
 
+    /// Decodes the block or its next part. The output's end, also where there is an error.
     fn read_compressed(
         &mut self,
         remaining_input: &mut &[u8],
         output: &mut [u8],
         mut output_index: usize,
-    ) -> Result<usize, DecompressionError> {
+    ) -> Result<usize, (DecompressionError, usize)> {
+        #[cfg(target_arch = "aarch64")]
+        if self.in_lanes {
+            if let Some(index) = self.read_in_lanes(remaining_input, output, output_index) {
+                return Ok(index);
+            }
+            self.in_lanes = false;
+            self.build_block_tables()
+                .map_err(|error| (error, output_index))?;
+        }
+
         // Fast decoding loop.
         //
         // This loop is optimized for speed and is the main decoding loop for the decompressor,
@@ -699,11 +605,6 @@ impl Decompressor {
             input_index: 0,
             output_index,
         };
-        let start = cursor;
-        if cfg!(target_arch = "aarch64") && self.runs_only && self.nbits >= 56 {
-            // Not measured on other processors.
-            while self.read_ahead(input, output, &mut cursor) {}
-        }
         let litlen_table = &*self.compression.litlen_table;
         let dist_table = &*self.compression.dist_table;
 
@@ -774,7 +675,7 @@ impl Decompressor {
                         ),
                     }
                 } else if entry & 0xff == 0 {
-                    return Err(DecompressionError::InvalidLiteralLengthCode);
+                    return Err((DecompressionError::InvalidLiteralLengthCode, cursor.output_index));
                 } else {
                     cursor.consume(entry & 0xff);
                     self.state = match self.last_block {
@@ -797,7 +698,7 @@ impl Decompressor {
                     dist_entry & 0xff,
                 )
             } else if dist_entry >> 8 == 0 {
-                return Err(DecompressionError::InvalidDistanceCode);
+                return Err((DecompressionError::InvalidDistanceCode, cursor.output_index));
             } else {
                 let secondary_table_index =
                     (dist_entry >> 16) + ((cursor.buffer >> 9) as u32 & (dist_entry & 0xff));
@@ -805,7 +706,7 @@ impl Decompressor {
                     self.compression.dist_secondary_table[secondary_table_index as usize];
                 let dist_symbol = (secondary_entry >> 4) as usize;
                 if dist_symbol >= 30 {
-                    return Err(DecompressionError::InvalidDistanceCode);
+                    return Err((DecompressionError::InvalidDistanceCode, cursor.output_index));
                 }
 
                 (
@@ -818,7 +719,7 @@ impl Decompressor {
 
             let dist = dist_base as usize + (cursor.buffer & ((1 << dist_extra_bits) - 1)) as usize;
             if dist > cursor.output_index {
-                return Err(DecompressionError::DistanceTooFarBack);
+                return Err((DecompressionError::DistanceTooFarBack, cursor.output_index));
             }
             cursor.consume(dist_extra_bits);
             entry = litlen_table[(cursor.buffer & 0xfff) as usize];
@@ -884,10 +785,6 @@ impl Decompressor {
                 }
             }
             cursor.output_index += copy_length;
-        }
-        if self.runs_only && cursor.output_index > start.output_index {
-            let bits = (cursor.position() - start.position()) as usize;
-            self.density = bits * 64 / (cursor.output_index - start.output_index);
         }
         self.buffer = cursor.buffer;
         self.nbits = (cursor.nbits & 63) as u8;
@@ -974,7 +871,7 @@ impl Decompressor {
                         litlen_code_bits,
                     )
                 } else if litlen_code_bits == 0 {
-                    return Err(DecompressionError::InvalidLiteralLengthCode);
+                    return Err((DecompressionError::InvalidLiteralLengthCode, output_index));
                 } else {
                     if self.nbits < litlen_code_bits {
                         break;
@@ -1001,7 +898,7 @@ impl Decompressor {
                 )
             } else if self.nbits > litlen_code_bits + length_extra_bits + 9 {
                 if dist_entry >> 8 == 0 {
-                    return Err(DecompressionError::InvalidDistanceCode);
+                    return Err((DecompressionError::InvalidDistanceCode, output_index));
                 }
 
                 let secondary_table_index =
@@ -1010,7 +907,7 @@ impl Decompressor {
                     self.compression.dist_secondary_table[secondary_table_index as usize];
                 let dist_symbol = (secondary_entry >> 4) as usize;
                 if dist_symbol >= 30 {
-                    return Err(DecompressionError::InvalidDistanceCode);
+                    return Err((DecompressionError::InvalidDistanceCode, output_index));
                 }
 
                 (
@@ -1030,7 +927,7 @@ impl Decompressor {
             if self.nbits < total_bits {
                 break;
             } else if dist > output_index {
-                return Err(DecompressionError::DistanceTooFarBack);
+                return Err((DecompressionError::DistanceTooFarBack, output_index));
             }
 
             self.consume_bits(total_bits);
@@ -1102,9 +999,12 @@ impl Decompressor {
     /// write additional data to `output` past what is indicated by the return value.
     ///
     /// When this function returns `Ok`, at least one of the following is true:
-    /// - The input is fully consumed.
+    /// - Some of the input was read, or some output written. There can be more of both.
+    /// - The input is empty, or has to be longer.
     /// - The output is full but there are more bytes to output.
     /// - The deflate stream is complete (and `is_done` will return true).
+    ///
+    /// An error is returned once the output before it has been.
     ///
     /// # Panics
     ///
@@ -1118,6 +1018,9 @@ impl Decompressor {
     ) -> Result<(usize, usize), DecompressionError> {
         if let State::Done = self.state {
             return Ok((0, 0));
+        }
+        if let Some(error) = self.error {
+            return Err(error);
         }
 
         assert!(output_position <= output.len());
@@ -1147,6 +1050,7 @@ impl Decompressor {
         }
 
         // Main decoding state machine.
+        let mut error = None;
         let mut last_state = None;
         while last_state != Some(self.state) {
             last_state = Some(self.state);
@@ -1171,17 +1075,20 @@ impl Decompressor {
                     self.state = State::BlockHeader;
                 }
                 State::BlockHeader => {
-                    self.read_block_header(&mut remaining_input)?;
+                    error = self.read_block_header(&mut remaining_input).err();
                 }
                 State::CodeLengthCodes => {
-                    self.read_code_length_codes(&mut remaining_input)?;
+                    error = self.read_code_length_codes(&mut remaining_input).err();
                 }
                 State::CodeLengths => {
-                    self.read_code_lengths(&mut remaining_input)?;
+                    error = self.read_code_lengths(&mut remaining_input).err();
                 }
                 State::CompressedData => {
-                    output_index =
-                        self.read_compressed(&mut remaining_input, output, output_index)?
+                    (output_index, error) =
+                        match self.read_compressed(&mut remaining_input, output, output_index) {
+                            Ok(output_index) => (output_index, None),
+                            Err((error, output_index)) => (output_index, Some(error)),
+                        };
                 }
                 State::UncompressedData => {
                     // Drain any bytes from our buffer.
@@ -1240,15 +1147,24 @@ impl Decompressor {
                 }
                 State::Done => unreachable!(),
             }
+            if error.is_some() {
+                break;
+            }
         }
 
+        let produced = output_index - output_position;
+        if let Some(error) = error {
+            // The output before it comes first, and the error when there is a call for more.
+            self.error = Some(error);
+            return if produced > 0 { Ok((0, produced)) } else { Err(error) };
+        }
         if !self.ignore_adler32 && self.state != State::Done {
             self.checksum.write(&output[output_position..output_index]);
         }
 
-        if self.state == State::Done || !end_of_input || output_index == output.len() {
-            let input_left = remaining_input.len();
-            Ok((input.len() - input_left, output_index - output_position))
+        let consumed = input.len() - remaining_input.len();
+        if self.state == State::Done || !end_of_input || consumed + produced > 0 {
+            Ok((consumed, produced))
         } else {
             Err(DecompressionError::InsufficientInput)
         }

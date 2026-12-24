@@ -7,20 +7,31 @@ dev-dependencies are not vendored.
 
 ## Local changes
 
-All in `src/decompress.rs`, without `unsafe`, which the crate forbids. None changes
-what a stream inflates to or whether it is refused.
+All in `src/decompress.rs` and the new `src/lanes.rs`, without `unsafe`, which the
+crate forbids. None changes what a stream inflates to or whether it is refused.
 
+- **A block decoded in eight places at once** (`src/lanes.rs`; ARM only):
+  decoding a photo's block is one chain of table lookups, and a core spends most
+  of the time waiting for the next. Eight lanes run in one loop, all but the first
+  started at a guess: a decoder of a Huffman code falls into step with the right
+  one soon after (Klein and Wiseman, "Parallel Huffman Decoding with Applications
+  to JPEG Files", 2003), here after some 20 symbols. The matches are copied
+  afterwards, in order. The lanes stop before anything unusual, which is then the
+  release's loops to decode, or to refuse. They are not asked for blocks with
+  fixed codes, with codes nearly all of one length (noise), or with more than six
+  bytes to a bit (flat images and masks): there they are no faster.
+- **An error is returned once the output before it has been**, not in its place:
+  a caller that inflates 64 KiB at a time still gets all that is whole. `read` can
+  return before it is at the end of its input or its output.
 - **The main loop** keeps its state in locals and takes up to four table entries
   from the bits it has; runs and short matches are written by the loop itself,
   without a call to `memset` or `memcpy`.
-- **A second cursor** (ARM only): in a block without matches but runs of one byte,
-  which is what OpenCV writes by default, decoding is one chain of table lookups.
-  A second cursor starts at a guess further on in the block. What it decodes
-  counts from where the first one arrives at a place it has been, as two decoders
-  of a Huffman code fall into step (Klein and Wiseman, 2003), so that it is exact.
-  Blocks of less than a bit a byte do without.
 
-An OpenCV photo inflates 1.35 times as fast, a Pillow one 1.07 (Apple M4 Max). When
-these were written, 58,000 whole and damaged streams in pieces of random size and
-13,500 of random codes came out as from the release. Guarded by the PNG tests of
-`view-buffer` and `polars-cv`.
+One core of an Apple M4 Max, us to inflate a 640x480 photo, with 0.3.7 as released
+and now: written by Pillow 1030 and 540, by OpenCV 1120 and 510, 16-bit gray 630
+and 310.
+
+When these were written, 28,000 streams of random codes, whole and in pieces of
+any size, and 168,000 damaged ones came out as from the release, with overflow
+checks on for a third. Guarded by `view-buffer/tests/it/inflate.rs` and the PNG
+tests of `view-buffer` and `polars-cv`.

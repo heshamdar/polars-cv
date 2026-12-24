@@ -20,29 +20,7 @@ use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 use zune_jpeg::{JpegDecoder, JpegScale};
 
-/// Random numbers, the same ones every run.
-struct Random(u64);
-
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let x = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        let x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        x ^ (x >> 31)
-    }
-
-    fn below(&mut self, end: usize) -> usize {
-        (self.next() % end as u64) as usize
-    }
-
-    fn within(&mut self, most: i32) -> i32 {
-        self.below(2 * most as usize + 1) as i32 - most
-    }
-
-    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
-        from[self.below(from.len())]
-    }
-}
+use crate::random::Random;
 
 /// A Huffman table: how many codes there are of each length, and the symbols in
 /// the order of their codes.
@@ -55,32 +33,13 @@ impl Table {
     /// Random code lengths for `symbols`: about equal for a `skew` of 0, from 1
     /// to 16 bits for one near 100.
     fn random(random: &mut Random, mut symbols: Vec<u8>, skew: usize) -> Table {
-        // The leaves of a tree, one more than there are symbols: a code of all
-        // ones is not allowed.
-        let mut leaves = vec![0_u8];
-        while leaves.len() <= symbols.len() {
-            let splits: Vec<_> = (0..leaves.len()).filter(|&at| leaves[at] < 16).collect();
-            let deepest = splits.iter().copied().max_by_key(|&at| leaves[at]).unwrap();
-            let shallowest = splits.iter().copied().min_by_key(|&at| leaves[at]).unwrap();
-            // Every leaf left may have to be split down to 16 bits.
-            let room = leaves
-                .iter()
-                .map(|&leaf| (1_usize << (16 - leaf)) - 1)
-                .sum::<usize>();
-            let missing = symbols.len() + 1 - leaves.len();
-            let deep = random.below(100) < skew && room > 4 * missing;
-            let at = if deep { deepest } else { shallowest };
-            leaves[at] += 1;
-            leaves.push(leaves[at]);
-        }
-        leaves.sort_unstable();
+        // One more than there are symbols: a code of all ones is not allowed.
+        let leaves = random.code_lengths(symbols.len() + 1, 16, skew);
         let mut counts = [0; 16];
         for &leaf in &leaves[..symbols.len()] {
             counts[usize::from(leaf) - 1] += 1;
         }
-        for at in (1..symbols.len()).rev() {
-            symbols.swap(at, random.below(at + 1));
-        }
+        random.shuffle(&mut symbols);
         Table { counts, symbols }
     }
 

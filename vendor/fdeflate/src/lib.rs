@@ -24,6 +24,8 @@
 mod compress;
 mod decompress;
 mod huffman;
+#[cfg(target_arch = "aarch64")]
+mod lanes;
 mod tables;
 
 pub use compress::{compress_to_vec, Compressor, StoredOnlyCompressor};

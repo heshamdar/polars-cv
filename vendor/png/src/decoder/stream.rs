@@ -535,6 +535,10 @@ impl DecodeOptions {
 pub struct StreamingDecoder {
     state: Option<State>,
     current_chunk: ChunkState,
+    /// The data of the current chunk and of the next ones, if they were joined.
+    joined: Option<JoinedChunks>,
+    /// Whether nothing has been read of the current chunk's data.
+    is_new_chunk: bool,
     /// The inflater state handling consecutive `IDAT` and `fdAT` chunks.
     inflater: ZlibStream,
     /// The complete image info read from all prior chunks.
@@ -555,6 +559,15 @@ pub struct StreamingDecoder {
     have_iccp: bool,
     decode_options: DecodeOptions,
     pub(crate) limits: Limits,
+}
+
+/// The data of several `IDAT` chunks in one piece, with their checksums already checked.
+struct JoinedChunks {
+    data: Vec<u8>,
+    /// How much of it is inflated.
+    consumed: usize,
+    /// How much of the file it is, from the data of the first chunk to the checksum of the last.
+    len: usize,
 }
 
 struct ChunkState {
@@ -596,6 +609,8 @@ impl StreamingDecoder {
 
         StreamingDecoder {
             state: Some(State::new_u32(U32ValueKind::Signature1stU32)),
+            joined: None,
+            is_new_chunk: false,
             current_chunk: ChunkState {
                 type_: ChunkType([0; 4]),
                 crc: Crc32::new(),
@@ -618,6 +633,8 @@ impl StreamingDecoder {
     /// Resets the StreamingDecoder
     pub fn reset(&mut self) {
         self.state = Some(State::new_u32(U32ValueKind::Signature1stU32));
+        self.joined = None;
+        self.is_new_chunk = false;
         self.current_chunk.crc = Crc32::new();
         self.current_chunk.remaining = 0;
         self.current_chunk.raw_bytes.clear();
@@ -705,6 +722,46 @@ impl StreamingDecoder {
             }
         }
         Ok((len - buf.len(), Decoded::Nothing))
+    }
+
+    /// Joins the data of the current `IDAT` chunk, of which `buf` starts with the data, and of the
+    /// ones after it, if `buf` has at least two of them whole. Most encoders put 8 KiB in a chunk,
+    /// while the inflater is faster the more it has at once.
+    fn join_chunks(&self, buf: &[u8]) -> Option<JoinedChunks> {
+        const MOST: usize = 256 * 1024;
+        let mut joined = JoinedChunks {
+            data: Vec::new(),
+            consumed: 0,
+            len: 0,
+        };
+        // Where the next one's data starts, and its length.
+        let (mut start, mut len) = (0, self.current_chunk.remaining as usize);
+        let mut count = 0;
+        while let Some((chunk, rest)) = buf[start..].split_at_checked(len.saturating_add(4)) {
+            let next = match rest.first_chunk::<8>() {
+                Some([len @ .., b'I', b'D', b'A', b'T']) => Some(u32::from_be_bytes(*len)),
+                _ => None,
+            };
+            // A chunk that is alone, or long enough, can stay where it is.
+            if (count == 0 && next.is_none()) || joined.data.len() + len > MOST {
+                break;
+            }
+            let (data, checksum) = chunk.split_at(len);
+            if !self.decode_options.ignore_crc && !CHECKSUM_DISABLED {
+                let mut crc = Crc32::new();
+                crc.update(&IDAT.0);
+                crc.update(data);
+                if crc.finalize().to_be_bytes() != checksum {
+                    break;
+                }
+            }
+            joined.data.extend_from_slice(data);
+            joined.len = start + chunk.len();
+            count += 1;
+            let Some(next) = next else { break };
+            (start, len) = (joined.len + 8, next as usize);
+        }
+        (count > 1).then_some(joined)
     }
 
     fn next_state(
@@ -806,6 +863,25 @@ impl StreamingDecoder {
             }
             ImageData(type_str) => {
                 debug_assert!(type_str == IDAT || type_str == chunk::fdAT);
+                if std::mem::take(&mut self.is_new_chunk) && type_str == IDAT && image_data.is_some() {
+                    self.joined = self.join_chunks(buf);
+                }
+                if let Some(joined) = &mut self.joined {
+                    let rest = &joined.data[joined.consumed..];
+                    joined.consumed += match image_data {
+                        Some(image_data) => self.inflater.decompress(rest, image_data)?,
+                        None => rest.len(),
+                    };
+                    if joined.consumed < joined.data.len() {
+                        self.state = Some(ImageData(type_str));
+                        return Ok((0, Decoded::ImageData));
+                    }
+                    // On to the chunk after the last of them.
+                    let len = joined.len;
+                    self.joined = None;
+                    self.state = Some(State::new_u32(U32ValueKind::Length));
+                    return Ok((len, Decoded::ImageData));
+                }
                 let len = std::cmp::min(buf.len(), self.current_chunk.remaining as usize);
                 let buf = &buf[..len];
 
@@ -943,6 +1019,7 @@ impl StreamingDecoder {
                         }
                         self.have_idat = true;
                         self.current_chunk.action = ChunkAction::Process;
+                        self.is_new_chunk = true;
                         Some(State::ImageData(type_str))
                     }
                     _ => Some(self.start_chunk(type_str, length)?),

@@ -103,8 +103,8 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  level = "warn"
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-25 02:21:41
-@@ -0,0 +1,38 @@
++++ b/VENDORED.md	2026-12-25 04:40:32
+@@ -0,0 +1,43 @@
 +# Vendored `png` 0.18.1
 +
 +Source: crates.io `png` 0.18.1 (MIT OR Apache-2.0, both licence files kept),
@@ -115,12 +115,17 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +
 +## Local changes
 +
-+None changes a pixel, an error, or which files are refused. All are in undoing
-+the filters, which on ARM is 3 to 4 times as fast (Apple M4 Max; with the
-+inflater's changes a whole photo decodes 1.4 to 1.5 times as fast, 6 megapixels
-+2.2 times).
++None changes a pixel, or which files are refused; of a damaged file as many rows
++come out before the error, or more. With the inflater's changes a whole photo
++decodes 2 to 2.4 times as fast on one core of an Apple M4 Max, 11 megapixels 2.2
++to 2.8 times.
 +
-+- **Four rows at a time** (new `src/filter/neon.rs`, called from
++- **Chunks joined** (`src/decoder/stream.rs`): most encoders put 8 KiB of data in
++  an `IDAT` chunk, and the inflater is the faster the more it has at once. Where the
++  reader's buffer has several chunks whole, and their checksums are right, their
++  data goes to it in one piece, 256 KiB at most.
++- **64 KiB inflated at a time**, not 8, on ARM (`src/decoder/unfiltering_buffer.rs`).
++- **Four rows at a time**, 3 to 4 times as fast (new `src/filter/neon.rs`, called from
 +  `src/decoder/unfiltering_buffer.rs`; ARM only): a pixel of the Paeth or Avg
 +  filter needs the one before it, so a row is one long chain of steps. Four rows,
 +  each three pixels behind the row above, are four chains, one pixel of each to a
@@ -137,9 +142,9 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +  need NEON, which the module is only compiled with. All access to rows is
 +  through checked slices.
 +
-+When these were written, 36,000 files of every colour type and depth, intact and
-+damaged, gave the release's pixels and errors, by `next_frame`, by `next_row` and
-+by mixes of both. Guarded by `view-buffer/tests/it/png_rows.rs` and the PNG tests
++When these were written, 36,000 files of every colour type and depth and 65,000
++damaged ones gave the release's pixels, by `next_frame`, by `next_row` and by mixes
++of both. Guarded by `view-buffer/tests/it/png_rows.rs` and the PNG tests
 +of `polars-cv/tests`.
 +
 +Drop them when a release of `png` undoes filters several rows at a time.
@@ -259,9 +264,138 @@ diff -ruN a/src/decoder/mod.rs b/src/decoder/mod.rs
              }
          }
  
+diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
+--- a/src/decoder/stream.rs	2006-07-24 10:21:28
++++ b/src/decoder/stream.rs	2026-12-25 04:32:18
+@@ -535,6 +535,10 @@
+ pub struct StreamingDecoder {
+     state: Option<State>,
+     current_chunk: ChunkState,
++    /// The data of the current chunk and of the next ones, if they were joined.
++    joined: Option<JoinedChunks>,
++    /// Whether nothing has been read of the current chunk's data.
++    is_new_chunk: bool,
+     /// The inflater state handling consecutive `IDAT` and `fdAT` chunks.
+     inflater: ZlibStream,
+     /// The complete image info read from all prior chunks.
+@@ -557,6 +561,15 @@
+     pub(crate) limits: Limits,
+ }
+ 
++/// The data of several `IDAT` chunks in one piece, with their checksums already checked.
++struct JoinedChunks {
++    data: Vec<u8>,
++    /// How much of it is inflated.
++    consumed: usize,
++    /// How much of the file it is, from the data of the first chunk to the checksum of the last.
++    len: usize,
++}
++
+ struct ChunkState {
+     /// The type of the current chunk.
+     /// Relevant for `IDAT` and `fdAT` which aggregate consecutive chunks of their own type.
+@@ -596,6 +609,8 @@
+ 
+         StreamingDecoder {
+             state: Some(State::new_u32(U32ValueKind::Signature1stU32)),
++            joined: None,
++            is_new_chunk: false,
+             current_chunk: ChunkState {
+                 type_: ChunkType([0; 4]),
+                 crc: Crc32::new(),
+@@ -618,6 +633,8 @@
+     /// Resets the StreamingDecoder
+     pub fn reset(&mut self) {
+         self.state = Some(State::new_u32(U32ValueKind::Signature1stU32));
++        self.joined = None;
++        self.is_new_chunk = false;
+         self.current_chunk.crc = Crc32::new();
+         self.current_chunk.remaining = 0;
+         self.current_chunk.raw_bytes.clear();
+@@ -707,6 +724,46 @@
+         Ok((len - buf.len(), Decoded::Nothing))
+     }
+ 
++    /// Joins the data of the current `IDAT` chunk, of which `buf` starts with the data, and of the
++    /// ones after it, if `buf` has at least two of them whole. Most encoders put 8 KiB in a chunk,
++    /// while the inflater is faster the more it has at once.
++    fn join_chunks(&self, buf: &[u8]) -> Option<JoinedChunks> {
++        const MOST: usize = 256 * 1024;
++        let mut joined = JoinedChunks {
++            data: Vec::new(),
++            consumed: 0,
++            len: 0,
++        };
++        // Where the next one's data starts, and its length.
++        let (mut start, mut len) = (0, self.current_chunk.remaining as usize);
++        let mut count = 0;
++        while let Some((chunk, rest)) = buf[start..].split_at_checked(len.saturating_add(4)) {
++            let next = match rest.first_chunk::<8>() {
++                Some([len @ .., b'I', b'D', b'A', b'T']) => Some(u32::from_be_bytes(*len)),
++                _ => None,
++            };
++            // A chunk that is alone, or long enough, can stay where it is.
++            if (count == 0 && next.is_none()) || joined.data.len() + len > MOST {
++                break;
++            }
++            let (data, checksum) = chunk.split_at(len);
++            if !self.decode_options.ignore_crc && !CHECKSUM_DISABLED {
++                let mut crc = Crc32::new();
++                crc.update(&IDAT.0);
++                crc.update(data);
++                if crc.finalize().to_be_bytes() != checksum {
++                    break;
++                }
++            }
++            joined.data.extend_from_slice(data);
++            joined.len = start + chunk.len();
++            count += 1;
++            let Some(next) = next else { break };
++            (start, len) = (joined.len + 8, next as usize);
++        }
++        (count > 1).then_some(joined)
++    }
++
+     fn next_state(
+         &mut self,
+         buf: &[u8],
+@@ -806,6 +863,25 @@
+             }
+             ImageData(type_str) => {
+                 debug_assert!(type_str == IDAT || type_str == chunk::fdAT);
++                if std::mem::take(&mut self.is_new_chunk) && type_str == IDAT && image_data.is_some() {
++                    self.joined = self.join_chunks(buf);
++                }
++                if let Some(joined) = &mut self.joined {
++                    let rest = &joined.data[joined.consumed..];
++                    joined.consumed += match image_data {
++                        Some(image_data) => self.inflater.decompress(rest, image_data)?,
++                        None => rest.len(),
++                    };
++                    if joined.consumed < joined.data.len() {
++                        self.state = Some(ImageData(type_str));
++                        return Ok((0, Decoded::ImageData));
++                    }
++                    // On to the chunk after the last of them.
++                    let len = joined.len;
++                    self.joined = None;
++                    self.state = Some(State::new_u32(U32ValueKind::Length));
++                    return Ok((len, Decoded::ImageData));
++                }
+                 let len = std::cmp::min(buf.len(), self.current_chunk.remaining as usize);
+                 let buf = &buf[..len];
+ 
+@@ -943,6 +1019,7 @@
+                         }
+                         self.have_idat = true;
+                         self.current_chunk.action = ChunkAction::Process;
++                        self.is_new_chunk = true;
+                         Some(State::ImageData(type_str))
+                     }
+                     _ => Some(self.start_chunk(type_str, length)?),
 diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.rs
 --- a/src/decoder/unfiltering_buffer.rs	2006-07-24 10:21:28
-+++ b/src/decoder/unfiltering_buffer.rs	2026-12-25 02:19:35
++++ b/src/decoder/unfiltering_buffer.rs	2026-12-25 04:31:30
 @@ -1,7 +1,7 @@
  use super::stream::{DecodingError, FormatErrorInner};
  use super::zlib::UnfilterBuf;
@@ -271,7 +405,7 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
  use crate::Info;
  
  // Buffer for temporarily holding decompressed, not-yet-`unfilter`-ed rows.
-@@ -23,6 +23,10 @@
+@@ -23,12 +23,20 @@
      shift_back_limit: usize,
      /// How many bytes are left to decompress into this buffer for the current frame.
      remaining_bytes: u64,
@@ -282,7 +416,18 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
      /// To avoid always allocating a new vector in `fn unfilter_curr_row_using_scratch_buffer`.
      scratch_buffer: Vec<u8>,
  }
-@@ -97,6 +101,8 @@
+ 
+ impl UnfilteringBuffer {
+-    pub const GROWTH_BYTES: usize = 8 * 1024;
++    /// How much is inflated at a time, at most. On ARM the inflater decodes long stretches at once.
++    pub const GROWTH_BYTES: usize = match cfg!(target_arch = "aarch64") {
++        true => 64 * 1024,
++        false => 8 * 1024,
++    };
+ 
+     /// Asserts in debug builds that all the invariants hold.  No-op in release
+     /// builds.  Intended to be called after creating or mutating `self` to
+@@ -97,6 +105,8 @@
              available: 0,
              shift_back_limit,
              remaining_bytes: u64::MAX,
@@ -291,7 +436,7 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
              scratch_buffer: Vec::new(),
          };
  
-@@ -124,6 +130,7 @@
+@@ -124,6 +134,7 @@
          self.filled = 0;
          self.available = 0;
          self.remaining_bytes = frame_bytes;
@@ -299,7 +444,7 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
      }
  
      pub fn remaining_bytes(&self) -> u64 {
-@@ -156,6 +163,26 @@
+@@ -156,6 +167,26 @@
          self.filled - self.current_start
      }
  
@@ -326,7 +471,7 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
      /// Runs `f` on the underlying buffer.
      ///
      /// Invariants of `self` depend on the assumption that the caller will only
-@@ -266,12 +293,19 @@
+@@ -266,12 +297,19 @@
          debug_assert!(self.mutable_len_of_curr_row() >= rowlen);
  
          let filter = self.curr_row_filter()?;

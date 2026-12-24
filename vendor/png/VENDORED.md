@@ -8,12 +8,17 @@ vendored.
 
 ## Local changes
 
-None changes a pixel, an error, or which files are refused. All are in undoing
-the filters, which on ARM is 3 to 4 times as fast (Apple M4 Max; with the
-inflater's changes a whole photo decodes 1.4 to 1.5 times as fast, 6 megapixels
-2.2 times).
+None changes a pixel, or which files are refused; of a damaged file as many rows
+come out before the error, or more. With the inflater's changes a whole photo
+decodes 2 to 2.4 times as fast on one core of an Apple M4 Max, 11 megapixels 2.2
+to 2.8 times.
 
-- **Four rows at a time** (new `src/filter/neon.rs`, called from
+- **Chunks joined** (`src/decoder/stream.rs`): most encoders put 8 KiB of data in
+  an `IDAT` chunk, and the inflater is the faster the more it has at once. Where the
+  reader's buffer has several chunks whole, and their checksums are right, their
+  data goes to it in one piece, 256 KiB at most.
+- **64 KiB inflated at a time**, not 8, on ARM (`src/decoder/unfiltering_buffer.rs`).
+- **Four rows at a time**, 3 to 4 times as fast (new `src/filter/neon.rs`, called from
   `src/decoder/unfiltering_buffer.rs`; ARM only): a pixel of the Paeth or Avg
   filter needs the one before it, so a row is one long chain of steps. Four rows,
   each three pixels behind the row above, are four chains, one pixel of each to a
@@ -30,9 +35,9 @@ inflater's changes a whole photo decodes 1.4 to 1.5 times as fast, 6 megapixels
   need NEON, which the module is only compiled with. All access to rows is
   through checked slices.
 
-When these were written, 36,000 files of every colour type and depth, intact and
-damaged, gave the release's pixels and errors, by `next_frame`, by `next_row` and
-by mixes of both. Guarded by `view-buffer/tests/it/png_rows.rs` and the PNG tests
+When these were written, 36,000 files of every colour type and depth and 65,000
+damaged ones gave the release's pixels, by `next_frame`, by `next_row` and by mixes
+of both. Guarded by `view-buffer/tests/it/png_rows.rs` and the PNG tests
 of `polars-cv/tests`.
 
 Drop them when a release of `png` undoes filters several rows at a time.

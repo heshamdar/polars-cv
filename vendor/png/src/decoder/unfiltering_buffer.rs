@@ -32,7 +32,11 @@ pub(crate) struct UnfilteringBuffer {
 }
 
 impl UnfilteringBuffer {
-    pub const GROWTH_BYTES: usize = 8 * 1024;
+    /// How much is inflated at a time, at most. On ARM the inflater decodes long stretches at once.
+    pub const GROWTH_BYTES: usize = match cfg!(target_arch = "aarch64") {
+        true => 64 * 1024,
+        false => 8 * 1024,
+    };
 
     /// Asserts in debug builds that all the invariants hold.  No-op in release
     /// builds.  Intended to be called after creating or mutating `self` to
