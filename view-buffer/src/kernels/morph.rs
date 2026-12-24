@@ -401,6 +401,11 @@ impl<T: MorphElement, const MIN: bool, const ORDERED: bool> SimdKernel
 /// row's then ascending `dy`. An output row meets its source rows in
 /// ascending `dy`, so its spans append, but for the centre row's, which goes
 /// in front.
+///
+/// Past the image a row is its edge row again, with a narrower span: of the
+/// same pixels, so it changes nothing after the edge row's own. Before it, it
+/// may be the first with a tie's bits, and only then (`ORDERED`) is it folded,
+/// once for each width a span has inside the image.
 #[derive(Clone, Copy)]
 struct DiskExtreme<'a, T, const MIN: bool, const ORDERED: bool> {
     rows: &'a [&'a [T]],
@@ -421,27 +426,35 @@ impl<T: MorphElement, const MIN: bool, const ORDERED: bool> SimdKernel
             radius,
         } = self;
         let (h, len) = (rows.len(), rows[0].len());
+        // A tap further out than the far edge is that edge again.
+        let widest = radius.min(len / channels - 1);
         let half: Vec<usize> = (0..=radius)
-            .map(|dy| (radius * radius - dy * dy).isqrt())
+            .map(|dy| (radius * radius - dy * dy).isqrt().min(widest))
             .collect();
 
-        let mut padded = vec![T::default(); len + 2 * radius * channels];
+        let mut padded = vec![T::default(); len + 2 * widest * channels];
         let mut span = vec![T::default(); len];
         let mut from_centre = vec![T::default(); len];
         let mut out = vec![T::default(); h * len];
-        // Source rows as `j - radius`, the edge rows repeated past the image.
-        for j in 0..h + 2 * radius {
-            let source = j.clamp(radius, radius + h - 1);
+        // Source rows as `j - radius`, the first repeated above the image.
+        for j in if ORDERED { 0 } else { radius }..radius + h {
+            let source = j.max(radius);
+            // The output rows lie from `near` to `far` rows away.
+            let near = source - j;
+            let far = radius.min(near + h - 1);
+            let is_new = |dy: usize| dy == radius || half[dy] != half[dy + 1];
+            if near > 0 && !(near..=far).any(is_new) {
+                continue;
+            }
             let row = rows[source - radius];
             replicate_edges(row, channels, &mut padded);
             span.copy_from_slice(row);
             let mut reach = 0;
-            // No output row is nearer than the image is.
-            for dy in (j.abs_diff(source)..=radius).rev() {
+            for dy in (near..=far).rev() {
                 while reach < half[dy] {
                     reach += 1;
-                    let left = &padded[(radius - reach) * channels..][..len];
-                    let right = &padded[(radius + reach) * channels..][..len];
+                    let left = &padded[(widest - reach) * channels..][..len];
+                    let right = &padded[(widest + reach) * channels..][..len];
                     for ((span, &l), &r) in span.iter_mut().zip(left).zip(right) {
                         *span = pick::<T, MIN, ORDERED>(pick::<T, MIN, ORDERED>(l, *span), r);
                     }
@@ -459,8 +472,9 @@ impl<T: MorphElement, const MIN: bool, const ORDERED: bool> SimdKernel
                         continue;
                     };
                     let dst = &mut out[y * len..][..len];
-                    if j + dy == y + radius && dy == radius {
-                        // The topmost row of the disk: the first `y` meets.
+                    let topmost = if ORDERED { y } else { y.max(radius) };
+                    if j == topmost {
+                        // The first row `y` meets.
                         dst.copy_from_slice(spans);
                     } else if dy == 0 {
                         for (dst, &s) in dst.iter_mut().zip(spans) {

@@ -731,3 +731,22 @@ fn any_channel_count_passes_validation() {
         }
     }
 }
+
+/// A disk past the image's edges, all of it from some: the edge rows and
+/// pixels it repeats are folded once, to the reference's bits.
+#[test]
+fn a_disk_larger_than_the_image() {
+    for shape in [[1, 1, 1], [1, 9, 1], [9, 1, 2], [3, 4, 2], [10, 10, 1]] {
+        let n = shape.iter().product();
+        for ksize in [5, 9, 21, 101] {
+            for kind in [Kind::Min, Kind::Max] {
+                for seed in 0..6 {
+                    let floats = awkward_floats(n, seed);
+                    check_bits(&floats, shape, ksize, 1, kind, Footprint::Disk);
+                    let bytes: Vec<u8> = seeded_values(n, seed).iter().map(|&v| v as u8).collect();
+                    check_bits(&bytes, shape, ksize, 2, kind, Footprint::Disk);
+                }
+            }
+        }
+    }
+}
