@@ -115,9 +115,7 @@ fn strips<T: ViewType>(
 }
 
 /// A strip of integers: each sample's difference to the one before it in its
-/// row and channel ([`Predictor::Horizontal`]), compressed by the encoder the
-/// `png` crate uses for such residues. Its fixed code expects small ones, so
-/// a strip that it would make larger (noise) is stored instead.
+/// row and channel ([`Predictor::Horizontal`]), through [`deflate`].
 fn residues<T>(rows: &[&[T]], channels: usize) -> Vec<u8>
 where
     T: ViewType + WrappingSub + Zero + ToBytes,
@@ -137,15 +135,32 @@ where
             store(out, sample, before);
         }
     }
-    let compressed = fdeflate::compress_to_vec(&residues);
-    if compressed.len()
-        <= fdeflate::StoredOnlyCompressor::<Vec<u8>>::compressed_size(residues.len())
-    {
-        return compressed;
+    deflate(&residues)
+}
+
+/// `residues` compressed by whichever of two encoders suits them, judged on a
+/// piece from their middle.
+///
+/// `fdeflate`, which the `png` crate uses, has one fixed code for the small
+/// residues of a photo and looks for runs of zeros alone: 0.7 ns a byte
+/// against 3.5, and as small a file to within 12%. Text, patterns, noise and
+/// 12-bit samples in the high bits of 16 are none of that: there zlib's level
+/// 1 is a third smaller at least, 100 times at most.
+fn deflate(residues: &[u8]) -> Vec<u8> {
+    let zlib = |bytes: &[u8]| {
+        let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        zlib.write_all(bytes).expect("writing to a Vec");
+        zlib.finish().expect("writing to a Vec")
+    };
+    let length = (residues.len() / 32).clamp(4 << 10, 32 << 10);
+    let middle = residues.len().saturating_sub(length) / 2;
+    let piece = &residues[middle..(middle + length).min(residues.len())];
+    let fixed = fdeflate::compress_to_vec(piece).len();
+    if zlib(piece).len() * 5 < fixed * 4 || fixed > piece.len() {
+        zlib(residues)
+    } else {
+        fdeflate::compress_to_vec(residues)
     }
-    let mut stored = fdeflate::StoredOnlyCompressor::new(Cursor::new(Vec::new())).unwrap();
-    stored.write_data(&residues).unwrap();
-    stored.finish().unwrap().into_inner()
 }
 
 /// A strip of floats, as they are: few readers undo TIFF's float predictor,
@@ -199,7 +214,23 @@ mod tests {
         round_trips::<f64>(&floats.cast_to(DType::F64));
     }
 
-    /// Noise is stored, not expanded by a code meant for small residues.
+    /// What repeats is found, at either encoder's sample size and depth.
+    #[test]
+    fn patterns_compress() {
+        let side = 1000;
+        for (h, w) in [(side, side), (60, 60)] {
+            let checks = (0..h * w).map(|k| ((k / w + k % w) % 2 * 255) as u8);
+            let checks = ViewBuffer::from_vec_with_shape(checks.collect(), vec![h, w, 1]);
+            assert!(round_trips::<u8>(&checks) < 400 + h * w / 50);
+            // 12-bit values in the high bits, as many detectors give them.
+            let wave = |k: usize| (((k / w) as f32 / 40.0).sin() * 2000.0 + 2048.0) as u16;
+            let shifted = (0..h * w).map(|k| (wave(k) + (k * k % 7) as u16) << 4);
+            let shifted = ViewBuffer::from_vec_with_shape(shifted.collect(), vec![h, w, 1]);
+            assert!(round_trips::<u16>(&shifted) < 400 + h * w / 2);
+        }
+    }
+
+    /// Noise is about its own size, not expanded by a code for small residues.
     #[test]
     fn noise_does_not_grow() {
         let mut x = 1u32;
