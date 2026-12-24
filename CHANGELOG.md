@@ -13,6 +13,13 @@ is in the git history of this file.
 
 ## [Unreleased]
 
+### Added
+
+- `polars_cv.StreamingEngine(rows=16)`: Polars' streaming engine with a few
+  rows per morsel. Streaming photos into tensors is 1.2x as fast in under a
+  third of the memory. Pass it as `engine=` to `collect`, `collect_batches` and
+  the sinks.
+
 ### Changed
 
 - JPEG pixels are now exactly libjpeg-turbo's (what OpenCV and Pillow give),

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from ._build_info import source_hash_from_tree
 from ._cloud import CloudCredentialError, check_cloud_access
+from ._engine import StreamingEngine
 from ._ops_generated import Sink, This, this
 from ._optimize import OptFlags
 from ._this import ThisExpr
@@ -222,5 +223,6 @@ __all__ = [
     "build_info",
     # Threading
     "set_row_parallelism",
+    "StreamingEngine",
     "row_parallelism",
 ]

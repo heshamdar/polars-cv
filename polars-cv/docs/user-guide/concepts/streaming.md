@@ -86,7 +86,8 @@ and the compiled-graph cache. A non-`bool` is refused with `TypeError`.
 |---------|------------------|-----------------|
 | `POLARS_MAX_THREADS` | Size of Polars' pool and the plugin's, and the budget of threads running polars-cv rows | Once, when Polars is imported |
 | `polars_cv.set_row_parallelism(bool)` | Whether a call may split its rows over the plugin's pool | At the start of every call |
-| `pl.Config.set_streaming_chunk_size(n)` | Rows per morsel, so rows per call on the streaming engine ([below](#how-big-a-call-is)) | When a query starts |
+| `polars_cv.StreamingEngine(rows)` | Rows per morsel, so rows per call, of the queries it runs ([below](#how-big-a-call-is)) | While its query runs |
+| `pl.Config.set_streaming_chunk_size(n)` | The same, for every query of the process | When a query starts |
 
 ## Use the streaming engine for larger-than-memory data
 
@@ -101,6 +102,13 @@ result = (
     .with_columns(processed=pl.col("image").cv.pipe(pipe).sink("blob"))
     .collect()  # the streaming engine (Polars >= 2.0)
 )
+```
+
+For images, pass `polars_cv.StreamingEngine()`, which runs the same query a few
+rows at a time: less memory, and as fast or faster ([below](#how-big-a-call-is)).
+
+```python
+result = lf.collect(engine=polars_cv.StreamingEngine())
 ```
 
 The plugin's graph is compiled once and cached process-wide, so per-morsel
@@ -139,21 +147,54 @@ Polars sizes morsels by **rows**, not bytes (`POLARS_IDEAL_MORSEL_SIZE`,
   224×224×3 `f32` is 20,000 × 602 KB ≈ 12 GB in one call.
 - An **in-memory frame** is split into at least one morsel per thread.
 
-Two knobs bound it:
+Two things bound it:
 
-1. **Write image tables with row groups sized by bytes.** Divide a target
-   such as 256 MB by the bytes one *output* row will take:
+1. **A few rows per morsel**, with `polars_cv.StreamingEngine(rows=16)` in place
+   of `engine="streaming"`, wherever Polars takes an engine:
 
     ```python
-    rows = 256 * 2**20 // (224 * 224 * 3 * 4)  # ~445 rows per row group
-    df.write_parquet("images.parquet", row_group_size=rows)
+    engine = polars_cv.StreamingEngine()  # 16 rows per morsel
+    lf.sink_parquet("out.parquet", engine=engine)
+    for batch in lf.collect_batches(chunk_size=256, engine=engine):
+        ...
     ```
 
-2. **Cap the morsel size**, with `pl.Config.set_streaming_chunk_size(n)` (the
-   same setting as `POLARS_IDEAL_MORSEL_SIZE`). It splits large row groups and
-   in-memory frames too. It is process-global: it applies to every streaming
-   node of every query, not only polars-cv's, which is why polars-cv does not
-   set it for you.
+    The image sizes do not have to be known: decoding an image takes far longer
+    than starting a morsel does. 20,000 COCO photos from Parquet (500 to a row
+    group) on 14 cores of an M4 Max:
+
+    | Rows per morsel | 224×224 `f32` tensors | Peak memory | JPEG thumbnails | Peak memory |
+    |---|---:|---:|---:|---:|
+    | 500 (the row group) | 7,274 img/s | 13.3 GB | 8,125 img/s | 3.7 GB |
+    | 64 | 8,233 | 6.4 GB | 8,377 | 2.8 GB |
+    | 16 | 8,881 | 3.7 GB | 8,345 | 2.6 GB |
+    | 4 | 9,254 | 3.0 GB | 8,291 | 2.4 GB |
+    | 1 | 9,235 | 2.8 GB | 8,182 | 2.3 GB |
+
+    16 is the default because it is never much worse than Polars' own size:
+    over seven jobs of the
+    [comparison suite](https://github.com/heshamdar/polars-cv/tree/main/benchmarks),
+    from memory and from files, it is 1% slower at worst, 24% faster at best and
+    7% faster on average. At 4 rows some jobs lose 7%. Go lower where each
+    output is many megabytes.
+
+    Use it for the query that runs the images, not for everything. A morsel
+    costs a few microseconds: nothing beside an image, a lot beside a number.
+    A group-by of two million plain rows takes 0.4 s, not 3 ms, so join and
+    aggregate large tables in a query of their own.
+
+    Polars has one such setting for the process (`POLARS_IDEAL_MORSEL_SIZE`),
+    which the engine holds while its query runs and then puts back. So a query
+    that runs at the same time under another engine gets the smaller size too.
+    `pl.Config.set_streaming_chunk_size(n)` sets it for good.
+
+2. **Row groups of a few hundred images.** A row group is read whole, however
+   small the morsels are. Size it by the encoded images, not by Polars' default
+   of 262,144 rows:
+
+    ```python
+    df.write_parquet("images.parquet", row_group_size=500)
+    ```
 
 A row is still one call's indivisible unit of work: an image is decoded,
 processed and encoded whole, so a single image must fit in memory.

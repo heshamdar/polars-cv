@@ -288,6 +288,17 @@ How the plugin's thread pool and Polars' share the cores is described in
       show_root_heading: true
       heading_level: 3
 
+## Streaming
+
+How many rows to a morsel, and why it matters for images, is described in
+[Streaming & Scaling](../user-guide/concepts/streaming.md#how-big-a-call-is).
+
+::: polars_cv.StreamingEngine
+    options:
+      show_root_heading: true
+      heading_level: 3
+      members: false
+
 ## Optimization
 
 ::: polars_cv.OptFlags
