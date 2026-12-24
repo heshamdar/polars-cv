@@ -11,7 +11,7 @@
 //! states the planner recorded; there is no op name in here.
 
 use pyo3::prelude::*;
-use view_buffer::ops::WindowPast;
+use view_buffer::ops::{Dim, WindowPast};
 use view_buffer::IdentityRule;
 
 use crate::plan::State;
@@ -213,15 +213,18 @@ fn is_identity(node: &Node<'_>, i: usize) -> Result<bool, String> {
         return Ok(false);
     }
     let (entering, leaving) = (&node.states[i], &node.states[i + 1]);
+    let preserves = |all_known: bool| {
+        let input = crate::plan::input_dims(op, entering);
+        let known = |dims: &Vec<Dim>| dims.iter().all(|d| d.known().is_some());
+        (!all_known || input.as_ref().is_some_and(known)) && op.shape().preserves(input.as_deref())
+    };
     Ok(match op.identity_rule() {
         IdentityRule::Never => false,
         IdentityRule::WhenDtypePreserved => {
             entering.dtype.is_concrete() && leaving.dtype == entering.dtype
         }
-        IdentityRule::WhenShapePreserved => {
-            let input = crate::plan::input_dims(op, entering);
-            op.shape().preserves(input.as_deref())
-        }
+        IdentityRule::WhenShapePreserved => preserves(false),
+        IdentityRule::WhenKnownShapePreserved => preserves(true),
     })
 }
 
@@ -369,6 +372,32 @@ mod tests {
         let s = [image(4, 5), image(4, 5), image(4, 5), image(4, 5)];
         let order = run(LogicalPass::IdentityElimination, &node(&o, &s)).unwrap();
         assert_eq!(order, Some(vec![2]));
+    }
+
+    /// A resize to the size its input has is its input, but refuses one of
+    /// more than four channels: it goes only where the plan knows the count.
+    #[test]
+    fn a_same_size_resize_is_eliminated_where_every_size_is_known() {
+        let o = ops(&[
+            json!({"op": "resize", "height": 4, "width": 5, "filter": "lanczos3"}),
+            json!({"op": "letterbox", "height": 4, "width": 5, "value": 0.0, "filter": "bilinear"}),
+            json!({"op": "resize_max", "max_size": 5, "filter": "area"}),
+        ]);
+        let eliminated = |channels: Option<usize>| {
+            let state = State::new(
+                view_buffer::ops::Domain::Buffer,
+                view_buffer::PlannedDType::Known(view_buffer::DType::U8),
+                crate::plan::PlannedShape::Ranked(vec![Some(4), Some(5), channels]),
+            );
+            let s = vec![state; 4];
+            run(LogicalPass::IdentityElimination, &node(&o, &s)).unwrap()
+        };
+        assert_eq!(eliminated(Some(3)), Some(vec![]));
+        assert_eq!(eliminated(None), None);
+        // To another size it resamples.
+        let s = [image(4, 6), image(4, 5)];
+        let order = run(LogicalPass::IdentityElimination, &node(&o[..1], &s)).unwrap();
+        assert_eq!(order, None);
     }
 
     #[test]

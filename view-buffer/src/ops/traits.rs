@@ -75,10 +75,10 @@ impl MemoryEffect {
 /// This is the **algebraic-identity authority**, the counterpart to
 /// [`SpatialDependency`](crate::ops::spatial_rule::SpatialDependency) for
 /// "does this op do anything at all". Value-preservation is op-*semantic* and
-/// cannot be read off the shape/dtype rules — a `resize` to the same size still
-/// resamples, a `flip` of a square still flips — so each op declares the
+/// cannot be read off the shape/dtype rules — a `resize` to the same size
+/// changes nothing, a `flip` of a square still flips — so each op declares the
 /// condition under which it collapses to a copy, and the planner evaluates that
-/// condition against the op's entering shape/dtype. The two contextual variants
+/// condition against the op's entering shape/dtype. The contextual variants
 /// are strictly opt-in: an op that changes pixel positions must stay
 /// [`Never`](IdentityRule::Never) even when it happens to preserve shape.
 ///
@@ -96,6 +96,11 @@ pub enum IdentityRule {
     /// Sound only for ops that move no pixels when that holds: a pure view
     /// (`reshape`, a crop at the origin) or a pad that added nothing.
     WhenShapePreserved,
+    /// As [`WhenShapePreserved`](Self::WhenShapePreserved), and every size of
+    /// the entering shape is known: for an op that refuses some shapes even
+    /// so (a resize, an empty image or one of five channels), whose refusal
+    /// must not go with it. The plan has already asked it about a known shape.
+    WhenKnownShapePreserved,
     /// The op is an identity exactly when its output dtype equals its input
     /// dtype — the same-dtype `cast`, which copies rather than converts.
     WhenDtypePreserved,

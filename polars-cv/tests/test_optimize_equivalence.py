@@ -700,6 +700,16 @@ _IDENTITY_ELIMINATION_CASES: list[tuple[str, object]] = [
         "pad_to_size_same",
         lambda p: p.resize(height=32, width=32).pad_to_size(height=32, width=32),
     ),
+    (
+        "resize_same",
+        lambda p: (
+            p.resize(height=32, width=32)
+            .grayscale()
+            .resize(height=32, width=32, filter="area")
+            .letterbox(height=32, width=32)
+            .invert()
+        ),
+    ),
 ]
 
 

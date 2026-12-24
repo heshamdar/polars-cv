@@ -713,22 +713,24 @@ impl<M: Mode> Op for ImageOp<M> {
         match &self.kind {
             // A pad that adds nothing, or padding to the current size, copies
             // the input unchanged: `OpShape::preserves` decides whether this
-            // one does. (Letterbox resamples first, so shape preservation does
-            // *not* imply a no-op — it stays Never.)
+            // one does.
             ImageOpKind::Pad { .. } | ImageOpKind::PadToSize { .. } => {
                 IdentityRule::WhenShapePreserved
             }
-            // Everything else transforms values or coordinates: resamples,
-            // reduces/reorders channels, thresholds, filters, or smooths (a
-            // blur with sigma 0 is a degenerate NaN kernel, not an identity).
-            ImageOpKind::Letterbox { .. }
-            | ImageOpKind::Resize { .. }
+            // A resize to the current size is its input (`resize_strided`),
+            // and so is a letterbox, whose fit and padding are then nothing;
+            // but each refuses an empty image and more than four channels.
+            ImageOpKind::Resize { .. }
             | ImageOpKind::ResizeScale { .. }
             | ImageOpKind::ResizeToHeight { .. }
             | ImageOpKind::ResizeToWidth { .. }
             | ImageOpKind::ResizeMax { .. }
             | ImageOpKind::ResizeMin { .. }
-            | ImageOpKind::Blur { .. }
+            | ImageOpKind::Letterbox { .. } => IdentityRule::WhenKnownShapePreserved,
+            // Everything else transforms values: reduces/reorders channels,
+            // thresholds, filters, or smooths (a blur with sigma 0 is a
+            // degenerate NaN kernel, not an identity).
+            ImageOpKind::Blur { .. }
             | ImageOpKind::Threshold { .. }
             | ImageOpKind::Grayscale { .. }
             | ImageOpKind::ChannelSwap { .. }

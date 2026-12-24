@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from polars_cv import Pipeline, numpy_from_struct
+from polars_cv import OptFlags, Pipeline, numpy_from_struct
 from tests.conftest import plugin_required
 
 
@@ -237,3 +237,18 @@ class TestResizeChannelLimit:
         pipe = self.RESIZES[op](Pipeline().source("list", dtype="u8"))
         with pytest.raises(pl.exceptions.ComputeError, match="at most 4 channels"):
             df.with_columns(o=pl.col("x").cv.pipe(pipe).sink("tensor"))
+
+    @pytest.mark.parametrize("flags", [OptFlags.all(), OptFlags.none()])
+    def test_five_channels_are_refused_at_the_size_they_have(
+        self, flags: OptFlags
+    ) -> None:
+        """A resize to the size its input has changes nothing, and the plan
+        removes it only where it knows how many channels there are."""
+        img = np.arange(4 * 5 * 5, dtype=np.uint8).reshape(4, 5, 5)
+        df = pl.DataFrame(
+            {"x": [img.tolist()]}, schema={"x": pl.List(pl.List(pl.List(pl.UInt8)))}
+        )
+        pipe = Pipeline().source("list", dtype="u8").assert_shape(dims=[4, 5, None])
+        same = pipe.resize(height=4, width=5)
+        with pytest.raises(pl.exceptions.ComputeError, match="at most 4 channels"):
+            df.select(pl.col("x").cv.pipe(same).sink("tensor", opt_flags=flags))

@@ -4,7 +4,8 @@
 //! corroborate:
 //! - a [`WhenShapePreserved`] op is a no-op exactly when its shape
 //!   (`OpShape::preserves`) proves every element stays in place — pinned here
-//!   per probe, on a known input;
+//!   per probe, on a known input; so is a [`WhenKnownShapePreserved`] one,
+//!   which the planner removes only over an input it knows whole;
 //! - a [`WhenDtypePreserved`] op (the same-dtype `cast`) changes only the dtype,
 //!   so it must move no shape (rank + channels preserved).
 //!
@@ -18,10 +19,13 @@
 //!
 //! [`WhenDtypePreserved`]: view_buffer::IdentityRule::WhenDtypePreserved
 //! [`WhenShapePreserved`]: view_buffer::IdentityRule::WhenShapePreserved
+//! [`WhenKnownShapePreserved`]: view_buffer::IdentityRule::WhenKnownShapePreserved
 
 use view_buffer::ops::pad::{PadMode, PadPosition};
 use view_buffer::ops::{Dim, OpShape};
-use view_buffer::{ComputeOp, DType, IdentityRule, ImageOp, ImageOpKind, ViewDto, ViewOp};
+use view_buffer::{
+    ComputeOp, DType, FilterType, IdentityRule, ImageOp, ImageOpKind, ViewDto, ViewOp,
+};
 
 fn pad(top: u32) -> ViewDto {
     ViewDto::Image(ImageOp {
@@ -41,7 +45,26 @@ fn pad(top: u32) -> ViewDto {
 /// claims a non-`Never` rule, plus a non-identity counterexample for each
 /// mechanism (a non-zero pad, an offset crop, a scale, a flip).
 fn probes() -> Vec<(ViewDto, IdentityRule, bool)> {
-    use IdentityRule::{Never, WhenDtypePreserved, WhenShapePreserved};
+    use IdentityRule::{Never, WhenDtypePreserved, WhenKnownShapePreserved, WhenShapePreserved};
+    let resize = |height| {
+        ViewDto::Image(ImageOp {
+            kind: ImageOpKind::Resize {
+                height,
+                width: 4,
+                filter: FilterType::Lanczos3,
+            },
+        })
+    };
+    let letterbox = |height| {
+        ViewDto::Image(ImageOp {
+            kind: ImageOpKind::Letterbox {
+                height,
+                width: 4,
+                value: 0.0,
+                filter: FilterType::Lanczos3,
+            },
+        })
+    };
     vec![
         (pad(0), WhenShapePreserved, true),
         (pad(1), WhenShapePreserved, false),
@@ -87,6 +110,11 @@ fn probes() -> Vec<(ViewDto, IdentityRule, bool)> {
             WhenShapePreserved,
             true,
         ),
+        // A resize to the size it has, but it refuses some inputs of it.
+        (resize(4), WhenKnownShapePreserved, true),
+        (resize(5), WhenKnownShapePreserved, false),
+        (letterbox(4), WhenKnownShapePreserved, true),
+        (letterbox(5), WhenKnownShapePreserved, false),
         // A cast copies when the target equals the input (decided by dtype).
         (
             ViewDto::Compute(ComputeOp::Cast { dtype: DType::U8 }),
@@ -113,7 +141,10 @@ fn identity_rule_classification_is_pinned() {
             "identity_rule for {} changed — update the pass and this fixture together",
             dto.name()
         );
-        if rule == IdentityRule::WhenShapePreserved {
+        if matches!(
+            rule,
+            IdentityRule::WhenShapePreserved | IdentityRule::WhenKnownShapePreserved
+        ) {
             assert_eq!(
                 dto.as_op().shape().preserves(Some(&input)),
                 no_op,
