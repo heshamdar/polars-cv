@@ -116,17 +116,18 @@ one family (the cast/flip/transpose rewrites in `optimize_with`, view-ness in
 
 Published wheels target the x86-64 baseline (SSE2). A kernel that should use
 AVX2 is a `core::dispatch::SimdKernel` (its whole body in an
-`#[inline(always)] fn run`) called through `dispatch()`, or a
+`#[inline(always)] fn run`) called through `dispatch()`; a `SimdKernelMut`
+through `dispatch_mut()` when it rewrites a slice in place; or a
 `SimdKernelInto` through `dispatch_into()` when it fills memory its caller
-provides (packing a view into a sink's buffer); do not hand-roll
+provides (packing a view into a sink's buffer). Do not hand-roll
 `is_x86_feature_detected!` + `#[target_feature]` pairs. Where a kernel is
 clearly faster with instructions the compiler does not find in portable code
 (the byte shuffles of `kernels::pairs`, `kernels::box_mean` and
 `kernels::warp_bytes`), it is an `IntrinsicKernel`: `dispatch()` tells it which
 build is running, and it keeps portable code for the baseline one (the warp's
 is its `f64` kernel). Only AVX2 is enabled,
-never FMA, so both builds are bit-identical, and every debug-build call asserts
-it. That check is meaningful under the wheels' flags, so run the suite once as
+never FMA, so both builds are bit-identical (but for which of two NaNs an
+operation returns), and every debug-build call asserts it. That check is meaningful under the wheels' flags, so run the suite once as
 `RUSTFLAGS="-C target-cpu=x86-64" cargo test -p view-buffer --all-features`
 (with its own `CARGO_TARGET_DIR`) after touching a kernel: the local
 `.cargo/config.toml` builds for `x86-64-v3`, where the two builds coincide.
@@ -180,7 +181,8 @@ An op whose kernel reads that way declares `MemoryEffect::RequiresDenseRows`:
 the planner packs only a layout without packed rows (a transpose, a
 horizontal flip) through `ViewBuffer::to_dense_rows`, and the kernel reads rows
 at the view's own stride (blur, canny, erode/dilate/gradient, rank filter,
-pad, channel swap).
+pad). Grayscale and channel swap map one pixel at a time and read any view
+where it lies (`StridePreserving`).
 `equalize_histogram` declares `StridePreserving` instead: a u8 input's rows
 are read where they lie, one without them is packed by the kernel and that
 copy becomes the output (written in place), so no layout costs an extra
@@ -201,7 +203,7 @@ which also holds each op's declared effect to the copies it pays.
 | **Compute** | No | Element-wise ops (cast, scale, normalize, clamp, contrast, gamma, invert) — can be fused. Includes `ComputeOp::Affine` and `ComputeOp::RotateAffine` (not fused with scalar ops). |
 | **Image** | No | Resize, blur, grayscale, threshold, canny, histogram equalize, erode, dilate, morph gradient — allocate their output; resize, grayscale and threshold read strided input, blur, canny and morphology read packed rows in place, the rest require materialization |
 | **Filter** | No | 2D convolution with `Replicate`/`Zero`/`Reflect` border modes — contiguous output, promotes to the input's float (`DType::accumulator`) |
-| **Color** | No | Color space conversions — route through f32 RGB internally. LAB uses D65/sRGB. HSV follows OpenCV (H=[0,180] for U8). u8 to Lab and u8 to and from HSV have kernels of their own, bit-identical to the general one |
+| **Color** | No | Color space conversions — route through f64 RGB internally. LAB uses D65/sRGB. HSV follows OpenCV (H=[0,180] for U8). u8 to Lab and u8 to and from HSV have kernels of their own, bit-identical to the general one |
 | **Binary** | No | Pixel-wise operations between two buffers |
 | **Geometry** | N/A | Contour extraction, rasterization, measures, pairwise matching |
 | **Reduction** | No | Sum, mean, std, min, max, percentile → scalar/vector |
@@ -266,8 +268,10 @@ is `Dim::Known(n)`, `Dim::Input(k)` (an unknown input axis carried through) or
 panic. `ImageOpKind::shape` is what `apply_image_dispatch` sizes a deferred resize with.
 
 `identity_rule` answers *under what condition* the op is a removable no-op
-(`Never`, `WhenShapePreserved`, `WhenDtypePreserved`), and never depends on a
-parameter's value. Whether *these* parameters make a `WhenShapePreserved` op a
+(`Never`, `WhenShapePreserved`, `WhenDtypePreserved`, and
+`WhenKnownShapePreserved` for an op that may refuse an input of the same shape,
+as a resize does one of five channels), and never depends on a parameter's
+value. Whether *these* parameters make a `WhenShapePreserved` op a
 no-op is `OpShape::preserves` — a zero pad, a full-frame crop at a known-zero
 origin (never at any other origin: it could keep its extent only by running
 past the edge), a same-shape reshape — so a per-row parameter, being
@@ -314,7 +318,7 @@ channel rule):
 | **`SingleChannel`** | grayscale, canny | Alpha discarded, one output channel |
 
 Key implementation points:
-- `kernels/color.rs` provides `split_alpha()` / `merge_alpha()` helpers used by `apply_color_convert()`
+- `apply_color_convert()` splits the alpha off with `split_alpha()` (`kernels/color.rs`) and puts it back with `apply_channel_merge()` (`kernels/channel.rs`)
 - `kernels/pixel.rs`: `grayscale_strided()` handles 4ch (BT.601 on RGB, ignore alpha) and 2ch (take intensity)
 - `kernels/blur.rs`: blur dispatches via `ImageBuffer<Rgba<u8>>` and `ImageBuffer<LumaA<u8>>` for 4ch/2ch
 - `interop/image.rs`: `to_dynamic_image()` accepts 1–4 channels; `encode_tiff()` supports RGBA/GrayA

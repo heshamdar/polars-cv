@@ -390,8 +390,9 @@ from PIL (0–255 levels, or hash bits):
 
 OpenCV's larger gap is its `INTER_LINEAR` resize, which doesn't antialias when
 downscaling, not a bug; polars-cv's linear resize does the same, on purpose,
-and lands as far from PIL. polars-cv and Daft decode JPEGs with pure-Rust
-decoders, so they differ from libjpeg-turbo by a level or two at chroma edges.
+and lands as far from PIL. Daft's JPEG decoder is a level or two from
+libjpeg-turbo at chroma edges, as was polars-cv's up to 0.44.0 (these figures
+are from 0.43.0). Versions after it give libjpeg-turbo's own pixels.
 <!-- parity:end -->
 
 ## Examples

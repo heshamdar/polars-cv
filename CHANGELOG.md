@@ -18,17 +18,20 @@ is in the git history of this file.
 - `polars_cv.StreamingEngine(rows=16)`: Polars' streaming engine with a few
   rows per morsel. Streaming photos into tensors is 1.2x as fast in under a
   third of the memory. Pass it as `engine=` to `collect`, `collect_batches` and
-  the sinks.
+  the sinks, in place of `pl.Config.set_streaming_chunk_size`.
 
 ### Changed
 
-- JPEG pixels are now exactly libjpeg-turbo's (what OpenCV and Pillow give),
-  at full size and at every reduced scale. They used to differ by up to 8
-  levels in places, mostly at chroma edges.
-- `decode_max_size` applies to CMYK JPEGs too, which decoded in full before.
+- JPEG pixels are now exactly libjpeg-turbo's (what OpenCV and Pillow give), at
+  full size and at every reduced scale. Photos change by a few levels at full
+  size, mostly at chroma edges, and visibly with `decode_max_size` (see Fixed).
+- `decode_max_size` applies to CMYK and to truncated JPEGs too, which decoded at
+  full size before.
+- `sink("webp")` writes other bytes for some images; the pixels are the same.
 - `sink("tiff")` compresses with Deflate, not LZW. The pixels are the same and
   most files smaller; masks and label maps are up to twice as large.
-- A damaged JPEG more often decodes as far as it goes, where it failed the row.
+- A damaged JPEG more often decodes as far as it goes, and an 8-bit lossless one
+  decodes; both failed the row.
 - `decode_max_size` refuses JPEGs with a sampling factor of 3, as a full-size
   decode always has.
 - Animated WebP frames with alpha blend as libwebp's do; they were one level
@@ -44,9 +47,27 @@ is in the git history of this file.
 
 ### Fixed
 
-- A `resize` to the size an image already has returns it unchanged, at no
-  cost. `area` cleared the colours under an alpha of 0, 64-bit integers above
-  2^53 were rounded, and `i32` and `f64` images with alpha changed slightly.
+- `decode_max_size` gave JPEG pixels up to 100 levels off or more at coloured
+  edges, on ordinary photos too, most of all with subsampled chroma.
+- Chroma-subsampled JPEGs with a scan for each channel, and JPEGs whose colour
+  model was misread (such as a JFIF file whose components are named R, G and B),
+  decoded to wrong pictures.
+- A `resize` to the size an image already has returns it unchanged, at no cost.
+  `area`, and every filter but `nearest` on `f64` and 32- and 64-bit integers,
+  cleared the colours under an alpha of 0; 64-bit integers above 2^53 were
+  rounded, and `f64` images with alpha changed in the last bits.
+- A reduction cast to an integer dtype (`reduce("max").cast("u8")`) keeps it in
+  the ops that follow, where asking for it as an output too, or turning an
+  optimization off, changed later results.
+- Two-input ops on two such reductions use their dtype: a result outside it was
+  null, `blend` gave a wrong value, and the `bitwise_*` ops failed. Their 64-bit
+  results are exact past 2^53; the reduction itself is still computed in `f64`.
+- `pad`, `pad_to_size`, `letterbox` and `crop_pad` round a fractional fill value
+  for an integer image, as `rotate` does; 7.5 was stored as 7.
+- Sums by `block_reduce`, `label_reduce` and a mask along an axis are `0.0` over
+  values that are all `-0.0`, as `reduce("sum")` gives.
+- `convolve2d(border="reflect")` keeps reflecting where the kernel reaches past
+  the first mirror image; it repeated the far edge.
 - `flip` with an axis named twice (`flip([0, 0])`) is refused; it read memory
   outside the image, giving stray bytes or crashing the process.
 - `histogram().reduce("sum")` is refused: it added the buckets' edges, counts
@@ -76,8 +97,9 @@ is in the git history of this file.
   `ksize=3` and 3x to 5x at `ksize=15`.
 - `resize(filter="area")` shrinks 8-bit gray and RGB images 4x to 14x as
   fast, other images 1.5x.
-- Every other filtered `resize` of `u8` images, the default included, is 1.5x to
-  4.5x as fast on ARM (Apple silicon, Graviton).
+- `resize` of `u8` RGB images with the default filter is 2x to 4x as fast on ARM
+  (Apple silicon, Graviton), of RGBA and gray ones up to 2x; `"bilinear"` shrinks
+  RGB photos 2x as fast.
 - `resize(filter="linear")` of `u8` gray and RGB images is 2x to 6x as fast, as
   is enlarging them with `"bilinear"`; images whose alpha is all 255 resize
   about 20% faster.
@@ -92,8 +114,10 @@ is in the git history of this file.
   other transposes 1.2x to 9x.
 - `channel_swap` and RGB to BGR are 8x as fast, `channel_merge` 7x to 49x, and
   gray to RGB 5x.
-- `u8` conversions to and from HSV are 9x as fast and `to_lab` 5x; HSV of other
-  dtypes and YCbCr are 1.6x to 3.6x.
+- `u8` conversions to and from HSV are 9x as fast and `to_lab` 5x; RGB to HSV of
+  other dtypes is about 2x, and YCbCr 1.1x to 1.7x.
+- `threshold` is 3x to 16x as fast on integer images other than `u8`, and 2x on
+  `f32`.
 - A crop whose offsets are columns runs before the filters it follows, as a
   literal one does: random crops filter only what they keep.
   `OptFlags(row_window_pushdown=False)` turns it off.

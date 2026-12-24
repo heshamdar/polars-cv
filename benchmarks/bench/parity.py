@@ -8,8 +8,9 @@ did not produce is a failure, never a pass.
 Sources of difference, which are expected:
 
 - **JPEG decoding.** PIL, OpenCV and torchvision use libjpeg-turbo with
-  different IDCT and upsampling settings, and polars-cv and Daft use pure-Rust
-  decoders. The same file decodes a few levels apart at chroma edges.
+  different IDCT and upsampling settings, and Daft a pure-Rust decoder, as
+  polars-cv did up to 0.44.0. The same file decodes a few levels apart at
+  chroma edges. Later versions of polars-cv give libjpeg-turbo's own pixels.
 - **Bilinear resize.** PIL, torchvision (``antialias=True``), polars-cv and
   Daft widen the filter when downscaling, so the result is area-weighted.
   OpenCV's ``INTER_LINEAR`` samples the 2x2 nearest source pixels at any

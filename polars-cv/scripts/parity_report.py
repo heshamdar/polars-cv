@@ -214,8 +214,9 @@ from PIL (0–255 levels, or hash bits):
 
 OpenCV's larger gap is its `INTER_LINEAR` resize, which doesn't antialias when
 downscaling, not a bug; polars-cv's linear resize does the same, on purpose,
-and lands as far from PIL. polars-cv and Daft decode JPEGs with pure-Rust
-decoders, so they differ from libjpeg-turbo by a level or two at chroma edges.
+and lands as far from PIL. Daft's JPEG decoder is a level or two from
+libjpeg-turbo at chroma edges, as was polars-cv's up to 0.44.0 (these figures
+are from 0.43.0). Versions after it give libjpeg-turbo's own pixels.
 {END}"""
 
 
@@ -262,9 +263,10 @@ PIL's output before anything is timed. Mean / worst difference from PIL:
 
 Where the differences come from (from `benchmarks/bench/parity.py`):
 
-- **JPEG decoding.** PIL, OpenCV and torchvision use libjpeg-turbo; polars-cv
-  and Daft use pure-Rust decoders. The same file decodes a level or two apart
-  at chroma edges.
+- **JPEG decoding.** PIL, OpenCV and torchvision use libjpeg-turbo. Daft's
+  pure-Rust decoder is a level or two off at chroma edges, as was polars-cv's
+  up to 0.44.0 (these figures are from 0.43.0). Versions after it give
+  libjpeg-turbo's own pixels.
 - **Resize.** PIL, torchvision, polars-cv and Daft widen the bilinear filter
   when downscaling. OpenCV's `INTER_LINEAR` doesn't, so it aliases on a 640 to
   224 downscale.
