@@ -17,7 +17,8 @@ to 2.8 times.
   an `IDAT` chunk, and the inflater is the faster the more it has at once. Where the
   reader's buffer has several chunks whole, and their checksums are right, their
   data goes to it in one piece, 256 KiB at most.
-- **64 KiB inflated at a time**, not 8, on ARM (`src/decoder/unfiltering_buffer.rs`).
+- **64 KiB inflated at a time**, not 8 (`src/decoder/unfiltering_buffer.rs`). Both
+  on Apple silicon, for its inflater.
 - **Four rows at a time**, 3 to 4 times as fast (new `src/filter/neon.rs`, called from
   `src/decoder/unfiltering_buffer.rs`; ARM only): a pixel of the Paeth or Avg
   filter needs the one before it, so a row is one long chain of steps. Four rows,

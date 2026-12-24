@@ -4,6 +4,10 @@ use crate::common::BytesPerPixel;
 use crate::filter::{unfilter, wave, RowFilter};
 use crate::Info;
 
+/// Whether the inflater decodes long stretches at once, and faster (`vendor/fdeflate`).
+pub(super) const LONG_STRETCHES: bool =
+    cfg!(all(target_arch = "aarch64", target_vendor = "apple"));
+
 // Buffer for temporarily holding decompressed, not-yet-`unfilter`-ed rows.
 pub(crate) struct UnfilteringBuffer {
     /// Vec containing the uncompressed image data currently being processed.
@@ -32,8 +36,8 @@ pub(crate) struct UnfilteringBuffer {
 }
 
 impl UnfilteringBuffer {
-    /// How much is inflated at a time, at most. On ARM the inflater decodes long stretches at once.
-    pub const GROWTH_BYTES: usize = match cfg!(target_arch = "aarch64") {
+    /// How much is inflated at a time, at most.
+    pub const GROWTH_BYTES: usize = match LONG_STRETCHES {
         true => 64 * 1024,
         false => 8 * 1024,
     };

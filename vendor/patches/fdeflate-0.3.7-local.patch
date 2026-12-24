@@ -39,8 +39,8 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  level = "allow"
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-25 04:41:18
-@@ -0,0 +1,37 @@
++++ b/VENDORED.md	2026-12-25 05:00:38
+@@ -0,0 +1,38 @@
 +# Vendored `fdeflate` 0.3.7
 +
 +Source: crates.io `fdeflate` 0.3.7 (MIT OR Apache-2.0, both licence files kept),
@@ -53,7 +53,8 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +All in `src/decompress.rs` and the new `src/lanes.rs`, without `unsafe`, which the
 +crate forbids. None changes what a stream inflates to or whether it is refused.
 +
-+- **A block decoded in eight places at once** (`src/lanes.rs`; ARM only):
++- **A block decoded in eight places at once** (`src/lanes.rs`; used on Apple
++  silicon, the only ARM it was measured on):
 +  decoding a photo's block is one chain of table lookups, and a core spends most
 +  of the time waiting for the next. Eight lanes run in one loop, all but the first
 +  started at a guess: a decoder of a Huffman code falls into step with the right
@@ -80,7 +81,7 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +tests of `view-buffer` and `polars-cv`.
 diff -ruN a/src/decompress.rs b/src/decompress.rs
 --- a/src/decompress.rs	2006-07-24 10:21:28
-+++ b/src/decompress.rs	2026-12-25 04:31:12
++++ b/src/decompress.rs	2026-12-25 05:00:38
 @@ -1,5 +1,7 @@
  use simd_adler32::Adler32;
  
@@ -189,7 +190,7 @@ diff -ruN a/src/decompress.rs b/src/decompress.rs
              if self.nbits < 7 {
                  return Ok(());
              }
-@@ -386,13 +438,33 @@
+@@ -386,13 +438,35 @@
              self.header.code_lengths[i] = 0;
          }
  
@@ -206,10 +207,12 @@ diff -ruN a/src/decompress.rs b/src/decompress.rs
 +        Ok(())
 +    }
 +
-+    /// Have the lanes decode the block that the header is of, if it is one for them.
++    /// Have the lanes decode the block that the header is of, if it is one for them. They have been
++    /// measured on Apple's cores alone, so only there are they asked.
 +    #[cfg(target_arch = "aarch64")]
 +    fn start_lanes(&mut self, remaining_input: &[u8]) {
-+        self.in_lanes = remaining_input.len() >= lanes::WORTHWHILE
++        self.in_lanes = cfg!(target_vendor = "apple")
++            && remaining_input.len() >= lanes::WORTHWHILE
 +            && self.lanes.get().start(&self.header.code_lengths);
 +    }
 +
@@ -226,7 +229,7 @@ diff -ruN a/src/decompress.rs b/src/decompress.rs
      }
  
      fn build_tables(
-@@ -446,115 +518,150 @@
+@@ -446,115 +520,150 @@
          Ok(())
      }
  
@@ -456,7 +459,7 @@ diff -ruN a/src/decompress.rs b/src/decompress.rs
                              self.state = match self.last_block {
                                  true => State::Checksum,
                                  false => State::BlockHeader,
-@@ -563,103 +670,126 @@
+@@ -563,103 +672,126 @@
                          }
                          _ => (
                              LEN_SYM_TO_LEN_BASE[litlen_symbol as usize - 257] as u32,
@@ -625,7 +628,7 @@ diff -ruN a/src/decompress.rs b/src/decompress.rs
  
          // Careful decoding loop.
          //
-@@ -741,7 +871,7 @@
+@@ -741,7 +873,7 @@
                          litlen_code_bits,
                      )
                  } else if litlen_code_bits == 0 {
@@ -634,7 +637,7 @@ diff -ruN a/src/decompress.rs b/src/decompress.rs
                  } else {
                      if self.nbits < litlen_code_bits {
                          break;
-@@ -768,7 +898,7 @@
+@@ -768,7 +900,7 @@
                  )
              } else if self.nbits > litlen_code_bits + length_extra_bits + 9 {
                  if dist_entry >> 8 == 0 {
@@ -643,7 +646,7 @@ diff -ruN a/src/decompress.rs b/src/decompress.rs
                  }
  
                  let secondary_table_index =
-@@ -777,7 +907,7 @@
+@@ -777,7 +909,7 @@
                      self.compression.dist_secondary_table[secondary_table_index as usize];
                  let dist_symbol = (secondary_entry >> 4) as usize;
                  if dist_symbol >= 30 {
@@ -652,7 +655,7 @@ diff -ruN a/src/decompress.rs b/src/decompress.rs
                  }
  
                  (
-@@ -797,7 +927,7 @@
+@@ -797,7 +929,7 @@
              if self.nbits < total_bits {
                  break;
              } else if dist > output_index {
@@ -661,7 +664,7 @@ diff -ruN a/src/decompress.rs b/src/decompress.rs
              }
  
              self.consume_bits(total_bits);
-@@ -869,10 +999,13 @@
+@@ -869,10 +1001,13 @@
      /// write additional data to `output` past what is indicated by the return value.
      ///
      /// When this function returns `Ok`, at least one of the following is true:
@@ -676,7 +679,7 @@ diff -ruN a/src/decompress.rs b/src/decompress.rs
      /// # Panics
      ///
      /// This function will panic if `output_position` is out of bounds.
-@@ -886,6 +1019,9 @@
+@@ -886,6 +1021,9 @@
          if let State::Done = self.state {
              return Ok((0, 0));
          }
@@ -686,7 +689,7 @@ diff -ruN a/src/decompress.rs b/src/decompress.rs
  
          assert!(output_position <= output.len());
  
-@@ -914,6 +1050,7 @@
+@@ -914,6 +1052,7 @@
          }
  
          // Main decoding state machine.
@@ -694,7 +697,7 @@ diff -ruN a/src/decompress.rs b/src/decompress.rs
          let mut last_state = None;
          while last_state != Some(self.state) {
              last_state = Some(self.state);
-@@ -938,17 +1075,20 @@
+@@ -938,17 +1077,20 @@
                      self.state = State::BlockHeader;
                  }
                  State::BlockHeader => {
@@ -720,7 +723,7 @@ diff -ruN a/src/decompress.rs b/src/decompress.rs
                  }
                  State::UncompressedData => {
                      // Drain any bytes from our buffer.
-@@ -1007,15 +1147,24 @@
+@@ -1007,15 +1149,24 @@
                  }
                  State::Done => unreachable!(),
              }
@@ -748,7 +751,7 @@ diff -ruN a/src/decompress.rs b/src/decompress.rs
          } else {
              Err(DecompressionError::InsufficientInput)
          }
-@@ -1189,6 +1338,44 @@
+@@ -1189,6 +1340,44 @@
          roundtrip_miniz_oxide(&vec![5; 2048]);
          roundtrip_miniz_oxide(&vec![128; 2048]);
          roundtrip_miniz_oxide(&vec![254; 2048]);

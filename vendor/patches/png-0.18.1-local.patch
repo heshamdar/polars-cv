@@ -103,8 +103,8 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  level = "warn"
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-25 04:40:32
-@@ -0,0 +1,43 @@
++++ b/VENDORED.md	2026-12-25 05:00:38
+@@ -0,0 +1,44 @@
 +# Vendored `png` 0.18.1
 +
 +Source: crates.io `png` 0.18.1 (MIT OR Apache-2.0, both licence files kept),
@@ -124,7 +124,8 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +  an `IDAT` chunk, and the inflater is the faster the more it has at once. Where the
 +  reader's buffer has several chunks whole, and their checksums are right, their
 +  data goes to it in one piece, 256 KiB at most.
-+- **64 KiB inflated at a time**, not 8, on ARM (`src/decoder/unfiltering_buffer.rs`).
++- **64 KiB inflated at a time**, not 8 (`src/decoder/unfiltering_buffer.rs`). Both
++  on Apple silicon, for its inflater.
 +- **Four rows at a time**, 3 to 4 times as fast (new `src/filter/neon.rs`, called from
 +  `src/decoder/unfiltering_buffer.rs`; ARM only): a pixel of the Paeth or Avg
 +  filter needs the one before it, so a row is one long chain of steps. Four rows,
@@ -266,8 +267,16 @@ diff -ruN a/src/decoder/mod.rs b/src/decoder/mod.rs
  
 diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
 --- a/src/decoder/stream.rs	2006-07-24 10:21:28
-+++ b/src/decoder/stream.rs	2026-12-25 04:32:18
-@@ -535,6 +535,10 @@
++++ b/src/decoder/stream.rs	2026-12-25 05:00:44
+@@ -6,6 +6,7 @@
+ 
+ use crc32fast::Hasher as Crc32;
+ 
++use super::unfiltering_buffer::LONG_STRETCHES;
+ use super::zlib::UnfilterBuf;
+ use super::zlib::ZlibStream;
+ use crate::chunk::is_critical;
+@@ -535,6 +536,10 @@
  pub struct StreamingDecoder {
      state: Option<State>,
      current_chunk: ChunkState,
@@ -278,7 +287,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
      /// The inflater state handling consecutive `IDAT` and `fdAT` chunks.
      inflater: ZlibStream,
      /// The complete image info read from all prior chunks.
-@@ -557,6 +561,15 @@
+@@ -557,6 +562,15 @@
      pub(crate) limits: Limits,
  }
  
@@ -294,7 +303,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
  struct ChunkState {
      /// The type of the current chunk.
      /// Relevant for `IDAT` and `fdAT` which aggregate consecutive chunks of their own type.
-@@ -596,6 +609,8 @@
+@@ -596,6 +610,8 @@
  
          StreamingDecoder {
              state: Some(State::new_u32(U32ValueKind::Signature1stU32)),
@@ -303,7 +312,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
              current_chunk: ChunkState {
                  type_: ChunkType([0; 4]),
                  crc: Crc32::new(),
-@@ -618,6 +633,8 @@
+@@ -618,6 +634,8 @@
      /// Resets the StreamingDecoder
      pub fn reset(&mut self) {
          self.state = Some(State::new_u32(U32ValueKind::Signature1stU32));
@@ -312,7 +321,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
          self.current_chunk.crc = Crc32::new();
          self.current_chunk.remaining = 0;
          self.current_chunk.raw_bytes.clear();
-@@ -707,6 +724,46 @@
+@@ -707,6 +725,46 @@
          Ok((len - buf.len(), Decoded::Nothing))
      }
  
@@ -359,11 +368,12 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
      fn next_state(
          &mut self,
          buf: &[u8],
-@@ -806,6 +863,25 @@
+@@ -806,6 +864,26 @@
              }
              ImageData(type_str) => {
                  debug_assert!(type_str == IDAT || type_str == chunk::fdAT);
-+                if std::mem::take(&mut self.is_new_chunk) && type_str == IDAT && image_data.is_some() {
++                let is_new = std::mem::take(&mut self.is_new_chunk);
++                if LONG_STRETCHES && is_new && type_str == IDAT && image_data.is_some() {
 +                    self.joined = self.join_chunks(buf);
 +                }
 +                if let Some(joined) = &mut self.joined {
@@ -385,7 +395,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
                  let len = std::cmp::min(buf.len(), self.current_chunk.remaining as usize);
                  let buf = &buf[..len];
  
-@@ -943,6 +1019,7 @@
+@@ -943,6 +1021,7 @@
                          }
                          self.have_idat = true;
                          self.current_chunk.action = ChunkAction::Process;
@@ -395,8 +405,8 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
                      _ => Some(self.start_chunk(type_str, length)?),
 diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.rs
 --- a/src/decoder/unfiltering_buffer.rs	2006-07-24 10:21:28
-+++ b/src/decoder/unfiltering_buffer.rs	2026-12-25 04:31:30
-@@ -1,7 +1,7 @@
++++ b/src/decoder/unfiltering_buffer.rs	2026-12-25 05:00:38
+@@ -1,9 +1,13 @@
  use super::stream::{DecodingError, FormatErrorInner};
  use super::zlib::UnfilterBuf;
  use crate::common::BytesPerPixel;
@@ -404,8 +414,14 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
 +use crate::filter::{unfilter, wave, RowFilter};
  use crate::Info;
  
++/// Whether the inflater decodes long stretches at once, and faster (`vendor/fdeflate`).
++pub(super) const LONG_STRETCHES: bool =
++    cfg!(all(target_arch = "aarch64", target_vendor = "apple"));
++
  // Buffer for temporarily holding decompressed, not-yet-`unfilter`-ed rows.
-@@ -23,12 +23,20 @@
+ pub(crate) struct UnfilteringBuffer {
+     /// Vec containing the uncompressed image data currently being processed.
+@@ -23,12 +27,20 @@
      shift_back_limit: usize,
      /// How many bytes are left to decompress into this buffer for the current frame.
      remaining_bytes: u64,
@@ -419,15 +435,15 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
  
  impl UnfilteringBuffer {
 -    pub const GROWTH_BYTES: usize = 8 * 1024;
-+    /// How much is inflated at a time, at most. On ARM the inflater decodes long stretches at once.
-+    pub const GROWTH_BYTES: usize = match cfg!(target_arch = "aarch64") {
++    /// How much is inflated at a time, at most.
++    pub const GROWTH_BYTES: usize = match LONG_STRETCHES {
 +        true => 64 * 1024,
 +        false => 8 * 1024,
 +    };
  
      /// Asserts in debug builds that all the invariants hold.  No-op in release
      /// builds.  Intended to be called after creating or mutating `self` to
-@@ -97,6 +105,8 @@
+@@ -97,6 +109,8 @@
              available: 0,
              shift_back_limit,
              remaining_bytes: u64::MAX,
@@ -436,7 +452,7 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
              scratch_buffer: Vec::new(),
          };
  
-@@ -124,6 +134,7 @@
+@@ -124,6 +138,7 @@
          self.filled = 0;
          self.available = 0;
          self.remaining_bytes = frame_bytes;
@@ -444,7 +460,7 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
      }
  
      pub fn remaining_bytes(&self) -> u64 {
-@@ -156,6 +167,26 @@
+@@ -156,6 +171,26 @@
          self.filled - self.current_start
      }
  
@@ -471,7 +487,7 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
      /// Runs `f` on the underlying buffer.
      ///
      /// Invariants of `self` depend on the assumption that the caller will only
-@@ -266,12 +297,19 @@
+@@ -266,12 +301,19 @@
          debug_assert!(self.mutable_len_of_curr_row() >= rowlen);
  
          let filter = self.curr_row_filter()?;

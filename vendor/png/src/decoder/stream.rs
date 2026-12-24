@@ -6,6 +6,7 @@ use std::{borrow::Cow, cmp::min};
 
 use crc32fast::Hasher as Crc32;
 
+use super::unfiltering_buffer::LONG_STRETCHES;
 use super::zlib::UnfilterBuf;
 use super::zlib::ZlibStream;
 use crate::chunk::is_critical;
@@ -863,7 +864,8 @@ impl StreamingDecoder {
             }
             ImageData(type_str) => {
                 debug_assert!(type_str == IDAT || type_str == chunk::fdAT);
-                if std::mem::take(&mut self.is_new_chunk) && type_str == IDAT && image_data.is_some() {
+                let is_new = std::mem::take(&mut self.is_new_chunk);
+                if LONG_STRETCHES && is_new && type_str == IDAT && image_data.is_some() {
                     self.joined = self.join_chunks(buf);
                 }
                 if let Some(joined) = &mut self.joined {

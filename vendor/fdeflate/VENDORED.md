@@ -10,7 +10,8 @@ dev-dependencies are not vendored.
 All in `src/decompress.rs` and the new `src/lanes.rs`, without `unsafe`, which the
 crate forbids. None changes what a stream inflates to or whether it is refused.
 
-- **A block decoded in eight places at once** (`src/lanes.rs`; ARM only):
+- **A block decoded in eight places at once** (`src/lanes.rs`; used on Apple
+  silicon, the only ARM it was measured on):
   decoding a photo's block is one chain of table lookups, and a core spends most
   of the time waiting for the next. Eight lanes run in one loop, all but the first
   started at a guess: a decoder of a Huffman code falls into step with the right

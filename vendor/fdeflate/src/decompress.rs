@@ -451,10 +451,12 @@ impl Decompressor {
         Ok(())
     }
 
-    /// Have the lanes decode the block that the header is of, if it is one for them.
+    /// Have the lanes decode the block that the header is of, if it is one for them. They have been
+    /// measured on Apple's cores alone, so only there are they asked.
     #[cfg(target_arch = "aarch64")]
     fn start_lanes(&mut self, remaining_input: &[u8]) {
-        self.in_lanes = remaining_input.len() >= lanes::WORTHWHILE
+        self.in_lanes = cfg!(target_vendor = "apple")
+            && remaining_input.len() >= lanes::WORTHWHILE
             && self.lanes.get().start(&self.header.code_lengths);
     }
 
