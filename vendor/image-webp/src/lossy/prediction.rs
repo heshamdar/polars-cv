@@ -3,6 +3,7 @@
 //! Functions for doing prediction and for setting up buffers for prediction
 
 use super::common::IntraMode;
+use super::transform::idct4x4;
 
 /// Luma prediction block includes the 1 pixel border to the left and on top
 /// as well as 4 pixels to the top right of the block
@@ -146,6 +147,33 @@ pub(crate) fn add_residue(
     }
 }
 
+/// What is to be added to the prediction of a macroblock.
+pub(crate) struct Residue {
+    /// The coefficients of its 24 blocks.
+    pub(crate) blocks: [i32; 384],
+    /// A bit for each block, from the lowest: whether any of them may be set.
+    pub(crate) not_zero: u32,
+}
+
+impl Residue {
+    /// Adds block `i`, once, to the pixels at `y0`, `x0`.
+    #[inline(always)]
+    pub(crate) fn add_block(
+        &mut self,
+        i: usize,
+        pblock: &mut [u8],
+        y0: usize,
+        x0: usize,
+        stride: usize,
+    ) {
+        if self.not_zero >> i & 1 != 0 {
+            let block: &mut [i32; 16] = (&mut self.blocks[i * 16..][..16]).try_into().unwrap();
+            idct4x4(block);
+            add_residue(pblock, block, y0, x0, stride);
+        }
+    }
+}
+
 fn avg3(left: u8, this: u8, right: u8) -> u8 {
     let avg = (u16::from(left) + 2 * u16::from(this) + u16::from(right) + 2) >> 2;
     avg as u8
@@ -156,7 +184,12 @@ fn avg2(this: u8, right: u8) -> u8 {
     avg as u8
 }
 
-pub(crate) fn predict_4x4(ws: &mut [u8], stride: usize, modes: &[IntraMode], resdata: &[i32]) {
+pub(crate) fn predict_4x4(
+    ws: &mut [u8],
+    stride: usize,
+    modes: &[IntraMode; 16],
+    residue: &mut Residue,
+) {
     for sby in 0usize..4 {
         for sbx in 0usize..4 {
             let i = sbx + sby * 4;
@@ -176,8 +209,7 @@ pub(crate) fn predict_4x4(ws: &mut [u8], stride: usize, modes: &[IntraMode], res
                 IntraMode::HU => predict_bhupred(ws, x0, y0, stride),
             }
 
-            let rb: &[i32; 16] = resdata[i * 16..][..16].try_into().unwrap();
-            add_residue(ws, rb, y0, x0, stride);
+            residue.add_block(i, ws, y0, x0, stride);
         }
     }
 }
@@ -523,7 +555,10 @@ mod benches {
     fn bench_predict_4x4(b: &mut Bencher) {
         let mut v = black_box(make_sample_image());
 
-        let res_data = vec![1i32; W * H * 4];
+        let mut residue = Residue {
+            blocks: [1i32; 384],
+            not_zero: !0,
+        };
         let modes = [
             IntraMode::TM,
             IntraMode::VE,
@@ -544,7 +579,7 @@ mod benches {
         ];
 
         b.iter(|| {
-            black_box(predict_4x4(&mut v, W * 2, &modes, &res_data));
+            black_box(predict_4x4(&mut v, W * 2, &modes, &mut residue));
         });
     }
 

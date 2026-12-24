@@ -128,6 +128,35 @@ pub(crate) fn composite_frame(
     }
 }
 
+/// Undoes the filter of `alpha`, of which `rgba` has the size, and writes it
+/// there: what [`get_alpha_predictor`] predicts, a row at a time.
+pub(crate) fn fill_alpha(rgba: &mut [u8], width: usize, mut alpha: AlphaChunk) {
+    let mut above: &[u8] = &[];
+    let rows = alpha.data.chunks_exact_mut(width);
+    for (row, rgba) in rows.zip(rgba.chunks_exact_mut(4 * width)) {
+        // The first row has no pixels above, and the first pixel of a row has
+        // the one above in place of the left one.
+        let mut left = above.first().copied().unwrap_or_default();
+        for x in 0..width {
+            let predictor = match (alpha.filtering_method, above.get(x)) {
+                (FilteringMethod::None, _) => break,
+                (FilteringMethod::Vertical, Some(&top)) => top,
+                (FilteringMethod::Gradient, Some(&top)) if x > 0 => {
+                    let gradient = i16::from(left) + i16::from(top) - i16::from(above[x - 1]);
+                    gradient.clamp(0, 255) as u8
+                }
+                _ => left,
+            };
+            left = row[x].wrapping_add(predictor);
+            row[x] = left;
+        }
+        for (pixel, &value) in rgba.chunks_exact_mut(4).zip(&*row) {
+            pixel[3] = value;
+        }
+        above = row;
+    }
+}
+
 pub(crate) fn get_alpha_predictor(
     x: usize,
     y: usize,

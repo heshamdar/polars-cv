@@ -715,23 +715,7 @@ impl<R: BufRead + Seek> WebPDecoder<R> {
                     self.height as u16,
                 )?;
 
-                for y in 0..frame.height {
-                    for x in 0..frame.width {
-                        let predictor: u8 = get_alpha_predictor(
-                            x.into(),
-                            y.into(),
-                            frame.width.into(),
-                            alpha_chunk.filtering_method,
-                            buf,
-                        );
-
-                        let alpha_index =
-                            usize::from(y) * usize::from(frame.width) + usize::from(x);
-                        let buffer_index = alpha_index * 4 + 3;
-
-                        buf[buffer_index] = predictor.wrapping_add(alpha_chunk.data[alpha_index]);
-                    }
-                }
+                extended::fill_alpha(buf, self.width as usize, alpha_chunk);
             } else {
                 frame.fill_rgb(buf, self.webp_decode_options.lossy_upsampling);
             }

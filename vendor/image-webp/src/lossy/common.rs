@@ -60,17 +60,6 @@ pub(crate) enum LumaMode {
 }
 
 impl LumaMode {
-    pub(crate) const fn from_i8(val: i8) -> Option<Self> {
-        Some(match val {
-            DC_PRED => Self::DC,
-            V_PRED => Self::V,
-            H_PRED => Self::H,
-            TM_PRED => Self::TM,
-            B_PRED => Self::B,
-            _ => return None,
-        })
-    }
-
     pub(crate) const fn into_intra(self) -> Option<IntraMode> {
         Some(match self {
             Self::DC => IntraMode::DC,
@@ -99,18 +88,6 @@ pub(crate) enum ChromaMode {
     TM = TM_PRED,
 }
 
-impl ChromaMode {
-    pub(crate) const fn from_i8(val: i8) -> Option<Self> {
-        Some(match val {
-            DC_PRED => Self::DC,
-            V_PRED => Self::V,
-            H_PRED => Self::H,
-            TM_PRED => Self::TM,
-            _ => return None,
-        })
-    }
-}
-
 #[repr(i8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(crate) enum IntraMode {
@@ -127,28 +104,8 @@ pub(crate) enum IntraMode {
     HU = B_HU_PRED,
 }
 
-impl IntraMode {
-    pub(crate) const fn from_i8(val: i8) -> Option<Self> {
-        Some(match val {
-            B_DC_PRED => Self::DC,
-            B_TM_PRED => Self::TM,
-            B_VE_PRED => Self::VE,
-            B_HE_PRED => Self::HE,
-            B_LD_PRED => Self::LD,
-            B_RD_PRED => Self::RD,
-            B_VR_PRED => Self::VR,
-            B_VL_PRED => Self::VL,
-            B_HD_PRED => Self::HD,
-            B_HU_PRED => Self::HU,
-            _ => return None,
-        })
-    }
-}
-
 /// The probability used in the arithmetic coder is a u8 for each byte
 pub(crate) type Prob = u8;
-
-pub(crate) const SEGMENT_ID_TREE: [i8; 6] = [2, 4, -0, -1, -2, -3];
 
 // Section 11.2
 // Tree for determining the keyframe luma intra prediction modes:

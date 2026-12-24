@@ -6,7 +6,7 @@ use crate::decoder::{DecodingError, UpsamplingMethod};
 use common::*;
 use prediction::*;
 
-use arithmetic_decoder::ArithmeticDecoder;
+use arithmetic_decoder::{ArithmeticDecoder, HeaderProbs, TokenProbs};
 
 mod arithmetic_decoder;
 mod arithmetic_encoder;
@@ -16,100 +16,6 @@ mod loop_filter;
 mod prediction;
 mod transform;
 mod yuv;
-
-#[derive(Clone, Copy)]
-pub(crate) struct TreeNode {
-    pub left: u8,
-    pub right: u8,
-    pub prob: Prob,
-    pub index: u8,
-}
-
-impl TreeNode {
-    const UNINIT: TreeNode = TreeNode {
-        left: 0,
-        right: 0,
-        prob: 0,
-        index: 0,
-    };
-
-    const fn prepare_branch(t: i8) -> u8 {
-        if t > 0 {
-            (t as u8) / 2
-        } else {
-            let value = -t;
-            0x80 | (value as u8)
-        }
-    }
-
-    pub(crate) const fn value_from_branch(t: u8) -> i8 {
-        (t & !0x80) as i8
-    }
-}
-
-const fn tree_nodes_from<const N: usize, const M: usize>(
-    tree: [i8; N],
-    probs: [Prob; M],
-) -> [TreeNode; M] {
-    if N != 2 * M {
-        panic!("invalid tree with probs");
-    }
-    let mut nodes = [TreeNode::UNINIT; M];
-    let mut i = 0;
-    while i < M {
-        nodes[i].left = TreeNode::prepare_branch(tree[2 * i]);
-        nodes[i].right = TreeNode::prepare_branch(tree[2 * i + 1]);
-        nodes[i].prob = probs[i];
-        nodes[i].index = i as u8;
-        i += 1;
-    }
-    nodes
-}
-
-const SEGMENT_TREE_NODE_DEFAULTS: [TreeNode; 3] = tree_nodes_from(SEGMENT_ID_TREE, [255; 3]);
-
-const KEYFRAME_YMODE_NODES: [TreeNode; 4] =
-    tree_nodes_from(KEYFRAME_YMODE_TREE, KEYFRAME_YMODE_PROBS);
-
-const KEYFRAME_BPRED_MODE_NODES: [[[TreeNode; 9]; 10]; 10] = {
-    let mut output = [[[TreeNode::UNINIT; 9]; 10]; 10];
-    let mut i = 0;
-    while i < output.len() {
-        let mut j = 0;
-        while j < output[i].len() {
-            output[i][j] =
-                tree_nodes_from(KEYFRAME_BPRED_MODE_TREE, KEYFRAME_BPRED_MODE_PROBS[i][j]);
-            j += 1;
-        }
-        i += 1;
-    }
-    output
-};
-
-const KEYFRAME_UV_MODE_NODES: [TreeNode; 3] =
-    tree_nodes_from(KEYFRAME_UV_MODE_TREE, KEYFRAME_UV_MODE_PROBS);
-
-/// The probabilities of a plane's tokens, by band and by context.
-type TokenProbs = [[[TreeNode; NUM_DCT_TOKENS - 1]; 3]; 8];
-type TokenProbTreeNodes = [TokenProbs; 4];
-
-const COEFF_PROB_NODES: TokenProbTreeNodes = {
-    let mut output = [[[[TreeNode::UNINIT; 11]; 3]; 8]; 4];
-    let mut i = 0;
-    while i < output.len() {
-        let mut j = 0;
-        while j < output[i].len() {
-            let mut k = 0;
-            while k < output[i][j].len() {
-                output[i][j][k] = tree_nodes_from(DCT_TOKEN_TREE, COEFF_PROBS[i][j][k]);
-                k += 1;
-            }
-            j += 1;
-        }
-        i += 1;
-    }
-    output
-};
 
 #[derive(Default, Clone, Copy)]
 struct MacroBlock {
@@ -272,8 +178,8 @@ pub struct Vp8Decoder<R> {
     partitions: [ArithmeticDecoder; 8],
     num_partitions: u8,
 
-    segment_tree_nodes: [TreeNode; 3],
-    token_probs: Box<TokenProbTreeNodes>,
+    segment_probs: [Prob; 3],
+    token_probs: Box<[TokenProbs; 4]>,
 
     // Section 9.11
     prob_skip_false: Option<Prob>,
@@ -331,8 +237,8 @@ impl<R: Read> Vp8Decoder<R> {
 
             num_partitions: 1,
 
-            segment_tree_nodes: SEGMENT_TREE_NODE_DEFAULTS,
-            token_probs: Box::new(COEFF_PROB_NODES),
+            segment_probs: [255; 3],
+            token_probs: Box::new([[[[0; 11]; 3]; 16]; 4]),
 
             // Section 9.11
             prob_skip_false: None,
@@ -353,17 +259,21 @@ impl<R: Read> Vp8Decoder<R> {
 
     fn update_token_probabilities(&mut self) -> Result<(), DecodingError> {
         let mut res = self.b.start_accumulated_result();
+        let mut probs = COEFF_PROBS;
         for (i, is) in COEFF_UPDATE_PROBS.iter().enumerate() {
             for (j, js) in is.iter().enumerate() {
                 for (k, ks) in js.iter().enumerate() {
                     for (t, prob) in ks.iter().enumerate().take(NUM_DCT_TOKENS - 1) {
                         if self.b.read_bool(*prob).or_accumulate(&mut res) {
                             let v = self.b.read_literal(8).or_accumulate(&mut res);
-                            self.token_probs[i][j][k][t].prob = v;
+                            probs[i][j][k][t] = v;
                         }
                     }
                 }
             }
+        }
+        for (of_plane, probs) in self.token_probs.iter_mut().zip(&probs) {
+            *of_plane = COEFF_BANDS.map(|band| probs[usize::from(band)]);
         }
         self.b.check(res, ())
     }
@@ -379,7 +289,7 @@ impl<R: Read> Vp8Decoder<R> {
                     .expect("Reading from &[u8] can't fail and the chunk is complete");
 
                 let size = size as usize;
-                let mut buf = vec![[0; 4]; size.div_ceil(4)];
+                let mut buf = vec![[0; 4]; ArithmeticDecoder::chunks_for(size)];
                 let bytes: &mut [u8] = buf.as_mut_slice().as_flattened_mut();
                 self.r.read_exact(&mut bytes[..size])?;
                 self.partitions[i].init(buf, size)?;
@@ -389,7 +299,7 @@ impl<R: Read> Vp8Decoder<R> {
         let mut buf = Vec::new();
         self.r.read_to_end(&mut buf)?;
         let size = buf.len();
-        let mut chunks = vec![[0; 4]; size.div_ceil(4)];
+        let mut chunks = vec![[0; 4]; ArithmeticDecoder::chunks_for(size)];
         chunks.as_mut_slice().as_flattened_mut()[..size].copy_from_slice(&buf);
         self.partitions[n - 1].init(chunks, size)?;
 
@@ -502,7 +412,7 @@ impl<R: Read> Vp8Decoder<R> {
                 } else {
                     255
                 };
-                self.segment_tree_nodes[i].prob = prob;
+                self.segment_probs[i] = prob;
             }
         }
 
@@ -561,7 +471,7 @@ impl<R: Read> Vp8Decoder<R> {
         self.left_border_v = vec![129u8; 1 + 8];
 
         let size = first_partition_size as usize;
-        let mut buf = vec![[0; 4]; size.div_ceil(4)];
+        let mut buf = vec![[0; 4]; ArithmeticDecoder::chunks_for(size)];
         let bytes: &mut [u8] = buf.as_mut_slice().as_flattened_mut();
         self.r.read_exact(&mut bytes[..size])?;
 
@@ -615,64 +525,30 @@ impl<R: Read> Vp8Decoder<R> {
     }
 
     fn read_macroblock_header(&mut self, mbx: usize) -> Result<MacroBlock, DecodingError> {
-        let mut mb = MacroBlock::default();
+        let probs = HeaderProbs {
+            segment: (self.segments_enabled && self.segments_update_map)
+                .then_some(self.segment_probs),
+            skip_false: self.prob_skip_false,
+        };
+
         let mut res = self.b.start_accumulated_result();
-
-        if self.segments_enabled && self.segments_update_map {
-            mb.segmentid =
-                (self.b.read_with_tree(&self.segment_tree_nodes)).or_accumulate(&mut res) as u8;
-        };
-
-        mb.coeffs_skipped = if let Some(prob) = self.prob_skip_false {
-            self.b.read_bool(prob).or_accumulate(&mut res)
-        } else {
-            false
-        };
-
-        // intra prediction
-        let luma = (self.b.read_with_tree(&KEYFRAME_YMODE_NODES)).or_accumulate(&mut res);
-        mb.luma_mode =
-            LumaMode::from_i8(luma).ok_or(DecodingError::LumaPredictionModeInvalid(luma))?;
-
-        match mb.luma_mode.into_intra() {
-            // `LumaMode::B` - This is predicted individually
-            None => {
-                for y in 0usize..4 {
-                    for x in 0usize..4 {
-                        let top = self.top[mbx].bpred[x];
-                        let left = self.left.bpred[y];
-                        let intra = self.b.read_with_tree(
-                            &KEYFRAME_BPRED_MODE_NODES[top as usize][left as usize],
-                        );
-                        let intra = intra.or_accumulate(&mut res);
-                        let bmode = IntraMode::from_i8(intra)
-                            .ok_or(DecodingError::IntraPredictionModeInvalid(intra))?;
-                        mb.bpred[x + y * 4] = bmode;
-
-                        self.top[mbx].bpred[x] = bmode;
-                        self.left.bpred[y] = bmode;
-                    }
-                }
-            }
-            Some(mode) => {
-                for i in 0usize..4 {
-                    mb.bpred[12 + i] = mode;
-                    self.left.bpred[i] = mode;
-                }
-            }
-        }
-
-        let chroma = (self.b.read_with_tree(&KEYFRAME_UV_MODE_NODES)).or_accumulate(&mut res);
-        mb.chroma_mode = ChromaMode::from_i8(chroma)
-            .ok_or(DecodingError::ChromaPredictionModeInvalid(chroma))?;
-
+        let (mb, left) = (self.b)
+            .read_macroblock_header(probs, self.top[mbx].bpred, self.left.bpred)
+            .or_accumulate(&mut res);
+        self.left.bpred = left;
         // top should store the bottom of the current bpred, which is the final 4 values
         self.top[mbx].bpred = mb.bpred[12..].try_into().unwrap();
 
         self.b.check(res, mb)
     }
 
-    fn intra_predict_luma(&mut self, mbx: usize, mby: usize, mb: &MacroBlock, resdata: &[i32]) {
+    fn intra_predict_luma(
+        &mut self,
+        mbx: usize,
+        mby: usize,
+        mb: &MacroBlock,
+        residue: &mut Residue,
+    ) {
         let stride = 1usize + 16 + 4;
         let mw = self.mbwidth as usize;
         let mut ws = create_border_luma(mbx, mby, mw, &self.top_border_y, &self.left_border_y);
@@ -682,19 +558,17 @@ impl<R: Read> Vp8Decoder<R> {
             LumaMode::H => predict_hpred(&mut ws, 16, 1, 1, stride),
             LumaMode::TM => predict_tmpred(&mut ws, 16, 1, 1, stride),
             LumaMode::DC => predict_dcpred(&mut ws, 16, stride, mby != 0, mbx != 0),
-            LumaMode::B => predict_4x4(&mut ws, stride, &mb.bpred, resdata),
+            LumaMode::B => predict_4x4(&mut ws, stride, &mb.bpred, residue),
         }
 
         if mb.luma_mode != LumaMode::B {
             for y in 0usize..4 {
                 for x in 0usize..4 {
                     let i = x + y * 4;
-                    // Create a reference to a [i32; 16] array for add_residue (slices of size 16 do not work).
-                    let rb: &[i32; 16] = resdata[i * 16..][..16].try_into().unwrap();
                     let y0 = 1 + y * 4;
                     let x0 = 1 + x * 4;
 
-                    add_residue(&mut ws, rb, y0, x0, stride);
+                    residue.add_block(i, &mut ws, y0, x0, stride);
                 }
             }
         }
@@ -722,7 +596,13 @@ impl<R: Read> Vp8Decoder<R> {
         }
     }
 
-    fn intra_predict_chroma(&mut self, mbx: usize, mby: usize, mb: &MacroBlock, resdata: &[i32]) {
+    fn intra_predict_chroma(
+        &mut self,
+        mbx: usize,
+        mby: usize,
+        mb: &MacroBlock,
+        residue: &mut Residue,
+    ) {
         let stride = 1usize + 8;
 
         let mw = self.mbwidth as usize;
@@ -753,15 +633,10 @@ impl<R: Read> Vp8Decoder<R> {
         for y in 0usize..2 {
             for x in 0usize..2 {
                 let i = x + y * 2;
-                let urb: &[i32; 16] = resdata[16 * 16 + i * 16..][..16].try_into().unwrap();
-
                 let y0 = 1 + y * 4;
                 let x0 = 1 + x * 4;
-                add_residue(&mut uws, urb, y0, x0, stride);
-
-                let vrb: &[i32; 16] = resdata[20 * 16 + i * 16..][..16].try_into().unwrap();
-
-                add_residue(&mut vws, vrb, y0, x0, stride);
+                residue.add_block(16 + i, &mut uws, y0, x0, stride);
+                residue.add_block(20 + i, &mut vws, y0, x0, stride);
             }
         }
 
@@ -784,192 +659,46 @@ impl<R: Read> Vp8Decoder<R> {
         }
     }
 
-    fn read_coefficients(
-        &mut self,
-        block: &mut [i32; 16],
-        p: usize,
-        plane: Plane,
-        complexity: usize,
-        dcq: i16,
-        acq: i16,
-    ) -> Result<bool, DecodingError> {
-        // perform bounds checks once up front,
-        // so that the compiler doesn't have to insert them in the hot loop below
-        assert!(complexity <= 2);
-
-        let first_coeff = if plane == Plane::YCoeff1 {
-            1usize
-        } else {
-            0usize
-        };
-        let probs = &self.token_probs[plane as usize];
-        let decoder = &mut self.partitions[p];
-
-        let quantizers = [dcq, acq].map(i32::from);
-        if let Some(has_coefficients) =
-            decoder.read_coefficients(block, probs, first_coeff, complexity, quantizers)
-        {
-            return Ok(has_coefficients);
-        }
-
-        // At the end of the buffer: token by token.
-        let mut res = decoder.start_accumulated_result();
-
-        let mut complexity = complexity;
-        let mut has_coefficients = false;
-        let mut skip = false;
-
-        for i in first_coeff..16usize {
-            let band = COEFF_BANDS[i] as usize;
-            let tree = &probs[band][complexity];
-
-            let token = decoder
-                .read_with_tree_with_first_node(tree, tree[skip as usize])
-                .or_accumulate(&mut res);
-
-            let mut abs_value = i32::from(match token {
-                DCT_EOB => break,
-
-                DCT_0 => {
-                    skip = true;
-                    has_coefficients = true;
-                    complexity = 0;
-                    continue;
-                }
-
-                literal @ DCT_1..=DCT_4 => i16::from(literal),
-
-                category @ DCT_CAT1..=DCT_CAT6 => {
-                    let probs = PROB_DCT_CAT[(category - DCT_CAT1) as usize];
-
-                    let mut extra = 0i16;
-
-                    for t in probs.iter().copied() {
-                        if t == 0 {
-                            break;
-                        }
-                        let b = decoder.read_bool(t).or_accumulate(&mut res);
-                        extra = extra + extra + i16::from(b);
-                    }
-
-                    i16::from(DCT_CAT_BASE[(category - DCT_CAT1) as usize]) + extra
-                }
-
-                c => panic!("unknown token: {c}"),
-            });
-
-            skip = false;
-
-            complexity = if abs_value == 0 {
-                0
-            } else if abs_value == 1 {
-                1
-            } else {
-                2
-            };
-
-            if decoder.read_sign().or_accumulate(&mut res) {
-                abs_value = -abs_value;
-            }
-
-            let zigzag = ZIGZAG[i] as usize;
-            block[zigzag] = abs_value * i32::from(if zigzag > 0 { acq } else { dcq });
-
-            has_coefficients = true;
-        }
-
-        decoder.check(res, has_coefficients)
-    }
-
     fn read_residual_data(
         &mut self,
         mb: &mut MacroBlock,
         mbx: usize,
         p: usize,
-    ) -> Result<[i32; 384], DecodingError> {
-        let sindex = mb.segmentid as usize;
+    ) -> Result<Residue, DecodingError> {
         let mut blocks = [0i32; 384];
-        let mut plane = if mb.luma_mode == LumaMode::B {
-            Plane::YCoeff0
-        } else {
-            Plane::Y2
-        };
+        let segment = &self.segment[usize::from(mb.segmentid)];
+        let quantizers = [
+            [segment.y2dc, segment.y2ac],
+            [segment.ydc, segment.yac],
+            [segment.uvdc, segment.uvac],
+        ]
+        .map(|q| q.map(i32::from));
+        let has_y2 = mb.luma_mode != LumaMode::B;
+        let mut y2 = [0i32; 16];
 
-        if plane == Plane::Y2 {
-            let complexity = self.top[mbx].complexity[0] + self.left.complexity[0];
-            let mut block = [0i32; 16];
-            let dcq = self.segment[sindex].y2dc;
-            let acq = self.segment[sindex].y2ac;
-            let n = self.read_coefficients(&mut block, p, plane, complexity as usize, dcq, acq)?;
+        let decoder = &mut self.partitions[p];
+        let mut res = decoder.start_accumulated_result();
+        let read = decoder.read_residue(
+            &mut blocks,
+            has_y2.then_some(&mut y2),
+            &self.token_probs,
+            quantizers,
+            [self.top[mbx].complexity, self.left.complexity],
+        );
+        let (mut not_zero, [above, left]) = read.or_accumulate(&mut res);
+        self.top[mbx].complexity = above;
+        self.left.complexity = left;
+        decoder.check(res, ())?;
 
-            self.left.complexity[0] = if n { 1 } else { 0 };
-            self.top[mbx].complexity[0] = if n { 1 } else { 0 };
-
-            transform::iwht4x4(&mut block);
-
-            for k in 0usize..16 {
-                blocks[16 * k] = block[k];
-            }
-
-            plane = Plane::YCoeff1;
-        }
-
-        for y in 0usize..4 {
-            let mut left = self.left.complexity[y + 1];
-            for x in 0usize..4 {
-                let i = x + y * 4;
-                let block = &mut blocks[i * 16..][..16];
-                let block: &mut [i32; 16] = block.try_into().unwrap();
-
-                let complexity = self.top[mbx].complexity[x + 1] + left;
-                let dcq = self.segment[sindex].ydc;
-                let acq = self.segment[sindex].yac;
-
-                let n = self.read_coefficients(block, p, plane, complexity as usize, dcq, acq)?;
-
-                if block[0] != 0 || n {
-                    mb.non_zero_dct = true;
-                    transform::idct4x4(block);
-                }
-
-                left = if n { 1 } else { 0 };
-                self.top[mbx].complexity[x + 1] = if n { 1 } else { 0 };
-            }
-
-            self.left.complexity[y + 1] = left;
-        }
-
-        plane = Plane::Chroma;
-
-        for &j in &[5usize, 7usize] {
-            for y in 0usize..2 {
-                let mut left = self.left.complexity[y + j];
-
-                for x in 0usize..2 {
-                    let i = x + y * 2 + if j == 5 { 16 } else { 20 };
-                    let block = &mut blocks[i * 16..][..16];
-                    let block: &mut [i32; 16] = block.try_into().unwrap();
-
-                    let complexity = self.top[mbx].complexity[x + j] + left;
-                    let dcq = self.segment[sindex].uvdc;
-                    let acq = self.segment[sindex].uvac;
-
-                    let n =
-                        self.read_coefficients(block, p, plane, complexity as usize, dcq, acq)?;
-                    if block[0] != 0 || n {
-                        mb.non_zero_dct = true;
-                        transform::idct4x4(block);
-                    }
-
-                    left = if n { 1 } else { 0 };
-                    self.top[mbx].complexity[x + j] = if n { 1 } else { 0 };
-                }
-
-                self.left.complexity[y + j] = left;
+        if has_y2 {
+            transform::iwht4x4(&mut y2);
+            for (k, dc) in y2.into_iter().enumerate() {
+                blocks[16 * k] = dc;
+                not_zero |= u32::from(dc != 0) << k;
             }
         }
-
-        Ok(blocks)
+        mb.non_zero_dct = not_zero != 0;
+        Ok(Residue { blocks, not_zero })
     }
 
     /// Does loop filtering on the macroblock
@@ -1001,20 +730,26 @@ impl<R: Read> Vp8Decoder<R> {
         // The order of the edges matters: each reads what the last one wrote.
         if self.frame.filter_type {
             if mbx > 0 {
-                vertical_edge::<16>(ybuf, luma, luma_w, |e| simple(e, between_macroblocks));
+                vertical_edge([&mut *ybuf], luma, luma_w, |e| {
+                    simple(e, between_macroblocks)
+                });
             }
             if do_subblock_filtering {
                 for x in [4, 8, 12] {
-                    vertical_edge::<16>(ybuf, luma + x, luma_w, |e| simple(e, between_subblocks));
+                    vertical_edge([&mut *ybuf], luma + x, luma_w, |e| {
+                        simple(e, between_subblocks)
+                    });
                 }
             }
             if mby > 0 {
-                horizontal_edge::<16>(ybuf, luma, luma_w, |e| simple(e, between_macroblocks));
+                horizontal_edge([&mut *ybuf], luma, luma_w, |e| {
+                    simple(e, between_macroblocks)
+                });
             }
             if do_subblock_filtering {
                 for y in [4, 8, 12] {
                     let at = luma + y * luma_w;
-                    horizontal_edge::<16>(ybuf, at, luma_w, |e| simple(e, between_subblocks));
+                    horizontal_edge([&mut *ybuf], at, luma_w, |e| simple(e, between_subblocks));
                 }
             }
             return;
@@ -1022,45 +757,52 @@ impl<R: Read> Vp8Decoder<R> {
 
         let chroma_w = self.mbwidth as usize * 8;
         let chroma = (mby * chroma_w + mbx) * 8;
-        let chroma_planes = [&mut self.frame.ubuf[..], &mut self.frame.vbuf[..]];
+        // The two chroma planes are filtered alike, so as one.
+        let (ubuf, vbuf) = (&mut self.frame.ubuf[..], &mut self.frame.vbuf[..]);
 
         if mbx > 0 {
-            vertical_edge::<16>(ybuf, luma, luma_w, |e| macroblock(e, between_macroblocks));
+            vertical_edge([&mut *ybuf], luma, luma_w, |e| {
+                macroblock(e, between_macroblocks)
+            });
         }
         if do_subblock_filtering {
             for x in [4, 8, 12] {
-                vertical_edge::<16>(ybuf, luma + x, luma_w, |e| subblock(e, between_subblocks));
+                vertical_edge([&mut *ybuf], luma + x, luma_w, |e| {
+                    subblock(e, between_subblocks)
+                });
             }
         }
         if mby > 0 {
-            horizontal_edge::<16>(ybuf, luma, luma_w, |e| macroblock(e, between_macroblocks));
+            horizontal_edge([&mut *ybuf], luma, luma_w, |e| {
+                macroblock(e, between_macroblocks)
+            });
         }
         if do_subblock_filtering {
             for y in [4, 8, 12] {
                 let at = luma + y * luma_w;
-                horizontal_edge::<16>(ybuf, at, luma_w, |e| subblock(e, between_subblocks));
+                horizontal_edge([&mut *ybuf], at, luma_w, |e| subblock(e, between_subblocks));
             }
         }
-        for plane in chroma_planes {
-            if mbx > 0 {
-                vertical_edge::<8>(plane, chroma, chroma_w, |e| {
-                    macroblock(e, between_macroblocks)
-                });
-            }
-            if do_subblock_filtering {
-                vertical_edge::<8>(plane, chroma + 4, chroma_w, |e| {
-                    subblock(e, between_subblocks)
-                });
-            }
-            if mby > 0 {
-                horizontal_edge::<8>(plane, chroma, chroma_w, |e| {
-                    macroblock(e, between_macroblocks)
-                });
-            }
-            if do_subblock_filtering {
-                let at = chroma + 4 * chroma_w;
-                horizontal_edge::<8>(plane, at, chroma_w, |e| subblock(e, between_subblocks));
-            }
+        if mbx > 0 {
+            vertical_edge([&mut *ubuf, &mut *vbuf], chroma, chroma_w, |e| {
+                macroblock(e, between_macroblocks)
+            });
+        }
+        if do_subblock_filtering {
+            vertical_edge([&mut *ubuf, &mut *vbuf], chroma + 4, chroma_w, |e| {
+                subblock(e, between_subblocks)
+            });
+        }
+        if mby > 0 {
+            horizontal_edge([&mut *ubuf, &mut *vbuf], chroma, chroma_w, |e| {
+                macroblock(e, between_macroblocks)
+            });
+        }
+        if do_subblock_filtering {
+            let at = chroma + 4 * chroma_w;
+            horizontal_edge([&mut *ubuf, &mut *vbuf], at, chroma_w, |e| {
+                subblock(e, between_subblocks)
+            });
         }
     }
 
@@ -1135,7 +877,7 @@ impl<R: Read> Vp8Decoder<R> {
 
             for mbx in 0..self.mbwidth as usize {
                 let mut mb = self.read_macroblock_header(mbx)?;
-                let blocks = if !mb.coeffs_skipped {
+                let mut residue = if !mb.coeffs_skipped {
                     self.read_residual_data(&mut mb, mbx, p)?
                 } else {
                     if mb.luma_mode != LumaMode::B {
@@ -1148,11 +890,14 @@ impl<R: Read> Vp8Decoder<R> {
                         self.top[mbx].complexity[i] = 0;
                     }
 
-                    [0i32; 384]
+                    Residue {
+                        blocks: [0i32; 384],
+                        not_zero: 0,
+                    }
                 };
 
-                self.intra_predict_luma(mbx, mby, &mb, &blocks);
-                self.intra_predict_chroma(mbx, mby, &mb, &blocks);
+                self.intra_predict_luma(mbx, mby, &mb, &mut residue);
+                self.intra_predict_chroma(mbx, mby, &mb, &mut residue);
 
                 self.macroblocks.push(mb);
             }

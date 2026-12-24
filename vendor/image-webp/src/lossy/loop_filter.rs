@@ -6,8 +6,8 @@
 //! the specification has it.
 
 /// The eight samples across an edge, `p3 p2 p1 p0 | q0 q1 q2 q3`, for each of
-/// the `N` positions along it.
-type Edge<const N: usize> = [[u8; N]; 8];
+/// 16 positions along it.
+type Edge = [[u8; 16]; 8];
 
 /// What decides, at each position along an edge, whether and how to filter
 /// (section 15.2 and 15.3 of the specification).
@@ -59,9 +59,9 @@ fn filter_value(outer: i8, p0: i8, q0: i8) -> i8 {
 
 /// The simple filter of section 15.2: adjusts the two samples at the edge.
 #[inline(always)]
-pub(crate) fn simple<const N: usize>(edge: &mut Edge<N>, limits: Limits) {
+pub(crate) fn simple(edge: &mut Edge, limits: Limits) {
     let [_, _, p1s, p0s, q0s, q1s, _, _] = edge;
-    for i in 0..N {
+    for i in 0..16 {
         let on = mask(within_edge_limit(
             [p1s[i], p0s[i], q0s[i], q1s[i]],
             limits.edge_limit,
@@ -75,10 +75,10 @@ pub(crate) fn simple<const N: usize>(edge: &mut Edge<N>, limits: Limits) {
 
 /// Where the normal filter applies, and where the variance at the edge is high.
 #[inline(always)]
-fn normal_masks<const N: usize>(edge: &Edge<N>, limits: Limits) -> ([i8; N], [i8; N]) {
+fn normal_masks(edge: &Edge, limits: Limits) -> ([i8; 16], [i8; 16]) {
     let [p3s, p2s, p1s, p0s, q0s, q1s, q2s, q3s] = edge;
-    let (mut on, mut high_variance) = ([0; N], [0; N]);
-    for i in 0..N {
+    let (mut on, mut high_variance) = ([0; 16], [0; 16]);
+    for i in 0..16 {
         let inner = p1s[i].abs_diff(p0s[i]).max(q1s[i].abs_diff(q0s[i]));
         let widest = inner
             .max(p3s[i].abs_diff(p2s[i]))
@@ -94,10 +94,10 @@ fn normal_masks<const N: usize>(edge: &Edge<N>, limits: Limits) -> ([i8; N], [i8
 
 /// The normal filter of section 15.3 at an edge between subblocks.
 #[inline(always)]
-pub(crate) fn subblock<const N: usize>(edge: &mut Edge<N>, limits: Limits) {
+pub(crate) fn subblock(edge: &mut Edge, limits: Limits) {
     let (on, high_variance) = normal_masks(edge, limits);
     let [_, _, p1s, p0s, q0s, q1s, _, _] = edge;
-    for i in 0..N {
+    for i in 0..16 {
         let [p1, p0, q0, q1] = [p1s[i], p0s[i], q0s[i], q1s[i]].map(u2s);
         let outer = p1.saturating_sub(q1) & high_variance[i];
         let w = filter_value(outer, p0, q0) & on[i];
@@ -112,10 +112,10 @@ pub(crate) fn subblock<const N: usize>(edge: &mut Edge<N>, limits: Limits) {
 
 /// The normal filter of section 15.3 at an edge between macroblocks.
 #[inline(always)]
-pub(crate) fn macroblock<const N: usize>(edge: &mut Edge<N>, limits: Limits) {
+pub(crate) fn macroblock(edge: &mut Edge, limits: Limits) {
     let (on, high_variance) = normal_masks(edge, limits);
     let [_, p2s, p1s, p0s, q0s, q1s, q2s, _] = edge;
-    for i in 0..N {
+    for i in 0..16 {
         let [p2, p1, p0] = [p2s[i], p1s[i], p0s[i]].map(u2s);
         let [q0, q1, q2] = [q0s[i], q1s[i], q2s[i]].map(u2s);
         let w = filter_value(p1.saturating_sub(q1), p0, q0) & on[i];
@@ -137,70 +137,82 @@ pub(crate) fn macroblock<const N: usize>(edge: &mut Edge<N>, limits: Limits) {
     }
 }
 
-/// Transposes blocks of 8x8 bytes, each row of which is a little-endian `u64`:
-/// swaps the halves, quarters and eighths of rows that lie as far apart. Whole
-/// integers let one instruction do several rows' step.
+/// Puts the even bytes before the odd ones, which moves the lowest bit of a
+/// byte's index to its top. Three times over, that turns rows of eight samples
+/// into the eight columns.
 #[inline(always)]
-fn transpose<const N: usize>(rows: &mut [u64; N]) {
-    for (distance, mask) in [
-        (4, 0x0000_0000_ffff_ffff_u64),
-        (2, 0x0000_ffff_0000_ffff),
-        (1, 0x00ff_00ff_00ff_00ff),
-    ] {
-        for i in 0..N {
-            if i & distance == 0 {
-                let swap = ((rows[i] >> (8 * distance)) ^ rows[i + distance]) & mask;
-                rows[i] ^= swap << (8 * distance);
-                rows[i + distance] ^= swap;
-            }
-        }
+fn unzip(from: &Edge) -> Edge {
+    let mut to = [[0; 16]; 8];
+    let (even, odd) = to.as_flattened_mut().split_at_mut(64);
+    for ((even, odd), pair) in even
+        .iter_mut()
+        .zip(odd)
+        .zip(from.as_flattened().chunks_exact(2))
+    {
+        (*even, *odd) = (pair[0], pair[1]);
     }
+    to
 }
 
-/// Filters the vertical edge left of the `N` samples that start at `at` and
-/// lie `stride` apart.
+/// Undoes [`unzip`].
 #[inline(always)]
-pub(crate) fn vertical_edge<const N: usize>(
-    plane: &mut [u8],
+fn zip(from: &Edge) -> Edge {
+    let mut to = [[0; 16]; 8];
+    let (even, odd) = from.as_flattened().split_at(64);
+    for ((even, odd), pair) in even
+        .iter()
+        .zip(odd)
+        .zip(to.as_flattened_mut().chunks_exact_mut(2))
+    {
+        (pair[0], pair[1]) = (*even, *odd);
+    }
+    to
+}
+
+/// Filters the vertical edge left of the 16 samples that start at `at` and lie
+/// `stride` apart, in one plane or half of them in each of two.
+#[inline(always)]
+pub(crate) fn vertical_edge<const PLANES: usize>(
+    planes: [&mut [u8]; PLANES],
     at: usize,
     stride: usize,
-    filter: impl FnOnce(&mut Edge<N>),
+    filter: impl FnOnce(&mut Edge),
 ) {
-    let across = &mut plane[at - 4..];
-    let mut rows = [0; N];
-    for (i, row) in rows.iter_mut().enumerate() {
-        *row = u64::from_le_bytes(across[i * stride..][..8].try_into().unwrap());
+    let height = 16 / PLANES;
+    let across = planes.map(|plane| &mut plane[at - 4..][..(height - 1) * stride + 8]);
+    let mut rows = [[0; 16]; 8];
+    for (i, row) in rows.as_flattened_mut().chunks_exact_mut(8).enumerate() {
+        row.copy_from_slice(&across[i / height][i % height * stride..][..8]);
     }
-    transpose(&mut rows);
-    let mut edge = [[0; N]; 8];
-    for (i, row) in rows.iter().enumerate() {
-        edge[i % 8][i / 8 * 8..][..8].copy_from_slice(&row.to_le_bytes());
-    }
+    let mut edge = unzip(&unzip(&unzip(&rows)));
     filter(&mut edge);
-    for (i, row) in rows.iter_mut().enumerate() {
-        *row = u64::from_le_bytes(edge[i % 8][i / 8 * 8..][..8].try_into().unwrap());
-    }
-    transpose(&mut rows);
-    for (i, row) in rows.iter().enumerate() {
-        across[i * stride..][..8].copy_from_slice(&row.to_le_bytes());
+    let rows = zip(&zip(&zip(&edge)));
+    for (i, row) in rows.as_flattened().chunks_exact(8).enumerate() {
+        across[i / height][i % height * stride..][..8].copy_from_slice(row);
     }
 }
 
-/// Filters the horizontal edge above the `N` samples that start at `at`.
+/// Filters the horizontal edge above the 16 samples that start at `at`, in one
+/// plane or half of them in each of two.
 #[inline(always)]
-pub(crate) fn horizontal_edge<const N: usize>(
-    plane: &mut [u8],
+pub(crate) fn horizontal_edge<const PLANES: usize>(
+    planes: [&mut [u8]; PLANES],
     at: usize,
     stride: usize,
-    filter: impl FnOnce(&mut Edge<N>),
+    filter: impl FnOnce(&mut Edge),
 ) {
-    let mut edge = [[0; N]; 8];
-    let rows = &mut plane[at - 4 * stride..];
+    let width = 16 / PLANES;
+    let mut across = planes.map(|plane| &mut plane[at - 4 * stride..][..7 * stride + width]);
+    let mut edge = [[0; 16]; 8];
     for (i, samples) in edge.iter_mut().enumerate() {
-        samples.copy_from_slice(&rows[i * stride..][..N]);
+        for (samples, plane) in samples.chunks_exact_mut(width).zip(&across) {
+            samples.copy_from_slice(&plane[i * stride..][..width]);
+        }
     }
     filter(&mut edge);
     for (i, samples) in edge.iter().enumerate() {
-        rows[i * stride..][..N].copy_from_slice(samples);
+        for (samples, plane) in samples.chunks_exact(width).zip(&mut across) {
+            plane[i * stride..][..width].copy_from_slice(samples);
+        }
     }
 }

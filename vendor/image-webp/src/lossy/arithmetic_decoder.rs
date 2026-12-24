@@ -1,7 +1,7 @@
 use crate::decoder::DecodingError;
 
-use super::common::{COEFF_BANDS, DCT_CAT_BASE, PROB_DCT_CAT, ZIGZAG};
-use super::{TokenProbs, TreeNode};
+use super::common::*;
+use super::MacroBlock;
 
 #[must_use]
 #[repr(transparent)]
@@ -28,85 +28,110 @@ impl<T> BitResult<T> {
     }
 }
 
-impl<T: Default> BitResult<T> {
-    fn err() -> Self {
-        Self {
-            value_if_not_past_eof: T::default(),
-        }
-    }
-}
-
 #[cfg_attr(test, derive(Debug))]
 pub(crate) struct ArithmeticDecoder {
+    /// The data and, for the loads at its end, `PADDING` zeros or more.
     chunks: Box<[[u8; 4]]>,
+    /// The length of the data in bits.
+    end: usize,
+    /// From how many bits on the data are to be read by a `Reader` that watches
+    /// for their end.
+    unwatched: usize,
     state: State,
-    final_bytes: [u8; 3],
-    final_bytes_remaining: i8,
+    past_eof: bool,
 }
 
+/// The probabilities of a plane's tokens, by the position of the coefficient
+/// (and not by its band) and by context.
+pub(crate) type TokenProbs = [[[Prob; NUM_DCT_TOKENS - 1]; 3]; 16];
+
+/// The probabilities in a macroblock's header that differ between images.
+#[derive(Clone, Copy)]
+pub(crate) struct HeaderProbs {
+    /// Those of the segment's number, if there is one.
+    pub(crate) segment: Option<[Prob; 3]>,
+    /// That of the flag that no coefficients follow, if there is one.
+    pub(crate) skip_false: Option<Prob>,
+}
+
+/// How far a partition is read. `value` and `range` are those of section 7.3,
+/// but `range` is not moved up to 128..=255 after a bit: it stays where its
+/// bits stand in `value`, and what is added to it moves down instead. Each bit
+/// waits for the range the last one left, and this way finding out how far to
+/// move runs beside the multiplication and not after it.
 #[cfg_attr(test, derive(Debug))]
 #[derive(Clone, Copy)]
 struct State {
-    chunk_index: usize,
+    /// The number of bytes loaded into `value`.
+    index: usize,
+    /// Less than `range` (but see `init`). Its data reach down to bit 0.
     value: u64,
-    range: u32,
-    bit_count: i32,
+    /// Eight bits from the highest one set, and zeros below them.
+    range: u64,
 }
 
-#[cfg_attr(test, derive(Debug))]
-struct FastDecoder<'a> {
-    chunks: &'a [[u8; 4]],
-    uncommitted_state: State,
-    save_state: &'a mut State,
+impl State {
+    /// The number of bits of data that lie above the eight of the range.
+    #[inline(always)]
+    fn consumed(&self) -> usize {
+        8 * self.index + self.range.leading_zeros() as usize - 64
+    }
 }
 
 impl ArithmeticDecoder {
+    /// A load of 8 bytes that holds any of the data is whole.
+    const PADDING: usize = 7;
+
     pub(crate) fn new() -> ArithmeticDecoder {
-        let state = State {
-            chunk_index: 0,
-            value: 0,
-            range: 255,
-            bit_count: -8,
-        };
         ArithmeticDecoder {
             chunks: Box::new([]),
-            state,
-            final_bytes: [0; 3],
-            final_bytes_remaining: Self::FINAL_BYTES_REMAINING_EOF,
+            end: 0,
+            unwatched: 0,
+            state: State {
+                index: 1,
+                value: 0,
+                range: 255,
+            },
+            past_eof: true,
         }
     }
 
-    pub(crate) fn init(&mut self, mut buf: Vec<[u8; 4]>, len: usize) -> Result<(), DecodingError> {
-        let mut final_bytes = [0; 3];
-        let final_bytes_remaining = if len == 4 * buf.len() {
-            0
-        } else {
-            // Pop the last chunk (which is partial), then get length.
-            let Some(last_chunk) = buf.pop() else {
-                return Err(DecodingError::NotEnoughInitData);
-            };
-            let len_rounded_down = 4 * buf.len();
-            let num_bytes_popped = len - len_rounded_down;
-            debug_assert!(num_bytes_popped <= 3);
-            final_bytes[..num_bytes_popped].copy_from_slice(&last_chunk[..num_bytes_popped]);
-            for i in num_bytes_popped..4 {
-                debug_assert_eq!(last_chunk[i], 0, "unexpected {last_chunk:?}");
-            }
-            num_bytes_popped as i8
-        };
+    /// The number of chunks that hold `len` bytes and the padding.
+    pub(crate) const fn chunks_for(len: usize) -> usize {
+        (len + Self::PADDING).div_ceil(4)
+    }
 
-        let chunks = buf.into_boxed_slice();
-        let state = State {
-            chunk_index: 0,
-            value: 0,
-            range: 255,
-            bit_count: -8,
+    /// Starts on the first `len` bytes of `buf`, whose others are zero.
+    pub(crate) fn init(&mut self, mut buf: Vec<[u8; 4]>, len: usize) -> Result<(), DecodingError> {
+        if len > 4 * buf.len() {
+            return Err(DecodingError::NotEnoughInitData);
+        }
+        buf.resize(Self::chunks_for(len), [0; 4]);
+        let first = buf[0];
+        let state = if len < 4 {
+            State {
+                index: 1,
+                value: first[0].into(),
+                range: 255,
+            }
+        } else {
+            State {
+                index: 4,
+                value: u32::from_be_bytes(first).into(),
+                range: 255 << 24,
+            }
         };
+        // No encoder starts on this byte: it is not below the range, nor is the
+        // value ever after, until its highest bits are lost in a shift. Only
+        // where the bits are loaded as they always were does that not change
+        // what such data decode to.
+        let is_out_of_range = first[0] == 255;
         *self = Self {
-            chunks,
+            end: 8 * len,
+            unwatched: if is_out_of_range { 0 } else { 8 * len + 1 },
             state,
-            final_bytes,
-            final_bytes_remaining,
+            chunks: buf.into_boxed_slice(),
+            past_eof: false,
         };
         Ok(())
     }
@@ -137,358 +162,287 @@ impl ArithmeticDecoder {
         // Instead we check whether we have read past the end of the file.
         let BitResultAccumulator = acc;
 
-        if self.is_past_eof() {
+        if self.past_eof {
             Err(DecodingError::BitStreamError)
         } else {
             Ok(value_if_not_past_eof)
         }
     }
 
-    fn keep_accumulating<T>(
-        &self,
-        acc: BitResultAccumulator,
-        value_if_not_past_eof: T,
-    ) -> BitResult<T> {
-        // The BitResult will be checked later by a different accumulator.
-        // Because it does not carry state, that is fine.
-        let BitResultAccumulator = acc;
-
-        BitResult::ok(value_if_not_past_eof)
-    }
-
-    // Do not inline this because inlining seems to worsen performance.
-    #[inline(never)]
     pub(crate) fn read_bool(&mut self, probability: u8) -> BitResult<bool> {
-        if let Some(b) = self.fast().read_bool(probability) {
-            return BitResult::ok(b);
-        }
-
-        self.cold_read_bool(probability)
+        self.read_at_end(|r| r.read_bit(probability))
     }
 
-    // Do not inline this because inlining seems to worsen performance.
-    #[inline(never)]
     pub(crate) fn read_flag(&mut self) -> BitResult<bool> {
-        if let Some(b) = self.fast().read_flag() {
-            return BitResult::ok(b);
-        }
-
-        self.cold_read_flag()
+        self.read_bool(128)
     }
 
-    // Do not inline this because inlining seems to worsen performance.
-    #[inline(never)]
-    pub(crate) fn read_sign(&mut self) -> BitResult<bool> {
-        if let Some(b) = self.fast().read_sign() {
-            return BitResult::ok(b);
-        }
-
-        self.cold_read_flag()
-    }
-
-    // Do not inline this because inlining seems to worsen performance.
-    #[inline(never)]
     pub(crate) fn read_literal(&mut self, n: u8) -> BitResult<u8> {
-        if let Some(v) = self.fast().read_literal(n) {
-            return BitResult::ok(v);
-        }
-
-        self.cold_read_literal(n)
+        self.read_at_end(|r| r.read_literal(n))
     }
 
-    // Do not inline this because inlining seems to worsen performance.
-    #[inline(never)]
     pub(crate) fn read_optional_signed_value(&mut self, n: u8) -> BitResult<i32> {
-        if let Some(v) = self.fast().read_optional_signed_value(n) {
-            return BitResult::ok(v);
-        }
-
-        self.cold_read_optional_signed_value(n)
-    }
-
-    // This is generic and inlined just to skip the first bounds check.
-    #[inline]
-    pub(crate) fn read_with_tree<const N: usize>(&mut self, tree: &[TreeNode; N]) -> BitResult<i8> {
-        let first_node = tree[0];
-        self.read_with_tree_with_first_node(tree, first_node)
-    }
-
-    // Do not inline this because inlining significantly worsens performance.
-    #[inline(never)]
-    pub(crate) fn read_with_tree_with_first_node(
-        &mut self,
-        tree: &[TreeNode],
-        first_node: TreeNode,
-    ) -> BitResult<i8> {
-        if let Some(v) = self.fast().read_with_tree(tree, first_node) {
-            return BitResult::ok(v);
-        }
-
-        self.cold_read_with_tree(tree, usize::from(first_node.index))
-    }
-
-    /// Reads the coefficients of a block, whole where the buffer allows it: see
-    /// [`FastDecoder::read_coefficients`]. `None` if it does not, with `block`
-    /// as it was.
-    #[inline]
-    pub(crate) fn read_coefficients(
-        &mut self,
-        block: &mut [i32; 16],
-        probs: &TokenProbs,
-        first_coeff: usize,
-        complexity: usize,
-        [dcq, acq]: [i32; 2],
-    ) -> Option<bool> {
-        let read = self
-            .fast()
-            .read_coefficients(block, probs, first_coeff, complexity, [dcq, acq]);
-        if read.is_none() {
-            // The caller has only ever written a block's first coefficient.
-            block[first_coeff..].fill(0);
-        }
-        read
-    }
-
-    // As a similar (but different) speedup to BitResult, the FastDecoder reads
-    // bits under an assumption and validates it at the end.
-    //
-    // The idea here is that for normal-sized webp images, the vast majority
-    // of bits are somewhere other than in the last four bytes. Therefore we
-    // can pretend the buffer has infinite size. After we are done reading,
-    // we check if we actually read past the end of `self.chunks`.
-    // If so, we backtrack (or rather we discard `uncommitted_state`)
-    // and try again with the slow approach. This might result in doing double
-    // work for those last few bytes -- in fact we even keep retrying the fast
-    // method to save an if-statement --, but more than make up for that by
-    // speeding up reading from the other thousands or millions of bytes.
-    fn fast(&mut self) -> FastDecoder<'_> {
-        FastDecoder {
-            chunks: &self.chunks,
-            uncommitted_state: self.state,
-            save_state: &mut self.state,
-        }
-    }
-
-    const FINAL_BYTES_REMAINING_EOF: i8 = -0xE;
-
-    fn load_from_final_bytes(&mut self) {
-        match self.final_bytes_remaining {
-            1.. => {
-                self.final_bytes_remaining -= 1;
-                let byte = self.final_bytes[0];
-                self.final_bytes.rotate_left(1);
-                self.state.value <<= 8;
-                self.state.value |= u64::from(byte);
-                self.state.bit_count += 8;
+        self.read_at_end(|r| {
+            if !r.read_bit(128) {
+                // We should not read further bits if the flag is not set.
+                return 0;
             }
-            0 => {
-                // libwebp seems to (sometimes?) allow bitstreams that read one byte past the end.
-                // This replicates that logic.
-                self.final_bytes_remaining -= 1;
-                self.state.value <<= 8;
-                self.state.bit_count += 8;
-            }
-            _ => {
-                self.final_bytes_remaining = Self::FINAL_BYTES_REMAINING_EOF;
-            }
-        }
-    }
-
-    fn is_past_eof(&self) -> bool {
-        self.final_bytes_remaining == Self::FINAL_BYTES_REMAINING_EOF
-    }
-
-    fn cold_read_bit(&mut self, probability: u8) -> BitResult<bool> {
-        if self.state.bit_count < 0 {
-            if let Some(chunk) = self.chunks.get(self.state.chunk_index).copied() {
-                let v = u32::from_be_bytes(chunk);
-                self.state.chunk_index += 1;
-                self.state.value <<= 32;
-                self.state.value |= u64::from(v);
-                self.state.bit_count += 32;
+            let magnitude = i32::from(r.read_literal(n));
+            if r.read_bit(128) {
+                -magnitude
             } else {
-                self.load_from_final_bytes();
-                if self.is_past_eof() {
-                    return BitResult::err();
+                magnitude
+            }
+        })
+    }
+
+    // A macroblock's modes and its coefficients are read as if the data
+    // had no end, which is looked at afterwards: for normal-sized images, the
+    // vast majority of them are far from it. Those that may have met it are
+    // read again.
+
+    /// See [`Reader::read_macroblock_header`].
+    #[inline]
+    pub(crate) fn read_macroblock_header(
+        &mut self,
+        probs: HeaderProbs,
+        above: [IntraMode; 4],
+        left: [IntraMode; 4],
+    ) -> BitResult<(MacroBlock, [IntraMode; 4])> {
+        let mut reader = self.reader::<false>();
+        let read = reader.read_macroblock_header(probs, above, left);
+        let state = reader.state;
+        if state.consumed() >= self.unwatched {
+            return self.read_at_end(|r| r.read_macroblock_header(probs, above, left));
+        }
+        self.state = state;
+        BitResult::ok(read)
+    }
+
+    /// See [`Reader::read_residue`].
+    #[inline]
+    pub(crate) fn read_residue(
+        &mut self,
+        blocks: &mut [i32; 384],
+        mut y2: Option<&mut [i32; 16]>,
+        probs: &[TokenProbs; 4],
+        quantizers: [[i32; 2]; 3],
+        contexts: [[u8; 9]; 2],
+    ) -> BitResult<(u32, [[u8; 9]; 2])> {
+        let mut reader = self.reader::<false>();
+        let read = reader.read_residue(blocks, y2.as_deref_mut(), probs, quantizers, contexts);
+        let state = reader.state;
+        if state.consumed() >= self.unwatched {
+            return self.read_at_end(|r| {
+                // Data that are out of range may have been read differently.
+                blocks.fill(0);
+                if let Some(y2) = y2.as_deref_mut() {
+                    y2.fill(0);
                 }
-            }
+                r.read_residue(blocks, y2, probs, quantizers, contexts)
+            });
         }
-        debug_assert!(self.state.bit_count >= 0);
-
-        let probability = u32::from(probability);
-        let split = 1 + (((self.state.range - 1) * probability) >> 8);
-        let bigsplit = u64::from(split) << self.state.bit_count;
-
-        let retval = if let Some(new_value) = self.state.value.checked_sub(bigsplit) {
-            self.state.range -= split;
-            self.state.value = new_value;
-            true
-        } else {
-            self.state.range = split;
-            false
-        };
-        debug_assert!(self.state.range > 0);
-
-        // Compute shift required to satisfy `self.state.range >= 128`.
-        // Apply that shift to `self.state.range` and `self.state.bitcount`.
-        //
-        // Subtract 24 because we only care about leading zeros in the
-        // lowest byte of `self.state.range` which is a `u32`.
-        let shift = self.state.range.leading_zeros().saturating_sub(24);
-        self.state.range <<= shift;
-        self.state.bit_count -= shift as i32;
-        debug_assert!(self.state.range >= 128);
-
-        BitResult::ok(retval)
+        self.state = state;
+        BitResult::ok(read)
     }
 
-    #[cold]
-    #[inline(never)]
-    fn cold_read_bool(&mut self, probability: u8) -> BitResult<bool> {
-        self.cold_read_bit(probability)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn cold_read_flag(&mut self) -> BitResult<bool> {
-        self.cold_read_bit(128)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn cold_read_literal(&mut self, n: u8) -> BitResult<u8> {
-        let mut v = 0u8;
-        let mut res = self.start_accumulated_result();
-
-        for _ in 0..n {
-            let b = self.cold_read_flag().or_accumulate(&mut res);
-            v = (v << 1) + u8::from(b);
+    #[inline(always)]
+    fn reader<const AT_END: bool>(&self) -> Reader<'_, AT_END> {
+        Reader {
+            data: self.chunks.as_flattened(),
+            state: self.state,
+            end: self.end,
+            past_eof: self.past_eof,
         }
-
-        self.keep_accumulating(res, v)
     }
 
-    #[cold]
     #[inline(never)]
-    fn cold_read_optional_signed_value(&mut self, n: u8) -> BitResult<i32> {
-        let mut res = self.start_accumulated_result();
-        let flag = self.cold_read_flag().or_accumulate(&mut res);
-        if !flag {
-            // We should not read further bits if the flag is not set.
-            return self.keep_accumulating(res, 0);
-        }
-        let magnitude = self.cold_read_literal(n).or_accumulate(&mut res);
-        let sign = self.cold_read_flag().or_accumulate(&mut res);
-
-        let value = if sign {
-            -i32::from(magnitude)
-        } else {
-            i32::from(magnitude)
-        };
-        self.keep_accumulating(res, value)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn cold_read_with_tree(&mut self, tree: &[TreeNode], start: usize) -> BitResult<i8> {
-        let mut index = start;
-        let mut res = self.start_accumulated_result();
-
-        loop {
-            let node = tree[index];
-            let prob = node.prob;
-            let b = self.cold_read_bit(prob).or_accumulate(&mut res);
-            let t = if b { node.right } else { node.left };
-            let new_index = usize::from(t);
-            if new_index < tree.len() {
-                index = new_index;
-            } else {
-                let value = TreeNode::value_from_branch(t);
-                return self.keep_accumulating(res, value);
-            }
-        }
+    fn read_at_end<T>(&mut self, read: impl FnOnce(&mut Reader<'_, true>) -> T) -> BitResult<T> {
+        let mut reader = self.reader();
+        let value = read(&mut reader);
+        (self.state, self.past_eof) = (reader.state, reader.past_eof);
+        BitResult::ok(value)
     }
 }
 
-impl FastDecoder<'_> {
-    fn commit_if_valid<T>(self, value_if_not_past_eof: T) -> Option<T> {
-        // If `chunk_index > self.chunks.len()`, it means we used zeroes
-        // instead of an actual chunk and `value_if_not_past_eof` is nonsense.
-        if self.uncommitted_state.chunk_index <= self.chunks.len() {
-            *self.save_state = self.uncommitted_state;
-            Some(value_if_not_past_eof)
-        } else {
-            None
+/// Reads symbols from a copy of the state, which stays in registers.
+struct Reader<'a, const AT_END: bool> {
+    data: &'a [u8],
+    state: State,
+    end: usize,
+    /// Whether a bit was read past the end, if `AT_END`.
+    past_eof: bool,
+}
+
+impl<const AT_END: bool> Reader<'_, AT_END> {
+    /// Loads data for `bits` bits, 4 at most, if there may be too few.
+    #[inline(always)]
+    fn prepare(&mut self, bits: u32) {
+        // A bit moves the range down by 7 at most, from 41 or more after a load.
+        debug_assert!(bits <= 4);
+        if !AT_END && self.state.range < 1 << (7 * bits) {
+            let state = &mut self.state;
+            let room = (state.range.leading_zeros() & !7) - 8;
+            let next = self.data.get(state.index..state.index + 8);
+            // Past the padding too, all is zero.
+            let next = next.map_or(0, |next| u64::from_be_bytes(next.try_into().unwrap()));
+            state.value = (state.value << room) | (next >> (64 - room));
+            state.range <<= room;
+            state.index += room as usize / 8;
         }
     }
 
-    fn read_bool(mut self, probability: u8) -> Option<bool> {
-        let bit = self.fast_read_bit(probability);
-        self.commit_if_valid(bit)
-    }
-
-    fn read_flag(mut self) -> Option<bool> {
-        let value = self.fast_read_flag();
-        self.commit_if_valid(value)
-    }
-
-    fn read_sign(mut self) -> Option<bool> {
-        let value = self.fast_read_sign();
-        self.commit_if_valid(value)
-    }
-
-    fn read_literal(mut self, n: u8) -> Option<u8> {
-        let value = self.fast_read_literal(n);
-        self.commit_if_valid(value)
-    }
-
-    fn read_optional_signed_value(mut self, n: u8) -> Option<i32> {
-        let flag = self.fast_read_flag();
-        if !flag {
-            // We should not read further bits if the flag is not set.
-            return self.commit_if_valid(0);
+    /// Loads data for the next bit alone, 4 bytes of a whole chunk or 1 byte.
+    fn watch_end(&mut self) {
+        // libwebp seems to (sometimes?) allow bitstreams that read one byte
+        // past the end. This replicates that logic.
+        self.past_eof |= self.state.consumed() > self.end;
+        let state = &mut self.state;
+        if state.range < 1 << 7 {
+            let is_whole = state.index < self.end / 32 * 4;
+            for _ in 0..if is_whole { 4 } else { 1 } {
+                let next = self.data.get(state.index).copied().unwrap_or_default();
+                state.value = (state.value << 8) | u64::from(next);
+                state.range <<= 8;
+                state.index += 1;
+            }
         }
-        let magnitude = self.fast_read_literal(n);
-        let sign = self.fast_read_flag();
-        let value = if sign {
-            -i32::from(magnitude)
-        } else {
-            i32::from(magnitude)
-        };
-        self.commit_if_valid(value)
     }
 
-    fn read_with_tree(mut self, tree: &[TreeNode], first_node: TreeNode) -> Option<i8> {
-        let value = self.fast_read_with_tree(tree, first_node);
-        self.commit_if_valid(value)
+    /// The part of the range that stands for a zero bit:
+    /// `1 + (((range - 1) * probability) >> 8)`, which is
+    /// `(range * probability + 256 - probability) >> 8`, all of it as far up as
+    /// the range is.
+    #[inline(always)]
+    fn split(&mut self, probability: Prob) -> u64 {
+        if AT_END {
+            self.watch_end();
+        }
+        let range = self.state.range;
+        debug_assert!((1 << 7..1 << 56).contains(&range));
+        let shift = range.leading_zeros();
+        let probability = u64::from(probability);
+        // Both are moved to where the range's bits are, the first by rotations
+        // as a shift would need the bits below the range counted first.
+        let rounding = (256 - probability).rotate_right(8).rotate_right(shift);
+        let bits_in_use = ((-1_i64 << 56) >> shift) as u64;
+        ((range * probability + rounding) >> 8) & bits_in_use
+    }
+
+    // For a bit that the code branches on, `split`, a branch on `is_above`, and
+    // `take_above` or `take_below` in its two arms: the next range is then a
+    // prediction and not a selection that waits for `value`.
+
+    /// Whether the bit is a one.
+    #[inline(always)]
+    fn is_above(&self, split: u64) -> bool {
+        self.state.value >= split
+    }
+
+    #[inline(always)]
+    fn take_above(&mut self, split: u64) {
+        self.state.value -= split;
+        self.state.range -= split;
+    }
+
+    #[inline(always)]
+    fn take_below(&mut self, split: u64) {
+        self.state.range = split;
+    }
+
+    /// A bit that goes into a number, for which nothing need be predicted.
+    #[inline(always)]
+    fn select_bit(&mut self, probability: Prob) -> bool {
+        let split = self.split(probability);
+        let State { value, range, .. } = self.state;
+        let bit = value >= split;
+        self.state.value = if bit { value - split } else { value };
+        self.state.range = if bit { range - split } else { split };
+        bit
+    }
+
+    #[inline(always)]
+    fn read_bit(&mut self, probability: Prob) -> bool {
+        self.prepare(1);
+        self.select_bit(probability)
+    }
+
+    #[inline(always)]
+    fn read_literal(&mut self, n: u8) -> u8 {
+        (0..n).fold(0, |v, _| (v << 1) + u8::from(self.read_bit(128)))
+    }
+
+    /// The coefficients of a macroblock, times their quantizers: those of the
+    /// Y2 block, if there is one, of the Y ones and of the chroma. `contexts`
+    /// are, for the blocks above and to the left, whether they have any. Gives
+    /// these for the macroblock, and a bit for each of the 24 `blocks`.
+    #[inline(always)]
+    fn read_residue(
+        &mut self,
+        blocks: &mut [i32; 384],
+        y2: Option<&mut [i32; 16]>,
+        probs: &[TokenProbs; 4],
+        [y2_quantizers, y_quantizers, uv_quantizers]: [[i32; 2]; 3],
+        [mut above, mut left]: [[u8; 9]; 2],
+    ) -> (u32, [[u8; 9]; 2]) {
+        let mut plane = Plane::YCoeff0;
+        if let Some(y2) = y2 {
+            let (a, l) = (&mut above[0], &mut left[0]);
+            let context = usize::from(*a + *l);
+            let probs = &probs[Plane::Y2 as usize];
+            let read = self.read_coefficients(y2, probs, 0, context, y2_quantizers);
+            (*a, *l) = (read.into(), read.into());
+            plane = Plane::YCoeff1;
+        }
+        let first_coeff = usize::from(plane == Plane::YCoeff1);
+        let mut has_coefficients = 0;
+        for (k, block) in blocks.chunks_exact_mut(16).enumerate() {
+            // Where the contexts of a block are: after that of Y2 there are
+            // four for luma and two each for the chroma planes.
+            let (x, y, probs, first_coeff, quantizers) = if k < 16 {
+                let probs = &probs[plane as usize];
+                (1 + k % 4, 1 + k / 4, probs, first_coeff, y_quantizers)
+            } else {
+                let first = 5 + (k - 16) / 4 * 2;
+                let probs = &probs[Plane::Chroma as usize];
+                (first + k % 2, first + k / 2 % 2, probs, 0, uv_quantizers)
+            };
+            let context = usize::from(above[x] + left[y]);
+            let block = block.try_into().unwrap();
+            let read = self.read_coefficients(block, probs, first_coeff, context, quantizers);
+            (above[x], left[y]) = (read.into(), read.into());
+            has_coefficients |= u32::from(read) << k;
+        }
+        (has_coefficients, [above, left])
     }
 
     /// The tokens of section 13, without the token tree: the branches of
     /// `DCT_TOKEN_TREE` are the branches here, so that each is predicted from
-    /// its own history, and the state stays in registers from the first token
-    /// to the last.
-    #[inline]
+    /// its own history.
+    #[inline(always)]
     fn read_coefficients(
-        mut self,
+        &mut self,
         block: &mut [i32; 16],
         probs: &TokenProbs,
         first_coeff: usize,
         complexity: usize,
         [dcq, acq]: [i32; 2],
-    ) -> Option<bool> {
+    ) -> bool {
         let mut i = first_coeff;
-        let mut nodes = &probs[usize::from(COEFF_BANDS[i])][complexity];
-        'tokens: loop {
-            let end = self.split(nodes[0].prob);
+        let mut nodes = &probs[i][complexity];
+        loop {
+            // The next three bits and a sign.
+            self.prepare(4);
+            let end = self.split(nodes[0]);
             if !self.is_above(end) {
                 // Nothing is read after the last token: its branch is taken
                 // once a block.
                 self.take_below(end);
-                break;
+                return i > first_coeff;
             }
             self.take_above(end);
             loop {
-                let zero = self.split(nodes[1].prob);
+                let zero = self.split(nodes[1]);
                 if self.is_above(zero) {
                     self.take_above(zero);
                     break;
@@ -496,11 +450,12 @@ impl FastDecoder<'_> {
                 self.take_below(zero);
                 i += 1;
                 if i == 16 {
-                    break 'tokens;
+                    return true;
                 }
-                nodes = &probs[usize::from(COEFF_BANDS[i])][0];
+                nodes = &probs[i][0];
+                self.prepare(3);
             }
-            let one = self.split(nodes[2].prob);
+            let one = self.split(nodes[2]);
             let (value, complexity) = if self.is_above(one) {
                 self.take_above(one);
                 (self.read_large_value(nodes), 2)
@@ -508,282 +463,146 @@ impl FastDecoder<'_> {
                 self.take_below(one);
                 (1, 1)
             };
-            let value = if self.fast_read_sign() { -value } else { value };
+            let value = if self.select_bit(128) { -value } else { value };
             block[usize::from(ZIGZAG[i])] = value * if i > 0 { acq } else { dcq };
             i += 1;
             if i == 16 {
-                break;
+                return true;
             }
-            nodes = &probs[usize::from(COEFF_BANDS[i])][complexity];
+            nodes = &probs[i][complexity];
         }
-        self.commit_if_valid(i > first_coeff)
     }
 
-    /// The magnitude of a coefficient above 1.
-    #[inline]
-    fn read_large_value(&mut self, nodes: &[TreeNode; 11]) -> i32 {
-        let category = self.split(nodes[3].prob);
+    /// The magnitude of a coefficient above 1, with data for a sign after it.
+    #[inline(always)]
+    fn read_large_value(&mut self, nodes: &[Prob; NUM_DCT_TOKENS - 1]) -> i32 {
+        self.prepare(4);
+        let category = self.split(nodes[3]);
         if !self.is_above(category) {
             self.take_below(category);
-            let two = self.split(nodes[4].prob);
+            let two = self.split(nodes[4]);
             if !self.is_above(two) {
                 self.take_below(two);
                 return 2;
             }
             self.take_above(two);
-            return 3 + i32::from(self.fast_read_bit(nodes[5].prob));
+            return 3 + i32::from(self.select_bit(nodes[5]));
         }
         self.take_above(category);
-        let category = if self.fast_read_bit(nodes[6].prob) {
-            let high = usize::from(self.fast_read_bit(nodes[8].prob));
-            2 + 2 * high + usize::from(self.fast_read_bit(nodes[9 + high].prob))
+        let category = if self.select_bit(nodes[6]) {
+            let high = usize::from(self.select_bit(nodes[8]));
+            2 + 2 * high + usize::from(self.select_bit(nodes[9 + high]))
         } else {
-            usize::from(self.fast_read_bit(nodes[7].prob))
+            usize::from(self.select_bit(nodes[7]))
         };
         let mut extra = 0;
         for &prob in PROB_DCT_CAT[category].iter().take_while(|&&prob| prob != 0) {
-            extra = 2 * extra + i32::from(self.fast_read_bit(prob));
+            self.prepare(2);
+            extra = 2 * extra + i32::from(self.select_bit(prob));
         }
         i32::from(DCT_CAT_BASE[category]) + extra
     }
 
-    // `fast_read_bit` in three steps, for a bit that the code branches on:
-    // `split`, a branch on `is_above`, and `take_above` or `take_below` in its
-    // two arms. The next `range` is then a prediction and not a selection that
-    // waits for `value`. Bits that go into a number are better selected.
-
-    /// The part of `range` that stands for a zero bit, with the bits to read
-    /// it loaded.
+    /// The modes of a macroblock, and those of its four right subblocks, from
+    /// those of the subblocks above and to the left. The trees of section 11.2
+    /// to 11.4 are the branches here.
     #[inline(always)]
-    fn split(&mut self, probability: u8) -> u32 {
-        let state = &mut self.uncommitted_state;
-        if state.bit_count < 0 {
-            // As in `fast_read_bit`.
-            let chunk = self.chunks.get(state.chunk_index).copied();
-            let v = u32::from_be_bytes(chunk.unwrap_or_default());
-            state.chunk_index += 1;
-            state.value = (state.value << 32) | u64::from(v);
-            state.bit_count += 32;
+    fn read_macroblock_header(
+        &mut self,
+        probs: HeaderProbs,
+        mut above: [IntraMode; 4],
+        mut left: [IntraMode; 4],
+    ) -> (MacroBlock, [IntraMode; 4]) {
+        let mut mb = MacroBlock::default();
+        if let Some(probs) = probs.segment {
+            let high = self.read_bit(probs[0]);
+            mb.segmentid =
+                2 * u8::from(high) + u8::from(self.read_bit(probs[1 + usize::from(high)]));
         }
-        1 + (((state.range - 1) * u32::from(probability)) >> 8)
-    }
+        mb.coeffs_skipped = probs.skip_false.is_some_and(|prob| self.read_bit(prob));
 
-    /// Whether the bit is a one.
-    #[inline(always)]
-    fn is_above(&self, split: u32) -> bool {
-        let state = &self.uncommitted_state;
-        state.value >= u64::from(split) << state.bit_count
-    }
-
-    #[inline(always)]
-    fn take_above(&mut self, split: u32) {
-        let state = &mut self.uncommitted_state;
-        state.value -= u64::from(split) << state.bit_count;
-        let range = state.range - split;
-        self.set_range(range);
-    }
-
-    #[inline(always)]
-    fn take_below(&mut self, split: u32) {
-        self.set_range(split);
-    }
-
-    /// Scales `range`, in 1..=254, back to 128 or more.
-    #[inline(always)]
-    fn set_range(&mut self, range: u32) {
-        debug_assert!((1..=254).contains(&range));
-        let shift = range.leading_zeros() & 7;
-        self.uncommitted_state.range = range << shift;
-        self.uncommitted_state.bit_count -= shift as i32;
-    }
-
-    #[inline(always)]
-    fn fast_read_bit(&mut self, probability: u8) -> bool {
-        let State {
-            mut chunk_index,
-            mut value,
-            mut range,
-            mut bit_count,
-        } = self.uncommitted_state;
-
-        if bit_count < 0 {
-            let chunk = self.chunks.get(chunk_index).copied();
-            // We ignore invalid data inside the `fast_` functions,
-            // but we increase `chunk_index` below, so we can check
-            // whether we read invalid data in `commit_if_valid`.
-            let chunk = chunk.unwrap_or_default();
-
-            let v = u32::from_be_bytes(chunk);
-            chunk_index += 1;
-            value <<= 32;
-            value |= u64::from(v);
-            bit_count += 32;
+        let [p0, p1, p2, p3] = KEYFRAME_YMODE_PROBS;
+        mb.luma_mode = if !self.branch(p0) {
+            LumaMode::B
+        } else if !self.branch(p1) {
+            if self.read_bit(p2) {
+                LumaMode::V
+            } else {
+                LumaMode::DC
+            }
+        } else if self.read_bit(p3) {
+            LumaMode::TM
+        } else {
+            LumaMode::H
+        };
+        match mb.luma_mode.into_intra() {
+            // `LumaMode::B` - This is predicted individually
+            None => {
+                for (row, left) in mb.bpred.chunks_exact_mut(4).zip(&mut left) {
+                    for (mode, above) in row.iter_mut().zip(&mut above) {
+                        let probs = &KEYFRAME_BPRED_MODE_PROBS[*above as usize][*left as usize];
+                        *mode = self.read_subblock_mode(probs);
+                        (*above, *left) = (*mode, *mode);
+                    }
+                }
+            }
+            Some(mode) => {
+                mb.bpred[12..].fill(mode);
+                left = [mode; 4];
+            }
         }
-        debug_assert!(bit_count >= 0);
 
-        debug_assert!((128..=255).contains(&range));
-        let probability = u32::from(probability);
-        let split = 1 + (((range - 1) * probability) >> 8);
-        let bigsplit = u64::from(split) << bit_count;
+        let [p0, p1, p2] = KEYFRAME_UV_MODE_PROBS;
+        mb.chroma_mode = if !self.branch(p0) {
+            ChromaMode::DC
+        } else if !self.branch(p1) {
+            ChromaMode::V
+        } else if self.read_bit(p2) {
+            ChromaMode::TM
+        } else {
+            ChromaMode::H
+        };
+        (mb, left)
+    }
 
-        let retval = if let Some(new_value) = value.checked_sub(bigsplit) {
-            range -= split;
-            value = new_value;
+    #[inline(always)]
+    fn read_subblock_mode(&mut self, probs: &[Prob; 9]) -> IntraMode {
+        if !self.branch(probs[0]) {
+            IntraMode::DC
+        } else if !self.branch(probs[1]) {
+            IntraMode::TM
+        } else if !self.branch(probs[2]) {
+            IntraMode::VE
+        } else if !self.branch(probs[3]) {
+            if !self.branch(probs[4]) {
+                IntraMode::HE
+            } else if !self.branch(probs[5]) {
+                IntraMode::RD
+            } else {
+                IntraMode::VR
+            }
+        } else if !self.branch(probs[6]) {
+            IntraMode::LD
+        } else if !self.branch(probs[7]) {
+            IntraMode::VL
+        } else if !self.branch(probs[8]) {
+            IntraMode::HD
+        } else {
+            IntraMode::HU
+        }
+    }
+
+    /// Whether a bit of a mode is a one, for the code to branch on.
+    #[inline(always)]
+    fn branch(&mut self, probability: Prob) -> bool {
+        self.prepare(1);
+        let split = self.split(probability);
+        if self.is_above(split) {
+            self.take_above(split);
             true
         } else {
-            range = split;
+            self.take_below(split);
             false
-        };
-
-        // Compute shift required to satisfy `range >= 128`.
-        // Apply that shift to `range` and `self.bitcount`.
-        //
-        // Subtract 24 because we only care about leading zeros in the
-        // lowest byte of `range` which is a `u32`.
-        debug_assert!((1..=254).contains(&range));
-        let shift = range.leading_zeros().saturating_sub(24);
-        range <<= shift;
-        bit_count -= shift as i32;
-
-        debug_assert!((128..=254).contains(&range));
-        self.uncommitted_state = State {
-            chunk_index,
-            value,
-            range,
-            bit_count,
-        };
-        retval
-    }
-
-    fn fast_read_flag(&mut self) -> bool {
-        let State {
-            mut chunk_index,
-            mut value,
-            mut range,
-            mut bit_count,
-        } = self.uncommitted_state;
-
-        if bit_count < 0 {
-            let chunk = self.chunks.get(chunk_index).copied();
-            // We ignore invalid data inside the `fast_` functions,
-            // but we increase `chunk_index` below, so we can check
-            // whether we read invalid data in `commit_if_valid`.
-            let chunk = chunk.unwrap_or_default();
-
-            let v = u32::from_be_bytes(chunk);
-            chunk_index += 1;
-            value <<= 32;
-            value |= u64::from(v);
-            bit_count += 32;
-        }
-        debug_assert!(bit_count >= 0);
-
-        debug_assert!((128..=255).contains(&range));
-        let half_range = range / 2;
-        let split = range - half_range;
-        let bigsplit = u64::from(split) << bit_count;
-
-        let retval = if let Some(new_value) = value.checked_sub(bigsplit) {
-            range = half_range;
-            value = new_value;
-            true
-        } else {
-            range = split;
-            false
-        };
-
-        // Compute shift required to satisfy `range >= 128`.
-        // A `range` of 64..127 requires a shift of 1. No shift if `range` is 128.
-        // Apply that shift to `range` and `self.bitcount`.
-        debug_assert!((64..=128).contains(&range));
-        let shift = if range == 0x80 { 0 } else { 1 };
-        range <<= shift;
-        bit_count -= shift;
-
-        debug_assert!((128..=254).contains(&range));
-        self.uncommitted_state = State {
-            chunk_index,
-            value,
-            range,
-            bit_count,
-        };
-        retval
-    }
-
-    #[inline(always)]
-    fn fast_read_sign(&mut self) -> bool {
-        let State {
-            mut chunk_index,
-            mut value,
-            mut range,
-            mut bit_count,
-        } = self.uncommitted_state;
-
-        if bit_count < 0 {
-            let chunk = self.chunks.get(chunk_index).copied();
-            // We ignore invalid data inside the `fast_` functions,
-            // but we increase `chunk_index` below, so we can check
-            // whether we read invalid data in `commit_if_valid`.
-            let chunk = chunk.unwrap_or_default();
-
-            let v = u32::from_be_bytes(chunk);
-            chunk_index += 1;
-            value <<= 32;
-            value |= u64::from(v);
-            bit_count += 32;
-        }
-
-        // Range is only 255 at the start of decoding. After reading any symbol, it is guaranteed
-        // to be at most 254. Sign bits are never the first symbol in a bit stream.
-        debug_assert!((128..=254).contains(&range));
-        let half_range = range / 2;
-        let split = range - half_range;
-        let bigsplit = u64::from(split) << bit_count;
-
-        let retval = if let Some(new_value) = value.checked_sub(bigsplit) {
-            range = half_range;
-            value = new_value;
-            true
-        } else {
-            range = split;
-            false
-        };
-
-        // Compute shift required to satisfy `range >= 128`.
-        // Since `range` lies in 64..127 it always requires a shift of 1.
-        // Apply that shift to `range` and `self.bitcount`.
-        debug_assert!((64..=127).contains(&range));
-        range <<= 1;
-        bit_count -= 1;
-
-        debug_assert!((128..=254).contains(&range));
-        self.uncommitted_state = State {
-            chunk_index,
-            value,
-            range,
-            bit_count,
-        };
-        retval
-    }
-
-    fn fast_read_literal(&mut self, n: u8) -> u8 {
-        let mut v = 0u8;
-        for _ in 0..n {
-            let b = self.fast_read_flag();
-            v = (v << 1) + u8::from(b);
-        }
-        v
-    }
-
-    fn fast_read_with_tree(&mut self, tree: &[TreeNode], mut node: TreeNode) -> i8 {
-        loop {
-            let prob = node.prob;
-            let b = self.fast_read_bit(prob);
-            let i = if b { node.right } else { node.left };
-            let Some(next_node) = tree.get(usize::from(i)) else {
-                return TreeNode::value_from_branch(i);
-            };
-            node = *next_node;
         }
     }
 }
