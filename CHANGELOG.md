@@ -43,6 +43,9 @@ is in the git history of this file.
   and shares together.
 - Paths with `s3a://`, `gcs://`, `azure://` or `adl://` are read from cloud
   storage; they failed as missing local files.
+- `add`, `divide` and the other two-input ops work on areas, perimeters,
+  shapes and `label_reduce` scores; they failed on every row.
+- `convert_color` from Lab to Lab no longer fails on images that are not `f32`.
 - An out-of-bounds crop after a filter is refused with the crop as written, not
   with the optimizer's grown window.
 - A 4:4:0 JPEG decoded as luma (`decode_from_plan="approximate"` before a

@@ -79,10 +79,11 @@ impl<M: Mode> ColorConvertOp<M> {
 impl<M: Mode> ColorConvertOp<M> {
     /// Whether the conversion promotes dtype to f32.
     ///
-    /// LAB conversions require float math and output f32.
-    /// All other conversions preserve the input dtype.
+    /// Into or out of Lab is float math and gives f32. Every other conversion
+    /// keeps the input's dtype, a space to itself included.
     pub fn promotes_to_float(&self) -> bool {
-        M::lit(&self.from_space) == ColorSpace::Lab || M::lit(&self.to_space) == ColorSpace::Lab
+        let (from, to) = (M::lit(&self.from_space), M::lit(&self.to_space));
+        from != to && (from == ColorSpace::Lab || to == ColorSpace::Lab)
     }
 }
 
@@ -382,15 +383,19 @@ mod tests {
         assert!((back_vals[2] - 200.0 / 255.0).abs() <= 2.0 / 255.0);
     }
 
+    /// Lab included: its values are kept, and so is the dtype the plan says.
     #[test]
-    fn test_noop_conversion() {
-        let rgb = make_rgb_u8(100, 150, 200);
-        let op = ColorConvertOp {
-            from_space: ColorSpace::Rgb,
-            to_space: ColorSpace::Rgb,
-        };
-        let result = apply_color_convert(&rgb, &op);
-        assert_eq!(result.as_slice::<u8>(), rgb.as_slice::<u8>());
+    fn a_space_to_itself_changes_nothing() {
+        let image = make_rgb_u8(100, 150, 200);
+        for space in [ColorSpace::Rgb, ColorSpace::Hsv, ColorSpace::Lab] {
+            let op = ColorConvertOp {
+                from_space: space,
+                to_space: space,
+            };
+            let result = apply_color_convert(&image, &op);
+            assert_eq!(op.output_dtype_rule().resolve(DType::U8), DType::U8);
+            assert_eq!(result.as_slice::<u8>(), image.as_slice::<u8>());
+        }
     }
 
     /// Non-Lab conversions must honor the PreserveInput contract for EVERY

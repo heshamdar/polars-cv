@@ -433,6 +433,13 @@ impl Remote {
         };
         let lowered = scheme.to_ascii_lowercase();
         if OBJECT_SCHEMES.contains(&lowered.as_str()) {
+            // polars knows a scheme in lower case only, and a path is
+            // compared with `allowed_roots` as it is written.
+            if scheme != lowered {
+                return Err(format!(
+                    "cannot read '{path}': write its scheme in lower case, '{lowered}://'"
+                ));
+            }
             return Ok(Some(Remote::Object(path.to_string())));
         }
         let is_scheme = scheme.len() > 1
@@ -962,6 +969,9 @@ mod tests {
                 "{scheme}"
             );
             assert_eq!(Remote::parse(&path), Ok(Some(Remote::Object(path))));
+            let upper = format!("{}://bucket/key", scheme.to_ascii_uppercase());
+            let message = Remote::parse(&upper).expect_err(&upper);
+            assert!(message.contains(&format!("'{scheme}://'")), "{message}");
         }
     }
 
