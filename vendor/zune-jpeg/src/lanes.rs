@@ -48,7 +48,7 @@ const SHARE: usize = 800;
 /// Blocks after which a lane is stopped: its part can hold more than the others.
 const MOST_BLOCKS: usize = 2048;
 /// Blocks a lane has room for. A power of two, so that no index into its values
-/// needs a check; memory that no lane gets to is never touched.
+/// needs a check; memory for values that no lane gets to is never touched.
 const ROOM: usize = 2 * MOST_BLOCKS;
 /// Blocks a lane keeps the starts of. 99 of 100 guesses are in step by then.
 const KEPT: usize = 96;
@@ -58,7 +58,7 @@ const SMALLEST_PART: usize = 320;
 /// past its stop when it does stop, and any block it is in then is one of the
 /// scan's: only the end of the last byte is not.
 const TAIL: usize = 16;
-/// How far past its block a value of damaged data can be written.
+/// Values past the last block's: with them no index into the values needs a check.
 const SPILL: usize = 32;
 
 /// The scan is not one the lanes can answer for: it is damaged, or holds
@@ -681,7 +681,7 @@ impl Room {
     }
 }
 
-/// The longest scan, for which the number of a bit is still an `u32`.
+/// The longest scan: the lanes keep the numbers of its bytes in 32 bits.
 const MOST_BYTES: usize = 1 << 29;
 
 /// Append `bytes` to `data` without the zero after each 0xFF, up to an 0xFF
@@ -720,19 +720,11 @@ fn unstuff(bytes: &[u8], data: &mut Vec<u8>) -> usize {
 
 /// Where the first 0xFF is.
 fn first_ff(bytes: &[u8; 32]) -> Option<usize> {
+    // Most often there is none, and all are looked at together.
     if bytes.iter().fold(0, |most, &byte| byte.max(most)) < 0xff {
         return None;
     }
-    let mut first = 0;
-    for (at, word) in bytes.as_chunks().0.iter().enumerate().rev() {
-        let word = u64::from_le_bytes(*word);
-        // The lowest byte whose top bit this leaves is 0xFF.
-        let found = (!word).wrapping_sub(u64::MAX / 255) & word & (u64::MAX / 255 * 128);
-        if found != 0 {
-            first = at * 8 + found.trailing_zeros() as usize / 8;
-        }
-    }
-    Some(first)
+    bytes.iter().position(|&byte| byte == 0xff)
 }
 
 /// A scan being decoded, a few thousand blocks at a time.

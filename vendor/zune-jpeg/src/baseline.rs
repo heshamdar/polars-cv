@@ -28,8 +28,13 @@ use crate::misc::SOFMarkers;
 use crate::team::Team;
 use crate::{JpegDecoder, JpegScale};
 
-/// Pixels up to which building the lanes' tables takes as long as they save.
+/// Pixels up to which building the lanes' tables takes as long as they save, if
+/// the last file had the same. With tables of its own a file has to have thrice
+/// as many to gain.
 const WORTHWHILE_PIXELS: usize = 64 * 64;
+/// Bits to a block, on average, with which an image is too flat for the lanes:
+/// where the same few bits come over and over, a guess never falls into step.
+const FEWEST_BITS: usize = 8;
 /// The blocks of an image that is shared between threads. With fewer, about a
 /// megapixel's, a decode is over in a millisecond. With more the coefficients,
 /// which are then held all at once, would take over 256 MB.
@@ -81,12 +86,14 @@ struct Block {
 
 impl<T: ZByteReaderTrait> JpegDecoder<T> {
     /// What [`decode`](Self::decode) gives, sooner, or `None` where that has to
-    /// be asked: the file is damaged, or of a kind that is left to it. The
-    /// decoder is as it was before.
+    /// be asked: the file is damaged, or of a kind that is left to it, or its
+    /// headers have not been decoded yet. The decoder is as it was before.
     ///
     /// A large image is shared out between the threads of `team`.
     pub fn decode_sound(&mut self, team: &dyn Team) -> Option<Vec<u8>> {
-        self.decode_headers().ok()?;
+        if !self.headers_decoded {
+            return None;
+        }
         let frame = self.sound_frame()?;
         let start = self.stream.position().ok()?;
         let pixels = with_room(|room| self.decode_frame(&frame, room, team));
@@ -207,6 +214,9 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         }
         let to_blocks = |mcus: usize| mcus * frame.mcu.len();
         let (total, interval) = (to_blocks(frame.rows * frame.mcus), to_blocks(frame.interval));
+        if room.data.len() * 8 < total * FEWEST_BITS {
+            return None;
+        }
         if LARGE.contains(&total) && team.size() > 1 {
             if let Some(stored) = Stored::decode(team, room, &blocks, total, interval) {
                 return frame.decode_stored(team, &stored);

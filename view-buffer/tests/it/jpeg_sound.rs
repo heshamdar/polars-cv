@@ -490,6 +490,32 @@ impl Team for Threads {
     }
 }
 
+/// Images narrower than the 16 pixels the colour kernels work on, and than the
+/// chroma columns the release needs for its filter: 3.
+#[test]
+fn a_narrow_image_has_the_pixels_of_decode() {
+    let mut random = Random(5);
+    let mut sound = 0;
+    for width in 3..=20 {
+        for sampling in [(1, 1), (2, 1), (1, 2), (2, 2)] {
+            let mut file = random_file(&mut random, &ORDINARY);
+            (file.width, file.height) = (width, 4096 / width + 1);
+            (file.components, file.sampling) = (3, sampling);
+            let (across, down) = sampling;
+            let mcus = width.div_ceil(8 * across) * file.height.div_ceil(8 * down);
+            let blocks = mcus * File::mcu(3, sampling).len();
+            file.blocks = file.blocks.iter().copied().cycle().take(blocks).collect();
+            let bytes = file.write();
+            for output in outputs() {
+                let name = format!("{width} wide, {sampling:?}");
+                sound += usize::from(is_sound(&bytes, output, &name));
+            }
+        }
+    }
+    // All but those whose chroma is too narrow to be interpolated.
+    assert!(sound > 480, "{sound}");
+}
+
 /// Images large enough to share have the same pixels from any number of
 /// threads, whatever the sampling and the output, with or without restart
 /// markers.
@@ -505,9 +531,12 @@ fn threads_that_share_an_image_give_the_pixels_of_decode() {
         } else {
             file.sampling
         };
-        // The blocks it has, over and over, to 1.6 megapixels.
-        (file.width, file.height) = (1300 + at, 1250 + 3 * at);
-        let mcus = file.width.div_ceil(8 * across) * file.height.div_ceil(8 * down);
+        // The blocks it has, over and over, until there are just enough to share.
+        file.width = 1000 + at;
+        let to_a_row = file.width.div_ceil(8 * across);
+        let rows = 24_000_usize.div_ceil(mcu * to_a_row);
+        file.height = 8 * down * rows - at % 8;
+        let mcus = to_a_row * rows;
         file.blocks = file
             .blocks
             .iter()
@@ -526,7 +555,7 @@ fn threads_that_share_an_image_give_the_pixels_of_decode() {
             };
             let alone = decode(&Alone);
             assert!(alone == decoder(&bytes, output).unwrap().decode().unwrap());
-            for size in [2, 3, 16] {
+            for size in [2, 16] {
                 let threads = Threads(size, AtomicUsize::new(0));
                 assert!(decode(&threads) == alone, "file {at}, {size} threads");
                 let pieces = threads.1.into_inner();

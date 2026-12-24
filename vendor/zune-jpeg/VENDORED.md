@@ -39,7 +39,8 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
   - *A megapixel or more* is shared between the caller's threads (`Team`), if it
     has any idle: each decodes a stretch of the scan from a guess, the stretches
     are joined, and bands of rows are rendered. 11 megapixels take 2.1 ms on 14
-    cores. That holds the image's coefficients, as much memory as its pixels.
+    cores. That holds the image's coefficients: as much memory as its pixels, or
+    twice that where chroma is not subsampled.
 
   Guarded by `view-buffer/tests/it/jpeg_sound.rs`: random files, extreme
   values and damaged files held to `decode`, at every size and shared or not.

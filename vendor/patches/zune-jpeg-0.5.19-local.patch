@@ -43,8 +43,8 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  level = "warn"
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-25 03:09:11
-@@ -0,0 +1,89 @@
++++ b/VENDORED.md	2026-12-25 03:59:08
+@@ -0,0 +1,90 @@
 +# Vendored `zune-jpeg` 0.5.19
 +
 +Source: crates.io `zune-jpeg` 0.5.19 (MIT OR Apache-2.0 OR Zlib, all three
@@ -86,7 +86,8 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +  - *A megapixel or more* is shared between the caller's threads (`Team`), if it
 +    has any idle: each decodes a stretch of the scan from a guess, the stretches
 +    are joined, and bands of rows are rendered. 11 megapixels take 2.1 ms on 14
-+    cores. That holds the image's coefficients, as much memory as its pixels.
++    cores. That holds the image's coefficients: as much memory as its pixels, or
++    twice that where chroma is not subsampled.
 +
 +  Guarded by `view-buffer/tests/it/jpeg_sound.rs`: random files, extreme
 +  values and damaged files held to `decode`, at every size and shared or not.
@@ -251,8 +252,8 @@ diff -ruN a/src/ac_pairs.rs b/src/ac_pairs.rs
 +}
 diff -ruN a/src/baseline.rs b/src/baseline.rs
 --- a/src/baseline.rs	1970-01-01 09:00:00
-+++ b/src/baseline.rs	2026-12-25 03:09:11
-@@ -0,0 +1,456 @@
++++ b/src/baseline.rs	2026-12-25 03:59:08
+@@ -0,0 +1,472 @@
 +//! A sound baseline file, from its scan to its pixels (polars-cv vendoring).
 +//!
 +//! [`JpegDecoder::decode_sound`] gives the pixels [`JpegDecoder::decode`] does in
@@ -283,8 +284,13 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +use crate::team::Team;
 +use crate::{JpegDecoder, JpegScale};
 +
-+/// Pixels up to which building the lanes' tables takes as long as they save.
++/// Pixels up to which building the lanes' tables takes as long as they save, if
++/// the last file had the same. With tables of its own a file has to have thrice
++/// as many to gain.
 +const WORTHWHILE_PIXELS: usize = 64 * 64;
++/// Bits to a block, on average, with which an image is too flat for the lanes:
++/// where the same few bits come over and over, a guess never falls into step.
++const FEWEST_BITS: usize = 8;
 +/// The blocks of an image that is shared between threads. With fewer, about a
 +/// megapixel's, a decode is over in a millisecond. With more the coefficients,
 +/// which are then held all at once, would take over 256 MB.
@@ -336,12 +342,14 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +
 +impl<T: ZByteReaderTrait> JpegDecoder<T> {
 +    /// What [`decode`](Self::decode) gives, sooner, or `None` where that has to
-+    /// be asked: the file is damaged, or of a kind that is left to it. The
-+    /// decoder is as it was before.
++    /// be asked: the file is damaged, or of a kind that is left to it, or its
++    /// headers have not been decoded yet. The decoder is as it was before.
 +    ///
 +    /// A large image is shared out between the threads of `team`.
 +    pub fn decode_sound(&mut self, team: &dyn Team) -> Option<Vec<u8>> {
-+        self.decode_headers().ok()?;
++        if !self.headers_decoded {
++            return None;
++        }
 +        let frame = self.sound_frame()?;
 +        let start = self.stream.position().ok()?;
 +        let pixels = with_room(|room| self.decode_frame(&frame, room, team));
@@ -388,6 +396,13 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +        if !full_or_half || chroma.iter().any(|chroma| sampling(chroma) != (1, 1)) {
 +            return None;
 +        }
++        // The release asks for that of a component it does not output too.
++        let quantization = |component: &Components| {
++            *self.qt_tables.get(usize::from(component.quantization_table_number))?
++        };
++        if !self.components.iter().all(|component| quantization(component).is_some()) {
++            return None;
++        }
 +        let mut mcu = Vec::new();
 +        for &component in &self.z_order[..self.components.len()] {
 +            let (across, down) = sampling(self.components.get(component)?);
@@ -422,7 +437,6 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +            if pixels.0 == 2 && width < 5 {
 +                return None;
 +            }
-+            let table = usize::from(component.quantization_table_number);
 +            components.push(Component {
 +                across,
 +                size,
@@ -431,7 +445,7 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +                height: height.div_ceil(pixels.1),
 +                stride: (mcus * across * size.0).next_multiple_of(TOGETHER),
 +                lines: down * size.1,
-+                quantization: (*self.qt_tables.get(table)?)?
++                quantization: quantization(component)?
 +            });
 +        }
 +        let interval = match self.restart_interval {
@@ -456,6 +470,9 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +        }
 +        let to_blocks = |mcus: usize| mcus * frame.mcu.len();
 +        let (total, interval) = (to_blocks(frame.rows * frame.mcus), to_blocks(frame.interval));
++        if room.data.len() * 8 < total * FEWEST_BITS {
++            return None;
++        }
 +        if LARGE.contains(&total) && team.size() > 1 {
 +            if let Some(stored) = Stored::decode(team, room, &blocks, total, interval) {
 +                return frame.decode_stored(team, &stored);
@@ -2576,7 +2593,7 @@ diff -ruN a/src/idct/neon_reduced.rs b/src/idct/neon_reduced.rs
 +}
 diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 --- a/src/idct/neon_rows.rs	1970-01-01 09:00:00
-+++ b/src/idct/neon_rows.rs	2026-12-25 03:07:15
++++ b/src/idct/neon_rows.rs	2026-12-25 03:59:08
 @@ -0,0 +1,688 @@
 +//! The inverse DCT of the blocks of a row of MCUs (polars-cv vendoring).
 +//!
@@ -2633,8 +2650,8 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +    /// In the file's order, times 32: the high half of a sum of the first pass
 +    /// is then what the pass gives, a sum shifted right by 11.
 +    scaled: [i16; 64],
-+    /// In the file's order: `(c * limit + (1 << 14)) >> 15` is not 0 exactly
-+    /// for the coefficients `c` that dequantize to more than [`MOST`].
++    /// In the file's order: `(c * limit + (1 << 14)) >> 15` is not 0 for any
++    /// coefficient `c` that dequantizes to more than [`MOST`].
 +    limits: [i16; 64],
 +    natural: [i32; 64]
 +}
@@ -3315,8 +3332,8 @@ diff -ruN a/src/idct.rs b/src/idct.rs
  mod scaled_basis;
 diff -ruN a/src/lanes/shared.rs b/src/lanes/shared.rs
 --- a/src/lanes/shared.rs	1970-01-01 09:00:00
-+++ b/src/lanes/shared.rs	2026-12-25 02:14:54
-@@ -0,0 +1,220 @@
++++ b/src/lanes/shared.rs	2026-12-25 03:58:02
+@@ -0,0 +1,245 @@
 +//! A scan shared out between threads.
 +//!
 +//! What lanes do on one core, a level up: each thread has a stretch of the scan
@@ -3371,7 +3388,8 @@ diff -ruN a/src/lanes/shared.rs b/src/lanes/shared.rs
 +    blocks: Vec<[i16; 64]>
 +}
 +
-+/// Blocks decoded from a guess on.
++/// Blocks decoded from a guess on. There are none if it never fell into step.
++#[derive(Default)]
 +struct Stretch {
 +    blocks: Vec<[i16; 64]>,
 +    /// How many at the start are damaged, and so wrong.
@@ -3397,12 +3415,14 @@ diff -ruN a/src/lanes/shared.rs b/src/lanes/shared.rs
 +        let runs = match ends.len() {
 +            1 => {
 +                let share = bytes * SHARE / total;
-+                let at = |stretch: usize| bytes.saturating_sub(TAIL) / count * stretch;
-+                let stretches = collect(team, count, |stretch| {
-+                    let range = at(stretch)..at(stretch + 1);
-+                    with_room(|own| decode_stretch(data, tables, &mut own.lanes, range, share))
++                let size = bytes.saturating_sub(TAIL) / count;
++                let stretches = collect(team, count, |at| {
++                    let range = at * size..(at + 1) * size;
++                    let decode =
++                        |own: &mut Room| decode_stretch(data, tables, &mut own.lanes, range, share);
++                    Some(with_room(decode).unwrap_or_default())
 +                })?;
-+                join(stretches, data, tables, &mut lanes[0], total).ok()?
++                join(stretches, size, data, tables, lanes, total, share).ok()?
 +            }
 +            all => {
 +                let each = all.div_ceil(count);
@@ -3438,9 +3458,9 @@ diff -ruN a/src/lanes/shared.rs b/src/lanes/shared.rs
 +fn decode_stretch(
 +    data: &[u8], tables: &Tables, lanes: &mut [Lane; LANES], bytes: Range<usize>, share: usize
 +) -> Option<Stretch> {
-+    let mut stretch = Stretch { blocks: Vec::new(), wrong: 0, starts: Vec::new(), end: 0 };
-+    // The guess is run past the point where it falls into step, but for one in
-+    // millions, with nothing to be said for what comes before.
++    let mut stretch = Stretch::default();
++    // The guess is run past the point where it most often falls into step, with
++    // nothing to be said for what comes before.
 +    let lane = &mut lanes[0];
 +    lane.clear(0);
 +    lane.start(data, bytes.start * 8, 0);
@@ -3451,26 +3471,35 @@ diff -ruN a/src/lanes/shared.rs b/src/lanes/shared.rs
 +    stretch.wrong = lane.damaged;
 +    stretch.starts.extend(lane.starts(bytes.start * 8, lane.block()));
 +    let blocks = 0..lane.block();
-+    stretch.blocks.reserve(bytes.len() * SHARE / share.max(1) * 9 / 8);
++    stretch.blocks.try_reserve(bytes.len() * SHARE / share.max(1) * 9 / 8).ok()?;
 +    stretch.blocks.extend_from_slice(&lane.values.as_chunks().0[blocks.clone()]);
++    let start = (lane.reader.bit(), blocks.end % tables.mcu.len());
++    decode_on(stretch, start, data, tables, lanes, bytes.end, share)
++}
 +
++/// Add to a stretch the blocks up to byte `stop`, from a bit on where one starts
++/// that has the number `in_mcu` in its MCU.
++fn decode_on(
++    mut stretch: Stretch, (bit, in_mcu): (usize, usize), data: &[u8], tables: &Tables,
++    lanes: &mut [Lane; LANES], stop: usize, share: usize
++) -> Option<Stretch> {
 +    let mut scan = Scan {
 +        data,
 +        tables,
-+        bit: lane.reader.bit(),
-+        in_mcu: blocks.end % tables.mcu.len(),
++        bit,
++        in_mcu,
 +        lanes,
 +        ends: &[],
 +        interval: usize::MAX,
 +        waiting: 0,
 +        end: data.len() - PADDING,
-+        limit: bytes.end,
++        limit: stop,
 +        // As far as is known.
 +        left: usize::MAX,
 +        share,
 +        ready: Default::default()
 +    };
-+    while scan.bit / 8 < bytes.end {
++    while scan.bit / 8 < stop {
 +        scan.decode_parts().ok()?;
 +        for ready in scan.ready.drain(..) {
 +            let values = scan.lanes[ready.lane].values.as_chunks().0;
@@ -3482,13 +3511,16 @@ diff -ruN a/src/lanes/shared.rs b/src/lanes/shared.rs
 +}
 +
 +/// Run the end of each stretch on into the next, and the last to the scan's end.
++/// One that is not met is decoded again: where it starts is then known. They are
++/// `size` bytes apart.
 +fn join(
-+    stretches: Vec<Stretch>, data: &[u8], tables: &Tables, lane: &mut Lane, total: usize
++    stretches: Vec<Stretch>, size: usize, data: &[u8], tables: &Tables,
++    lanes: &mut [Lane; LANES], total: usize, share: usize
 +) -> Result<Vec<Run>, Unsound> {
 +    let mut runs = Vec::with_capacity(2 * stretches.len());
 +    let (mut number, mut skipped) = (0, 0);
-+    let mut later = stretches.into_iter().peekable();
-+    while let Some(stretch) = later.next() {
++    let mut later = stretches.into_iter().zip(1..).peekable();
++    while let Some((stretch, _)) = later.next() {
 +        if skipped < stretch.wrong {
 +            return Err(Unsound);
 +        }
@@ -3498,12 +3530,14 @@ diff -ruN a/src/lanes/shared.rs b/src/lanes/shared.rs
 +
 +        let left = total.checked_sub(number).ok_or(Unsound)?;
 +        let from = number % tables.mcu.len();
++        let lane = &mut lanes[0];
 +        lane.clear(from);
 +        lane.start(data, stretch.end, 0);
++        let mut met = None;
 +        match later.peek() {
-+            Some(next) => {
-+                let met = lane.meet(next.starts.iter().copied(), data, tables);
-+                skipped = met.ok_or(Unsound)?;
++            Some((next, _)) => {
++                met = lane.meet(next.starts.iter().copied(), data, tables);
++                met = met.filter(|&met| met >= next.wrong);
 +            }
 +            None if left > MOST_BLOCKS => return Err(Unsound),
 +            None => lane.finish(&(from..from + left), data.len() - PADDING, data, tables)?
@@ -3515,6 +3549,14 @@ diff -ruN a/src/lanes/shared.rs b/src/lanes/shared.rs
 +        let first = number;
 +        number += blocks.len();
 +        runs.push(Run { first, skipped: 0, blocks });
++
++        skipped = met.unwrap_or(0);
++        if let (None, Some((next, at))) = (met, later.peek_mut()) {
++            let start = (lane.reader.bit(), number % tables.mcu.len());
++            let again =
++                decode_on(Stretch::default(), start, data, tables, lanes, *at * size, share);
++            *next = again.ok_or(Unsound)?;
++        }
 +    }
 +    if number == total { Ok(runs) } else { Err(Unsound) }
 +}
@@ -3539,8 +3581,8 @@ diff -ruN a/src/lanes/shared.rs b/src/lanes/shared.rs
 +}
 diff -ruN a/src/lanes.rs b/src/lanes.rs
 --- a/src/lanes.rs	1970-01-01 09:00:00
-+++ b/src/lanes.rs	2026-12-25 02:12:16
-@@ -0,0 +1,935 @@
++++ b/src/lanes.rs	2026-12-25 03:59:08
+@@ -0,0 +1,927 @@
 +//! A baseline scan decoded by several lanes on one core (polars-cv vendoring).
 +//!
 +//! Entropy decoding is most of a JPEG decode, and a core spends most of it
@@ -3591,7 +3633,7 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +/// Blocks after which a lane is stopped: its part can hold more than the others.
 +const MOST_BLOCKS: usize = 2048;
 +/// Blocks a lane has room for. A power of two, so that no index into its values
-+/// needs a check; memory that no lane gets to is never touched.
++/// needs a check; memory for values that no lane gets to is never touched.
 +const ROOM: usize = 2 * MOST_BLOCKS;
 +/// Blocks a lane keeps the starts of. 99 of 100 guesses are in step by then.
 +const KEPT: usize = 96;
@@ -3601,7 +3643,7 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +/// past its stop when it does stop, and any block it is in then is one of the
 +/// scan's: only the end of the last byte is not.
 +const TAIL: usize = 16;
-+/// How far past its block a value of damaged data can be written.
++/// Values past the last block's: with them no index into the values needs a check.
 +const SPILL: usize = 32;
 +
 +/// The scan is not one the lanes can answer for: it is damaged, or holds
@@ -4224,7 +4266,7 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +    }
 +}
 +
-+/// The longest scan, for which the number of a bit is still an `u32`.
++/// The longest scan: the lanes keep the numbers of its bytes in 32 bits.
 +const MOST_BYTES: usize = 1 << 29;
 +
 +/// Append `bytes` to `data` without the zero after each 0xFF, up to an 0xFF
@@ -4263,19 +4305,11 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +
 +/// Where the first 0xFF is.
 +fn first_ff(bytes: &[u8; 32]) -> Option<usize> {
++    // Most often there is none, and all are looked at together.
 +    if bytes.iter().fold(0, |most, &byte| byte.max(most)) < 0xff {
 +        return None;
 +    }
-+    let mut first = 0;
-+    for (at, word) in bytes.as_chunks().0.iter().enumerate().rev() {
-+        let word = u64::from_le_bytes(*word);
-+        // The lowest byte whose top bit this leaves is 0xFF.
-+        let found = (!word).wrapping_sub(u64::MAX / 255) & word & (u64::MAX / 255 * 128);
-+        if found != 0 {
-+            first = at * 8 + found.trailing_zeros() as usize / 8;
-+        }
-+    }
-+    Some(first)
++    bytes.iter().position(|&byte| byte == 0xff)
 +}
 +
 +/// A scan being decoded, a few thousand blocks at a time.

@@ -52,7 +52,8 @@ struct Run {
     blocks: Vec<[i16; 64]>
 }
 
-/// Blocks decoded from a guess on.
+/// Blocks decoded from a guess on. There are none if it never fell into step.
+#[derive(Default)]
 struct Stretch {
     blocks: Vec<[i16; 64]>,
     /// How many at the start are damaged, and so wrong.
@@ -78,12 +79,14 @@ impl Stored {
         let runs = match ends.len() {
             1 => {
                 let share = bytes * SHARE / total;
-                let at = |stretch: usize| bytes.saturating_sub(TAIL) / count * stretch;
-                let stretches = collect(team, count, |stretch| {
-                    let range = at(stretch)..at(stretch + 1);
-                    with_room(|own| decode_stretch(data, tables, &mut own.lanes, range, share))
+                let size = bytes.saturating_sub(TAIL) / count;
+                let stretches = collect(team, count, |at| {
+                    let range = at * size..(at + 1) * size;
+                    let decode =
+                        |own: &mut Room| decode_stretch(data, tables, &mut own.lanes, range, share);
+                    Some(with_room(decode).unwrap_or_default())
                 })?;
-                join(stretches, data, tables, &mut lanes[0], total).ok()?
+                join(stretches, size, data, tables, lanes, total, share).ok()?
             }
             all => {
                 let each = all.div_ceil(count);
@@ -119,9 +122,9 @@ impl Stored {
 fn decode_stretch(
     data: &[u8], tables: &Tables, lanes: &mut [Lane; LANES], bytes: Range<usize>, share: usize
 ) -> Option<Stretch> {
-    let mut stretch = Stretch { blocks: Vec::new(), wrong: 0, starts: Vec::new(), end: 0 };
-    // The guess is run past the point where it falls into step, but for one in
-    // millions, with nothing to be said for what comes before.
+    let mut stretch = Stretch::default();
+    // The guess is run past the point where it most often falls into step, with
+    // nothing to be said for what comes before.
     let lane = &mut lanes[0];
     lane.clear(0);
     lane.start(data, bytes.start * 8, 0);
@@ -132,26 +135,35 @@ fn decode_stretch(
     stretch.wrong = lane.damaged;
     stretch.starts.extend(lane.starts(bytes.start * 8, lane.block()));
     let blocks = 0..lane.block();
-    stretch.blocks.reserve(bytes.len() * SHARE / share.max(1) * 9 / 8);
+    stretch.blocks.try_reserve(bytes.len() * SHARE / share.max(1) * 9 / 8).ok()?;
     stretch.blocks.extend_from_slice(&lane.values.as_chunks().0[blocks.clone()]);
+    let start = (lane.reader.bit(), blocks.end % tables.mcu.len());
+    decode_on(stretch, start, data, tables, lanes, bytes.end, share)
+}
 
+/// Add to a stretch the blocks up to byte `stop`, from a bit on where one starts
+/// that has the number `in_mcu` in its MCU.
+fn decode_on(
+    mut stretch: Stretch, (bit, in_mcu): (usize, usize), data: &[u8], tables: &Tables,
+    lanes: &mut [Lane; LANES], stop: usize, share: usize
+) -> Option<Stretch> {
     let mut scan = Scan {
         data,
         tables,
-        bit: lane.reader.bit(),
-        in_mcu: blocks.end % tables.mcu.len(),
+        bit,
+        in_mcu,
         lanes,
         ends: &[],
         interval: usize::MAX,
         waiting: 0,
         end: data.len() - PADDING,
-        limit: bytes.end,
+        limit: stop,
         // As far as is known.
         left: usize::MAX,
         share,
         ready: Default::default()
     };
-    while scan.bit / 8 < bytes.end {
+    while scan.bit / 8 < stop {
         scan.decode_parts().ok()?;
         for ready in scan.ready.drain(..) {
             let values = scan.lanes[ready.lane].values.as_chunks().0;
@@ -163,13 +175,16 @@ fn decode_stretch(
 }
 
 /// Run the end of each stretch on into the next, and the last to the scan's end.
+/// One that is not met is decoded again: where it starts is then known. They are
+/// `size` bytes apart.
 fn join(
-    stretches: Vec<Stretch>, data: &[u8], tables: &Tables, lane: &mut Lane, total: usize
+    stretches: Vec<Stretch>, size: usize, data: &[u8], tables: &Tables,
+    lanes: &mut [Lane; LANES], total: usize, share: usize
 ) -> Result<Vec<Run>, Unsound> {
     let mut runs = Vec::with_capacity(2 * stretches.len());
     let (mut number, mut skipped) = (0, 0);
-    let mut later = stretches.into_iter().peekable();
-    while let Some(stretch) = later.next() {
+    let mut later = stretches.into_iter().zip(1..).peekable();
+    while let Some((stretch, _)) = later.next() {
         if skipped < stretch.wrong {
             return Err(Unsound);
         }
@@ -179,12 +194,14 @@ fn join(
 
         let left = total.checked_sub(number).ok_or(Unsound)?;
         let from = number % tables.mcu.len();
+        let lane = &mut lanes[0];
         lane.clear(from);
         lane.start(data, stretch.end, 0);
+        let mut met = None;
         match later.peek() {
-            Some(next) => {
-                let met = lane.meet(next.starts.iter().copied(), data, tables);
-                skipped = met.ok_or(Unsound)?;
+            Some((next, _)) => {
+                met = lane.meet(next.starts.iter().copied(), data, tables);
+                met = met.filter(|&met| met >= next.wrong);
             }
             None if left > MOST_BLOCKS => return Err(Unsound),
             None => lane.finish(&(from..from + left), data.len() - PADDING, data, tables)?
@@ -196,6 +213,14 @@ fn join(
         let first = number;
         number += blocks.len();
         runs.push(Run { first, skipped: 0, blocks });
+
+        skipped = met.unwrap_or(0);
+        if let (None, Some((next, at))) = (met, later.peek_mut()) {
+            let start = (lane.reader.bit(), number % tables.mcu.len());
+            let again =
+                decode_on(Stretch::default(), start, data, tables, lanes, *at * size, share);
+            *next = again.ok_or(Unsound)?;
+        }
     }
     if number == total { Ok(runs) } else { Err(Unsound) }
 }

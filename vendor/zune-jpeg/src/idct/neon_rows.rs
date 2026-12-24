@@ -53,8 +53,8 @@ pub(super) struct Quantization {
     /// In the file's order, times 32: the high half of a sum of the first pass
     /// is then what the pass gives, a sum shifted right by 11.
     scaled: [i16; 64],
-    /// In the file's order: `(c * limit + (1 << 14)) >> 15` is not 0 exactly
-    /// for the coefficients `c` that dequantize to more than [`MOST`].
+    /// In the file's order: `(c * limit + (1 << 14)) >> 15` is not 0 for any
+    /// coefficient `c` that dequantizes to more than [`MOST`].
     limits: [i16; 64],
     natural: [i32; 64]
 }

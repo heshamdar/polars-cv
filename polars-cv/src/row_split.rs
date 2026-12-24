@@ -371,21 +371,22 @@ impl Team for Idle {
 
     fn run(&self, pieces: usize, work: &(dyn Fn(usize) + Sync)) {
         let next = AtomicUsize::new(0);
-        let take_all = || loop {
-            match next.fetch_add(1, Ordering::SeqCst) {
-                piece if piece < pieces => work(piece),
-                _ => break,
+        let take = || {
+            let piece = next.fetch_add(1, Ordering::SeqCst);
+            if piece < pieces {
+                work(piece);
             }
+            piece < pieces
         };
         THREAD_POOL.in_place_scope(|scope| {
             for _ in 1..pieces {
                 let Some(slot) = Slot::claim() else { break };
                 scope.spawn(|_| {
                     let _slot = slot;
-                    take_all();
+                    while !Slot::over_budget() && take() {}
                 });
             }
-            take_all();
+            while take() {}
         });
     }
 }
