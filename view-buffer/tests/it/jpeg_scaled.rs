@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-use view_buffer::{ImageAdapter, Jpeg, JpegScale, ViewBuffer};
+use view_buffer::{Alone, ImageAdapter, Jpeg, JpegScale, ViewBuffer};
 use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
@@ -131,8 +131,8 @@ fn every_decode_is_libjpeg_turbos() {
         let (width, height) = jpeg.size();
         let size = scale.map_or((width, height), |scale| jpeg.scaled_size(scale).unwrap());
         let buf = match (scale, luma) {
-            (None, false) => jpeg.decode().unwrap(),
-            _ => jpeg.decode_reduced(scale, luma).unwrap(),
+            (None, false) => jpeg.decode(&Alone).unwrap(),
+            _ => jpeg.decode_reduced(scale, luma, &Alone).unwrap(),
         };
         assert_eq!((buf.shape()[1], buf.shape()[0]), size);
         buf
@@ -208,7 +208,7 @@ fn a_progressive_decode_does_not_read_unneeded_ac_scans() {
         let bytes = read(name);
         let at = |bytes: &[u8], scale, luma| {
             let jpeg = Jpeg::open(bytes).unwrap();
-            jpeg.decode_reduced(scale, luma).unwrap()
+            jpeg.decode_reduced(scale, luma, &Alone).unwrap()
         };
         let same = |garbled: &[u8], scale, luma| {
             difference(&at(garbled, scale, luma), &at(&bytes, scale, luma)).is_none()
@@ -249,6 +249,6 @@ fn a_subsampled_luma_is_not_decoded_alone() {
     let bytes = read(HALF_LUMA);
     let jpeg = Jpeg::open(&bytes).unwrap();
     assert!(!jpeg.has_plain_luma());
-    let got = jpeg.decode_reduced(None, true).unwrap();
+    let got = jpeg.decode_reduced(None, true, &Alone).unwrap();
     assert_eq!(difference(&got, &reference(HALF_LUMA, 1, false)), None);
 }

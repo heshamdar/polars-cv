@@ -66,7 +66,7 @@ pub use ops::affine::{AffineParams, InterpolationType};
 pub use geometry::{BoundingBox, Contour, GeometryOp, Point, Winding};
 
 pub use interop::image::{AsImageView, ImageAdapter, ImageCodec, ImageView, ImageViewAdapter};
-pub use interop::jpeg::{Jpeg, JpegScale};
+pub use interop::jpeg::{Alone, Jpeg, JpegScale, Team};
 
 #[cfg(feature = "ndarray_interop")]
 pub use interop::ndarray::{AsNdarray, FromNdarray, NdArrayViewAdapter};

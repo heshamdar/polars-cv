@@ -14,10 +14,23 @@ use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
 
-pub use zune_jpeg::JpegScale;
+pub use zune_jpeg::{JpegScale, Team};
 
 use super::image::ImageAdapter;
 use crate::core::buffer::ViewBuffer;
+
+/// The calling thread by itself.
+pub struct Alone;
+
+impl Team for Alone {
+    fn size(&self) -> usize {
+        1
+    }
+
+    fn run(&self, pieces: usize, work: &(dyn Fn(usize) + Sync)) {
+        (0..pieces).for_each(work);
+    }
+}
 
 /// A JPEG file with its headers parsed, ready to decode.
 pub struct Jpeg<'a> {
@@ -110,15 +123,16 @@ impl<'a> Jpeg<'a> {
 
     /// The whole image, `[H, W, 1]` for a grayscale file and `[H, W, 3]` RGB
     /// for every other; refused when that is over
-    /// [`ImageAdapter::within_decode_budget`].
-    pub fn decode(self) -> Result<ViewBuffer, ImageError> {
+    /// [`ImageAdapter::within_decode_budget`]. The threads of `team` may share
+    /// a large one.
+    pub fn decode(self, team: &dyn Team) -> Result<ViewBuffer, ImageError> {
         if !self.full_size_within_budget() {
             return Err(ImageError::Limits(LimitError::from_kind(
                 LimitErrorKind::InsufficientMemory,
             )));
         }
         let output = self.output();
-        self.decode_as(None, output)
+        self.decode_as(None, output, team)
     }
 
     /// Whether [`decode`](Self::decode) would allocate no more than the
@@ -141,12 +155,13 @@ impl<'a> Jpeg<'a> {
         self,
         scale: Option<JpegScale>,
         luma: bool,
+        team: &dyn Team,
     ) -> Result<ViewBuffer, ImageError> {
         let output = match luma && self.has_plain_luma() {
             true => ColorSpace::Luma,
             false => self.output(),
         };
-        self.decode_as(scale, output)
+        self.decode_as(scale, output, team)
     }
 
     /// The `(width, height)` of a decode at `scale`; `None` for a file that
@@ -181,17 +196,21 @@ impl<'a> Jpeg<'a> {
     /// file: most photos (`vendor/zune-jpeg/src/baseline.rs`). `None` for any
     /// other. Its kernels are ARM's, and it has been measured on Apple's cores
     /// alone, so only there is it asked.
-    fn decode_sound(&mut self) -> Option<Vec<u8>> {
+    fn decode_sound(&mut self, team: &dyn Team) -> Option<Vec<u8>> {
         #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
-        return self.decoder.decode_sound();
+        return self.decoder.decode_sound(team);
         #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
-        None
+        {
+            let _ = team;
+            None
+        }
     }
 
     fn decode_as(
         mut self,
         scale: Option<JpegScale>,
         output: ColorSpace,
+        team: &dyn Team,
     ) -> Result<ViewBuffer, ImageError> {
         let options = self
             .decoder
@@ -199,7 +218,7 @@ impl<'a> Jpeg<'a> {
             .jpeg_set_out_colorspace(output)
             .jpeg_set_scale(scale);
         self.decoder.set_options(options);
-        let pixels = match self.decode_sound() {
+        let pixels = match self.decode_sound(team) {
             Some(pixels) => pixels,
             None => self.decoder.decode().map_err(error)?,
         };

@@ -43,6 +43,11 @@
 //! the next ran: an eager query after a streaming run of the same pipeline
 //! ran on one thread, 3.9x slower.
 //!
+//! **Within a row**, only the decode of a large JPEG is split ([`Idle`]): a call
+//! of a few huge images has cores idle that its rows cannot use. Its helpers
+//! count against the same budget, so a call that has the pool busy with rows
+//! decodes each on one thread.
+//!
 //! **The one row splitter of the plugin**: the pipeline executor
 //! (`graph::compiled`) and the geometry accessors (`namespaces::params`) both run
 //! their rows through [`run_split`], or [`split`] when a call splits more
@@ -55,6 +60,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use pyo3_polars::export::polars_core::runtime::THREAD_POOL;
+use view_buffer::Team;
 
 /// Threads running a plugin call's rows now, callers and helpers alike: the
 /// one count every call's split reads. Plugin-wide, because every call
@@ -349,6 +355,41 @@ impl Split {
     }
 }
 
+/// The pool's idle threads and this one, to share the work of one row between.
+pub(crate) struct Idle;
+
+impl Team for Idle {
+    fn size(&self) -> usize {
+        match enabled() {
+            // This thread is one of the busy ones.
+            true => {
+                1 + (THREAD_POOL.current_num_threads()).saturating_sub(BUSY.load(Ordering::SeqCst))
+            }
+            false => 1,
+        }
+    }
+
+    fn run(&self, pieces: usize, work: &(dyn Fn(usize) + Sync)) {
+        let next = AtomicUsize::new(0);
+        let take_all = || loop {
+            match next.fetch_add(1, Ordering::SeqCst) {
+                piece if piece < pieces => work(piece),
+                _ => break,
+            }
+        };
+        THREAD_POOL.in_place_scope(|scope| {
+            for _ in 1..pieces {
+                let Some(slot) = Slot::claim() else { break };
+                scope.spawn(|_| {
+                    let _slot = slot;
+                    take_all();
+                });
+            }
+            take_all();
+        });
+    }
+}
+
 /// The least time, in nanoseconds, a probe range must run for its rows to
 /// be measured: well above the timer's resolution and a range's fixed cost,
 /// and short enough that a call of expensive rows waits on no more than a
@@ -554,7 +595,34 @@ pub(crate) fn take_max_split_rows() -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{helpers_worth, row_ranges, Probe, FIRST_ROW_DECIDES_NS, HELPER_MIN_NS, PROBE_NS};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use view_buffer::Team;
+
+    use super::{
+        exclusive_pool, helpers_worth, row_ranges, split, Idle, Probe, Slot, FIRST_ROW_DECIDES_NS,
+        HELPER_MIN_NS, PROBE_NS, THREAD_POOL,
+    };
+
+    /// A row's work goes to the pool's idle threads, each piece once, and stays
+    /// on the row's own thread while the pool is busy with rows.
+    #[test]
+    fn the_work_of_a_row_is_shared_with_idle_threads_alone() {
+        let _pool = exclusive_pool();
+        let _call = split();
+        let threads = THREAD_POOL.current_num_threads();
+        assert_eq!(Idle.size(), threads);
+        let runs: Vec<_> = (0..50).map(|_| AtomicUsize::new(0)).collect();
+        Idle.run(runs.len(), &|piece| {
+            runs[piece].fetch_add(1, Ordering::SeqCst);
+        });
+        assert!(runs.iter().all(|runs| runs.load(Ordering::SeqCst) == 1));
+
+        let busy: Vec<_> = std::iter::from_fn(Slot::claim).collect();
+        assert_eq!((busy.len(), Idle.size()), (threads - 1, 1));
+        let own = std::thread::current().id();
+        Idle.run(8, &|_| assert_eq!(std::thread::current().id(), own));
+    }
 
     /// Runs a probe over `len` rows of which row `i` takes `ns(i)`, and
     /// returns its range lengths and measurement.

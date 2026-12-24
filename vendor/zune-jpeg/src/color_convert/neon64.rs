@@ -74,18 +74,18 @@ pub fn ycbcr_to_bgra_neon(
 /// Where the compiler knows them it undoes the multiply-accumulates, which cost
 /// as much as an addition: a product used twice is computed once and added
 /// twice, a rounding constant is moved into an addition of its own.
-pub(super) struct Weights {
+struct Weights {
     /// [`C_G_CB`], [`C_G_CR`], [`C_R_CR`] and [`C_B_CB`]
-    pub(super) mul: int16x8_t,
+    mul:   int16x8_t,
     /// 0.5 in 16.16 fixed point
-    pub(super) half: int32x4_t,
+    half:  int32x4_t,
     two:   int16x8_t,
     /// -128 doubled
     minus: int16x8_t
 }
 
 #[inline(always)]
-pub(super) fn weights() -> Weights {
+fn weights() -> Weights {
     // SAFETY: NEON is part of the target; these build registers, one of them from
     // an array of eight.
     unsafe {
@@ -140,7 +140,7 @@ fn rgb_16(y: [int16x8_t; 2], cb: [int16x8_t; 2], cr: [int16x8_t; 2], w: &Weights
 
 /// Write 16 pixels to `out`, which has to have room for them.
 #[inline(always)]
-pub(super) fn store_16<const CHANNELS: usize, const SWAP_RB: bool>(p: uint8x16x3_t, out: &mut [u8]) {
+fn store_16<const CHANNELS: usize, const SWAP_RB: bool>(p: uint8x16x3_t, out: &mut [u8]) {
     let uint8x16x3_t(r, g, b) = p;
     let (r, b) = if SWAP_RB { (b, r) } else { (r, b) };
     assert!(out.len() >= 16 * CHANNELS && (CHANNELS == 3 || CHANNELS == 4));
@@ -156,9 +156,7 @@ pub(super) fn store_16<const CHANNELS: usize, const SWAP_RB: bool>(p: uint8x16x3
 
 /// Write as many of 16 pixels as `out` has room for.
 #[inline(always)]
-pub(super) fn store_part<const CHANNELS: usize, const SWAP_RB: bool>(
-    p: uint8x16x3_t, out: &mut [u8]
-) {
+fn store_part<const CHANNELS: usize, const SWAP_RB: bool>(p: uint8x16x3_t, out: &mut [u8]) {
     let mut pixels = [0; 64];
     store_16::<CHANNELS, SWAP_RB>(p, &mut pixels);
     out.copy_from_slice(&pixels[..out.len()]);
@@ -174,7 +172,7 @@ fn load_8(row: &[i16], at: usize) -> int16x8_t {
 
 /// Chroma of 16 pixels, centred on 0, doubled and widened.
 #[inline(always)]
-pub(super) fn double_16(c: int8x16_t) -> [int16x8_t; 2] {
+fn double_16(c: int8x16_t) -> [int16x8_t; 2] {
     // SAFETY: NEON is part of the target; no memory is touched.
     unsafe { [vshll_n_s8::<1>(vget_low_s8(c)), vshll_high_n_s8::<1>(c)] }
 }
@@ -251,32 +249,16 @@ pub fn ycbcr_h2v2_pair_neon<const CHANNELS: usize, const SWAP_RB: bool>(
     cr_in: &[i16], cr_near: &[i16], cr_far: &[i16],
     out_top: &mut [u8], out_bot: Option<&mut [u8]>, width: usize
 ) {
-    let cb = [cb_in, cb_near, cb_far];
-    let cr = [cr_in, cr_near, cr_far];
-    match out_bot {
-        Some(bot) => h2v2_rows::<CHANNELS, SWAP_RB, true>(
-            [y_top, y_bot], cb, cr, [out_top, bot], width
-        ),
-        None => h2v2_rows::<CHANNELS, SWAP_RB, false>(
-            [y_top, y_bot], cb, cr, [out_top, &mut []], width
-        )
-    }
-}
-
-fn h2v2_rows<const CHANNELS: usize, const SWAP_RB: bool, const BOTTOM: bool>(
-    y: [&[i16]; 2], cb: [&[i16]; 3], cr: [&[i16]; 3], out: [&mut [u8]; 2], width: usize
-) {
     let blocks = width.div_ceil(16);
     if blocks == 0 {
         return;
     }
     // Cut to length here, so that the checks in the loop are known to hold.
-    let y = y.map(|row| &row[..blocks * 16]);
-    let cb = cb.map(|row| &row[..blocks * 8]);
-    let cr = cr.map(|row| &row[..blocks * 8]);
-    let [top, bot] = out;
-    let top = &mut top[..width * CHANNELS];
-    let bot = if BOTTOM { &mut bot[..width * CHANNELS] } else { bot };
+    let (y_top, y_bot) = (&y_top[..blocks * 16], &y_bot[..blocks * 16]);
+    let cb = [cb_in, cb_near, cb_far].map(|row| &row[..blocks * 8]);
+    let cr = [cr_in, cr_near, cr_far].map(|row| &row[..blocks * 8]);
+    let out_top = &mut out_top[..width * CHANNELS];
+    let mut out_bot = out_bot.map(|out| &mut out[..width * CHANNELS]);
 
     let w = weights();
     // SAFETY: NEON is part of the target; these only build registers.
@@ -304,9 +286,9 @@ fn h2v2_rows<const CHANNELS: usize, const SWAP_RB: bool, const BOTTOM: bool>(
                     store_16::<CHANNELS, SWAP_RB>(p, &mut out[x * CHANNELS..(x + 16) * CHANNELS]);
                 }
             };
-            emit(y[0], cb_top, cr_top, top);
-            if BOTTOM {
-                emit(y[1], cb_bot, cr_bot, bot);
+            emit(y_top, cb_top, cr_top, out_top);
+            if let Some(out_bot) = &mut out_bot {
+                emit(y_bot, cb_bot, cr_bot, out_bot);
             }
         }};
     }

@@ -39,8 +39,8 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  level = "warn"
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-25 01:48:46
-@@ -0,0 +1,81 @@
++++ b/VENDORED.md	2026-12-25 01:57:53
+@@ -0,0 +1,86 @@
 +# Vendored `zune-jpeg` 0.5.19
 +
 +Source: crates.io `zune-jpeg` 0.5.19 (MIT OR Apache-2.0 OR Zlib, all three
@@ -59,13 +59,14 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +`view-buffer/tests/it/jpeg_scaled.rs`.
 +
 +- **`JpegDecoder::decode_sound`** (new modules `src/baseline.rs`,
-+  `src/lanes.rs`, `src/idct/neon_rows.rs`; 64-bit ARM only): a second decode
++  `src/lanes.rs` with `src/lanes/shared.rs`, `src/idct/neon_rows.rs`,
++  `src/team.rs`; 64-bit ARM only): a second decode
 +  beside the release's, for undamaged baseline files in one scan, with 4:4:4,
 +  4:2:2, 4:4:0 or 4:2:0 chroma or none: most photos. It gives `decode`'s
 +  pixels, or `None` and leaves the decoder as it was, so a file it gives up on
 +  is the release's to decode, damage and all. About twice as fast (one core of
 +  an Apple M4 Max, us a file: COCO photos 935 to 427, 4:2:0 ones of the same
-+  size 549 to 278, 11 megapixels 17,600 to 8,700). Three parts:
++  size 549 to 278, 11 megapixels 17,600 to 8,700). Four parts:
 +  - *The scan* is decoded by five lanes in one loop on one core, each in its
 +    own part, which fill each other's waits. A lane that starts in the middle
 +    guesses where a block starts and is believed from where the lane before it
@@ -75,6 +76,10 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +    coefficients the blocks have, columns first from the file's own order: 42
 +    cycles a block where the kernels for one block take about 85.
 +  - *Upsampling and colour* are the release's, a row of MCUs at a time.
++  - *A megapixel or more* is shared between the caller's threads (`Team`), if it
++    has any idle: each decodes a stretch of the scan from a guess, the stretches
++    are joined, and bands of rows are rendered. 11 megapixels take 2.1 ms on 14
++    cores. That holds the image's coefficients, as much memory as its pixels.
 +
 +  Guarded by `view-buffer/tests/it/jpeg_sound.rs`: random files, extreme
 +  values and damaged files held to `decode`. When it was written, 108,000
@@ -239,8 +244,8 @@ diff -ruN a/src/ac_pairs.rs b/src/ac_pairs.rs
 +}
 diff -ruN a/src/baseline.rs b/src/baseline.rs
 --- a/src/baseline.rs	1970-01-01 09:00:00
-+++ b/src/baseline.rs	2026-12-25 01:47:12
-@@ -0,0 +1,358 @@
++++ b/src/baseline.rs	2026-12-25 01:54:40
+@@ -0,0 +1,460 @@
 +//! A sound baseline file, from its scan to its pixels (polars-cv vendoring).
 +//!
 +//! [`JpegDecoder::decode_sound`] gives the pixels [`JpegDecoder::decode`] does in
@@ -253,7 +258,8 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +//! middle if need be, is decoded by the release's loop as if never tried.
 +
 +use alloc::vec::Vec;
-+use core::cell::RefCell;
++use core::ops::Range;
++use std::sync::Mutex;
 +
 +use zune_core::bytestream::ZByteReaderTrait;
 +use zune_core::colorspace::ColorSpace;
@@ -263,19 +269,18 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +};
 +use crate::color_convert::ycbcr_to_grayscale;
 +use crate::components::Components;
-+use crate::idct::neon_rows::{Layout, Plane, Spot};
-+use crate::lanes::{Blocks, Room, Scan};
++use crate::idct::neon_rows::{Layout, Plane, Spot, COMPONENTS};
++use crate::lanes::{collect, with_room, Blocks, Room, Scan, Source, Stored, Tables};
 +use crate::misc::{SOFMarkers, UN_ZIGZAG};
 +use crate::scaled::ScaledOutput;
++use crate::team::Team;
 +use crate::{JpegDecoder, JpegScale};
 +
 +/// Pixels up to which building the lanes' tables takes as long as they save.
 +const WORTHWHILE_PIXELS: usize = 64 * 64;
-+
-+std::thread_local! {
-+    /// What the last scan was decoded in.
-+    static ROOM: RefCell<Option<Room>> = const { RefCell::new(None) };
-+}
++/// Pixels from which on a decode takes long enough, a millisecond, to be worth
++/// waking other threads for.
++const LARGE: usize = 1 << 20;
 +
 +/// A file [`JpegDecoder::decode_sound`] is for, as its headers have it.
 +struct Frame {
@@ -317,16 +322,13 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +    /// What [`decode`](Self::decode) gives, sooner, or `None` where that has to
 +    /// be asked: the file is damaged, or of a kind that is left to it. The
 +    /// decoder is as it was before.
-+    pub fn decode_sound(&mut self) -> Option<Vec<u8>> {
++    ///
++    /// A large image is shared out between the threads of `team`.
++    pub fn decode_sound(&mut self, team: &dyn Team) -> Option<Vec<u8>> {
 +        self.decode_headers().ok()?;
 +        let frame = self.sound_frame()?;
 +        let start = self.stream.position().ok()?;
-+        let pixels = ROOM.with_borrow_mut(|kept| {
-+            let mut room = kept.take().unwrap_or_else(Room::new);
-+            let pixels = self.decode_frame(&frame, &mut room);
-+            *kept = room.is_small().then_some(room);
-+            pixels
-+        });
++        let pixels = with_room(|room| self.decode_frame(&frame, room, team));
 +        self.stream.set_position(start as usize).ok()?;
 +        pixels
 +    }
@@ -397,21 +399,31 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +        Some(Frame { width, height, rows, mcus, components, needed, mcu, interval })
 +    }
 +
-+    fn decode_frame(&mut self, frame: &Frame, room: &mut Room) -> Option<Vec<u8>> {
++    fn decode_frame(
++        &mut self, frame: &Frame, room: &mut Room, team: &dyn Team
++    ) -> Option<Vec<u8>> {
 +        let stream = &mut self.stream;
 +        room.take(|buffer| stream.read_bytes(buffer).unwrap_or(0))?;
-+        let mut tables = Vec::with_capacity(frame.mcu.len());
++        let mut blocks = Vec::with_capacity(frame.mcu.len());
 +        for block in &frame.mcu {
 +            let component = &self.components[block.component];
 +            let dc = self.entropy_tables.dc_huffman.get(component.dc_huff_table)?;
 +            let ac = self.entropy_tables.ac_huffman.get(component.ac_huff_table)?;
-+            tables.push((dc.as_ref()?, ac.as_ref()?));
++            blocks.push((dc.as_ref()?, ac.as_ref()?));
 +        }
 +        let to_blocks = |mcus: usize| mcus * frame.mcu.len();
 +        let (total, interval) = (to_blocks(frame.rows * frame.mcus), to_blocks(frame.interval));
-+        let scan = Scan::new(room, &tables, total, interval)?;
-+        match self.options.jpeg_get_scale() {
-+            None => frame.decode(scan),
++        let scale = self.options.jpeg_get_scale();
++        if scale.is_none() && frame.width * frame.height >= LARGE && team.size() > 1 {
++            if let Some(stored) = Stored::decode(team, room, &blocks, total, interval) {
++                return frame.decode_stored(team, &stored);
++            }
++        }
++        let Room { data, ends, tables, lanes } = room;
++        let tables = Tables::new(tables, &blocks)?;
++        let mut scan = Scan::new(data, (0, ends), &tables, lanes, total, interval)?;
++        match scale {
++            None => frame.decode(&mut scan),
 +            Some(scale) => self.decode_reduced(scale, frame, scan)
 +        }
 +    }
@@ -425,7 +437,7 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +            let mut places = (0..frame.mcus).flat_map(|at| frame.mcu.iter().map(move |block| (at, block)));
 +            let mut left = frame.mcus * frame.mcu.len();
 +            while left > 0 {
-+                let blocks = scan.blocks(left).ok()?;
++                let blocks = scan.blocks(left)?;
 +                left -= blocks.values.len();
 +                if blocks.restart {
 +                    predictions.fill(0);
@@ -489,39 +501,128 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +        self.mcus * self.components[component].across * 8
 +    }
 +
-+    fn decode(&self, mut scan: Scan) -> Option<Vec<u8>> {
-+        let bytes = self.width * self.needed;
-+        let mut pixels = alloc::vec![0; bytes * self.height];
-+        let mut rows = Rows::new(self)?;
-+        // Lines of luma to a line of chroma, and those that wait: see `KEPT`.
-+        let down = if self.needed == 1 { 1 } else { self.components[0].down };
-+        let waiting = if down == 1 { 0 } else { down };
-+        let mut done = 0;
-+        for row in 1..=self.rows {
-+            rows.fill(&mut scan)?;
-+            let complete = match row == self.rows {
-+                true => self.height,
-+                false => row * self.components[0].down * 8 - waiting
-+            };
-+            let lines = pixels[done * bytes..complete * bytes].chunks_mut(down * bytes);
-+            for (at, lines) in (done / down..).zip(lines) {
-+                rows.convert(at, lines);
-+            }
-+            done = complete;
++    /// Lines of luma to one of chroma, for output that takes both.
++    fn pairing(&self) -> usize {
++        if self.needed == 1 { 1 } else { self.components[0].down }
++    }
++
++    /// The lines of the image in a row of MCUs.
++    fn lines(&self) -> usize {
++        self.components[0].down * 8
++    }
++
++    fn decode(&self, source: &mut impl Source) -> Option<Vec<u8>> {
++        let mut pixels = alloc::vec![0; self.width * self.needed * self.height];
++        self.render(0..self.rows, source, [0; COMPONENTS], &mut pixels)?;
++        Some(pixels)
++    }
++
++    /// The first row of MCUs whose blocks it takes to render those from `row` on.
++    fn from(&self, row: usize) -> usize {
++        if self.pairing() == 1 { row } else { row.saturating_sub(1) }
++    }
++
++    /// Write the lines of some rows of MCUs to `pixels`. `source` gives blocks
++    /// from [`Frame::from`] on, where the last DC values were `predictions`.
++    fn render(
++        &self, range: Range<usize>, source: &mut impl Source, predictions: [i32; COMPONENTS],
++        pixels: &mut [u8]
++    ) -> Option<()> {
++        let pairing = self.pairing();
++        // Lines that wait for the next row: see `KEPT`.
++        let waiting = if pairing == 1 { 0 } else { pairing };
++        let mut rows = Rows::new(self, self.from(range.start), predictions)?;
++        if rows.row < range.start {
++            rows.fill(source, false)?;
 +            rows.advance();
 +        }
++        let first = range.start * self.lines() / pairing;
++        let mut lines = pixels.chunks_mut(pairing * self.width * self.needed);
++        let mut write = |rows: &Rows, end: usize, first: &mut usize| {
++            for (at, lines) in (*first..end.div_ceil(pairing)).zip(&mut lines) {
++                rows.convert(at, lines);
++            }
++            *first = end.div_ceil(pairing);
++        };
++        let mut done = first;
++        for row in range.start + 1..=range.end {
++            rows.fill(source, true)?;
++            let end = if row == self.rows { self.height } else { row * self.lines() - waiting };
++            write(&rows, end, &mut done);
++            rows.advance();
++        }
++        if waiting > 0 && range.end < self.rows {
++            rows.fill(source, false)?;
++            write(&rows, range.end * self.lines(), &mut done);
++        }
++        Some(())
++    }
++
++    /// Have `team` render a scan it has decoded.
++    fn decode_stored(&self, team: &dyn Team, stored: &Stored) -> Option<Vec<u8>> {
++        // What each row of MCUs does to the DC values: the sum of its
++        // differences, or of those since the last restart marker in it.
++        let to_a_row = self.mcus * self.mcu.len();
++        let each = self.rows.div_ceil(team.size() * 3);
++        let bands = self.rows.div_ceil(each);
++        let sums = collect(team, bands, |band| {
++            let rows = band * each..self.rows.min((band + 1) * each);
++            let sums = rows.map(|row| self.sums(&mut stored.from(row * to_a_row), to_a_row));
++            sums.collect::<Option<Vec<_>>>()
++        })?;
++        let mut predictions = Vec::with_capacity(self.rows);
++        let mut last = [0_i32; COMPONENTS];
++        for (restart, sums) in sums.into_iter().flatten() {
++            predictions.push(last);
++            for (last, sum) in last.iter_mut().zip(sums) {
++                *last = if restart { sum } else { last.wrapping_add(sum) };
++            }
++        }
++
++        let bytes = self.width * self.needed * self.lines() * each;
++        let mut pixels = alloc::vec![0; self.width * self.needed * self.height];
++        let parts: Vec<_> = pixels.chunks_mut(bytes).map(Mutex::new).collect();
++        collect(team, bands, |band| {
++            let rows = band * each..self.rows.min((band + 1) * each);
++            let from = self.from(rows.start);
++            let mut source = stored.from(from * to_a_row);
++            let mut pixels = parts[band].lock().ok()?;
++            self.render(rows, &mut source, predictions[from], &mut pixels)
++        })?;
++        drop(parts);
 +        Some(pixels)
++    }
++
++    /// The sums of the DC differences of the next `count` blocks, a row of MCUs,
++    /// since the last restart marker if there is one.
++    fn sums(&self, source: &mut impl Source, count: usize) -> Option<(bool, [i32; COMPONENTS])> {
++        let mut mcu = self.mcu.iter().cycle();
++        let (mut restarted, mut sums) = (false, [0_i32; COMPONENTS]);
++        let mut left = count;
++        while left > 0 {
++            let Blocks { values, restart } = source.blocks(left)?;
++            if restart {
++                (restarted, sums) = (true, [0; COMPONENTS]);
++            }
++            for (block, place) in values.iter().zip(&mut mcu) {
++                let sum = &mut sums[place.component];
++                *sum = sum.wrapping_add(i32::from(block[0]));
++            }
++            left -= values.len();
++        }
++        Some((restarted, sums))
 +    }
 +}
 +
 +impl<'a> Rows<'a> {
-+    fn new(frame: &'a Frame) -> Option<Rows<'a>> {
-+        let mut strides = [0; 4];
++    fn new(frame: &'a Frame, row: usize, predictions: [i32; COMPONENTS]) -> Option<Rows<'a>> {
++        let mut strides = [0; COMPONENTS];
 +        let mut planes = Vec::with_capacity(frame.components.len());
 +        for (at, component) in frame.components.iter().enumerate() {
 +            strides[at] = frame.stride(at);
 +            let lines = if at < frame.needed { KEPT + component.down * 8 } else { 0 };
-+            planes.push(Plane::new(alloc::vec![0; strides[at] * lines], &component.quantization));
++            let samples = alloc::vec![0; strides[at] * lines];
++            planes.push(Plane::new(samples, &component.quantization, predictions[at]));
 +        }
 +        let spot = |&Block { component, column, row }: &Block| Spot {
 +            component,
@@ -530,15 +631,18 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +        };
 +        let mcu: Vec<_> = frame.mcu.iter().map(spot).collect();
 +        let layout = Layout::new(&mcu, frame.mcus, strides)?;
-+        Some(Rows { frame, layout, planes, row: 0 })
++        Some(Rows { frame, layout, planes, row })
 +    }
 +
-+    /// Decode the next row of MCUs into the planes.
-+    fn fill(&mut self, scan: &mut Scan) -> Option<()> {
++    /// Transform the next row of MCUs into the planes, without `luma` only its
++    /// chroma.
++    fn fill(&mut self, source: &mut impl Source, luma: bool) -> Option<()> {
++        // A plane without samples is passed over.
++        let kept = if luma { Vec::new() } else { core::mem::take(&mut self.planes[0].samples) };
 +        let all = self.frame.mcus * self.frame.mcu.len();
 +        let mut done = 0;
 +        while done < all {
-+            let Blocks { values, restart } = scan.blocks(all - done).ok()?;
++            let Blocks { values, restart } = source.blocks(all - done)?;
 +            if restart {
 +                self.planes.iter_mut().for_each(Plane::restart);
 +            }
@@ -546,6 +650,9 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +                return None;
 +            }
 +            done += values.len();
++        }
++        if !luma {
++            self.planes[0].samples = kept;
 +        }
 +        // Repeat the image's last column over what pads its last blocks.
 +        for (at, component) in self.frame.components[..self.frame.needed].iter().enumerate() {
@@ -655,8 +762,8 @@ diff -ruN a/src/bitstream.rs b/src/bitstream.rs
              if fast_ac != 0 {
 diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 --- a/src/color_convert/neon64.rs	2006-07-24 10:21:28
-+++ b/src/color_convert/neon64.rs	2026-12-25 01:31:36
-@@ -11,695 +11,604 @@
++++ b/src/color_convert/neon64.rs	2026-12-25 01:56:49
+@@ -11,695 +11,586 @@
  
  #![cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
  use core::arch::aarch64::{
@@ -739,12 +846,7 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
  
 -        let cr0 = vsubq_s16(vld1q_s16(cr), cb_cr_bias);
 -        let cr1 = vsubq_s16(vld1q_s16(cr.add(8)), cb_cr_bias);
-+pub fn ycbcr_to_rgba_neon(
-+    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
-+) {
-+    block::<4, false>(y, cb, cr, out, offset);
-+}
- 
+-
 -        let g0_lo = vmlal_laneq_s16::<1>(
 -            vmull_laneq_s16::<0>(vget_low_s16(cb0), consts),
 -            vget_low_s16(cr0),
@@ -765,30 +867,10 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -            cr1,
 -            consts
 -        );
-+pub fn ycbcr_to_bgra_neon(
-+    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
-+) {
-+    block::<4, true>(y, cb, cr, out, offset);
-+}
- 
+-
 -        let g_sub_y0 = vrshrn_high_n_s32::<15>(vrshrn_n_s32::<15>(g0_lo), g0_hi);
 -        let g_sub_y1 = vrshrn_high_n_s32::<15>(vrshrn_n_s32::<15>(g1_lo), g1_hi);
-+/// The constants of [`rgb_16`] in registers.
-+///
-+/// Every constant here and in [`Filter`] goes through `black_box` once a row.
-+/// Where the compiler knows them it undoes the multiply-accumulates, which cost
-+/// as much as an addition: a product used twice is computed once and added
-+/// twice, a rounding constant is moved into an addition of its own.
-+pub(super) struct Weights {
-+    /// [`C_G_CB`], [`C_G_CR`], [`C_R_CR`] and [`C_B_CB`]
-+    pub(super) mul: int16x8_t,
-+    /// 0.5 in 16.16 fixed point
-+    pub(super) half: int32x4_t,
-+    two:   int16x8_t,
-+    /// -128 doubled
-+    minus: int16x8_t
-+}
- 
+-
 -        let r_sub_y0 = vqrdmulhq_laneq_s16::<2>(vshlq_n_s16::<1>(cr0), consts);
 -        let r_sub_y1 = vqrdmulhq_laneq_s16::<2>(vshlq_n_s16::<1>(cr1), consts);
 -
@@ -807,11 +889,58 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -        let b = vqmovun_high_s16(vqmovun_s16(b0), b1);
 -
 -        (r, g, b)
+-    }
++pub fn ycbcr_to_rgba_neon(
++    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
++) {
++    block::<4, false>(y, cb, cr, out, offset);
+ }
+ 
+-#[inline(always)]
+-pub fn ycbcr_to_rgb_neon(
++pub fn ycbcr_to_bgra_neon(
+     y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
+ ) {
+-    // check if we have enough space to write.
+-    let out: &mut [u8; 48] = out
+-        .get_mut(*offset..*offset + 48)
+-        .expect("Slice to small cannot write")
+-        .try_into()
+-        .unwrap();
++    block::<4, true>(y, cb, cr, out, offset);
++}
+ 
+-    // SAFETY: `out` is a validated 48-byte destination, and `vst3q_u8` writes
+-    // exactly three interleaved 16-byte vectors.
++/// The constants of [`rgb_16`] in registers.
++///
++/// Every constant here and in [`Filter`] goes through `black_box` once a row.
++/// Where the compiler knows them it undoes the multiply-accumulates, which cost
++/// as much as an addition: a product used twice is computed once and added
++/// twice, a rounding constant is moved into an addition of its own.
++struct Weights {
++    /// [`C_G_CB`], [`C_G_CR`], [`C_R_CR`] and [`C_B_CB`]
++    mul:   int16x8_t,
++    /// 0.5 in 16.16 fixed point
++    half:  int32x4_t,
++    two:   int16x8_t,
++    /// -128 doubled
++    minus: int16x8_t
++}
++
 +#[inline(always)]
-+pub(super) fn weights() -> Weights {
++fn weights() -> Weights {
 +    // SAFETY: NEON is part of the target; these build registers, one of them from
 +    // an array of eight.
-+    unsafe {
+     unsafe {
+-        let (r, g, b) = ycbcr_to_rgb_16_ptr(
+-            y.as_ptr(),
+-            cb.as_ptr(),
+-            cr.as_ptr(),
+-            vdupq_n_s16(128),
+-            load_consts()
+-        );
+-        vst3q_u8(out.as_mut_ptr(), uint8x16x3_t(r, g, b));
 +        Weights {
 +            mul:   black_box(vld1q_s16([C_G_CB, C_G_CR, C_R_CR, C_B_CB, 0, 0, 0, 0].as_ptr())),
 +            half:  black_box(vdupq_n_s32(1 << 15)),
@@ -819,14 +948,14 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 +            minus: black_box(vdupq_n_s16(-256))
 +        }
      }
+-    *offset += 48;
  }
  
 +/// `y + ((2 * chroma * K) >> 16)` rounded half up, for `K` in lane `LANE` of `mul`.
  #[inline(always)]
--pub fn ycbcr_to_rgb_neon(
+-pub fn ycbcr_to_bgr_neon(
 -    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
 -) {
--    // check if we have enough space to write.
 -    let out: &mut [u8; 48] = out
 -        .get_mut(*offset..*offset + 48)
 -        .expect("Slice to small cannot write")
@@ -847,7 +976,7 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -            vdupq_n_s16(128),
 -            load_consts()
 -        );
--        vst3q_u8(out.as_mut_ptr(), uint8x16x3_t(r, g, b));
+-        vst3q_u8(out.as_mut_ptr(), uint8x16x3_t(b, g, r));
 +        core::arch::aarch64::vqrdmlahq_laneq_s16::<LANE>(y, chroma, mul)
      }
 -    *offset += 48;
@@ -859,17 +988,18 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
  
 +/// Eight green samples not yet clamped, from chroma doubled and centred on 0.
  #[inline(always)]
--pub fn ycbcr_to_bgr_neon(
+-pub fn ycbcr_to_rgba_neon(
 -    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
 -) {
--    let out: &mut [u8; 48] = out
--        .get_mut(*offset..*offset + 48)
+-    // check if we have enough space to write.
+-    let out: &mut [u8; 64] = out
+-        .get_mut(*offset..*offset + 64)
 -        .expect("Slice to small cannot write")
 -        .try_into()
 -        .unwrap();
 -
--    // SAFETY: `out` is a validated 48-byte destination, and `vst3q_u8` writes
--    // exactly three interleaved 16-byte vectors.
+-    // SAFETY: `out` is a validated 64-byte destination, and `vst4q_u8` writes
+-    // exactly four interleaved 16-byte vectors.
 +fn green_8(y: int16x8_t, cb: int16x8_t, cr: int16x8_t, w: &Weights) -> int16x8_t {
 +    // SAFETY: NEON is part of the target; no memory is touched.
      unsafe {
@@ -880,7 +1010,7 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -            vdupq_n_s16(128),
 -            load_consts()
 -        );
--        vst3q_u8(out.as_mut_ptr(), uint8x16x3_t(b, g, r));
+-        vst4q_u8(out.as_mut_ptr(), uint8x16x4_t(r, g, b, vdupq_n_u8(255)));
 +        let lo = vmlal_laneq_s16::<0>(w.half, vget_low_s16(cb), w.mul);
 +        let lo = vmlal_laneq_s16::<1>(lo, vget_low_s16(cr), w.mul);
 +        let hi = vmlal_high_laneq_s16::<0>(w.half, cb, w.mul);
@@ -888,15 +1018,14 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 +        // The upper halves are the sums shifted right by 16.
 +        vaddq_s16(y, vuzp2q_s16(vreinterpretq_s16_s32(lo), vreinterpretq_s16_s32(hi)))
      }
--    *offset += 48;
+-    *offset += 64;
  }
  
 +/// Sixteen pixels from luma in `0..=255` and chroma doubled and centred on 0.
  #[inline(always)]
--pub fn ycbcr_to_rgba_neon(
+-pub fn ycbcr_to_bgra_neon(
 -    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
 -) {
--    // check if we have enough space to write.
 -    let out: &mut [u8; 64] = out
 -        .get_mut(*offset..*offset + 64)
 -        .expect("Slice to small cannot write")
@@ -915,7 +1044,7 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -    // exactly four interleaved 16-byte vectors.
 +/// Write 16 pixels to `out`, which has to have room for them.
 +#[inline(always)]
-+pub(super) fn store_16<const CHANNELS: usize, const SWAP_RB: bool>(p: uint8x16x3_t, out: &mut [u8]) {
++fn store_16<const CHANNELS: usize, const SWAP_RB: bool>(p: uint8x16x3_t, out: &mut [u8]) {
 +    let uint8x16x3_t(r, g, b) = p;
 +    let (r, b) = if SWAP_RB { (b, r) } else { (r, b) };
 +    assert!(out.len() >= 16 * CHANNELS && (CHANNELS == 3 || CHANNELS == 4));
@@ -928,7 +1057,7 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -            vdupq_n_s16(128),
 -            load_consts()
 -        );
--        vst4q_u8(out.as_mut_ptr(), uint8x16x4_t(r, g, b, vdupq_n_u8(255)));
+-        vst4q_u8(out.as_mut_ptr(), uint8x16x4_t(b, g, r, vdupq_n_u8(255)));
 +        if CHANNELS == 4 {
 +            vst4q_u8(out.as_mut_ptr(), uint8x16x4_t(r, g, b, vdupq_n_u8(255)));
 +        } else {
@@ -940,44 +1069,6 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
  
 +/// Write as many of 16 pixels as `out` has room for.
  #[inline(always)]
--pub fn ycbcr_to_bgra_neon(
--    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
-+pub(super) fn store_part<const CHANNELS: usize, const SWAP_RB: bool>(
-+    p: uint8x16x3_t, out: &mut [u8]
- ) {
--    let out: &mut [u8; 64] = out
--        .get_mut(*offset..*offset + 64)
--        .expect("Slice to small cannot write")
--        .try_into()
--        .unwrap();
-+    let mut pixels = [0; 64];
-+    store_16::<CHANNELS, SWAP_RB>(p, &mut pixels);
-+    out.copy_from_slice(&pixels[..out.len()]);
-+}
- 
--    // SAFETY: `out` is a validated 64-byte destination, and `vst4q_u8` writes
--    // exactly four interleaved 16-byte vectors.
--    unsafe {
--        let (r, g, b) = ycbcr_to_rgb_16_ptr(
--            y.as_ptr(),
--            cb.as_ptr(),
--            cr.as_ptr(),
--            vdupq_n_s16(128),
--            load_consts()
--        );
--        vst4q_u8(out.as_mut_ptr(), uint8x16x4_t(b, g, r, vdupq_n_u8(255)));
--    }
--    *offset += 64;
-+/// Eight samples at `row[at..]`.
-+#[inline(always)]
-+fn load_8(row: &[i16], at: usize) -> int16x8_t {
-+    let from = &row[at..at + 8];
-+    // SAFETY: `from` is eight readable samples.
-+    unsafe { vld1q_s16(from.as_ptr()) }
- }
- 
-+/// Chroma of 16 pixels, centred on 0, doubled and widened.
- #[inline(always)]
 -unsafe fn ycbcr_to_rgb_16_vecs(
 -    y0: int16x8_t, y1: int16x8_t, cb0: int16x8_t, cb1: int16x8_t, cr0: int16x8_t, cr1: int16x8_t,
 -    cb_cr_bias: int16x8_t, consts: int16x8_t
@@ -987,9 +1078,10 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -        let cb1 = vsubq_s16(cb1, cb_cr_bias);
 -        let cr0 = vsubq_s16(cr0, cb_cr_bias);
 -        let cr1 = vsubq_s16(cr1, cb_cr_bias);
-+pub(super) fn double_16(c: int8x16_t) -> [int16x8_t; 2] {
-+    // SAFETY: NEON is part of the target; no memory is touched.
-+    unsafe { [vshll_n_s8::<1>(vget_low_s8(c)), vshll_high_n_s8::<1>(c)] }
++fn store_part<const CHANNELS: usize, const SWAP_RB: bool>(p: uint8x16x3_t, out: &mut [u8]) {
++    let mut pixels = [0; 64];
++    store_16::<CHANNELS, SWAP_RB>(p, &mut pixels);
++    out.copy_from_slice(&pixels[..out.len()]);
 +}
  
 -        let g0_lo = vmlal_laneq_s16::<1>(
@@ -1012,6 +1104,25 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -            cr1,
 -            consts
 -        );
++/// Eight samples at `row[at..]`.
++#[inline(always)]
++fn load_8(row: &[i16], at: usize) -> int16x8_t {
++    let from = &row[at..at + 8];
++    // SAFETY: `from` is eight readable samples.
++    unsafe { vld1q_s16(from.as_ptr()) }
++}
+ 
+-        let g_sub_y0 = vrshrn_high_n_s32::<15>(vrshrn_n_s32::<15>(g0_lo), g0_hi);
+-        let g_sub_y1 = vrshrn_high_n_s32::<15>(vrshrn_n_s32::<15>(g1_lo), g1_hi);
++/// Chroma of 16 pixels, centred on 0, doubled and widened.
++#[inline(always)]
++fn double_16(c: int8x16_t) -> [int16x8_t; 2] {
++    // SAFETY: NEON is part of the target; no memory is touched.
++    unsafe { [vshll_n_s8::<1>(vget_low_s8(c)), vshll_high_n_s8::<1>(c)] }
++}
+ 
+-        let r_sub_y0 = vqrdmulhq_laneq_s16::<2>(vshlq_n_s16::<1>(cr0), consts);
+-        let r_sub_y1 = vqrdmulhq_laneq_s16::<2>(vshlq_n_s16::<1>(cr1), consts);
 +/// The constants of the 4:2:0 filter, see [`Weights`] for why they are hidden.
 +struct Filter {
 +    /// 3, twice: with one register for both phases the product is shared
@@ -1022,8 +1133,8 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 +    odd:   int16x8_t
 +}
  
--        let g_sub_y0 = vrshrn_high_n_s32::<15>(vrshrn_n_s32::<15>(g0_lo), g0_hi);
--        let g_sub_y1 = vrshrn_high_n_s32::<15>(vrshrn_n_s32::<15>(g1_lo), g1_hi);
+-        let b_sub_y0 = vqrdmulhq_laneq_s16::<3>(vshlq_n_s16::<1>(cb0), consts);
+-        let b_sub_y1 = vqrdmulhq_laneq_s16::<3>(vshlq_n_s16::<1>(cb1), consts);
 +/// `3 * row[x] + row[x - 1]` and `3 * row[x] + row[x + 1]` for eight `x` from `c`.
 +/// `FIRST` and `LAST` repeat the sample at the row's edge.
 +#[inline(always)]
@@ -1047,12 +1158,6 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 +    }
 +}
  
--        let r_sub_y0 = vqrdmulhq_laneq_s16::<2>(vshlq_n_s16::<1>(cr0), consts);
--        let r_sub_y1 = vqrdmulhq_laneq_s16::<2>(vshlq_n_s16::<1>(cr1), consts);
--
--        let b_sub_y0 = vqrdmulhq_laneq_s16::<3>(vshlq_n_s16::<1>(cb0), consts);
--        let b_sub_y1 = vqrdmulhq_laneq_s16::<3>(vshlq_n_s16::<1>(cb1), consts);
--
 -        let r0 = vaddq_s16(y0, r_sub_y0);
 -        let r1 = vaddq_s16(y1, r_sub_y1);
 -        let g0 = vaddq_s16(y0, g_sub_y0);
@@ -1111,18 +1216,7 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
      out_top: &mut [u8], out_bot: Option<&mut [u8]>, width: usize
  ) {
 -    use core::arch::aarch64::{vrshrq_n_s16, vshrq_n_s16};
-+    let cb = [cb_in, cb_near, cb_far];
-+    let cr = [cr_in, cr_near, cr_far];
-+    match out_bot {
-+        Some(bot) => h2v2_rows::<CHANNELS, SWAP_RB, true>(
-+            [y_top, y_bot], cb, cr, [out_top, bot], width
-+        ),
-+        None => h2v2_rows::<CHANNELS, SWAP_RB, false>(
-+            [y_top, y_bot], cb, cr, [out_top, &mut []], width
-+        )
-+    }
-+}
- 
+-
 -    assert!(
 -        width >= 16
 -            && y_top.len() >= width
@@ -1137,20 +1231,16 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -    );
 -    if let Some(ref bot) = out_bot {
 -        assert!(bot.len() / CHANNELS >= width);
-+fn h2v2_rows<const CHANNELS: usize, const SWAP_RB: bool, const BOTTOM: bool>(
-+    y: [&[i16]; 2], cb: [&[i16]; 3], cr: [&[i16]; 3], out: [&mut [u8]; 2], width: usize
-+) {
 +    let blocks = width.div_ceil(16);
 +    if blocks == 0 {
 +        return;
      }
 +    // Cut to length here, so that the checks in the loop are known to hold.
-+    let y = y.map(|row| &row[..blocks * 16]);
-+    let cb = cb.map(|row| &row[..blocks * 8]);
-+    let cr = cr.map(|row| &row[..blocks * 8]);
-+    let [top, bot] = out;
-+    let top = &mut top[..width * CHANNELS];
-+    let bot = if BOTTOM { &mut bot[..width * CHANNELS] } else { bot };
++    let (y_top, y_bot) = (&y_top[..blocks * 16], &y_bot[..blocks * 16]);
++    let cb = [cb_in, cb_near, cb_far].map(|row| &row[..blocks * 8]);
++    let cr = [cr_in, cr_near, cr_far].map(|row| &row[..blocks * 8]);
++    let out_top = &mut out_top[..width * CHANNELS];
++    let mut out_bot = out_bot.map(|out| &mut out[..width * CHANNELS]);
  
 -    let y_top_ptr = y_top.as_ptr();
 -    let y_bot_ptr = y_bot.as_ptr();
@@ -1233,9 +1323,9 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 +                    store_16::<CHANNELS, SWAP_RB>(p, &mut out[x * CHANNELS..(x + 16) * CHANNELS]);
                  }
 +            };
-+            emit(y[0], cb_top, cr_top, top);
-+            if BOTTOM {
-+                emit(y[1], cb_bot, cr_bot, bot);
++            emit(y_top, cb_top, cr_top, out_top);
++            if let Some(out_bot) = &mut out_bot {
++                emit(y_bot, cb_bot, cr_bot, out_bot);
 +            }
 +        }};
 +    }
@@ -1856,7 +1946,7 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
  }
 diff -ruN a/src/color_convert.rs b/src/color_convert.rs
 --- a/src/color_convert.rs	2006-07-24 10:21:28
-+++ b/src/color_convert.rs	2026-12-25 01:31:36
++++ b/src/color_convert.rs	2026-12-25 01:56:49
 @@ -100,18 +100,10 @@
      if options.use_neon() {
          use crate::color_convert::neon64::{ycbcr_to_rgb_row_neon, ycbcr_to_rgba_row_neon};
@@ -1880,6 +1970,38 @@ diff -ruN a/src/color_convert.rs b/src/color_convert.rs
              _ => None
          };
      }
+@@ -526,11 +518,9 @@
+ 
+             let mut got0 = vec![0u8; width * 4];
+             let mut got1 = vec![0u8; width * 4];
+-            unsafe {
+-                ycbcr_h1v2_pair_neon::<4, true>(
+-                    &yt, &yb, &cbi, &cbn, &cbf, &cri, &crn, &crf, &mut got0, Some(&mut got1), width
+-                );
+-            }
++            ycbcr_h1v2_pair_neon::<4, true>(
++                &yt, &yb, &cbi, &cbn, &cbf, &cri, &crn, &crf, &mut got0, Some(&mut got1), width
++            );
+             assert_eq!(got0, exp0, "h1v2 top row mismatch width={width}");
+             assert_eq!(got1, exp1, "h1v2 bottom row mismatch width={width}");
+ 
+@@ -543,12 +533,10 @@
+             row_bgra(&yt, &cb_hv[..width], &cr_hv[..width], &mut exp0, width);
+             row_bgra(&yb, &cb_hv[width..], &cr_hv[width..], &mut exp1, width);
+ 
+-            unsafe {
+-                ycbcr_h2v2_pair_neon::<4, true>(
+-                    &yt, &yb, &cbi[..cw], &cbn[..cw], &cbf[..cw],
+-                    &cri[..cw], &crn[..cw], &crf[..cw], &mut got0, Some(&mut got1), width
+-                );
+-            }
++            ycbcr_h2v2_pair_neon::<4, true>(
++                &yt, &yb, &cbi[..cw], &cbn[..cw], &cbf[..cw],
++                &cri[..cw], &crn[..cw], &crf[..cw], &mut got0, Some(&mut got1), width
++            );
+             assert_eq!(got0, exp0, "h2v2 top row mismatch width={width}");
+             assert_eq!(got1, exp1, "h2v2 bottom row mismatch width={width}");
+         }
 diff -ruN a/src/decoder.rs b/src/decoder.rs
 --- a/src/decoder.rs	2006-07-24 10:21:28
 +++ b/src/decoder.rs	2026-12-25 00:34:28
@@ -2158,8 +2280,8 @@ diff -ruN a/src/huffman.rs b/src/huffman.rs
              }
 diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 --- a/src/idct/neon_rows.rs	1970-01-01 09:00:00
-+++ b/src/idct/neon_rows.rs	2026-12-25 01:44:42
-@@ -0,0 +1,569 @@
++++ b/src/idct/neon_rows.rs	2026-12-25 01:56:49
+@@ -0,0 +1,542 @@
 +//! The inverse DCT of the blocks of a row of MCUs (polars-cv vendoring).
 +//!
 +//! What [`idct_int`](super::scalar::idct_int) gives, to the bit, in half the
@@ -2172,8 +2294,10 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +//!   one lane of a register, multiplied by its weights in four lines of its
 +//!   column at once. That needs no reordering and no transpose. The other four
 +//!   lines are the even part less the odd part.
-+//! - **16 bits are enough** for coefficients up to [`MOST`], and a DC value up to
-+//!   [`MOST_DC`]: see [`run`]. Any other block goes to the kernel for one.
++//! - **16 bits are enough** for coefficients up to [`MOST`] and a DC value up to
++//!   [`MOST_DC`] (see [`run`]), and for larger ones while they are few (see
++//!   [`fit_as_few`]): the hard edges of text and drawings. Any other block goes to
++//!   the kernel for one.
 +
 +use alloc::vec::Vec;
 +use core::arch::aarch64::*;
@@ -2189,8 +2313,8 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +const MOST_DC: i32 = 4096;
 +/// Blocks sorted at a time, so that a count of them fits a byte.
 +const SORTED: usize = 255;
-+/// Components of a frame.
-+const COMPONENTS: usize = 4;
++/// The most components of a frame.
++pub(crate) const COMPONENTS: usize = 4;
 +
 +/// The place in the file's order of each position in a block.
 +const PLACE: [usize; 64] = {
@@ -2239,10 +2363,13 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +}
 +
 +impl Plane {
-+    /// `quantization` is in natural order. A plane without samples takes none
-+    /// of its blocks: its component is not needed.
-+    pub(crate) fn new(samples: Vec<i16>, quantization: &[i32; 64]) -> Plane {
-+        Plane { samples, quantization: Quantization::new(quantization), prediction: 0 }
++    /// `quantization` is in natural order, and `prediction` the DC value of the
++    /// block before the first. A plane without samples takes none of its blocks:
++    /// its component is not needed.
++    pub(crate) fn new(
++        samples: Vec<i16>, quantization: &[i32; 64], prediction: i32
++    ) -> Plane {
++        Plane { samples, quantization: Quantization::new(quantization), prediction }
 +    }
 +
 +    /// The next block's DC value is not the difference to the last one's.
@@ -2329,18 +2456,16 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +            });
 +            let mut work = Work { blocks, places, dc: &dc, strides: &self.strides, planes };
 +            macro_rules! run {
-+                ($($kind:literal: $reach:literal, $columns:literal;)+) => {$(
++                ($($kind:literal: $reach:literal)+) => {$(
 +                    const { assert!(REACHES[$kind] == $reach) };
 +                    let list = &lists[$kind][..(counts >> (8 * $kind)) as u8 as usize];
 +                    // SAFETY: NEON as above. A needed plane was found to hold
 +                    // all that the layout's blocks reach into, and the lists
 +                    // have the blocks of needed planes only.
-+                    unsafe { run::<$kind, $reach, $columns>(list, &mut work) };
++                    unsafe { run::<$reach>(list, &mut work) };
 +                )+};
 +            }
-+            run! {
-+                0: 1, 1; 1: 3, 2; 2: 10, 4; 3: 15, 5; 4: 21, 6; 5: 28, 7; 6: 43, 8; 7: 64, 8;
-+            }
++            run!(0: 1 1: 3 2: 10 3: 15 4: 21 5: 28 6: 43 7: 64);
 +        }
 +        for (plane, state) in planes.iter_mut().zip(state) {
 +            plane.prediction = state.0;
@@ -2398,23 +2523,19 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +    [6437, -11362, 2261, 9633, 2260, -6436, 9633, -11363]
 +];
 +/// libjpeg's factors for the second pass, taken by lane.
-+static FACTORS: [[i16; 8]; 3] = [
-+    [8192, 4433, 0, 0, 10703, -10704, 0, 0],
-+    [-6436, 9633, 6437, -4927, -7373, 4926, -4176, -20995],
-+    [4177, 11363, 9633, -2259, 6437, -11362, 2260, -6436]
++static FACTORS: [[i16; 8]; 2] = [
++    [8192, 4433, 10703, -10704, 4177, 0, 0, 0],
++    [-6436, 9633, 6437, -4927, -7373, 4926, -4176, -20995]
 +];
 +/// 128 at the scale of the second pass's sums, as 32-bit values.
 +static BIAS: [i16; 8] = [0, 512, 0, 512, 0, 512, 0, 512];
-+/// The weights of row 1's, or column 1's, coefficient in all eight lines.
-+static LINE: [i16; 8] = [11363, 9633, 6437, 2260, -2260, -6437, -9633, -11363];
 +
 +/// The tables in registers. They go through `black_box`: knowing them, the
 +/// compiler builds some anew for every block.
 +struct Constants {
 +    weights: [int16x8_t; 4],
-+    factors: [int16x8_t; 3],
++    factors: [int16x8_t; 2],
 +    bias: int32x4_t,
-+    line: int16x8_t,
 +    eighth: int16x8_t
 +}
 +
@@ -2424,12 +2545,11 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +    fn new() -> Constants {
 +        let load = |values: &'static [i16; 8]| load_words(black_box(values));
 +        let [a, b, c, d] = &WEIGHTS;
-+        let [e, f, g] = &FACTORS;
++        let [e, f] = &FACTORS;
 +        Constants {
 +            weights: [load(a), load(b), load(c), load(d)],
-+            factors: [load(e), load(f), load(g)],
++            factors: [load(e), load(f)],
 +            bias: vreinterpretq_s32_s16(load(&BIAS)),
-+            line: load(&LINE),
 +            eighth: black_box(vdupq_n_s16(1 << 12))
 +        }
 +    }
@@ -2450,11 +2570,11 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +/// The first pass. `values` are the coefficients, times 32, in the file's order;
 +/// register `c` of the result is column `c`, lines 0 1 2 3 7 6 5 4.
 +///
-+/// `KIND` and `COLUMNS` make each copy have one caller, [`run`]'s, so that the
-+/// compiler puts it there and the registers stay registers. The same for [`rows`].
++/// Each copy has one caller, [`run`] with the same `REACH`: so the compiler puts it
++/// there, and the registers stay registers. The same goes for [`rows`].
 +#[inline]
 +#[target_feature(enable = "neon")]
-+fn columns<const KIND: usize, const REACH: usize, const COLUMNS: usize>(
++fn columns<const REACH: usize>(
 +    values: &[int16x8_t; 8], dc: i32, constants: &Constants
 +) -> [int16x8_t; 8] {
 +    let [w04, w26, w13, w57] = constants.weights;
@@ -2536,53 +2656,28 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +}
 +
 +/// The second pass, on eight lines at once, one to a lane. `q` are the first
-+/// pass's columns, zero from `COLUMNS` on. The result is clamped to 0..=255: two
-+/// columns of samples to a register, in the lines' order.
++/// pass's columns: the compiler leaves out the terms of those that `REACH` makes
++/// zero. The result is clamped to 0..=255, two columns of samples to a register,
++/// in the lines' order. The names are those of libjpeg.
 +#[inline]
 +#[target_feature(enable = "neon")]
-+fn rows<const KIND: usize, const REACH: usize, const COLUMNS: usize>(
-+    q: &[int16x8_t; 8], constants: &Constants
-+) -> [uint8x16_t; 4] {
-+    let [f0, f1, f2] = constants.factors;
++fn rows<const REACH: usize>(q: &[int16x8_t; 8], constants: &Constants) -> [uint8x16_t; 4] {
++    let [f0, f1] = constants.factors;
 +    let first = mla::<0>((constants.bias, constants.bias), q[0], f0);
-+    let (sum, difference) = match COLUMNS {
-+        0..=4 => (first, first),
-+        _ => (mla::<0>(first, q[4], f0), mls::<0>(first, q[4], f0))
-+    };
-+    let even = if COLUMNS <= 6 {
-+        [
-+            mla::<4>(sum, q[2], f0),
-+            mla::<1>(difference, q[2], f0),
-+            mls::<1>(difference, q[2], f0),
-+            mls::<4>(sum, q[2], f0)
-+        ]
-+    } else {
-+        let outer = mla::<1>(mul::<4>(q[2], f0), q[6], f0);
-+        let inner = mla::<5>(mul::<1>(q[2], f0), q[6], f0);
-+        [add(sum, outer), add(difference, inner), sub(difference, inner), sub(sum, outer)]
-+    };
-+    let odd = if COLUMNS <= 5 {
-+        [
-+            mla::<2>(mul::<1>(q[1], f2), q[3], f2),
-+            mla::<3>(mul::<2>(q[1], f2), q[3], f2),
-+            mla::<5>(mul::<4>(q[1], f2), q[3], f2),
-+            mla::<7>(mul::<6>(q[1], f2), q[3], f2)
-+        ]
-+    } else {
-+        // libjpeg's odd part, whose names these are.
-+        let z3 = if COLUMNS == 8 { vaddq_s16(q[7], q[3]) } else { q[3] };
-+        let z4 = vaddq_s16(q[5], q[1]);
-+        let a = mla::<1>(mul::<0>(z3, f1), z4, f1);
-+        let b = mla::<2>(mul::<1>(z3, f1), z4, f1);
-+        let (mut tmp0, mut tmp3) = (mla::<4>(a, q[1], f1), mla::<5>(b, q[1], f1));
-+        if COLUMNS == 8 {
-+            tmp0 = mla::<3>(tmp0, q[7], f1);
-+            tmp3 = mla::<4>(tmp3, q[7], f1);
-+        }
-+        let tmp2 = mla::<0>(mla::<7>(a, q[5], f1), q[3], f2);
-+        let tmp1 = mla::<7>(mla::<6>(b, q[5], f1), q[3], f1);
-+        [tmp3, tmp2, tmp1, tmp0]
-+    };
++    let (tmp0, tmp1) = (mla::<0>(first, q[4], f0), mls::<0>(first, q[4], f0));
++    let tmp2 = mla::<3>(mul::<1>(q[2], f0), q[6], f0);
++    let tmp3 = mla::<1>(mul::<2>(q[2], f0), q[6], f0);
++    let even = [add(tmp0, tmp3), add(tmp1, tmp2), sub(tmp1, tmp2), sub(tmp0, tmp3)];
++
++    let (z3, z4) = (vaddq_s16(q[7], q[3]), vaddq_s16(q[5], q[1]));
++    let a = mla::<1>(mul::<0>(z3, f1), z4, f1);
++    let b = mla::<2>(mul::<1>(z3, f1), z4, f1);
++    let tmp0 = mla::<3>(mla::<4>(a, q[1], f1), q[7], f1);
++    let tmp1 = mla::<7>(mla::<6>(b, q[5], f1), q[3], f1);
++    let tmp2 = mla::<4>(mla::<7>(a, q[5], f1), q[3], f0);
++    let tmp3 = mla::<4>(mla::<5>(b, q[1], f1), q[7], f1);
++    let odd = [tmp3, tmp2, tmp1, tmp0];
++
 +    // The high halves are a shift right by 16 of the 18 there are to do.
 +    let left = |c: usize| {
 +        vaddhn_high_s32(vaddhn_s32(even[c].0, odd[c].0), even[c].1, odd[c].1)
@@ -2647,9 +2742,7 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +/// stride apart, have to lie inside its component's samples.
 +#[inline(never)]
 +#[target_feature(enable = "neon")]
-+unsafe fn run<const KIND: usize, const REACH: usize, const COLUMNS: usize>(
-+    list: &[u8], work: &mut Work
-+) {
++unsafe fn run<const REACH: usize>(list: &[u8], work: &mut Work) {
 +    let constants = Constants::new();
 +    for &at in list {
 +        let (block, (start, component)) =
@@ -2662,7 +2755,7 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +            // SAFETY: line 0 to 7 of the block, eight samples: the caller's again.
 +            unsafe { vst1q_u16(out.add(line * stride).cast(), samples) };
 +        };
-+        if KIND == 0 {
++        if REACH == 1 {
 +            let sample = (dc.wrapping_add(128 * 8 + 4) >> 3).clamp(0, 255) as u16;
 +            (0..8).for_each(|line| store(line, vdupq_n_u16(sample)));
 +            continue;
@@ -2677,29 +2770,14 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +            over = vorrq_s16(over, vqrdmulhq_s16(coefficients, limits));
 +            *value = vmulq_s16(coefficients, load(&plane.quantization.scaled, at * 8));
 +        }
-+        let over = vmaxvq_u16(vreinterpretq_u16_s16(over)) != 0;
-+        if over || dc.wrapping_add(MOST_DC) as u32 > 2 * MOST_DC as u32 {
++        let over = vmaxvq_u16(vreinterpretq_u16_s16(over)) != 0
++            || dc.wrapping_add(MOST_DC) as u32 > 2 * MOST_DC as u32;
++        if over && !fit_as_few(block, dc, &plane.quantization) {
 +            transform_one(block, dc, plane, start, stride);
 +            continue;
 +        }
-+        if KIND == 1 {
-+            // A step across and a step down. A sample is their parts and the
-+            // DC's added up, 32 times too large.
-+            let values = vshrq_n_s16::<1>(values[0]);
-+            let across = vqdmulhq_laneq_s16::<1>(constants.line, values);
-+            let down = vqrdmulhq_laneq_s16::<2>(constants.line, values);
-+            let down = vaddq_s16(down, vdupq_n_s16((dc * 4 + 128 * 32) as i16));
-+            macro_rules! lines {
-+                ($($line:literal)+) => {$(
-+                    let sum = vaddq_s16(across, vdupq_laneq_s16::<$line>(down));
-+                    store($line, vmovl_u8(vqrshrun_n_s16::<5>(sum)));
-+                )+};
-+            }
-+            lines!(0 1 2 3 4 5 6 7);
-+            continue;
-+        }
-+        let columns = columns::<KIND, REACH, COLUMNS>(&values, dc, &constants);
-+        let [a, b, c, d] = rows::<KIND, REACH, COLUMNS>(&columns, &constants);
++        let columns = columns::<REACH>(&values, dc, &constants);
++        let [a, b, c, d] = rows::<REACH>(&columns, &constants);
 +        let (left, right) = (uint8x16x2_t(a, b), uint8x16x2_t(c, d));
 +        for (half, turn) in TURN.iter().enumerate() {
 +            let turn = load_bytes(turn);
@@ -2710,6 +2788,23 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +            }
 +        }
 +    }
++}
++
++/// Whether a block with larger values fits 16 bits all the same: each does once
++/// it is multiplied by 32, and there are too few to add up to more.
++///
++/// No weight is over 11363 / 8192, and the DC value's is 1. So with this sum the
++/// first pass gives at most 32766, columns 7 and 3 together, or 5 and 1, at most
++/// 32767, and the 32-bit sums of the second pass stay under 2^30.
++#[cold]
++#[inline(never)]
++fn fit_as_few(block: &[i16; 64], dc: i32, quantization: &Quantization) -> bool {
++    let (mut sum, mut most) = (0, 0);
++    for (&value, &to) in block.iter().zip(&UN_ZIGZAG).skip(1) {
++        let value = i32::from(value).wrapping_mul(quantization.natural[to]).unsigned_abs();
++        (sum, most) = (sum + u64::from(value), value.max(most));
++    }
++    most <= 1023 && u64::from(dc.unsigned_abs()) * 8192 + sum * 11363 <= 32766 * 2048
 +}
 +
 +/// Transform a block with values out of the ordinary, in 32 bits.
@@ -2731,20 +2826,249 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +}
 diff -ruN a/src/idct.rs b/src/idct.rs
 --- a/src/idct.rs	2006-07-24 10:21:28
-+++ b/src/idct.rs	2026-12-25 01:33:17
-@@ -52,6 +52,8 @@
++++ b/src/idct.rs	2026-12-25 01:56:49
+@@ -52,6 +52,15 @@
  #[cfg(feature = "neon")]
  pub mod neon;
  
-+#[cfg(all(feature = "neon", target_arch = "aarch64"))]
++#[cfg(all(
++    feature = "std",
++    feature = "scaled",
++    feature = "neon",
++    target_arch = "aarch64",
++    target_feature = "neon",
++    target_endian = "little"
++))]
 +pub(crate) mod neon_rows;
  pub mod scalar;
  #[cfg(feature = "scaled")]
  mod scaled_basis;
+diff -ruN a/src/lanes/shared.rs b/src/lanes/shared.rs
+--- a/src/lanes/shared.rs	1970-01-01 09:00:00
++++ b/src/lanes/shared.rs	2026-12-25 01:54:40
+@@ -0,0 +1,218 @@
++//! A scan shared out between threads.
++//!
++//! What lanes do on one core, a level up: each thread has a stretch of the scan
++//! to itself, which it decodes from a guess with lanes of its own. Afterwards
++//! the end of each stretch is run on until it meets the next one's blocks.
++//! Restart intervals are shared out whole, with nothing to guess.
++
++use alloc::vec::Vec;
++use core::ops::Range;
++use std::sync::Mutex;
++
++use super::{
++    with_room, BlockTables, Blocks, Lane, Room, Scan, Source, Tables, Unsound, KEPT, LANES,
++    MOST_BLOCKS, PADDING, SHARE, TAIL
++};
++use crate::team::Team;
++
++/// Have `team` find `find(0)`, `find(1)`...: all `count` of them, or `None` if
++/// one is `None`.
++pub(crate) fn collect<T: Send>(
++    team: &dyn Team, count: usize, find: impl Fn(usize) -> Option<T> + Sync
++) -> Option<Vec<T>> {
++    let found: Vec<_> = (0..count).map(|_| Mutex::new(None)).collect();
++    team.run(count, &|at| {
++        let one = find(at);
++        if let Ok(mut found) = found[at].lock() {
++            *found = one;
++        }
++    });
++    found.into_iter().map(|found| found.into_inner().ok()?).collect()
++}
++
++/// Bytes of a scan that are worth a thread, a millisecond's work or a third.
++const SMALLEST_STRETCH: usize = 48 << 10;
++/// Stretches to a thread: they differ, and so do cores.
++const TO_A_THREAD: usize = 3;
++
++/// All the blocks of a scan.
++pub(crate) struct Stored {
++    runs: Vec<Run>,
++    interval: usize
++}
++
++/// Blocks that follow one another.
++struct Run {
++    /// The number in the scan of the first one that counts.
++    first: usize,
++    /// Blocks before that one, decoded while the guess was not yet in step.
++    skipped: usize,
++    blocks: Vec<[i16; 64]>
++}
++
++/// Blocks decoded from a guess on.
++struct Stretch {
++    blocks: Vec<[i16; 64]>,
++    /// How many at the start are damaged, and so wrong.
++    wrong: usize,
++    /// The bits the first ones start at, and the one the last ends at.
++    starts: Vec<usize>,
++    end: usize
++}
++
++impl Stored {
++    /// Have `team` decode the scan in `room`: see [`Scan::new`]. `None` if it is
++    /// not sound, or not large enough to share.
++    pub(crate) fn decode(
++        team: &dyn Team, room: &mut Room, blocks: &[BlockTables], total: usize, interval: usize
++    ) -> Option<Stored> {
++        let Room { data, ends, tables, lanes } = room;
++        let bytes = data.len() - PADDING;
++        let count = (bytes / SMALLEST_STRETCH).min(team.size() * TO_A_THREAD);
++        if count < 2 || ends.len() != total.div_ceil(interval) {
++            return None;
++        }
++        let tables = &Tables::new(tables, blocks)?;
++        let runs = match ends.len() {
++            1 => {
++                let share = bytes * SHARE / total;
++                let at = |stretch: usize| bytes.saturating_sub(TAIL) / count * stretch;
++                let stretches = collect(team, count, |stretch| {
++                    let range = at(stretch)..at(stretch + 1);
++                    with_room(|own| decode_stretch(data, tables, &mut own.lanes, range, share))
++                })?;
++                join(stretches, data, tables, &mut lanes[0], total).ok()?
++            }
++            all => {
++                let each = all.div_ceil(count);
++                collect(team, all.div_ceil(each), |at| {
++                    let first = at * each;
++                    let start = if at == 0 { 0 } else { ends[first - 1] };
++                    let ends = &ends[first..all.min(first + each)];
++                    let first = first * interval;
++                    let count = (total - first).min(each * interval);
++                    with_room(|own| {
++                        let lanes = &mut own.lanes;
++                        let mut scan =
++                            Scan::new(data, (start, ends), tables, lanes, count, interval)?;
++                        let mut blocks = Vec::with_capacity(count);
++                        while blocks.len() < count {
++                            blocks.extend_from_slice(scan.blocks(count - blocks.len())?.values);
++                        }
++                        Some(Run { first, skipped: 0, blocks })
++                    })
++                })?
++            }
++        };
++        Some(Stored { runs, interval })
++    }
++
++    /// Its blocks from the one numbered `at` on.
++    pub(crate) fn from(&self, at: usize) -> Following<'_> {
++        Following { stored: self, at }
++    }
++}
++
++/// Decode the blocks that start in some bytes of a scan.
++fn decode_stretch(
++    data: &[u8], tables: &Tables, lanes: &mut [Lane; LANES], bytes: Range<usize>, share: usize
++) -> Option<Stretch> {
++    let mut stretch = Stretch { blocks: Vec::new(), wrong: 0, starts: Vec::new(), end: 0 };
++    // The guess is run past the point where it falls into step, but for one in
++    // millions, with nothing to be said for what comes before.
++    let lane = &mut lanes[0];
++    lane.clear(0);
++    lane.start(data, bytes.start * 8, 0);
++    while lane.block() < 4 * KEPT {
++        lane.step(data, tables);
++    }
++    lane.finish_block(data, tables);
++    stretch.wrong = lane.damaged;
++    stretch.starts.extend(lane.starts(bytes.start * 8, lane.block()));
++    let blocks = 0..lane.block();
++    stretch.blocks.reserve(bytes.len() * SHARE / share.max(1) * 9 / 8);
++    stretch.blocks.extend_from_slice(&lane.values.as_chunks().0[blocks.clone()]);
++
++    let mut scan = Scan {
++        data,
++        tables,
++        bit: lane.reader.bit(),
++        in_mcu: blocks.end % tables.mcu.len(),
++        lanes,
++        ends: &[],
++        interval: usize::MAX,
++        waiting: 0,
++        end: data.len() - PADDING,
++        limit: bytes.end,
++        // As far as is known.
++        left: usize::MAX,
++        share,
++        ready: Default::default()
++    };
++    while scan.bit / 8 < bytes.end {
++        scan.decode_parts(KEPT).ok()?;
++        for ready in scan.ready.drain(..) {
++            let values = scan.lanes[ready.lane].values.as_chunks().0;
++            stretch.blocks.extend_from_slice(&values[ready.blocks]);
++        }
++    }
++    stretch.end = scan.bit;
++    Some(stretch)
++}
++
++/// Run the end of each stretch on into the next, and the last to the scan's end.
++fn join(
++    stretches: Vec<Stretch>, data: &[u8], tables: &Tables, lane: &mut Lane, total: usize
++) -> Result<Vec<Run>, Unsound> {
++    let mut runs = Vec::with_capacity(2 * stretches.len());
++    let (mut number, mut skipped) = (0, 0);
++    let mut later = stretches.into_iter().peekable();
++    while let Some(stretch) = later.next() {
++        if skipped < stretch.wrong {
++            return Err(Unsound);
++        }
++        let first = number;
++        number += stretch.blocks.len() - skipped;
++        runs.push(Run { first, skipped, blocks: stretch.blocks });
++
++        let left = total.checked_sub(number).ok_or(Unsound)?;
++        let from = number % tables.mcu.len();
++        lane.clear(from);
++        lane.start(data, stretch.end, 0);
++        match later.peek() {
++            Some(next) => {
++                let met = lane.meet(next.starts.iter().copied(), data, tables);
++                skipped = met.ok_or(Unsound)?;
++            }
++            None if left > MOST_BLOCKS => return Err(Unsound),
++            None => lane.finish(&(from..from + left), data.len() - PADDING, data, tables)?
++        }
++        if lane.damaged > from {
++            return Err(Unsound);
++        }
++        let blocks = lane.values.as_chunks().0[from..lane.block()].to_vec();
++        let first = number;
++        number += blocks.len();
++        runs.push(Run { first, skipped: 0, blocks });
++    }
++    if number == total { Ok(runs) } else { Err(Unsound) }
++}
++
++/// The blocks of a [`Stored`] scan, one after another.
++pub(crate) struct Following<'a> {
++    stored: &'a Stored,
++    at: usize
++}
++
++impl Source for Following<'_> {
++    fn blocks(&mut self, most: usize) -> Option<Blocks<'_>> {
++        let Stored { runs, interval } = self.stored;
++        // The last run that starts here or before: others here are empty.
++        let run = &runs[runs.partition_point(|run| run.first <= self.at).checked_sub(1)?];
++        let blocks = run.blocks.get(run.skipped + self.at - run.first..)?;
++        let in_interval = self.at % interval;
++        let count = blocks.len().min(most).min(interval - in_interval);
++        self.at += count;
++        (count > 0).then_some(Blocks { values: &blocks[..count], restart: in_interval == 0 })
++    }
++}
 diff -ruN a/src/lanes.rs b/src/lanes.rs
 --- a/src/lanes.rs	1970-01-01 09:00:00
-+++ b/src/lanes.rs	2026-12-25 01:46:37
-@@ -0,0 +1,888 @@
++++ b/src/lanes.rs	2026-12-25 01:54:40
+@@ -0,0 +1,927 @@
 +//! A baseline scan decoded by several lanes on one core (polars-cv vendoring).
 +//!
 +//! Entropy decoding is most of a JPEG decode, and a core spends most of it
@@ -2776,9 +3100,14 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +use alloc::collections::VecDeque;
 +use alloc::sync::Arc;
 +use alloc::vec::Vec;
++use core::cell::RefCell;
 +use core::ops::Range;
 +
 +use crate::huffman::HuffmanTable;
++
++mod shared;
++
++pub(crate) use shared::{collect, Stored};
 +
 +/// Parts of the scan decoded at a time.
 +const LANES: usize = 5;
@@ -2967,7 +3296,7 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +}
 +
 +/// The Huffman tables of a block, with the entries made of them: DC and AC.
-+struct Pair {
++pub(crate) struct Pair {
 +    dc: Arc<HuffmanTable>,
 +    ac: Arc<HuffmanTable>,
 +    entries: Box<[[Entry; ENTRIES]; 2]>
@@ -2988,7 +3317,7 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +}
 +
 +/// The tables of a scan, by its blocks.
-+struct Tables<'t> {
++pub(crate) struct Tables<'t> {
 +    /// For each block of an MCU, its tables.
 +    mcu: Vec<&'t Pair>,
 +    /// For each block a lane has room for, the entries that follow it.
@@ -3009,7 +3338,7 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +
 +impl<'t> Tables<'t> {
 +    /// The tables of an MCU's blocks, `kept` being those of the last scan.
-+    fn new(kept: &'t mut Vec<Pair>, blocks: &[BlockTables]) -> Option<Tables<'t>> {
++    pub(crate) fn new(kept: &'t mut Vec<Pair>, blocks: &[BlockTables]) -> Option<Tables<'t>> {
 +        let place = |kept: &[Pair], (dc, ac): &BlockTables| {
 +            kept.iter().position(|pair| pair.is_of(dc, ac))
 +        };
@@ -3148,7 +3477,7 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +    (place + (entry >> 25 & 127) as usize) & (entry as i64 >> 57) as usize
 +}
 +
-+struct Lane {
++pub(crate) struct Lane {
 +    reader: Reader,
 +    /// Where its next value goes, 64 places to a block.
 +    place: usize,
@@ -3226,15 +3555,20 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +        if sound && over.is_some_and(|over| over < 8) { Ok(()) } else { Err(Unsound) }
 +    }
 +
-+    /// Run on until a block starts where one of the first of `later` does, at
++    /// The bits its first `count` blocks start at, `first` being the first one's.
++    fn starts(&self, first: usize, count: usize) -> impl Iterator<Item = usize> + '_ {
++        let after = self.after[..self.block().min(count).max(1) - 1].iter();
++        core::iter::once(first).chain(after.map(|after| after.bit()))
++    }
++
++    /// Run on until a block starts where one of a later lane's first does, at
 +    /// the same place in an MCU: which one, or `None` if there is no such block
-+    /// among those `later` kept the starts of.
-+    fn meet(&mut self, later: &Lane, data: &[u8], tables: &Tables) -> Option<usize> {
-+        let (mcu, guess) = (tables.mcu.len(), self.stop * 8);
-+        let mut starts = (0..later.block().min(KEPT)).map(|block| match block {
-+            0 => (block, guess),
-+            _ => (block, later.after[block - 1].bit())
-+        });
++    /// among those whose `starts` were kept.
++    fn meet(
++        &mut self, starts: impl Iterator<Item = usize>, data: &[u8], tables: &Tables
++    ) -> Option<usize> {
++        let mcu = tables.mcu.len();
++        let mut starts = starts.enumerate();
 +        let (mut block, mut start) = starts.next()?;
 +        while self.block() < MOST_BLOCKS {
 +            let bit = self.reader.bit();
@@ -3252,13 +3586,15 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +}
 +
 +/// A function that runs some lanes until one of them comes to its stop or to
-+/// [`MOST_BLOCKS`], or, with `RECORD`, until all have the starts of [`KEPT`]
++/// [`MOST_BLOCKS`], or, with `RECORD`, until all have the starts of `kept`
 +/// blocks. The state is in locals: arrays of it the compiler keeps in memory.
 +macro_rules! lanes {
 +    ($name:ident, $n:literal: $($lane:ident $bits:ident $from:ident $place:ident $entries:ident
 +        $damaged:ident $data:ident $values:ident $after:ident),+) => {
 +        #[inline(never)]
-+        fn $name<const RECORD: bool>(data: &[u8], tables: &Tables, lanes: [&mut Lane; $n]) {
++        fn $name<const RECORD: bool>(
++            data: &[u8], tables: &Tables, lanes: [&mut Lane; $n], kept: usize
++        ) {
 +            let order = tables.order();
 +            let [$($lane),+] = lanes;
 +            $(
@@ -3282,7 +3618,7 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +                // Two of the longest codes with their values are in reach.
 +                $(step!(tables, order, RECORD, $bits, $from, $place, $entries, $damaged, $values, $after);)+
 +                $(step!(tables, order, RECORD, $bits, $from, $place, $entries, $damaged, $values, $after);)+
-+                if (0 $(| $place)+) >= MOST_BLOCKS * 64 || (RECORD $(&& $place >= KEPT * 64)+) {
++                if (0 $(| $place)+) >= MOST_BLOCKS * 64 || (RECORD $(&& $place >= kept * 64)+) {
 +                    break;
 +                }
 +            }
@@ -3304,12 +3640,12 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +    d db df dp de dd da dv dr, e eb ef ep ee ed ea ev er);
 +
 +/// Run the lanes that are going until one of them no longer is. `false` if there
-+/// are none. `guessed` lanes keep the starts of their first blocks.
-+fn run(data: &[u8], tables: &Tables, lanes: &mut [Lane], guessed: bool) -> bool {
++/// are none. Each keeps the starts of its first `kept` blocks.
++fn run(data: &[u8], tables: &Tables, lanes: &mut [Lane], kept: usize) -> bool {
 +    let mut record = false;
 +    let mut going = Vec::with_capacity(LANES);
 +    for lane in lanes.iter_mut().filter(|lane| lane.is_going()) {
-+        record |= guessed && lane.block() < KEPT;
++        record |= lane.block() < kept;
 +        going.push(lane);
 +    }
 +    /// The function for as many lanes as are going.
@@ -3318,8 +3654,8 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +            $(going = match going.try_into() {
 +                Ok(lanes) => {
 +                    match record {
-+                        true => $lanes::<true>(data, tables, lanes),
-+                        false => $lanes::<false>(data, tables, lanes)
++                        true => $lanes::<true>(data, tables, lanes, kept),
++                        false => $lanes::<false>(data, tables, lanes, kept)
 +                    }
 +                    return true;
 +                }
@@ -3331,25 +3667,40 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +    false
 +}
 +
-+/// What a scan is decoded in. Worth keeping between images: it comes to about a
-+/// megabyte, and new memory costs a page fault for every few blocks.
++std::thread_local! {
++    /// What the last scan was decoded in.
++    static LAST: RefCell<Option<Room>> = const { RefCell::new(None) };
++}
++
++/// Have `work` done in this thread's room. It is kept between images: it comes
++/// to about a megabyte, and new memory costs a page fault for every few blocks.
++pub(crate) fn with_room<R>(work: impl FnOnce(&mut Room) -> R) -> R {
++    let mut room = LAST.take().unwrap_or_else(Room::new);
++    let result = work(&mut room);
++    if room.data.capacity() <= 4 << 20 {
++        LAST.set(Some(room));
++    }
++    result
++}
++
++/// What a scan is decoded in.
 +pub(crate) struct Room {
 +    /// The scan without its stuffed bytes and markers, then zeros.
-+    data: Vec<u8>,
++    pub(crate) data: Vec<u8>,
 +    /// Where the data of each restart interval end: of the whole scan if there
 +    /// are no restart markers.
-+    ends: Vec<usize>,
++    pub(crate) ends: Vec<usize>,
 +    /// The tables of the last scan. Many files have the same, a table then being
 +    /// the same `Arc` (`HuffmanTable::shared`).
-+    tables: Vec<Pair>,
-+    lanes: [Lane; LANES]
++    pub(crate) tables: Vec<Pair>,
++    pub(crate) lanes: [Lane; LANES]
 +}
 +
 +/// Zeros after the data, so that no lane has to look out for its end.
 +const PADDING: usize = 64;
 +
 +impl Room {
-+    pub(crate) fn new() -> Room {
++    fn new() -> Room {
 +        let lanes = core::array::from_fn(|_| Lane::new());
 +        Room { data: Vec::new(), ends: Vec::new(), tables: Vec::new(), lanes }
 +    }
@@ -3389,11 +3740,6 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +            }
 +            buffer[0] = 0xff;
 +        }
-+    }
-+
-+    /// Whether what is kept is small enough to keep.
-+    pub(crate) fn is_small(&self) -> bool {
-+        self.data.capacity() <= 4 << 20
 +    }
 +}
 +
@@ -3454,20 +3800,24 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +/// A scan being decoded, a few thousand blocks at a time.
 +pub(crate) struct Scan<'t> {
 +    data: &'t [u8],
-+    tables: Tables<'t>,
++    tables: &'t Tables<'t>,
 +    lanes: &'t mut [Lane; LANES],
 +    /// Where the data of the restart intervals not begun yet end, and how many
 +    /// blocks there are to one, and in all of them.
 +    ends: &'t [usize],
 +    interval: usize,
 +    waiting: usize,
-+    /// Where the data of this interval end.
++    /// Where the data of this interval end, and from where on its blocks are
++    /// counted, not left to lanes.
 +    end: usize,
++    limit: usize,
 +    /// Its blocks not decoded yet, the bit the first of them starts at, and its
 +    /// number in its MCU.
 +    left: usize,
 +    bit: usize,
 +    in_mcu: usize,
++    /// About how many bytes make a lane's share.
++    share: usize,
 +    /// The blocks that are decoded and not handed out, in order.
 +    ready: VecDeque<Ready>
 +}
@@ -3489,48 +3839,57 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +    pub(crate) restart: bool
 +}
 +
-+impl<'t> Scan<'t> {
-+    /// The scan in `room`, of `total` blocks, `interval` of them to a restart
-+    /// interval. `blocks` are the tables of an MCU's blocks, in order.
-+    pub(crate) fn new(
-+        room: &'t mut Room, blocks: &[BlockTables], total: usize, interval: usize
-+    ) -> Option<Scan<'t>> {
-+        let Room { data, ends, tables, lanes } = room;
-+        if ends.len() != total.div_ceil(interval) {
-+            return None;
-+        }
-+        let tables = Tables::new(tables, blocks)?;
-+        Some(Scan {
-+            data,
-+            tables,
-+            lanes,
-+            ends,
-+            interval,
-+            waiting: total,
-+            end: 0,
-+            left: 0,
-+            bit: 0,
-+            in_mcu: 0,
-+            ready: VecDeque::new()
-+        })
-+    }
++/// What gives the blocks of a scan, in order.
++pub(crate) trait Source {
++    /// The next blocks, at least one and up to `most`, or `None` if the scan
++    /// turns out not to be sound.
++    fn blocks(&mut self, most: usize) -> Option<Blocks<'_>>;
++}
 +
-+    /// The scan's next blocks: at least one, `most` if they are at hand.
-+    pub(crate) fn blocks(&mut self, most: usize) -> Result<Blocks<'_>, Unsound> {
++impl Source for Scan<'_> {
++    fn blocks(&mut self, most: usize) -> Option<Blocks<'_>> {
 +        while self.ready.front().map_or(true, |ready| ready.blocks.is_empty()) {
 +            if self.ready.pop_front().is_none() {
 +                let several = self.left == 0 && self.ends.len() > 1;
-+                match several && self.interval <= MOST_BLOCKS {
-+                    true => self.decode_intervals()?,
-+                    false => self.decode_parts()?
-+                }
++                let decoded = match several && self.interval <= MOST_BLOCKS {
++                    true => self.decode_intervals(),
++                    false => self.decode_parts(KEPT)
++                };
++                decoded.ok()?;
 +            }
 +        }
 +        let Ready { lane, blocks, restart } = &mut self.ready[0];
 +        let taken = blocks.start..blocks.end.min(blocks.start + most);
 +        blocks.start = taken.end;
 +        let values = &self.lanes[*lane].values.as_chunks().0[taken];
-+        Ok(Blocks { values, restart: core::mem::take(restart) })
++        Some(Blocks { values, restart: core::mem::take(restart) })
++    }
++}
++
++impl<'t> Scan<'t> {
++    /// `total` blocks of a scan, `interval` of them to a restart interval. Their
++    /// data are those of [`Room::take`] from byte `start` on, the intervals'
++    /// having these `ends`.
++    pub(crate) fn new(
++        data: &'t [u8], (start, ends): (usize, &'t [usize]), tables: &'t Tables<'t>,
++        lanes: &'t mut [Lane; LANES], total: usize, interval: usize
++    ) -> Option<Scan<'t>> {
++        let bytes = ends.last()?.checked_sub(start)?;
++        (ends.len() == total.div_ceil(interval)).then(|| Scan {
++            data,
++            tables,
++            lanes,
++            ends,
++            interval,
++            waiting: total,
++            end: start,
++            limit: start,
++            left: 0,
++            bit: 0,
++            in_mcu: 0,
++            share: bytes * SHARE / total,
++            ready: VecDeque::new()
++        })
 +    }
 +
 +    /// Go on to the next restart interval: it starts where the last one ends.
@@ -3540,7 +3899,7 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +        self.left = self.waiting.min(self.interval);
 +        self.waiting -= self.left;
 +        (self.bit, self.in_mcu) = (self.end * 8, 0);
-+        self.end = end;
++        (self.end, self.limit) = (end, end.saturating_sub(TAIL));
 +        Some(())
 +    }
 +
@@ -3560,34 +3919,35 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +                }
 +                if let Some((ready, end)) = doing[at].take() {
 +                    let blocks = &self.ready[ready].blocks;
-+                    self.lanes[at].finish(blocks, end, self.data, &self.tables)?;
++                    self.lanes[at].finish(blocks, end, self.data, self.tables)?;
 +                }
 +                let first = self.lanes[at].block();
 +                if next < count && first + self.interval <= MOST_BLOCKS {
 +                    self.next_interval().ok_or(Unsound)?;
 +                    let blocks = first..first + core::mem::take(&mut self.left);
 +                    self.ready[next] = Ready { lane: at, blocks, restart: true };
-+                    let stop = self.end.saturating_sub(TAIL);
-+                    self.lanes[at].start(self.data, self.bit, stop);
++                    self.lanes[at].start(self.data, self.bit, self.limit);
 +                    doing[at] = Some((next, self.end));
 +                    next += 1;
 +                }
 +            }
-+            if !run(self.data, &self.tables, self.lanes, false) && doing.iter().all(Option::is_none) {
++            let ran = run(self.data, self.tables, self.lanes, 0);
++            if !ran && doing.iter().all(Option::is_none) {
 +                return if next == count { Ok(()) } else { Err(Unsound) };
 +            }
 +        }
 +    }
 +
 +    /// Decode the next few thousand blocks of a restart interval, or of a scan
-+    /// without them, a part in each lane.
-+    fn decode_parts(&mut self) -> Result<(), Unsound> {
++    /// without them, a part in each lane. The lanes keep the starts of their
++    /// first `kept` blocks.
++    fn decode_parts(&mut self, kept: usize) -> Result<(), Unsound> {
 +        let restart = self.left == 0;
 +        if restart {
 +            self.next_interval().ok_or(Unsound)?;
 +        }
-+        let (data, tables, from) = (self.data, &self.tables, self.bit / 8);
-+        let parted = self.end.saturating_sub(from + TAIL);
++        let (data, tables, from) = (self.data, self.tables, self.bit / 8);
++        let parted = self.limit.saturating_sub(from);
 +        let count = parted.div_ceil(SMALLEST_PART).min(LANES);
 +        if count == 0 {
 +            // The last blocks, which are counted.
@@ -3601,7 +3961,7 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +            return if self.left == 0 { Ok(()) } else { Err(Unsound) };
 +        }
 +        let lanes = &mut self.lanes[..count];
-+        let part = (parted * SHARE / self.left).max(SMALLEST_PART).min(parted / count);
++        let part = self.share.max(SMALLEST_PART).min(parted / count);
 +        let starts = (from..).step_by(part);
 +        for (at, (lane, start)) in lanes.iter_mut().zip(starts).enumerate() {
 +            // A guess is taken for the start of an MCU.
@@ -3609,7 +3969,7 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +            lane.clear(block);
 +            lane.start(data, bit, start + part);
 +        }
-+        while run(data, tables, lanes, true) {}
++        while run(data, tables, lanes, kept) {}
 +
 +        // A lane's blocks count from where the lane before met it, up to where
 +        // it meets the next.
@@ -3617,7 +3977,10 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +        for at in 0..count {
 +            let [lane, later @ ..] = &mut lanes[at..] else { break };
 +            lane.finish_block(data, tables);
-+            let met = later.first().and_then(|later| lane.meet(later, data, tables));
++            let guess = lane.stop * 8;
++            let met = later
++                .first()
++                .and_then(|later| lane.meet(later.starts(guess, KEPT), data, tables));
 +            let blocks = first..lane.block();
 +            if lane.damaged > first || blocks.len() > self.left {
 +                return Err(Unsound);
@@ -3635,27 +3998,51 @@ diff -ruN a/src/lanes.rs b/src/lanes.rs
 +}
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs	2006-07-24 10:21:28
-+++ b/src/lib.rs	2026-12-25 01:34:21
-@@ -345,7 +345,10 @@
++++ b/src/lib.rs	2026-12-25 01:56:49
+@@ -344,8 +344,19 @@
+     ScanlineDecodeSession, ScanlineReadStatus, ScanlineStatus
  };
  pub use crate::marker::Marker;
++pub use crate::team::Team;
  pub use zune_core::options::JpegScale;
 +mod ac_pairs;
  mod alloc_util;
-+#[cfg(all(feature = "std", feature = "scaled", feature = "neon", target_arch = "aarch64"))]
++#[cfg(all(
++    feature = "std",
++    feature = "scaled",
++    feature = "neon",
++    target_arch = "aarch64",
++    target_feature = "neon",
++    target_endian = "little"
++))]
 +mod baseline;
  mod bitstream;
  #[cfg(feature = "arith")]
  mod bitstream_arith;
-@@ -362,6 +365,8 @@
+@@ -362,6 +373,15 @@
  mod idct;
  #[cfg(fuzzing)]
  pub mod idct;
-+#[cfg(all(feature = "std", feature = "scaled", feature = "neon", target_arch = "aarch64"))]
++#[cfg(all(
++    feature = "std",
++    feature = "scaled",
++    feature = "neon",
++    target_arch = "aarch64",
++    target_feature = "neon",
++    target_endian = "little"
++))]
 +mod lanes;
  mod lossless;
  #[cfg(feature = "arith")]
  mod lossless_arith;
+@@ -373,6 +393,7 @@
+ mod recovery_tests;
+ #[cfg(feature = "scaled")]
+ mod scaled;
++mod team;
+ mod unsafe_utils;
+ mod unsafe_utils_avx2;
+ mod unsafe_utils_neon;
 diff -ruN a/src/mcu.rs b/src/mcu.rs
 --- a/src/mcu.rs	2006-07-24 10:21:28
 +++ b/src/mcu.rs	2026-12-25 01:31:36
@@ -3958,3 +4345,18 @@ diff -ruN a/src/scaled.rs b/src/scaled.rs
          &self, decoder: &JpegDecoder<T>, output: &mut [u8]
      ) -> Result<(), DecodeErrors> {
          let padded_width = self
+diff -ruN a/src/team.rs b/src/team.rs
+--- a/src/team.rs	1970-01-01 09:00:00
++++ b/src/team.rs	2026-12-25 01:54:40
+@@ -0,0 +1,11 @@
++//! Threads to share the work of one image between (polars-cv vendoring).
++
++/// Threads that work on an image together.
++pub trait Team {
++    /// How many there are, the calling one included.
++    fn size(&self) -> usize;
++
++    /// Call `work` with each number under `pieces`, on whichever thread is
++    /// free, and come back when all calls have.
++    fn run(&self, pieces: usize, work: &(dyn Fn(usize) + Sync));
++}

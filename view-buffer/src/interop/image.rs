@@ -7,7 +7,7 @@
 use crate::core::buffer::{BufferError, ViewBuffer};
 use crate::core::dtype::{DType, PlannedDType, ViewType};
 use crate::core::layout::ExternalLayout;
-use crate::interop::jpeg::Jpeg;
+use crate::interop::jpeg::{Alone, Jpeg};
 use crate::interop::{validate_layout, ExternalView};
 use crate::kernels::jpeg_encode;
 use image::{DynamicImage, GenericImageView, ImageBuffer, Luma, LumaA, Pixel, Rgb, Rgba};
@@ -451,7 +451,7 @@ impl ImageAdapter {
             // Use our custom TIFF decoder for floating-point support
             Self::decode_tiff(encoded_bytes)
         } else if Jpeg::is_jpeg(encoded_bytes) {
-            Jpeg::open(encoded_bytes)?.decode()
+            Jpeg::open(encoded_bytes)?.decode(&Alone)
         } else {
             // Use image crate for other formats
             let img = image::load_from_memory(encoded_bytes)?;

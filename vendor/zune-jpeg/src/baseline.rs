@@ -10,7 +10,8 @@
 //! middle if need be, is decoded by the release's loop as if never tried.
 
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::ops::Range;
+use std::sync::Mutex;
 
 use zune_core::bytestream::ZByteReaderTrait;
 use zune_core::colorspace::ColorSpace;
@@ -20,19 +21,18 @@ use crate::color_convert::neon64::{
 };
 use crate::color_convert::ycbcr_to_grayscale;
 use crate::components::Components;
-use crate::idct::neon_rows::{Layout, Plane, Spot};
-use crate::lanes::{Blocks, Room, Scan};
+use crate::idct::neon_rows::{Layout, Plane, Spot, COMPONENTS};
+use crate::lanes::{collect, with_room, Blocks, Room, Scan, Source, Stored, Tables};
 use crate::misc::{SOFMarkers, UN_ZIGZAG};
 use crate::scaled::ScaledOutput;
+use crate::team::Team;
 use crate::{JpegDecoder, JpegScale};
 
 /// Pixels up to which building the lanes' tables takes as long as they save.
 const WORTHWHILE_PIXELS: usize = 64 * 64;
-
-std::thread_local! {
-    /// What the last scan was decoded in.
-    static ROOM: RefCell<Option<Room>> = const { RefCell::new(None) };
-}
+/// Pixels from which on a decode takes long enough, a millisecond, to be worth
+/// waking other threads for.
+const LARGE: usize = 1 << 20;
 
 /// A file [`JpegDecoder::decode_sound`] is for, as its headers have it.
 struct Frame {
@@ -74,16 +74,13 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     /// What [`decode`](Self::decode) gives, sooner, or `None` where that has to
     /// be asked: the file is damaged, or of a kind that is left to it. The
     /// decoder is as it was before.
-    pub fn decode_sound(&mut self) -> Option<Vec<u8>> {
+    ///
+    /// A large image is shared out between the threads of `team`.
+    pub fn decode_sound(&mut self, team: &dyn Team) -> Option<Vec<u8>> {
         self.decode_headers().ok()?;
         let frame = self.sound_frame()?;
         let start = self.stream.position().ok()?;
-        let pixels = ROOM.with_borrow_mut(|kept| {
-            let mut room = kept.take().unwrap_or_else(Room::new);
-            let pixels = self.decode_frame(&frame, &mut room);
-            *kept = room.is_small().then_some(room);
-            pixels
-        });
+        let pixels = with_room(|room| self.decode_frame(&frame, room, team));
         self.stream.set_position(start as usize).ok()?;
         pixels
     }
@@ -154,21 +151,31 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         Some(Frame { width, height, rows, mcus, components, needed, mcu, interval })
     }
 
-    fn decode_frame(&mut self, frame: &Frame, room: &mut Room) -> Option<Vec<u8>> {
+    fn decode_frame(
+        &mut self, frame: &Frame, room: &mut Room, team: &dyn Team
+    ) -> Option<Vec<u8>> {
         let stream = &mut self.stream;
         room.take(|buffer| stream.read_bytes(buffer).unwrap_or(0))?;
-        let mut tables = Vec::with_capacity(frame.mcu.len());
+        let mut blocks = Vec::with_capacity(frame.mcu.len());
         for block in &frame.mcu {
             let component = &self.components[block.component];
             let dc = self.entropy_tables.dc_huffman.get(component.dc_huff_table)?;
             let ac = self.entropy_tables.ac_huffman.get(component.ac_huff_table)?;
-            tables.push((dc.as_ref()?, ac.as_ref()?));
+            blocks.push((dc.as_ref()?, ac.as_ref()?));
         }
         let to_blocks = |mcus: usize| mcus * frame.mcu.len();
         let (total, interval) = (to_blocks(frame.rows * frame.mcus), to_blocks(frame.interval));
-        let scan = Scan::new(room, &tables, total, interval)?;
-        match self.options.jpeg_get_scale() {
-            None => frame.decode(scan),
+        let scale = self.options.jpeg_get_scale();
+        if scale.is_none() && frame.width * frame.height >= LARGE && team.size() > 1 {
+            if let Some(stored) = Stored::decode(team, room, &blocks, total, interval) {
+                return frame.decode_stored(team, &stored);
+            }
+        }
+        let Room { data, ends, tables, lanes } = room;
+        let tables = Tables::new(tables, &blocks)?;
+        let mut scan = Scan::new(data, (0, ends), &tables, lanes, total, interval)?;
+        match scale {
+            None => frame.decode(&mut scan),
             Some(scale) => self.decode_reduced(scale, frame, scan)
         }
     }
@@ -182,7 +189,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             let mut places = (0..frame.mcus).flat_map(|at| frame.mcu.iter().map(move |block| (at, block)));
             let mut left = frame.mcus * frame.mcu.len();
             while left > 0 {
-                let blocks = scan.blocks(left).ok()?;
+                let blocks = scan.blocks(left)?;
                 left -= blocks.values.len();
                 if blocks.restart {
                     predictions.fill(0);
@@ -246,39 +253,128 @@ impl Frame {
         self.mcus * self.components[component].across * 8
     }
 
-    fn decode(&self, mut scan: Scan) -> Option<Vec<u8>> {
-        let bytes = self.width * self.needed;
-        let mut pixels = alloc::vec![0; bytes * self.height];
-        let mut rows = Rows::new(self)?;
-        // Lines of luma to a line of chroma, and those that wait: see `KEPT`.
-        let down = if self.needed == 1 { 1 } else { self.components[0].down };
-        let waiting = if down == 1 { 0 } else { down };
-        let mut done = 0;
-        for row in 1..=self.rows {
-            rows.fill(&mut scan)?;
-            let complete = match row == self.rows {
-                true => self.height,
-                false => row * self.components[0].down * 8 - waiting
-            };
-            let lines = pixels[done * bytes..complete * bytes].chunks_mut(down * bytes);
-            for (at, lines) in (done / down..).zip(lines) {
-                rows.convert(at, lines);
-            }
-            done = complete;
+    /// Lines of luma to one of chroma, for output that takes both.
+    fn pairing(&self) -> usize {
+        if self.needed == 1 { 1 } else { self.components[0].down }
+    }
+
+    /// The lines of the image in a row of MCUs.
+    fn lines(&self) -> usize {
+        self.components[0].down * 8
+    }
+
+    fn decode(&self, source: &mut impl Source) -> Option<Vec<u8>> {
+        let mut pixels = alloc::vec![0; self.width * self.needed * self.height];
+        self.render(0..self.rows, source, [0; COMPONENTS], &mut pixels)?;
+        Some(pixels)
+    }
+
+    /// The first row of MCUs whose blocks it takes to render those from `row` on.
+    fn from(&self, row: usize) -> usize {
+        if self.pairing() == 1 { row } else { row.saturating_sub(1) }
+    }
+
+    /// Write the lines of some rows of MCUs to `pixels`. `source` gives blocks
+    /// from [`Frame::from`] on, where the last DC values were `predictions`.
+    fn render(
+        &self, range: Range<usize>, source: &mut impl Source, predictions: [i32; COMPONENTS],
+        pixels: &mut [u8]
+    ) -> Option<()> {
+        let pairing = self.pairing();
+        // Lines that wait for the next row: see `KEPT`.
+        let waiting = if pairing == 1 { 0 } else { pairing };
+        let mut rows = Rows::new(self, self.from(range.start), predictions)?;
+        if rows.row < range.start {
+            rows.fill(source, false)?;
             rows.advance();
         }
+        let first = range.start * self.lines() / pairing;
+        let mut lines = pixels.chunks_mut(pairing * self.width * self.needed);
+        let mut write = |rows: &Rows, end: usize, first: &mut usize| {
+            for (at, lines) in (*first..end.div_ceil(pairing)).zip(&mut lines) {
+                rows.convert(at, lines);
+            }
+            *first = end.div_ceil(pairing);
+        };
+        let mut done = first;
+        for row in range.start + 1..=range.end {
+            rows.fill(source, true)?;
+            let end = if row == self.rows { self.height } else { row * self.lines() - waiting };
+            write(&rows, end, &mut done);
+            rows.advance();
+        }
+        if waiting > 0 && range.end < self.rows {
+            rows.fill(source, false)?;
+            write(&rows, range.end * self.lines(), &mut done);
+        }
+        Some(())
+    }
+
+    /// Have `team` render a scan it has decoded.
+    fn decode_stored(&self, team: &dyn Team, stored: &Stored) -> Option<Vec<u8>> {
+        // What each row of MCUs does to the DC values: the sum of its
+        // differences, or of those since the last restart marker in it.
+        let to_a_row = self.mcus * self.mcu.len();
+        let each = self.rows.div_ceil(team.size() * 3);
+        let bands = self.rows.div_ceil(each);
+        let sums = collect(team, bands, |band| {
+            let rows = band * each..self.rows.min((band + 1) * each);
+            let sums = rows.map(|row| self.sums(&mut stored.from(row * to_a_row), to_a_row));
+            sums.collect::<Option<Vec<_>>>()
+        })?;
+        let mut predictions = Vec::with_capacity(self.rows);
+        let mut last = [0_i32; COMPONENTS];
+        for (restart, sums) in sums.into_iter().flatten() {
+            predictions.push(last);
+            for (last, sum) in last.iter_mut().zip(sums) {
+                *last = if restart { sum } else { last.wrapping_add(sum) };
+            }
+        }
+
+        let bytes = self.width * self.needed * self.lines() * each;
+        let mut pixels = alloc::vec![0; self.width * self.needed * self.height];
+        let parts: Vec<_> = pixels.chunks_mut(bytes).map(Mutex::new).collect();
+        collect(team, bands, |band| {
+            let rows = band * each..self.rows.min((band + 1) * each);
+            let from = self.from(rows.start);
+            let mut source = stored.from(from * to_a_row);
+            let mut pixels = parts[band].lock().ok()?;
+            self.render(rows, &mut source, predictions[from], &mut pixels)
+        })?;
+        drop(parts);
         Some(pixels)
+    }
+
+    /// The sums of the DC differences of the next `count` blocks, a row of MCUs,
+    /// since the last restart marker if there is one.
+    fn sums(&self, source: &mut impl Source, count: usize) -> Option<(bool, [i32; COMPONENTS])> {
+        let mut mcu = self.mcu.iter().cycle();
+        let (mut restarted, mut sums) = (false, [0_i32; COMPONENTS]);
+        let mut left = count;
+        while left > 0 {
+            let Blocks { values, restart } = source.blocks(left)?;
+            if restart {
+                (restarted, sums) = (true, [0; COMPONENTS]);
+            }
+            for (block, place) in values.iter().zip(&mut mcu) {
+                let sum = &mut sums[place.component];
+                *sum = sum.wrapping_add(i32::from(block[0]));
+            }
+            left -= values.len();
+        }
+        Some((restarted, sums))
     }
 }
 
 impl<'a> Rows<'a> {
-    fn new(frame: &'a Frame) -> Option<Rows<'a>> {
-        let mut strides = [0; 4];
+    fn new(frame: &'a Frame, row: usize, predictions: [i32; COMPONENTS]) -> Option<Rows<'a>> {
+        let mut strides = [0; COMPONENTS];
         let mut planes = Vec::with_capacity(frame.components.len());
         for (at, component) in frame.components.iter().enumerate() {
             strides[at] = frame.stride(at);
             let lines = if at < frame.needed { KEPT + component.down * 8 } else { 0 };
-            planes.push(Plane::new(alloc::vec![0; strides[at] * lines], &component.quantization));
+            let samples = alloc::vec![0; strides[at] * lines];
+            planes.push(Plane::new(samples, &component.quantization, predictions[at]));
         }
         let spot = |&Block { component, column, row }: &Block| Spot {
             component,
@@ -287,15 +383,18 @@ impl<'a> Rows<'a> {
         };
         let mcu: Vec<_> = frame.mcu.iter().map(spot).collect();
         let layout = Layout::new(&mcu, frame.mcus, strides)?;
-        Some(Rows { frame, layout, planes, row: 0 })
+        Some(Rows { frame, layout, planes, row })
     }
 
-    /// Decode the next row of MCUs into the planes.
-    fn fill(&mut self, scan: &mut Scan) -> Option<()> {
+    /// Transform the next row of MCUs into the planes, without `luma` only its
+    /// chroma.
+    fn fill(&mut self, source: &mut impl Source, luma: bool) -> Option<()> {
+        // A plane without samples is passed over.
+        let kept = if luma { Vec::new() } else { core::mem::take(&mut self.planes[0].samples) };
         let all = self.frame.mcus * self.frame.mcu.len();
         let mut done = 0;
         while done < all {
-            let Blocks { values, restart } = scan.blocks(all - done).ok()?;
+            let Blocks { values, restart } = source.blocks(all - done)?;
             if restart {
                 self.planes.iter_mut().for_each(Plane::restart);
             }
@@ -303,6 +402,9 @@ impl<'a> Rows<'a> {
                 return None;
             }
             done += values.len();
+        }
+        if !luma {
+            self.planes[0].samples = kept;
         }
         // Repeat the image's last column over what pads its last blocks.
         for (at, component) in self.frame.components[..self.frame.needed].iter().enumerate() {

@@ -16,13 +16,14 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
 `view-buffer/tests/it/jpeg_scaled.rs`.
 
 - **`JpegDecoder::decode_sound`** (new modules `src/baseline.rs`,
-  `src/lanes.rs`, `src/idct/neon_rows.rs`; 64-bit ARM only): a second decode
+  `src/lanes.rs` with `src/lanes/shared.rs`, `src/idct/neon_rows.rs`,
+  `src/team.rs`; 64-bit ARM only): a second decode
   beside the release's, for undamaged baseline files in one scan, with 4:4:4,
   4:2:2, 4:4:0 or 4:2:0 chroma or none: most photos. It gives `decode`'s
   pixels, or `None` and leaves the decoder as it was, so a file it gives up on
   is the release's to decode, damage and all. About twice as fast (one core of
   an Apple M4 Max, us a file: COCO photos 935 to 427, 4:2:0 ones of the same
-  size 549 to 278, 11 megapixels 17,600 to 8,700). Three parts:
+  size 549 to 278, 11 megapixels 17,600 to 8,700). Four parts:
   - *The scan* is decoded by five lanes in one loop on one core, each in its
     own part, which fill each other's waits. A lane that starts in the middle
     guesses where a block starts and is believed from where the lane before it
@@ -32,6 +33,10 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
     coefficients the blocks have, columns first from the file's own order: 42
     cycles a block where the kernels for one block take about 85.
   - *Upsampling and colour* are the release's, a row of MCUs at a time.
+  - *A megapixel or more* is shared between the caller's threads (`Team`), if it
+    has any idle: each decodes a stretch of the scan from a guess, the stretches
+    are joined, and bands of rows are rendered. 11 megapixels take 2.1 ms on 14
+    cores. That holds the image's coefficients, as much memory as its pixels.
 
   Guarded by `view-buffer/tests/it/jpeg_sound.rs`: random files, extreme
   values and damaged files held to `decode`. When it was written, 108,000

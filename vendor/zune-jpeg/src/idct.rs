@@ -52,7 +52,14 @@ pub mod avx2;
 #[cfg(feature = "neon")]
 pub mod neon;
 
-#[cfg(all(feature = "neon", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "std",
+    feature = "scaled",
+    feature = "neon",
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 pub(crate) mod neon_rows;
 pub mod scalar;
 #[cfg(feature = "scaled")]

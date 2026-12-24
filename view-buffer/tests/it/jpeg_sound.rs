@@ -12,6 +12,9 @@
     reason = "holds the crate's two decodes to each other"
 )]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use view_buffer::{Alone, Team};
 use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
@@ -350,7 +353,7 @@ fn is_sound(bytes: &[u8], output: (ColorSpace, Option<JpegScale>), name: &str) -
     let Some(mut asked) = decoder(bytes, output) else {
         return false;
     };
-    let sound = asked.decode_sound();
+    let sound = asked.decode_sound(&Alone);
     let decoded = decoder(bytes, output).unwrap().decode().ok();
     assert!(
         asked.decode().ok() == decoded,
@@ -461,4 +464,69 @@ fn other_files_are_left_to_decode() {
         "b420_q100_137x121",
     ];
     assert_eq!(sound, [&photos[..], &["b420_rst_100x75"]].concat());
+}
+
+/// A thread for every piece of work, whatever size it says it has, and how many
+/// there have been.
+struct Threads(usize, AtomicUsize);
+
+impl Team for Threads {
+    fn size(&self) -> usize {
+        self.0
+    }
+
+    fn run(&self, pieces: usize, work: &(dyn Fn(usize) + Sync)) {
+        self.1.fetch_add(pieces, Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            for piece in 0..pieces {
+                scope.spawn(move || work(piece));
+            }
+        });
+    }
+}
+
+/// Images large enough to share have the same pixels from any number of
+/// threads, whatever the sampling and with or without restart markers.
+#[test]
+fn threads_that_share_an_image_give_the_pixels_of_decode() {
+    let mut random = Random(4);
+    let mut kinds = std::collections::HashSet::new();
+    for at in 0..12 {
+        let mut file = random_file(&mut random, &ORDINARY);
+        let mcu = File::mcu(file.components, file.sampling).len();
+        let (across, down) = if file.components == 1 {
+            (1, 1)
+        } else {
+            file.sampling
+        };
+        // The blocks it has, over and over, to 1.1 megapixels.
+        (file.width, file.height) = (1100 + at, 1000 + 3 * at);
+        let mcus = file.width.div_ceil(8 * across) * file.height.div_ceil(8 * down);
+        file.blocks = file
+            .blocks
+            .iter()
+            .copied()
+            .cycle()
+            .take(mcus * mcu)
+            .collect();
+        let bytes = file.write();
+        for colour in [ColorSpace::RGB, ColorSpace::Luma] {
+            let decode = |team: &dyn Team| {
+                decoder(&bytes, (colour, None))
+                    .unwrap()
+                    .decode_sound(team)
+                    .expect("a sound file")
+            };
+            let alone = decode(&Alone);
+            assert!(alone == decoder(&bytes, (colour, None)).unwrap().decode().unwrap());
+            for size in [2, 3, 16] {
+                let threads = Threads(size, AtomicUsize::new(0));
+                assert!(decode(&threads) == alone, "file {at}, {size} threads");
+                let pieces = threads.1.into_inner();
+                assert!(pieces >= 6, "file {at} was not shared: {pieces} pieces");
+            }
+        }
+        kinds.insert((file.components, file.sampling, file.interval > 0));
+    }
+    assert!(kinds.len() > 6, "{kinds:?}");
 }

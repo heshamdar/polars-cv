@@ -29,9 +29,14 @@ use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 use core::ops::Range;
 
 use crate::huffman::HuffmanTable;
+
+mod shared;
+
+pub(crate) use shared::{collect, Stored};
 
 /// Parts of the scan decoded at a time.
 const LANES: usize = 5;
@@ -220,7 +225,7 @@ fn heap<T, const N: usize>(values: Vec<T>) -> Box<[T; N]> {
 }
 
 /// The Huffman tables of a block, with the entries made of them: DC and AC.
-struct Pair {
+pub(crate) struct Pair {
     dc: Arc<HuffmanTable>,
     ac: Arc<HuffmanTable>,
     entries: Box<[[Entry; ENTRIES]; 2]>
@@ -241,7 +246,7 @@ impl Pair {
 }
 
 /// The tables of a scan, by its blocks.
-struct Tables<'t> {
+pub(crate) struct Tables<'t> {
     /// For each block of an MCU, its tables.
     mcu: Vec<&'t Pair>,
     /// For each block a lane has room for, the entries that follow it.
@@ -262,7 +267,7 @@ pub(crate) type BlockTables<'a> = (&'a Arc<HuffmanTable>, &'a Arc<HuffmanTable>)
 
 impl<'t> Tables<'t> {
     /// The tables of an MCU's blocks, `kept` being those of the last scan.
-    fn new(kept: &'t mut Vec<Pair>, blocks: &[BlockTables]) -> Option<Tables<'t>> {
+    pub(crate) fn new(kept: &'t mut Vec<Pair>, blocks: &[BlockTables]) -> Option<Tables<'t>> {
         let place = |kept: &[Pair], (dc, ac): &BlockTables| {
             kept.iter().position(|pair| pair.is_of(dc, ac))
         };
@@ -401,7 +406,7 @@ fn moved(place: usize, entry: Entry) -> usize {
     (place + (entry >> 25 & 127) as usize) & (entry as i64 >> 57) as usize
 }
 
-struct Lane {
+pub(crate) struct Lane {
     reader: Reader,
     /// Where its next value goes, 64 places to a block.
     place: usize,
@@ -479,15 +484,20 @@ impl Lane {
         if sound && over.is_some_and(|over| over < 8) { Ok(()) } else { Err(Unsound) }
     }
 
-    /// Run on until a block starts where one of the first of `later` does, at
+    /// The bits its first `count` blocks start at, `first` being the first one's.
+    fn starts(&self, first: usize, count: usize) -> impl Iterator<Item = usize> + '_ {
+        let after = self.after[..self.block().min(count).max(1) - 1].iter();
+        core::iter::once(first).chain(after.map(|after| after.bit()))
+    }
+
+    /// Run on until a block starts where one of a later lane's first does, at
     /// the same place in an MCU: which one, or `None` if there is no such block
-    /// among those `later` kept the starts of.
-    fn meet(&mut self, later: &Lane, data: &[u8], tables: &Tables) -> Option<usize> {
-        let (mcu, guess) = (tables.mcu.len(), self.stop * 8);
-        let mut starts = (0..later.block().min(KEPT)).map(|block| match block {
-            0 => (block, guess),
-            _ => (block, later.after[block - 1].bit())
-        });
+    /// among those whose `starts` were kept.
+    fn meet(
+        &mut self, starts: impl Iterator<Item = usize>, data: &[u8], tables: &Tables
+    ) -> Option<usize> {
+        let mcu = tables.mcu.len();
+        let mut starts = starts.enumerate();
         let (mut block, mut start) = starts.next()?;
         while self.block() < MOST_BLOCKS {
             let bit = self.reader.bit();
@@ -505,13 +515,15 @@ impl Lane {
 }
 
 /// A function that runs some lanes until one of them comes to its stop or to
-/// [`MOST_BLOCKS`], or, with `RECORD`, until all have the starts of [`KEPT`]
+/// [`MOST_BLOCKS`], or, with `RECORD`, until all have the starts of `kept`
 /// blocks. The state is in locals: arrays of it the compiler keeps in memory.
 macro_rules! lanes {
     ($name:ident, $n:literal: $($lane:ident $bits:ident $from:ident $place:ident $entries:ident
         $damaged:ident $data:ident $values:ident $after:ident),+) => {
         #[inline(never)]
-        fn $name<const RECORD: bool>(data: &[u8], tables: &Tables, lanes: [&mut Lane; $n]) {
+        fn $name<const RECORD: bool>(
+            data: &[u8], tables: &Tables, lanes: [&mut Lane; $n], kept: usize
+        ) {
             let order = tables.order();
             let [$($lane),+] = lanes;
             $(
@@ -535,7 +547,7 @@ macro_rules! lanes {
                 // Two of the longest codes with their values are in reach.
                 $(step!(tables, order, RECORD, $bits, $from, $place, $entries, $damaged, $values, $after);)+
                 $(step!(tables, order, RECORD, $bits, $from, $place, $entries, $damaged, $values, $after);)+
-                if (0 $(| $place)+) >= MOST_BLOCKS * 64 || (RECORD $(&& $place >= KEPT * 64)+) {
+                if (0 $(| $place)+) >= MOST_BLOCKS * 64 || (RECORD $(&& $place >= kept * 64)+) {
                     break;
                 }
             }
@@ -557,12 +569,12 @@ lanes!(five, 5: a ab af ap ae ad aa av ar, b bb bf bp be bd ba bv br, c cb cf cp
     d db df dp de dd da dv dr, e eb ef ep ee ed ea ev er);
 
 /// Run the lanes that are going until one of them no longer is. `false` if there
-/// are none. `guessed` lanes keep the starts of their first blocks.
-fn run(data: &[u8], tables: &Tables, lanes: &mut [Lane], guessed: bool) -> bool {
+/// are none. Each keeps the starts of its first `kept` blocks.
+fn run(data: &[u8], tables: &Tables, lanes: &mut [Lane], kept: usize) -> bool {
     let mut record = false;
     let mut going = Vec::with_capacity(LANES);
     for lane in lanes.iter_mut().filter(|lane| lane.is_going()) {
-        record |= guessed && lane.block() < KEPT;
+        record |= lane.block() < kept;
         going.push(lane);
     }
     /// The function for as many lanes as are going.
@@ -571,8 +583,8 @@ fn run(data: &[u8], tables: &Tables, lanes: &mut [Lane], guessed: bool) -> bool 
             $(going = match going.try_into() {
                 Ok(lanes) => {
                     match record {
-                        true => $lanes::<true>(data, tables, lanes),
-                        false => $lanes::<false>(data, tables, lanes)
+                        true => $lanes::<true>(data, tables, lanes, kept),
+                        false => $lanes::<false>(data, tables, lanes, kept)
                     }
                     return true;
                 }
@@ -584,25 +596,40 @@ fn run(data: &[u8], tables: &Tables, lanes: &mut [Lane], guessed: bool) -> bool 
     false
 }
 
-/// What a scan is decoded in. Worth keeping between images: it comes to about a
-/// megabyte, and new memory costs a page fault for every few blocks.
+std::thread_local! {
+    /// What the last scan was decoded in.
+    static LAST: RefCell<Option<Room>> = const { RefCell::new(None) };
+}
+
+/// Have `work` done in this thread's room. It is kept between images: it comes
+/// to about a megabyte, and new memory costs a page fault for every few blocks.
+pub(crate) fn with_room<R>(work: impl FnOnce(&mut Room) -> R) -> R {
+    let mut room = LAST.take().unwrap_or_else(Room::new);
+    let result = work(&mut room);
+    if room.data.capacity() <= 4 << 20 {
+        LAST.set(Some(room));
+    }
+    result
+}
+
+/// What a scan is decoded in.
 pub(crate) struct Room {
     /// The scan without its stuffed bytes and markers, then zeros.
-    data: Vec<u8>,
+    pub(crate) data: Vec<u8>,
     /// Where the data of each restart interval end: of the whole scan if there
     /// are no restart markers.
-    ends: Vec<usize>,
+    pub(crate) ends: Vec<usize>,
     /// The tables of the last scan. Many files have the same, a table then being
     /// the same `Arc` (`HuffmanTable::shared`).
-    tables: Vec<Pair>,
-    lanes: [Lane; LANES]
+    pub(crate) tables: Vec<Pair>,
+    pub(crate) lanes: [Lane; LANES]
 }
 
 /// Zeros after the data, so that no lane has to look out for its end.
 const PADDING: usize = 64;
 
 impl Room {
-    pub(crate) fn new() -> Room {
+    fn new() -> Room {
         let lanes = core::array::from_fn(|_| Lane::new());
         Room { data: Vec::new(), ends: Vec::new(), tables: Vec::new(), lanes }
     }
@@ -642,11 +669,6 @@ impl Room {
             }
             buffer[0] = 0xff;
         }
-    }
-
-    /// Whether what is kept is small enough to keep.
-    pub(crate) fn is_small(&self) -> bool {
-        self.data.capacity() <= 4 << 20
     }
 }
 
@@ -707,20 +729,24 @@ fn first_ff(bytes: &[u8; 32]) -> Option<usize> {
 /// A scan being decoded, a few thousand blocks at a time.
 pub(crate) struct Scan<'t> {
     data: &'t [u8],
-    tables: Tables<'t>,
+    tables: &'t Tables<'t>,
     lanes: &'t mut [Lane; LANES],
     /// Where the data of the restart intervals not begun yet end, and how many
     /// blocks there are to one, and in all of them.
     ends: &'t [usize],
     interval: usize,
     waiting: usize,
-    /// Where the data of this interval end.
+    /// Where the data of this interval end, and from where on its blocks are
+    /// counted, not left to lanes.
     end: usize,
+    limit: usize,
     /// Its blocks not decoded yet, the bit the first of them starts at, and its
     /// number in its MCU.
     left: usize,
     bit: usize,
     in_mcu: usize,
+    /// About how many bytes make a lane's share.
+    share: usize,
     /// The blocks that are decoded and not handed out, in order.
     ready: VecDeque<Ready>
 }
@@ -742,48 +768,57 @@ pub(crate) struct Blocks<'a> {
     pub(crate) restart: bool
 }
 
-impl<'t> Scan<'t> {
-    /// The scan in `room`, of `total` blocks, `interval` of them to a restart
-    /// interval. `blocks` are the tables of an MCU's blocks, in order.
-    pub(crate) fn new(
-        room: &'t mut Room, blocks: &[BlockTables], total: usize, interval: usize
-    ) -> Option<Scan<'t>> {
-        let Room { data, ends, tables, lanes } = room;
-        if ends.len() != total.div_ceil(interval) {
-            return None;
-        }
-        let tables = Tables::new(tables, blocks)?;
-        Some(Scan {
-            data,
-            tables,
-            lanes,
-            ends,
-            interval,
-            waiting: total,
-            end: 0,
-            left: 0,
-            bit: 0,
-            in_mcu: 0,
-            ready: VecDeque::new()
-        })
-    }
+/// What gives the blocks of a scan, in order.
+pub(crate) trait Source {
+    /// The next blocks, at least one and up to `most`, or `None` if the scan
+    /// turns out not to be sound.
+    fn blocks(&mut self, most: usize) -> Option<Blocks<'_>>;
+}
 
-    /// The scan's next blocks: at least one, `most` if they are at hand.
-    pub(crate) fn blocks(&mut self, most: usize) -> Result<Blocks<'_>, Unsound> {
+impl Source for Scan<'_> {
+    fn blocks(&mut self, most: usize) -> Option<Blocks<'_>> {
         while self.ready.front().map_or(true, |ready| ready.blocks.is_empty()) {
             if self.ready.pop_front().is_none() {
                 let several = self.left == 0 && self.ends.len() > 1;
-                match several && self.interval <= MOST_BLOCKS {
-                    true => self.decode_intervals()?,
-                    false => self.decode_parts()?
-                }
+                let decoded = match several && self.interval <= MOST_BLOCKS {
+                    true => self.decode_intervals(),
+                    false => self.decode_parts(KEPT)
+                };
+                decoded.ok()?;
             }
         }
         let Ready { lane, blocks, restart } = &mut self.ready[0];
         let taken = blocks.start..blocks.end.min(blocks.start + most);
         blocks.start = taken.end;
         let values = &self.lanes[*lane].values.as_chunks().0[taken];
-        Ok(Blocks { values, restart: core::mem::take(restart) })
+        Some(Blocks { values, restart: core::mem::take(restart) })
+    }
+}
+
+impl<'t> Scan<'t> {
+    /// `total` blocks of a scan, `interval` of them to a restart interval. Their
+    /// data are those of [`Room::take`] from byte `start` on, the intervals'
+    /// having these `ends`.
+    pub(crate) fn new(
+        data: &'t [u8], (start, ends): (usize, &'t [usize]), tables: &'t Tables<'t>,
+        lanes: &'t mut [Lane; LANES], total: usize, interval: usize
+    ) -> Option<Scan<'t>> {
+        let bytes = ends.last()?.checked_sub(start)?;
+        (ends.len() == total.div_ceil(interval)).then(|| Scan {
+            data,
+            tables,
+            lanes,
+            ends,
+            interval,
+            waiting: total,
+            end: start,
+            limit: start,
+            left: 0,
+            bit: 0,
+            in_mcu: 0,
+            share: bytes * SHARE / total,
+            ready: VecDeque::new()
+        })
     }
 
     /// Go on to the next restart interval: it starts where the last one ends.
@@ -793,7 +828,7 @@ impl<'t> Scan<'t> {
         self.left = self.waiting.min(self.interval);
         self.waiting -= self.left;
         (self.bit, self.in_mcu) = (self.end * 8, 0);
-        self.end = end;
+        (self.end, self.limit) = (end, end.saturating_sub(TAIL));
         Some(())
     }
 
@@ -813,34 +848,35 @@ impl<'t> Scan<'t> {
                 }
                 if let Some((ready, end)) = doing[at].take() {
                     let blocks = &self.ready[ready].blocks;
-                    self.lanes[at].finish(blocks, end, self.data, &self.tables)?;
+                    self.lanes[at].finish(blocks, end, self.data, self.tables)?;
                 }
                 let first = self.lanes[at].block();
                 if next < count && first + self.interval <= MOST_BLOCKS {
                     self.next_interval().ok_or(Unsound)?;
                     let blocks = first..first + core::mem::take(&mut self.left);
                     self.ready[next] = Ready { lane: at, blocks, restart: true };
-                    let stop = self.end.saturating_sub(TAIL);
-                    self.lanes[at].start(self.data, self.bit, stop);
+                    self.lanes[at].start(self.data, self.bit, self.limit);
                     doing[at] = Some((next, self.end));
                     next += 1;
                 }
             }
-            if !run(self.data, &self.tables, self.lanes, false) && doing.iter().all(Option::is_none) {
+            let ran = run(self.data, self.tables, self.lanes, 0);
+            if !ran && doing.iter().all(Option::is_none) {
                 return if next == count { Ok(()) } else { Err(Unsound) };
             }
         }
     }
 
     /// Decode the next few thousand blocks of a restart interval, or of a scan
-    /// without them, a part in each lane.
-    fn decode_parts(&mut self) -> Result<(), Unsound> {
+    /// without them, a part in each lane. The lanes keep the starts of their
+    /// first `kept` blocks.
+    fn decode_parts(&mut self, kept: usize) -> Result<(), Unsound> {
         let restart = self.left == 0;
         if restart {
             self.next_interval().ok_or(Unsound)?;
         }
-        let (data, tables, from) = (self.data, &self.tables, self.bit / 8);
-        let parted = self.end.saturating_sub(from + TAIL);
+        let (data, tables, from) = (self.data, self.tables, self.bit / 8);
+        let parted = self.limit.saturating_sub(from);
         let count = parted.div_ceil(SMALLEST_PART).min(LANES);
         if count == 0 {
             // The last blocks, which are counted.
@@ -854,7 +890,7 @@ impl<'t> Scan<'t> {
             return if self.left == 0 { Ok(()) } else { Err(Unsound) };
         }
         let lanes = &mut self.lanes[..count];
-        let part = (parted * SHARE / self.left).max(SMALLEST_PART).min(parted / count);
+        let part = self.share.max(SMALLEST_PART).min(parted / count);
         let starts = (from..).step_by(part);
         for (at, (lane, start)) in lanes.iter_mut().zip(starts).enumerate() {
             // A guess is taken for the start of an MCU.
@@ -862,7 +898,7 @@ impl<'t> Scan<'t> {
             lane.clear(block);
             lane.start(data, bit, start + part);
         }
-        while run(data, tables, lanes, true) {}
+        while run(data, tables, lanes, kept) {}
 
         // A lane's blocks count from where the lane before met it, up to where
         // it meets the next.
@@ -870,7 +906,10 @@ impl<'t> Scan<'t> {
         for at in 0..count {
             let [lane, later @ ..] = &mut lanes[at..] else { break };
             lane.finish_block(data, tables);
-            let met = later.first().and_then(|later| lane.meet(later, data, tables));
+            let guess = lane.stop * 8;
+            let met = later
+                .first()
+                .and_then(|later| lane.meet(later.starts(guess, KEPT), data, tables));
             let blocks = first..lane.block();
             if lane.damaged > first || blocks.len() > self.left {
                 return Err(Unsound);

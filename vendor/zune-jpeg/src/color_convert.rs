@@ -518,11 +518,9 @@ mod tests {
 
             let mut got0 = vec![0u8; width * 4];
             let mut got1 = vec![0u8; width * 4];
-            unsafe {
-                ycbcr_h1v2_pair_neon::<4, true>(
-                    &yt, &yb, &cbi, &cbn, &cbf, &cri, &crn, &crf, &mut got0, Some(&mut got1), width
-                );
-            }
+            ycbcr_h1v2_pair_neon::<4, true>(
+                &yt, &yb, &cbi, &cbn, &cbf, &cri, &crn, &crf, &mut got0, Some(&mut got1), width
+            );
             assert_eq!(got0, exp0, "h1v2 top row mismatch width={width}");
             assert_eq!(got1, exp1, "h1v2 bottom row mismatch width={width}");
 
@@ -535,12 +533,10 @@ mod tests {
             row_bgra(&yt, &cb_hv[..width], &cr_hv[..width], &mut exp0, width);
             row_bgra(&yb, &cb_hv[width..], &cr_hv[width..], &mut exp1, width);
 
-            unsafe {
-                ycbcr_h2v2_pair_neon::<4, true>(
-                    &yt, &yb, &cbi[..cw], &cbn[..cw], &cbf[..cw],
-                    &cri[..cw], &crn[..cw], &crf[..cw], &mut got0, Some(&mut got1), width
-                );
-            }
+            ycbcr_h2v2_pair_neon::<4, true>(
+                &yt, &yb, &cbi[..cw], &cbn[..cw], &cbf[..cw],
+                &cri[..cw], &crn[..cw], &crf[..cw], &mut got0, Some(&mut got1), width
+            );
             assert_eq!(got0, exp0, "h2v2 top row mismatch width={width}");
             assert_eq!(got1, exp1, "h2v2 bottom row mismatch width={width}");
         }

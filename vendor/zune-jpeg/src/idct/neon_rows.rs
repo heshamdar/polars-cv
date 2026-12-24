@@ -10,8 +10,10 @@
 //!   one lane of a register, multiplied by its weights in four lines of its
 //!   column at once. That needs no reordering and no transpose. The other four
 //!   lines are the even part less the odd part.
-//! - **16 bits are enough** for coefficients up to [`MOST`], and a DC value up to
-//!   [`MOST_DC`]: see [`run`]. Any other block goes to the kernel for one.
+//! - **16 bits are enough** for coefficients up to [`MOST`] and a DC value up to
+//!   [`MOST_DC`] (see [`run`]), and for larger ones while they are few (see
+//!   [`fit_as_few`]): the hard edges of text and drawings. Any other block goes to
+//!   the kernel for one.
 
 use alloc::vec::Vec;
 use core::arch::aarch64::*;
@@ -27,8 +29,8 @@ const MOST: u32 = 540;
 const MOST_DC: i32 = 4096;
 /// Blocks sorted at a time, so that a count of them fits a byte.
 const SORTED: usize = 255;
-/// Components of a frame.
-const COMPONENTS: usize = 4;
+/// The most components of a frame.
+pub(crate) const COMPONENTS: usize = 4;
 
 /// The place in the file's order of each position in a block.
 const PLACE: [usize; 64] = {
@@ -77,10 +79,13 @@ pub(crate) struct Plane {
 }
 
 impl Plane {
-    /// `quantization` is in natural order. A plane without samples takes none
-    /// of its blocks: its component is not needed.
-    pub(crate) fn new(samples: Vec<i16>, quantization: &[i32; 64]) -> Plane {
-        Plane { samples, quantization: Quantization::new(quantization), prediction: 0 }
+    /// `quantization` is in natural order, and `prediction` the DC value of the
+    /// block before the first. A plane without samples takes none of its blocks:
+    /// its component is not needed.
+    pub(crate) fn new(
+        samples: Vec<i16>, quantization: &[i32; 64], prediction: i32
+    ) -> Plane {
+        Plane { samples, quantization: Quantization::new(quantization), prediction }
     }
 
     /// The next block's DC value is not the difference to the last one's.
@@ -167,18 +172,16 @@ impl Layout {
             });
             let mut work = Work { blocks, places, dc: &dc, strides: &self.strides, planes };
             macro_rules! run {
-                ($($kind:literal: $reach:literal, $columns:literal;)+) => {$(
+                ($($kind:literal: $reach:literal)+) => {$(
                     const { assert!(REACHES[$kind] == $reach) };
                     let list = &lists[$kind][..(counts >> (8 * $kind)) as u8 as usize];
                     // SAFETY: NEON as above. A needed plane was found to hold
                     // all that the layout's blocks reach into, and the lists
                     // have the blocks of needed planes only.
-                    unsafe { run::<$kind, $reach, $columns>(list, &mut work) };
+                    unsafe { run::<$reach>(list, &mut work) };
                 )+};
             }
-            run! {
-                0: 1, 1; 1: 3, 2; 2: 10, 4; 3: 15, 5; 4: 21, 6; 5: 28, 7; 6: 43, 8; 7: 64, 8;
-            }
+            run!(0: 1 1: 3 2: 10 3: 15 4: 21 5: 28 6: 43 7: 64);
         }
         for (plane, state) in planes.iter_mut().zip(state) {
             plane.prediction = state.0;
@@ -236,23 +239,19 @@ static WEIGHTS: [[i16; 8]; 4] = [
     [6437, -11362, 2261, 9633, 2260, -6436, 9633, -11363]
 ];
 /// libjpeg's factors for the second pass, taken by lane.
-static FACTORS: [[i16; 8]; 3] = [
-    [8192, 4433, 0, 0, 10703, -10704, 0, 0],
-    [-6436, 9633, 6437, -4927, -7373, 4926, -4176, -20995],
-    [4177, 11363, 9633, -2259, 6437, -11362, 2260, -6436]
+static FACTORS: [[i16; 8]; 2] = [
+    [8192, 4433, 10703, -10704, 4177, 0, 0, 0],
+    [-6436, 9633, 6437, -4927, -7373, 4926, -4176, -20995]
 ];
 /// 128 at the scale of the second pass's sums, as 32-bit values.
 static BIAS: [i16; 8] = [0, 512, 0, 512, 0, 512, 0, 512];
-/// The weights of row 1's, or column 1's, coefficient in all eight lines.
-static LINE: [i16; 8] = [11363, 9633, 6437, 2260, -2260, -6437, -9633, -11363];
 
 /// The tables in registers. They go through `black_box`: knowing them, the
 /// compiler builds some anew for every block.
 struct Constants {
     weights: [int16x8_t; 4],
-    factors: [int16x8_t; 3],
+    factors: [int16x8_t; 2],
     bias: int32x4_t,
-    line: int16x8_t,
     eighth: int16x8_t
 }
 
@@ -262,12 +261,11 @@ impl Constants {
     fn new() -> Constants {
         let load = |values: &'static [i16; 8]| load_words(black_box(values));
         let [a, b, c, d] = &WEIGHTS;
-        let [e, f, g] = &FACTORS;
+        let [e, f] = &FACTORS;
         Constants {
             weights: [load(a), load(b), load(c), load(d)],
-            factors: [load(e), load(f), load(g)],
+            factors: [load(e), load(f)],
             bias: vreinterpretq_s32_s16(load(&BIAS)),
-            line: load(&LINE),
             eighth: black_box(vdupq_n_s16(1 << 12))
         }
     }
@@ -288,11 +286,11 @@ fn add_product<const LANE: i32>(
 /// The first pass. `values` are the coefficients, times 32, in the file's order;
 /// register `c` of the result is column `c`, lines 0 1 2 3 7 6 5 4.
 ///
-/// `KIND` and `COLUMNS` make each copy have one caller, [`run`]'s, so that the
-/// compiler puts it there and the registers stay registers. The same for [`rows`].
+/// Each copy has one caller, [`run`] with the same `REACH`: so the compiler puts it
+/// there, and the registers stay registers. The same goes for [`rows`].
 #[inline]
 #[target_feature(enable = "neon")]
-fn columns<const KIND: usize, const REACH: usize, const COLUMNS: usize>(
+fn columns<const REACH: usize>(
     values: &[int16x8_t; 8], dc: i32, constants: &Constants
 ) -> [int16x8_t; 8] {
     let [w04, w26, w13, w57] = constants.weights;
@@ -374,53 +372,28 @@ fn sub(a: Sums, b: Sums) -> Sums {
 }
 
 /// The second pass, on eight lines at once, one to a lane. `q` are the first
-/// pass's columns, zero from `COLUMNS` on. The result is clamped to 0..=255: two
-/// columns of samples to a register, in the lines' order.
+/// pass's columns: the compiler leaves out the terms of those that `REACH` makes
+/// zero. The result is clamped to 0..=255, two columns of samples to a register,
+/// in the lines' order. The names are those of libjpeg.
 #[inline]
 #[target_feature(enable = "neon")]
-fn rows<const KIND: usize, const REACH: usize, const COLUMNS: usize>(
-    q: &[int16x8_t; 8], constants: &Constants
-) -> [uint8x16_t; 4] {
-    let [f0, f1, f2] = constants.factors;
+fn rows<const REACH: usize>(q: &[int16x8_t; 8], constants: &Constants) -> [uint8x16_t; 4] {
+    let [f0, f1] = constants.factors;
     let first = mla::<0>((constants.bias, constants.bias), q[0], f0);
-    let (sum, difference) = match COLUMNS {
-        0..=4 => (first, first),
-        _ => (mla::<0>(first, q[4], f0), mls::<0>(first, q[4], f0))
-    };
-    let even = if COLUMNS <= 6 {
-        [
-            mla::<4>(sum, q[2], f0),
-            mla::<1>(difference, q[2], f0),
-            mls::<1>(difference, q[2], f0),
-            mls::<4>(sum, q[2], f0)
-        ]
-    } else {
-        let outer = mla::<1>(mul::<4>(q[2], f0), q[6], f0);
-        let inner = mla::<5>(mul::<1>(q[2], f0), q[6], f0);
-        [add(sum, outer), add(difference, inner), sub(difference, inner), sub(sum, outer)]
-    };
-    let odd = if COLUMNS <= 5 {
-        [
-            mla::<2>(mul::<1>(q[1], f2), q[3], f2),
-            mla::<3>(mul::<2>(q[1], f2), q[3], f2),
-            mla::<5>(mul::<4>(q[1], f2), q[3], f2),
-            mla::<7>(mul::<6>(q[1], f2), q[3], f2)
-        ]
-    } else {
-        // libjpeg's odd part, whose names these are.
-        let z3 = if COLUMNS == 8 { vaddq_s16(q[7], q[3]) } else { q[3] };
-        let z4 = vaddq_s16(q[5], q[1]);
-        let a = mla::<1>(mul::<0>(z3, f1), z4, f1);
-        let b = mla::<2>(mul::<1>(z3, f1), z4, f1);
-        let (mut tmp0, mut tmp3) = (mla::<4>(a, q[1], f1), mla::<5>(b, q[1], f1));
-        if COLUMNS == 8 {
-            tmp0 = mla::<3>(tmp0, q[7], f1);
-            tmp3 = mla::<4>(tmp3, q[7], f1);
-        }
-        let tmp2 = mla::<0>(mla::<7>(a, q[5], f1), q[3], f2);
-        let tmp1 = mla::<7>(mla::<6>(b, q[5], f1), q[3], f1);
-        [tmp3, tmp2, tmp1, tmp0]
-    };
+    let (tmp0, tmp1) = (mla::<0>(first, q[4], f0), mls::<0>(first, q[4], f0));
+    let tmp2 = mla::<3>(mul::<1>(q[2], f0), q[6], f0);
+    let tmp3 = mla::<1>(mul::<2>(q[2], f0), q[6], f0);
+    let even = [add(tmp0, tmp3), add(tmp1, tmp2), sub(tmp1, tmp2), sub(tmp0, tmp3)];
+
+    let (z3, z4) = (vaddq_s16(q[7], q[3]), vaddq_s16(q[5], q[1]));
+    let a = mla::<1>(mul::<0>(z3, f1), z4, f1);
+    let b = mla::<2>(mul::<1>(z3, f1), z4, f1);
+    let tmp0 = mla::<3>(mla::<4>(a, q[1], f1), q[7], f1);
+    let tmp1 = mla::<7>(mla::<6>(b, q[5], f1), q[3], f1);
+    let tmp2 = mla::<4>(mla::<7>(a, q[5], f1), q[3], f0);
+    let tmp3 = mla::<4>(mla::<5>(b, q[1], f1), q[7], f1);
+    let odd = [tmp3, tmp2, tmp1, tmp0];
+
     // The high halves are a shift right by 16 of the 18 there are to do.
     let left = |c: usize| {
         vaddhn_high_s32(vaddhn_s32(even[c].0, odd[c].0), even[c].1, odd[c].1)
@@ -485,9 +458,7 @@ struct Work<'a> {
 /// stride apart, have to lie inside its component's samples.
 #[inline(never)]
 #[target_feature(enable = "neon")]
-unsafe fn run<const KIND: usize, const REACH: usize, const COLUMNS: usize>(
-    list: &[u8], work: &mut Work
-) {
+unsafe fn run<const REACH: usize>(list: &[u8], work: &mut Work) {
     let constants = Constants::new();
     for &at in list {
         let (block, (start, component)) =
@@ -500,7 +471,7 @@ unsafe fn run<const KIND: usize, const REACH: usize, const COLUMNS: usize>(
             // SAFETY: line 0 to 7 of the block, eight samples: the caller's again.
             unsafe { vst1q_u16(out.add(line * stride).cast(), samples) };
         };
-        if KIND == 0 {
+        if REACH == 1 {
             let sample = (dc.wrapping_add(128 * 8 + 4) >> 3).clamp(0, 255) as u16;
             (0..8).for_each(|line| store(line, vdupq_n_u16(sample)));
             continue;
@@ -515,29 +486,14 @@ unsafe fn run<const KIND: usize, const REACH: usize, const COLUMNS: usize>(
             over = vorrq_s16(over, vqrdmulhq_s16(coefficients, limits));
             *value = vmulq_s16(coefficients, load(&plane.quantization.scaled, at * 8));
         }
-        let over = vmaxvq_u16(vreinterpretq_u16_s16(over)) != 0;
-        if over || dc.wrapping_add(MOST_DC) as u32 > 2 * MOST_DC as u32 {
+        let over = vmaxvq_u16(vreinterpretq_u16_s16(over)) != 0
+            || dc.wrapping_add(MOST_DC) as u32 > 2 * MOST_DC as u32;
+        if over && !fit_as_few(block, dc, &plane.quantization) {
             transform_one(block, dc, plane, start, stride);
             continue;
         }
-        if KIND == 1 {
-            // A step across and a step down. A sample is their parts and the
-            // DC's added up, 32 times too large.
-            let values = vshrq_n_s16::<1>(values[0]);
-            let across = vqdmulhq_laneq_s16::<1>(constants.line, values);
-            let down = vqrdmulhq_laneq_s16::<2>(constants.line, values);
-            let down = vaddq_s16(down, vdupq_n_s16((dc * 4 + 128 * 32) as i16));
-            macro_rules! lines {
-                ($($line:literal)+) => {$(
-                    let sum = vaddq_s16(across, vdupq_laneq_s16::<$line>(down));
-                    store($line, vmovl_u8(vqrshrun_n_s16::<5>(sum)));
-                )+};
-            }
-            lines!(0 1 2 3 4 5 6 7);
-            continue;
-        }
-        let columns = columns::<KIND, REACH, COLUMNS>(&values, dc, &constants);
-        let [a, b, c, d] = rows::<KIND, REACH, COLUMNS>(&columns, &constants);
+        let columns = columns::<REACH>(&values, dc, &constants);
+        let [a, b, c, d] = rows::<REACH>(&columns, &constants);
         let (left, right) = (uint8x16x2_t(a, b), uint8x16x2_t(c, d));
         for (half, turn) in TURN.iter().enumerate() {
             let turn = load_bytes(turn);
@@ -548,6 +504,23 @@ unsafe fn run<const KIND: usize, const REACH: usize, const COLUMNS: usize>(
             }
         }
     }
+}
+
+/// Whether a block with larger values fits 16 bits all the same: each does once
+/// it is multiplied by 32, and there are too few to add up to more.
+///
+/// No weight is over 11363 / 8192, and the DC value's is 1. So with this sum the
+/// first pass gives at most 32766, columns 7 and 3 together, or 5 and 1, at most
+/// 32767, and the 32-bit sums of the second pass stay under 2^30.
+#[cold]
+#[inline(never)]
+fn fit_as_few(block: &[i16; 64], dc: i32, quantization: &Quantization) -> bool {
+    let (mut sum, mut most) = (0, 0);
+    for (&value, &to) in block.iter().zip(&UN_ZIGZAG).skip(1) {
+        let value = i32::from(value).wrapping_mul(quantization.natural[to]).unsigned_abs();
+        (sum, most) = (sum + u64::from(value), value.max(most));
+    }
+    most <= 1023 && u64::from(dc.unsigned_abs()) * 8192 + sum * 11363 <= 32766 * 2048
 }
 
 /// Transform a block with values out of the ordinary, in 32 bits.

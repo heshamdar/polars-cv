@@ -344,10 +344,18 @@ pub use crate::decoder::{
     ScanlineDecodeSession, ScanlineReadStatus, ScanlineStatus
 };
 pub use crate::marker::Marker;
+pub use crate::team::Team;
 pub use zune_core::options::JpegScale;
 mod ac_pairs;
 mod alloc_util;
-#[cfg(all(feature = "std", feature = "scaled", feature = "neon", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "std",
+    feature = "scaled",
+    feature = "neon",
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 mod baseline;
 mod bitstream;
 #[cfg(feature = "arith")]
@@ -365,7 +373,14 @@ mod huffman_recovery_tests;
 mod idct;
 #[cfg(fuzzing)]
 pub mod idct;
-#[cfg(all(feature = "std", feature = "scaled", feature = "neon", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "std",
+    feature = "scaled",
+    feature = "neon",
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 mod lanes;
 mod lossless;
 #[cfg(feature = "arith")]
@@ -378,6 +393,7 @@ mod misc;
 mod recovery_tests;
 #[cfg(feature = "scaled")]
 mod scaled;
+mod team;
 mod unsafe_utils;
 mod unsafe_utils_avx2;
 mod unsafe_utils_neon;

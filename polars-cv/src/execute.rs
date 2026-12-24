@@ -16,6 +16,7 @@ use view_buffer::{ImageAdapter, Jpeg, JpegScale, PlannedDType, ViewBuffer};
 use crate::formats::sink::Sink;
 use crate::formats::source::{ChannelLayout, Source};
 use crate::formats::Format as _;
+use crate::row_split::Idle;
 
 /// What a node's leading steps let its image decode skip, settled once when
 /// the graph compiles (`graph::compiled::compile`) and passed to every row's
@@ -102,7 +103,7 @@ fn decode_jpeg_reduced(jpeg: Jpeg, rule: Option<ScaleRule>, luma: bool) -> Optio
     if !within_budget {
         return None;
     }
-    let buf = jpeg.decode_reduced(scale, luma).ok()?;
+    let buf = jpeg.decode_reduced(scale, luma, &Idle).ok()?;
     let (Some(ScaleRule::Cover { .. }), Some(scale)) = (rule, scale) else {
         return Some(buf);
     };
@@ -144,11 +145,11 @@ fn decode_jpeg(
         (None, None, _) => None,
     };
     if rule.is_none() && !hint.luma {
-        return Ok((jpeg.decode()?, tag));
+        return Ok((jpeg.decode(&Idle)?, tag));
     }
     let buf = match decode_jpeg_reduced(jpeg, rule, hint.luma) {
         Some(buf) => buf,
-        None => Jpeg::open(bytes)?.decode()?,
+        None => Jpeg::open(bytes)?.decode(&Idle)?,
     };
     Ok((buf, tag))
 }
