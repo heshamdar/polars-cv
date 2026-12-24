@@ -192,12 +192,14 @@ fn damage_in_a_later_chunk_is_not_read() {
 }
 
 #[test]
-fn a_truncated_file_still_fails() {
-    // `png` reads ahead of the rows it returns, so a file cut short is refused
-    // by the partial decode too (the caller then reports the full decode's
-    // error): truncation behaves as before.
+fn a_file_cut_short_fails_in_the_kept_rows_alone() {
+    // As damage does: what is missing past the kept rows' data is never asked
+    // for, while the full decode refuses the file.
     let (bytes, _, _) = chunked_png();
+    let want = first_rows(&ImageAdapter::decode(&bytes).unwrap(), 8);
     let cut = &bytes[..bytes.len() / 2];
     assert!(ImageAdapter::decode(cut).is_err());
-    assert!(ImageAdapter::decode_png_rows(cut, 8, 0).is_none());
+    let rows = ImageAdapter::decode_png_rows(cut, 8, 0).expect("the kept rows are all there");
+    assert_eq!(bytes_of(&rows), bytes_of(&want));
+    assert!(ImageAdapter::decode_png_rows(cut, 100, 0).is_none());
 }

@@ -43,8 +43,9 @@ i_overlay = { version = "9.2", default-features = false }
 # is unpublished and its one consumer always used them.
 image = { workspace = true }
 # Row-limited PNG decoding (`ImageAdapter::decode_png_rows`): the same png
-# crate `image` decodes with, read directly so a decode can stop early.
-png = "0.18"
+# crate `image` decodes with, read directly so a decode can stop early. Vendored
+# with a faster decode (vendor/png/VENDORED.md).
+png = { version = "0.18.1", path = "../vendor/png" }
 # The JPEG decoder (`interop::jpeg`), the one `image` decodes with too.
 # Vendored with a faster entropy decode (vendor/zune-jpeg/VENDORED.md). A path
 # dependency so the sdist ships it.
@@ -54,8 +55,9 @@ zune-jpeg = { version = "0.5.19", path = "../vendor/zune-jpeg" }
 image-webp = { version = "0.2.5", path = "../vendor/image-webp" }
 tiff = { version = "0.11" }
 # The compressors of the TIFF encode (`interop::tiff`): the ones `png` and
-# `tiff` themselves use.
-fdeflate = "0.3"
+# `tiff` themselves use. fdeflate, which inflates PNGs, is vendored with a faster
+# decompressor (vendor/fdeflate/VENDORED.md).
+fdeflate = { version = "0.3.7", path = "../vendor/fdeflate" }
 flate2 = "1.1"
 # Vendored with a convolution-coefficient cache (vendor/fast_image_resize/VENDORED.md).
 # A path dependency, not a [patch], so the sdist ships it and a version

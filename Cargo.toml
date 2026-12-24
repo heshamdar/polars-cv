@@ -91,9 +91,12 @@ split-debuginfo = "off"
 [profile.dev.package.polars-cv-macros]
 split-debuginfo = "off"
 
-# `image` calls the vendored zune-jpeg and image-webp (their VENDORED.md says
-# what is changed), and the build holds one of each. view-buffer depends on
-# them by path, which is what puts them in the sdist this patch reads from.
+# `image` calls the vendored zune-jpeg, image-webp and png, and png the vendored
+# fdeflate (their VENDORED.md says what is changed), and the build holds one of
+# each. view-buffer depends on them by path, which is what puts them in the sdist
+# this patch reads from.
 [patch.crates-io]
+fdeflate = { path = "vendor/fdeflate" }
 image-webp = { path = "vendor/image-webp" }
+png = { path = "vendor/png" }
 zune-jpeg = { path = "vendor/zune-jpeg" }

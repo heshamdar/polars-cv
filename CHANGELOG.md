@@ -44,6 +44,8 @@ is in the git history of this file.
 - `histogram(output="buckets")` is in a domain of its own, `buckets`.
 - A path with an unsupported `scheme://` is refused, naming the supported ones,
   not read as a local file.
+- `decode_from_plan="approximate"` before a crop reads a PNG that is cut off
+  below the crop. It read damaged ones already, but refused these.
 
 ### Fixed
 

@@ -16,12 +16,14 @@ zune-jpeg = { version = "0.5.19", path = "../../vendor/zune-jpeg" }
 
 # Its own workspace root: the fuzz crate is not a member of the repository
 # workspace (and the root `exclude`s it), so clippy, deny and the sdist do not
-# see it. Its patch is the root's: one zune-jpeg, the vendored one.
+# see it. Its patch is the root's: the vendored crates and no other copy.
 [workspace]
 members = ["."]
 
 [patch.crates-io]
+fdeflate = { path = "../../vendor/fdeflate" }
 image-webp = { path = "../../vendor/image-webp" }
+png = { path = "../../vendor/png" }
 zune-jpeg = { path = "../../vendor/zune-jpeg" }
 
 [[bin]]
