@@ -70,8 +70,7 @@ const ALGORITHMS: [ResizeAlg; 6] = [
     ResizeAlg::Interpolation(FilterType::Bilinear),
 ];
 
-/// Every remainder of a block of 32 columns, a register of 16 bytes, a group
-/// of 4 pixels and the rows computed together, and fewer than one of each.
+/// Every small size, which the dot product kernels leave to upstream's.
 #[test]
 fn every_small_size_is_the_portable_one() {
     for n in 1..=40 {
@@ -85,6 +84,20 @@ fn every_small_size_is_the_portable_one() {
                 assert_portable((n, other), (other, other), pixel, &options);
                 assert_portable((other, n), (other, other), pixel, &options);
             }
+        }
+    }
+}
+
+/// Every remainder of a block of 32 columns, a register of 16 bytes, a group
+/// of 4 pixels and the rows computed together, at sizes the dot product
+/// kernels take: one axis at a time, so each pass on its own.
+#[test]
+fn every_remainder_is_the_portable_one() {
+    for n in 0..32 {
+        for (i, pixel) in PIXELS.into_iter().enumerate() {
+            let options = ResizeOptions::new().resize_alg(ALGORITHMS[(n as usize + i) % 5]);
+            assert_portable((97 + n, 40 + n), (61, 40 + n), pixel, &options);
+            assert_portable((64 + n, 97 + n), (64 + n, 61), pixel, &options);
         }
     }
 }

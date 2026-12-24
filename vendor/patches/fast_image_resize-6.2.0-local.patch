@@ -1,6 +1,6 @@
-diff -ruN a/Cargo.toml b/Cargo.toml
+diff --color -ruN a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml	2006-07-24 10:21:28
-+++ b/Cargo.toml	2026-12-24 02:47:40
++++ b/Cargo.toml	2026-12-24 13:21:04
 @@ -1,3 +1,7 @@
 +# Vendored from crates.io fast_image_resize 6.2.0 (MIT OR Apache-2.0) with two
 +# changes: `Resizer` caches convolution coefficients, and u8 convolutions use
@@ -236,10 +236,10 @@ diff -ruN a/Cargo.toml b/Cargo.toml
 -[profile.test]
 -opt-level = 1
 -incremental = true
-diff -ruN a/VENDORED.md b/VENDORED.md
+diff --color -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-24 02:46:02
-@@ -0,0 +1,31 @@
++++ b/VENDORED.md	2026-12-24 18:30:40
+@@ -0,0 +1,32 @@
 +# Vendored `fast_image_resize` 6.2.0
 +
 +Source: crates.io `fast_image_resize` 6.2.0 (MIT OR Apache-2.0, licence files
@@ -263,17 +263,18 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +  Guarded by `view-buffer/tests/it/resize_coefficient_cache.rs`.
 +- On ARM CPUs with the dot product instructions, the u8 convolutions run in
 +  `src/convolution/neon_dot.rs` instead of the `neon.rs` files, which remain
-+  for other CPUs and for windows under four weights. Same integer sums, so the
-+  same bytes: a 640x480 to 224x224 Lanczos3 resize takes 0.21 ms instead of
++  for other CPUs and where laying the pixels out for them does not pay (small
++  and very narrow images, windows under four weights). Same integer sums, so
++  the same bytes: a 640x480 to 224x224 Lanczos3 resize takes 0.21 ms instead of
 +  0.59 (RGB, M4 Max). Guarded by `view-buffer/tests/it/resize_simd.rs`, which
 +  holds every CPU extension to the portable kernels.
 +- The manifest declares an empty `[workspace]`, so the crate is its own
 +  workspace root wherever the checkout sits (see the comment there).
 +
 +Drop this directory and the path dependency once upstream ships an equivalent.
-diff -ruN a/src/convolution/mod.rs b/src/convolution/mod.rs
+diff --color -ruN a/src/convolution/mod.rs b/src/convolution/mod.rs
 --- a/src/convolution/mod.rs	2006-07-24 10:21:28
-+++ b/src/convolution/mod.rs	2026-12-24 02:42:17
++++ b/src/convolution/mod.rs	2026-12-24 13:21:04
 @@ -12,6 +12,8 @@
  mod optimisations;
  mod u8x4;
@@ -283,10 +284,10 @@ diff -ruN a/src/convolution/mod.rs b/src/convolution/mod.rs
  cfg_if::cfg_if! {
      if #[cfg(not(feature = "only_u8x4"))] {
          mod u8x1;
-diff -ruN a/src/convolution/neon_dot.rs b/src/convolution/neon_dot.rs
+diff --color -ruN a/src/convolution/neon_dot.rs b/src/convolution/neon_dot.rs
 --- a/src/convolution/neon_dot.rs	1970-01-01 09:00:00
-+++ b/src/convolution/neon_dot.rs	2026-12-24 10:32:54
-@@ -0,0 +1,347 @@
++++ b/src/convolution/neon_dot.rs	2026-12-24 18:30:56
+@@ -0,0 +1,390 @@
 +//! u8 convolution with ARM's dot product instructions (`sdot`, ARMv8.2), the
 +//! same sums as `neon.rs` in a third of the time. (Local change: see the
 +//! vendoring notes.)
@@ -313,9 +314,15 @@ diff -ruN a/src/convolution/neon_dot.rs b/src/convolution/neon_dot.rs
 +use crate::pixels::InnerPixel;
 +use crate::{ImageView, ImageViewMut};
 +
-+/// Fewer weights a position than this, and laying pixels out by group costs
-+/// more than it saves.
++/// Laying pixels out by group costs more than it saves with fewer weights a
++/// position than this,
 +const MIN_WINDOW: usize = 4;
++/// with fewer products in all,
++const MIN_PRODUCTS: usize = 8_000;
++/// with fewer loops across the image to use the layout's memory again,
++const MIN_LOOPS: usize = 2;
++/// or where a pixel is in fewer windows (there are a handful of positions).
++const MIN_USES: f32 = 1.5;
 +
 +/// What an output position takes, beside its weights.
 +struct Position {
@@ -337,10 +344,18 @@ diff -ruN a/src/convolution/neon_dot.rs b/src/convolution/neon_dot.rs
 +}
 +
 +impl GroupWeights {
-+    /// `None` where `neon.rs` is to run instead: the CPU has no `sdot`, the
-+    /// windows are short, or a weight does not split (no built-in filter has
-+    /// one).
-+    pub fn new(normalizer: &Normalizer16) -> Option<Self> {
++    /// The weights of an axis of `source` pixels, for a kernel that computes
++    /// `together` of each position's `across` values at a time.
++    ///
++    /// `None` where `neon.rs` is to run instead: the CPU has no `sdot`, it is
++    /// not worth it (`MIN_WINDOW` and the constants after it), or a weight does
++    /// not split (no built-in filter has one).
++    pub fn new(
++        normalizer: &Normalizer16,
++        source: usize,
++        across: usize,
++        together: usize,
++    ) -> Option<Self> {
 +        #[cfg(feature = "std")]
 +        let has_dot = std::arch::is_aarch64_feature_detected!("dotprod");
 +        #[cfg(not(feature = "std"))]
@@ -354,7 +369,14 @@ diff -ruN a/src/convolution/neon_dot.rs b/src/convolution/neon_dot.rs
 +            start / 4..(start + chunk.values().len()).div_ceil(4)
 +        };
 +        let chunks = normalizer.chunks();
-+        if chunks.iter().map(|c| c.values().len()).max()? < MIN_WINDOW {
++        let windows = || chunks.iter().map(|c| c.values().len());
++        let weights = windows().sum::<usize>();
++        let uses = weights as f32 / source as f32;
++        if windows().max()? < MIN_WINDOW
++            || weights * across < MIN_PRODUCTS
++            || across < MIN_LOOPS * together
++            || uses < MIN_USES
++        {
 +            return None;
 +        }
 +        let taken = chunks.iter().map(|c| groups(c).len()).max()?;
@@ -451,6 +473,17 @@ diff -ruN a/src/convolution/neon_dot.rs b/src/convolution/neon_dot.rs
 +    vld1q_u8(padded.as_ptr())
 +}
 +
++/// The weights of [`vert_convolution`] for an image `height` rows tall, over
++/// output rows of `width` pixels.
++pub(crate) fn vert_weights<T: InnerPixel<Component = u8>>(
++    normalizer: &Normalizer16,
++    height: u32,
++    width: u32,
++) -> Option<GroupWeights> {
++    let across = width as usize * T::count_of_components();
++    GroupWeights::new(normalizer, height as usize, across, COLUMNS)
++}
++
 +pub(crate) fn vert_convolution<T: InnerPixel<Component = u8>>(
 +    src_view: &impl ImageView<Pixel = T>,
 +    dst_view: &mut impl ImageViewMut<Pixel = T>,
@@ -470,7 +503,7 @@ diff -ruN a/src/convolution/neon_dot.rs b/src/convolution/neon_dot.rs
 +}
 +
 +/// Bytes of an output row computed together.
-+const COLUMNS: usize = 32;
++pub(crate) const COLUMNS: usize = 32;
 +
 +/// For safety, it is necessary to ensure the following conditions:
 +/// - length of all rows must be equal to width
@@ -550,6 +583,17 @@ diff -ruN a/src/convolution/neon_dot.rs b/src/convolution/neon_dot.rs
 +            vst1q_u8(out.add(16 * i), group);
 +        }
 +    }
++}
++
++/// The weights of [`horiz_convolution`] for an image `width` pixels wide, over
++/// `height` rows.
++pub(crate) fn horiz_weights<T: InnerPixel<Component = u8>, const N: usize>(
++    normalizer: &Normalizer16,
++    width: u32,
++    height: u32,
++) -> Option<GroupWeights> {
++    let across = height as usize * T::count_of_components();
++    GroupWeights::new(normalizer, width as usize, across, 4 * N)
 +}
 +
 +/// `N` registers hold a group's pixels of `4 * N / T::count_of_components()`
@@ -634,22 +678,26 @@ diff -ruN a/src/convolution/neon_dot.rs b/src/convolution/neon_dot.rs
 +        }
 +    }
 +}
-diff -ruN a/src/convolution/u8x1/mod.rs b/src/convolution/u8x1/mod.rs
+diff --color -ruN a/src/convolution/u8x1/mod.rs b/src/convolution/u8x1/mod.rs
 --- a/src/convolution/u8x1/mod.rs	2006-07-24 10:21:28
-+++ b/src/convolution/u8x1/mod.rs	2026-12-24 02:42:17
++++ b/src/convolution/u8x1/mod.rs	2026-12-24 18:27:41
 @@ -1,4 +1,6 @@
  use super::{Coefficients, Convolution};
 +#[cfg(target_arch = "aarch64")]
-+use crate::convolution::neon_dot::{self, GroupWeights};
++use crate::convolution::neon_dot;
  use crate::convolution::optimisations::Normalizer16;
  use crate::convolution::vertical_u8::vert_convolution_u8;
  use crate::pixels::U8;
-@@ -77,7 +79,12 @@
+@@ -77,7 +79,16 @@
          #[cfg(target_arch = "x86_64")]
          CpuExtensions::Sse4_1 => sse4::horiz_convolution(src_view, dst_view, offset, normalizer),
          #[cfg(target_arch = "aarch64")]
 -        CpuExtensions::Neon => neon::horiz_convolution(src_view, dst_view, offset, normalizer),
-+        CpuExtensions::Neon => match GroupWeights::new(normalizer) {
++        CpuExtensions::Neon => match neon_dot::horiz_weights::<P, 4>(
++            normalizer,
++            src_view.width(),
++            dst_view.height(),
++        ) {
 +            Some(weights) => {
 +                neon_dot::horiz_convolution::<_, 4>(src_view, dst_view, offset, &weights)
 +            }
@@ -658,22 +706,26 @@ diff -ruN a/src/convolution/u8x1/mod.rs b/src/convolution/u8x1/mod.rs
          #[cfg(target_arch = "wasm32")]
          CpuExtensions::Simd128 => wasm32::horiz_convolution(src_view, dst_view, offset, normalizer),
          _ => native::horiz_convolution(src_view, dst_view, offset, normalizer),
-diff -ruN a/src/convolution/u8x2/mod.rs b/src/convolution/u8x2/mod.rs
+diff --color -ruN a/src/convolution/u8x2/mod.rs b/src/convolution/u8x2/mod.rs
 --- a/src/convolution/u8x2/mod.rs	2006-07-24 10:21:28
-+++ b/src/convolution/u8x2/mod.rs	2026-12-24 02:42:17
++++ b/src/convolution/u8x2/mod.rs	2026-12-24 18:27:41
 @@ -1,4 +1,6 @@
  use super::{Coefficients, Convolution};
 +#[cfg(target_arch = "aarch64")]
-+use crate::convolution::neon_dot::{self, GroupWeights};
++use crate::convolution::neon_dot;
  use crate::convolution::optimisations::Normalizer16;
  use crate::convolution::vertical_u8::vert_convolution_u8;
  use crate::pixels::U8x2;
-@@ -77,7 +79,12 @@
+@@ -77,7 +79,16 @@
          #[cfg(target_arch = "x86_64")]
          CpuExtensions::Sse4_1 => sse4::horiz_convolution(src_view, dst_view, offset, normalizer),
          #[cfg(target_arch = "aarch64")]
 -        CpuExtensions::Neon => neon::horiz_convolution(src_view, dst_view, offset, normalizer),
-+        CpuExtensions::Neon => match GroupWeights::new(normalizer) {
++        CpuExtensions::Neon => match neon_dot::horiz_weights::<P, 4>(
++            normalizer,
++            src_view.width(),
++            dst_view.height(),
++        ) {
 +            Some(weights) => {
 +                neon_dot::horiz_convolution::<_, 4>(src_view, dst_view, offset, &weights)
 +            }
@@ -682,22 +734,26 @@ diff -ruN a/src/convolution/u8x2/mod.rs b/src/convolution/u8x2/mod.rs
          #[cfg(target_arch = "wasm32")]
          CpuExtensions::Simd128 => wasm32::horiz_convolution(src_view, dst_view, offset, normalizer),
          _ => native::horiz_convolution(src_view, dst_view, offset, normalizer),
-diff -ruN a/src/convolution/u8x3/mod.rs b/src/convolution/u8x3/mod.rs
+diff --color -ruN a/src/convolution/u8x3/mod.rs b/src/convolution/u8x3/mod.rs
 --- a/src/convolution/u8x3/mod.rs	2006-07-24 10:21:28
-+++ b/src/convolution/u8x3/mod.rs	2026-12-24 02:42:17
++++ b/src/convolution/u8x3/mod.rs	2026-12-24 18:27:41
 @@ -1,4 +1,6 @@
  use super::{Coefficients, Convolution};
 +#[cfg(target_arch = "aarch64")]
-+use crate::convolution::neon_dot::{self, GroupWeights};
++use crate::convolution::neon_dot;
  use crate::convolution::optimisations::Normalizer16;
  use crate::convolution::vertical_u8::vert_convolution_u8;
  use crate::pixels::U8x3;
-@@ -77,7 +79,12 @@
+@@ -77,7 +79,16 @@
          #[cfg(target_arch = "x86_64")]
          CpuExtensions::Sse4_1 => sse4::horiz_convolution(src_view, dst_view, offset, normalizer),
          #[cfg(target_arch = "aarch64")]
 -        CpuExtensions::Neon => neon::horiz_convolution(src_view, dst_view, offset, normalizer),
-+        CpuExtensions::Neon => match GroupWeights::new(normalizer) {
++        CpuExtensions::Neon => match neon_dot::horiz_weights::<P, 6>(
++            normalizer,
++            src_view.width(),
++            dst_view.height(),
++        ) {
 +            Some(weights) => {
 +                neon_dot::horiz_convolution::<_, 6>(src_view, dst_view, offset, &weights)
 +            }
@@ -706,22 +762,26 @@ diff -ruN a/src/convolution/u8x3/mod.rs b/src/convolution/u8x3/mod.rs
          #[cfg(target_arch = "wasm32")]
          CpuExtensions::Simd128 => wasm32::horiz_convolution(src_view, dst_view, offset, normalizer),
          _ => native::horiz_convolution(src_view, dst_view, offset, normalizer),
-diff -ruN a/src/convolution/u8x4/mod.rs b/src/convolution/u8x4/mod.rs
+diff --color -ruN a/src/convolution/u8x4/mod.rs b/src/convolution/u8x4/mod.rs
 --- a/src/convolution/u8x4/mod.rs	2006-07-24 10:21:28
-+++ b/src/convolution/u8x4/mod.rs	2026-12-24 02:42:17
++++ b/src/convolution/u8x4/mod.rs	2026-12-24 18:27:41
 @@ -1,4 +1,6 @@
  use super::{Coefficients, Convolution};
 +#[cfg(target_arch = "aarch64")]
-+use crate::convolution::neon_dot::{self, GroupWeights};
++use crate::convolution::neon_dot;
  use crate::convolution::optimisations::Normalizer16;
  use crate::convolution::vertical_u8::vert_convolution_u8;
  use crate::pixels::U8x4;
-@@ -77,7 +79,12 @@
+@@ -77,7 +79,16 @@
          #[cfg(target_arch = "x86_64")]
          CpuExtensions::Sse4_1 => sse4::horiz_convolution(src_view, dst_view, offset, normalizer),
          #[cfg(target_arch = "aarch64")]
 -        CpuExtensions::Neon => neon::horiz_convolution(src_view, dst_view, offset, normalizer),
-+        CpuExtensions::Neon => match GroupWeights::new(normalizer) {
++        CpuExtensions::Neon => match neon_dot::horiz_weights::<P, 8>(
++            normalizer,
++            src_view.width(),
++            dst_view.height(),
++        ) {
 +            Some(weights) => {
 +                neon_dot::horiz_convolution::<_, 8>(src_view, dst_view, offset, &weights)
 +            }
@@ -730,30 +790,34 @@ diff -ruN a/src/convolution/u8x4/mod.rs b/src/convolution/u8x4/mod.rs
          #[cfg(target_arch = "wasm32")]
          CpuExtensions::Simd128 => wasm32::horiz_convolution(src_view, dst_view, offset, normalizer),
          _ => native::horiz_convolution(src_view, dst_view, offset, normalizer),
-diff -ruN a/src/convolution/vertical_u8/mod.rs b/src/convolution/vertical_u8/mod.rs
+diff --color -ruN a/src/convolution/vertical_u8/mod.rs b/src/convolution/vertical_u8/mod.rs
 --- a/src/convolution/vertical_u8/mod.rs	2006-07-24 10:21:28
-+++ b/src/convolution/vertical_u8/mod.rs	2026-12-24 02:42:17
++++ b/src/convolution/vertical_u8/mod.rs	2026-12-24 18:27:41
 @@ -1,3 +1,5 @@
 +#[cfg(target_arch = "aarch64")]
-+use crate::convolution::neon_dot::{self, GroupWeights};
++use crate::convolution::neon_dot;
  use crate::convolution::optimisations::Normalizer16;
  use crate::pixels::InnerPixel;
  use crate::{CpuExtensions, ImageView, ImageViewMut};
-@@ -29,7 +31,10 @@
+@@ -29,7 +31,14 @@
          #[cfg(target_arch = "x86_64")]
          CpuExtensions::Sse4_1 => sse4::vert_convolution(src_view, dst_view, offset, normalizer),
          #[cfg(target_arch = "aarch64")]
 -        CpuExtensions::Neon => neon::vert_convolution(src_view, dst_view, offset, normalizer),
-+        CpuExtensions::Neon => match GroupWeights::new(normalizer) {
++        CpuExtensions::Neon => match neon_dot::vert_weights::<T>(
++            normalizer,
++            src_view.height(),
++            dst_view.width(),
++        ) {
 +            Some(weights) => neon_dot::vert_convolution(src_view, dst_view, offset, &weights),
 +            None => neon::vert_convolution(src_view, dst_view, offset, normalizer),
 +        },
          #[cfg(target_arch = "wasm32")]
          CpuExtensions::Simd128 => wasm32::vert_convolution(src_view, dst_view, offset, normalizer),
          _ => native::vert_convolution(src_view, dst_view, offset, normalizer),
-diff -ruN a/src/resizer.rs b/src/resizer.rs
+diff --color -ruN a/src/resizer.rs b/src/resizer.rs
 --- a/src/resizer.rs	2006-07-24 10:21:28
-+++ b/src/resizer.rs	2026-12-24 00:24:21
++++ b/src/resizer.rs	2026-12-24 13:21:04
 @@ -140,8 +140,58 @@
      alpha_buffer: Vec<u8>,
      convolution_buffer: Vec<u8>,

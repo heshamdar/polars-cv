@@ -24,9 +24,15 @@ use crate::convolution::optimisations::{CoefficientsI16Chunk, Normalizer16};
 use crate::pixels::InnerPixel;
 use crate::{ImageView, ImageViewMut};
 
-/// Fewer weights a position than this, and laying pixels out by group costs
-/// more than it saves.
+/// Laying pixels out by group costs more than it saves with fewer weights a
+/// position than this,
 const MIN_WINDOW: usize = 4;
+/// with fewer products in all,
+const MIN_PRODUCTS: usize = 8_000;
+/// with fewer loops across the image to use the layout's memory again,
+const MIN_LOOPS: usize = 2;
+/// or where a pixel is in fewer windows (there are a handful of positions).
+const MIN_USES: f32 = 1.5;
 
 /// What an output position takes, beside its weights.
 struct Position {
@@ -48,10 +54,18 @@ pub(crate) struct GroupWeights {
 }
 
 impl GroupWeights {
-    /// `None` where `neon.rs` is to run instead: the CPU has no `sdot`, the
-    /// windows are short, or a weight does not split (no built-in filter has
-    /// one).
-    pub fn new(normalizer: &Normalizer16) -> Option<Self> {
+    /// The weights of an axis of `source` pixels, for a kernel that computes
+    /// `together` of each position's `across` values at a time.
+    ///
+    /// `None` where `neon.rs` is to run instead: the CPU has no `sdot`, it is
+    /// not worth it (`MIN_WINDOW` and the constants after it), or a weight does
+    /// not split (no built-in filter has one).
+    pub fn new(
+        normalizer: &Normalizer16,
+        source: usize,
+        across: usize,
+        together: usize,
+    ) -> Option<Self> {
         #[cfg(feature = "std")]
         let has_dot = std::arch::is_aarch64_feature_detected!("dotprod");
         #[cfg(not(feature = "std"))]
@@ -65,7 +79,14 @@ impl GroupWeights {
             start / 4..(start + chunk.values().len()).div_ceil(4)
         };
         let chunks = normalizer.chunks();
-        if chunks.iter().map(|c| c.values().len()).max()? < MIN_WINDOW {
+        let windows = || chunks.iter().map(|c| c.values().len());
+        let weights = windows().sum::<usize>();
+        let uses = weights as f32 / source as f32;
+        if windows().max()? < MIN_WINDOW
+            || weights * across < MIN_PRODUCTS
+            || across < MIN_LOOPS * together
+            || uses < MIN_USES
+        {
             return None;
         }
         let taken = chunks.iter().map(|c| groups(c).len()).max()?;
@@ -162,6 +183,17 @@ unsafe fn load_padded(row: &[u8], at: usize) -> uint8x16_t {
     vld1q_u8(padded.as_ptr())
 }
 
+/// The weights of [`vert_convolution`] for an image `height` rows tall, over
+/// output rows of `width` pixels.
+pub(crate) fn vert_weights<T: InnerPixel<Component = u8>>(
+    normalizer: &Normalizer16,
+    height: u32,
+    width: u32,
+) -> Option<GroupWeights> {
+    let across = width as usize * T::count_of_components();
+    GroupWeights::new(normalizer, height as usize, across, COLUMNS)
+}
+
 pub(crate) fn vert_convolution<T: InnerPixel<Component = u8>>(
     src_view: &impl ImageView<Pixel = T>,
     dst_view: &mut impl ImageViewMut<Pixel = T>,
@@ -181,7 +213,7 @@ pub(crate) fn vert_convolution<T: InnerPixel<Component = u8>>(
 }
 
 /// Bytes of an output row computed together.
-const COLUMNS: usize = 32;
+pub(crate) const COLUMNS: usize = 32;
 
 /// For safety, it is necessary to ensure the following conditions:
 /// - length of all rows must be equal to width
@@ -261,6 +293,17 @@ unsafe fn interleave_rows(rows: [&[u8]; 4], out: &mut [i8]) {
             vst1q_u8(out.add(16 * i), group);
         }
     }
+}
+
+/// The weights of [`horiz_convolution`] for an image `width` pixels wide, over
+/// `height` rows.
+pub(crate) fn horiz_weights<T: InnerPixel<Component = u8>, const N: usize>(
+    normalizer: &Normalizer16,
+    width: u32,
+    height: u32,
+) -> Option<GroupWeights> {
+    let across = height as usize * T::count_of_components();
+    GroupWeights::new(normalizer, width as usize, across, 4 * N)
 }
 
 /// `N` registers hold a group's pixels of `4 * N / T::count_of_components()`
