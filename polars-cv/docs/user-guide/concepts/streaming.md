@@ -87,7 +87,7 @@ and the compiled-graph cache. A non-`bool` is refused with `TypeError`.
 | `POLARS_MAX_THREADS` | Size of Polars' pool and the plugin's, and the budget of threads running polars-cv rows | Once, when Polars is imported |
 | `polars_cv.set_row_parallelism(bool)` | Whether a call may split its rows over the plugin's pool | At the start of every call |
 | `polars_cv.StreamingEngine(rows)` | Rows per morsel, so rows per call, of the queries it runs ([below](#how-big-a-call-is)) | While its query runs |
-| `pl.Config.set_streaming_chunk_size(n)` | The same, for every query of the process | When a query starts |
+| `pl.Config.set_streaming_chunk_size(n)` | The same, for every query of the process | When a query starts, and at each file it opens |
 
 ## Use the streaming engine for larger-than-memory data
 
@@ -159,6 +159,19 @@ Two things bound it:
         ...
     ```
 
+    To stop before the last batch, read them in a `with` block
+    (`with lf.collect_batches(engine=engine) as batches:`), which gives Polars
+    its own size back there, after an error too. The query ends at its next
+    batch; one that sorts, groups or joins does that first, at Polars' size.
+    Batches kept but not read to the end leave every other query at the small
+    size.
+
+    An Arrow reader needs the block even to read them all: it does not say when
+    it is done, so the size lasts exactly as long as the batches do. Read inside
+    it. A pyarrow reader that outlives the batches goes on at Polars' own size,
+    and a DuckDB relation opens them only when it is fetched. A `sink_delta` that
+    merges runs its query after it returns, so at Polars' own size.
+
     The image sizes do not have to be known: decoding an image takes far longer
     than starting a morsel does. 20,000 COCO photos from Parquet (500 to a row
     group) on 14 cores of an M4 Max:
@@ -183,10 +196,13 @@ Two things bound it:
     A group-by of two million plain rows takes 0.4 s, not 3 ms, so join and
     aggregate large tables in a query of their own.
 
-    Polars has one such setting for the process (`POLARS_IDEAL_MORSEL_SIZE`),
-    which the engine holds while its query runs and then puts back. So a query
-    that runs at the same time under another engine gets the smaller size too.
-    `pl.Config.set_streaming_chunk_size(n)` sets it for good.
+    Polars has one such size for the process, which the engine lowers while
+    its query runs. So a query that runs at the same time under another engine
+    gets the smaller size too, and a process started meanwhile inherits it
+    (unless it is given `env=os.environ`).
+    `pl.Config.set_streaming_chunk_size(n)` sets it for every query. Use one or
+    the other: a `pl.Config` context that ends while the engine's query runs
+    would put `n` back.
 
 2. **Row groups of a few hundred images.** A row group is read whole, however
    small the morsels are. Size it by the encoded images, not by Polars' default
