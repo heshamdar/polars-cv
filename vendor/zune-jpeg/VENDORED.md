@@ -17,13 +17,14 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
 
 - **`JpegDecoder::decode_sound`** (new modules `src/baseline.rs`,
   `src/lanes.rs` with `src/lanes/shared.rs`, `src/idct/neon_rows.rs`,
-  `src/team.rs`; 64-bit ARM only): a second decode
+  `src/idct/neon_reduced.rs`, `src/team.rs`; 64-bit ARM only): a second decode
   beside the release's, for undamaged baseline files in one scan, with 4:4:4,
   4:2:2, 4:4:0 or 4:2:0 chroma or none: most photos. It gives `decode`'s
   pixels, or `None` and leaves the decoder as it was, so a file it gives up on
-  is the release's to decode, damage and all. About twice as fast (one core of
-  an Apple M4 Max, us a file: COCO photos 935 to 427, 4:2:0 ones of the same
-  size 549 to 278, 11 megapixels 17,600 to 8,700). Four parts:
+  is the release's to decode, damage and all. Two to three times as fast (one
+  core of an Apple M4 Max, us a file: COCO photos 931 to 424, 4:2:0 ones of the
+  same size 550 to 278, at half the size 508 to 211, 11 megapixels 17,600 to
+  9,000). Four parts:
   - *The scan* is decoded by five lanes in one loop on one core, each in its
     own part, which fill each other's waits. A lane that starts in the middle
     guesses where a block starts and is believed from where the lane before it
@@ -31,7 +32,9 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
     to JPEG Files", 2003); restart intervals need no guess. No unsafe code.
   - *The inverse DCT* runs over a row of MCUs at a time, sorted by how many
     coefficients the blocks have, columns first from the file's own order: 42
-    cycles a block where the kernels for one block take about 85.
+    cycles a block where the kernels for one block take about 85. It has
+    kernels for 8x8, 4x4, 2x2 and 1x1 samples a block, for the full size and a
+    half, a quarter and an eighth of it.
   - *Upsampling and colour* are the release's, a row of MCUs at a time.
   - *A megapixel or more* is shared between the caller's threads (`Team`), if it
     has any idle: each decodes a stretch of the scan from a guess, the stretches
@@ -39,8 +42,8 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
     cores. That holds the image's coefficients, as much memory as its pixels.
 
   Guarded by `view-buffer/tests/it/jpeg_sound.rs`: random files, extreme
-  values and damaged files held to `decode`. When it was written, 108,000
-  damaged photos gave no other pixel either.
+  values and damaged files held to `decode`, at every size and shared or not.
+  When it was written, 158,000 damaged photos gave no other pixel either.
 - **AC symbols two at a time** (new module `src/ac_pairs.rs`, one table a
   baseline AC Huffman table, read by `decode_mcu_block_fast`): one lookup of
   the 10-bit lookahead gives every whole symbol in it, up to two coefficients

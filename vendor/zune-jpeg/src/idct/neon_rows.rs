@@ -14,12 +14,16 @@
 //!   [`MOST_DC`] (see [`run`]), and for larger ones while they are few (see
 //!   [`fit_as_few`]): the hard edges of text and drawings. Any other block goes to
 //!   the kernel for one.
+//!
+//! At a reduced size a block becomes fewer samples, for which the kernels are in
+//! [`neon_reduced`](super::neon_reduced).
 
 use alloc::vec::Vec;
 use core::arch::aarch64::*;
 use core::hint::black_box;
 
 use super::neon::idct_neon_nonzero;
+use super::neon_reduced::{average, half, quarter, Products};
 use crate::misc::UN_ZIGZAG;
 
 /// How many places of the file's order the blocks of each kind may use.
@@ -43,9 +47,9 @@ const PLACE: [usize; 64] = {
     place
 };
 
-/// A component's quantization table, as the kernels want it.
+/// A component's quantization table, as the 8x8 kernels want it.
 #[repr(C, align(64))]
-struct Quantization {
+pub(super) struct Quantization {
     /// In the file's order, times 32: the high half of a sum of the first pass
     /// is then what the pass gives, a sum shifted right by 11.
     scaled: [i16; 64],
@@ -70,28 +74,65 @@ impl Quantization {
     }
 }
 
+/// What a component's coefficients are multiplied by, for what a block becomes.
+pub(super) enum Factors {
+    Full(Quantization),
+    /// The quantizers in the file's order.
+    Half([i16; 64]),
+    Quarter(Products),
+    /// A block is a single sample, which is repeated this far on.
+    Eighth(usize)
+}
+
 /// The samples of a component, and what its blocks become them with.
 pub(crate) struct Plane {
     pub(crate) samples: Vec<i16>,
-    quantization: Quantization,
+    pub(super) factors: Factors,
+    /// The quantizer of the DC values.
+    pub(super) quantizer: i32,
     /// The DC value of the last block, before quantization.
-    prediction: i32
+    pub(crate) prediction: i32
 }
 
 impl Plane {
-    /// `quantization` is in natural order, and `prediction` the DC value of the
-    /// block before the first. A plane without samples takes none of its blocks:
-    /// its component is not needed.
+    /// `quantization` is in natural order, `stride` how many samples there are to
+    /// a line, and `prediction` the DC value of the block before the first. `None`
+    /// for quantizers that there is no kernel for: those of 16 bits, which no
+    /// photo has.
     pub(crate) fn new(
-        samples: Vec<i16>, quantization: &[i32; 64], prediction: i32
-    ) -> Plane {
-        Plane { samples, quantization: Quantization::new(quantization), prediction }
+        samples: Vec<i16>, stride: usize, size: Size, quantization: &[i32; 64], prediction: i32
+    ) -> Option<Plane> {
+        let factors = match size {
+            (8, 8) => Factors::Full(Quantization::new(quantization)),
+            (4, 4) => {
+                let mut quantizers = [0; 64];
+                for (quantizer, &from) in quantizers.iter_mut().zip(&UN_ZIGZAG) {
+                    *quantizer = i16::try_from(quantization[from]).ok()?;
+                }
+                Factors::Half(quantizers)
+            }
+            (2, 2) => Factors::Quarter(Products::new(quantization)),
+            (across, down) => Factors::Eighth(across - 1 + (down - 1) * stride)
+        };
+        Some(Plane { samples, factors, quantizer: quantization[0], prediction })
     }
 
-    /// The next block's DC value is not the difference to the last one's.
-    pub(crate) fn restart(&mut self) {
-        self.prediction = 0;
+    /// The DC value of the component's next block, given what the file has: its
+    /// difference to the last one's.
+    #[inline(always)]
+    pub(super) fn next_dc(&mut self, difference: i16) -> i32 {
+        self.prediction = self.prediction.wrapping_add(i32::from(difference));
+        self.prediction.wrapping_mul(self.quantizer)
     }
+}
+
+/// How many samples a block becomes, across and down: (8, 8), (4, 4), (2, 2) or
+/// (1, 1), or, where its one sample is repeated, (2, 1) or (1, 2).
+pub(crate) type Size = (usize, usize);
+
+/// Whether a block of this size is only its mean, the DC value.
+pub(crate) fn is_mean(size: Size) -> bool {
+    size.0.min(size.1) == 1
 }
 
 /// Where a block of each MCU of a row goes: a component, where in its samples
@@ -99,15 +140,28 @@ impl Plane {
 #[derive(Clone, Copy)]
 pub(crate) struct Spot {
     pub(crate) component: usize,
+    pub(crate) size: Size,
     pub(crate) start: usize,
     pub(crate) step: usize
+}
+
+/// Where a block goes: its number in the row of MCUs, the first of its samples
+/// and its component.
+#[derive(Clone, Copy)]
+pub(super) struct Place {
+    pub(super) block: u32,
+    pub(super) start: u32,
+    pub(super) component: u32
 }
 
 /// Where all the blocks of a row of MCUs go. Rows are alike, so that this is
 /// worked out, and [checked](Layout::transform), once.
 pub(crate) struct Layout {
-    /// For each block, the first of its samples and its component.
-    places: Vec<(u32, u32)>,
+    /// How many blocks there are.
+    blocks: usize,
+    /// What a kernel takes together: the size of the blocks and their places, in
+    /// order. A block that is not needed is in none.
+    groups: Vec<(Size, Vec<Place>)>,
     /// Samples from one line of a component to the next.
     strides: [usize; COMPONENTS],
     /// How many samples of each component the blocks reach into.
@@ -115,84 +169,179 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
+    /// `None` in `mcu` is a block of a component that is not needed.
+    ///
     /// `None` if the samples are too many to count.
     pub(crate) fn new(
-        mcu: &[Spot], mcus: usize, strides: [usize; COMPONENTS]
+        mcu: &[Option<Spot>], mcus: usize, strides: [usize; COMPONENTS]
     ) -> Option<Layout> {
-        let mut places = Vec::with_capacity(mcu.len() * mcus);
+        let blocks = mcu.len().checked_mul(mcus)?;
+        // A group is of one size, and of one component if that is a sample.
+        let alike = |a: &Spot, b: &Spot| {
+            a.size == b.size && (a.component == b.component || !is_mean(a.size))
+        };
+        let mut groups = Vec::new();
         let mut ends = [0; COMPONENTS];
-        for at in 0..mcus {
-            for spot in mcu {
-                let start = at.checked_mul(spot.step)?.checked_add(spot.start)?;
-                let last_line = strides.get(spot.component)?.checked_mul(7)?;
-                let end = start.checked_add(last_line)?.checked_add(8)?;
-                ends[spot.component] = end.max(ends[spot.component]);
-                places.push((u32::try_from(start).ok()?, spot.component as u32));
+        for (at, first) in mcu.iter().enumerate() {
+            let Some(first) = first else { continue };
+            if mcu[..at].iter().flatten().any(|before| alike(before, first)) {
+                continue;
             }
+            let mut places = Vec::with_capacity(blocks);
+            for at in 0..mcus {
+                for (block, spot) in (at * mcu.len()..).zip(mcu) {
+                    let Some(spot) = spot.filter(|spot| alike(spot, first)) else { continue };
+                    let Spot { component, size, start, step } = spot;
+                    let start = at.checked_mul(step)?.checked_add(start)?;
+                    let last_line = strides.get(component)?.checked_mul(size.1 - 1)?;
+                    let end = start.checked_add(last_line)?.checked_add(size.0)?;
+                    ends[component] = end.max(ends[component]);
+                    let (block, start) = (u32::try_from(block).ok()?, u32::try_from(start).ok()?);
+                    places.push(Place { block, start, component: component as u32 });
+                }
+            }
+            groups.push((first.size, places));
         }
-        Some(Layout { places, strides, ends })
+        Some(Layout { blocks, groups, strides, ends })
+    }
+
+    /// The same without the blocks of one component.
+    pub(crate) fn without(&self, component: usize) -> Layout {
+        let others = |places: &[Place]| {
+            places.iter().filter(|place| place.component as usize != component).copied().collect()
+        };
+        let groups = self.groups.iter().map(|(size, places)| (*size, others(places))).collect();
+        Layout { blocks: self.blocks, groups, strides: self.strides, ends: self.ends }
     }
 
     /// Turn blocks of a row of MCUs, from its `first`th on, into samples. Their
     /// coefficients are in the file's order, the DC value less the last one's.
     ///
-    /// `false` if a DC value is out of all reason. The kernels for one block
+    /// `false` if a DC value is out of all reason. The 8x8 kernels for one block
     /// then differ in how they overflow, and which of them the release takes
     /// depends on how the block is coded: such a file is the release's.
     #[must_use]
     pub(crate) fn transform(
-        &self, blocks: &[[i16; 64]], first: usize, planes: &mut [Plane]
+        &self, blocks: &[[i16; 64]], first: usize, planes: &mut [Plane], lists: &mut Lists
     ) -> bool {
-        let places = &self.places[first..][..blocks.len()];
-        let mut state = [(0, 0, 0); COMPONENTS];
-        for ((plane, state), &end) in planes.iter().zip(&mut state).zip(&self.ends) {
-            let needed = !plane.samples.is_empty();
-            assert!(!needed || end <= plane.samples.len(), "blocks outside their plane");
-            let dc = if needed { plane.quantization.natural[0] } else { 0 };
-            *state = (plane.prediction, dc, u64::from(needed));
+        for (plane, &end) in planes.iter().zip(&self.ends) {
+            assert!(end <= plane.samples.len(), "blocks outside their plane");
         }
+        // Of each group the places of these blocks, which most often are a row's.
+        let before = |places: &[Place], block: usize| match block {
+            0 => 0,
+            _ if block == self.blocks => places.len(),
+            _ => places.partition_point(|place| (place.block as usize) < block)
+        };
+        let mut work = Work { blocks, first, strides: &self.strides, planes };
         let mut reasonable = true;
-        let mut lists = [[0; SORTED + 1]; REACHES.len()];
-        let mut dc = [0; SORTED + 1];
-        for (blocks, places) in blocks.chunks(SORTED).zip(places.chunks(SORTED)) {
-            // How many blocks of each kind there are, eight bits apiece in one
-            // register: counters in memory would tie each block to the last.
-            let mut counts = 0_u64;
-            for (at, (block, place)) in blocks.iter().zip(places).enumerate() {
-                let (prediction, table, needed) = &mut state[place.1 as usize % COMPONENTS];
-                *prediction = prediction.wrapping_add(i32::from(block[0]));
-                dc[at & SORTED] = prediction.wrapping_mul(*table);
-                // SAFETY: NEON is part of every target this is built for.
-                let kind = unsafe { kind(block) } % REACHES.len();
-                lists[kind][(counts >> (8 * kind)) as u8 as usize] = at as u8;
-                counts += *needed << (8 * kind);
+        for (size, places) in &self.groups {
+            let places = &places[before(places, first)..before(places, first + blocks.len())];
+            match size {
+                (8, 8) => reasonable &= work.sorted::<8>(places, lists),
+                (4, 4) => _ = work.sorted::<4>(places, lists),
+                // SAFETY: NEON is part of every target this is built for. The
+                // planes were found to hold all that the places reach into.
+                (2, 2) => unsafe { quarter(places, &mut work) },
+                _ => average(places, &mut work)
             }
-            reasonable &= dc[..blocks.len()].iter().fold(true, |all, dc| {
-                all & (-65536..=64507).contains(dc)
-            });
-            let mut work = Work { blocks, places, dc: &dc, strides: &self.strides, planes };
-            macro_rules! run {
-                ($($kind:literal: $reach:literal)+) => {$(
-                    const { assert!(REACHES[$kind] == $reach) };
-                    let list = &lists[$kind][..(counts >> (8 * $kind)) as u8 as usize];
-                    // SAFETY: NEON as above. A needed plane was found to hold
-                    // all that the layout's blocks reach into, and the lists
-                    // have the blocks of needed planes only.
-                    unsafe { run::<$reach>(list, &mut work) };
-                )+};
-            }
-            run!(0: 1 1: 3 2: 10 3: 15 4: 21 5: 28 6: 43 7: 64);
-        }
-        for (plane, state) in planes.iter_mut().zip(state) {
-            plane.prediction = state.0;
         }
         reasonable
     }
 }
 
+/// The blocks to transform, and where their samples go.
+pub(super) struct Work<'a> {
+    pub(super) blocks: &'a [[i16; 64]],
+    /// The number in its row of the first of them.
+    pub(super) first: usize,
+    pub(super) strides: &'a [usize; COMPONENTS],
+    pub(super) planes: &'a mut [Plane]
+}
+
+impl<'a> Work<'a> {
+    #[inline(always)]
+    pub(super) fn block(&self, place: Place) -> &'a [i16; 64] {
+        &self.blocks[place.block as usize - self.first]
+    }
+
+    /// Transform blocks that become `SIDE` by `SIDE` samples, 8 or 4, sorted by
+    /// their kind. `false` as [`Layout::transform`] has it.
+    fn sorted<const SIDE: usize>(&mut self, places: &[Place], lists: &mut Lists) -> bool {
+        let Work { blocks, first, .. } = *self;
+        // Blocks that are all of this size are taken as they come.
+        let all = places.len() == blocks.len();
+        let mut reasonable = true;
+        for (at, places) in places.chunks(SORTED).enumerate() {
+            let counts = if all {
+                lists.sort(blocks[at * SORTED..].iter().zip(places), self.planes)
+            } else {
+                let block = |place: &Place| &blocks[place.block as usize - first];
+                lists.sort(places.iter().map(block).zip(places), self.planes)
+            };
+            let Lists { kinds, dc } = &*lists;
+            // The 4x4 kernels are right for any.
+            reasonable &= SIDE == 4 || dc[..places.len()].iter().fold(true, |all, dc| {
+                all & (-65536..=64507).contains(dc)
+            });
+            macro_rules! run {
+                ($($kind:literal: $reach:literal, $columns:literal;)+) => {$(
+                    const { assert!(REACHES[$kind] == $reach) };
+                    let list = &kinds[$kind][..(counts >> (8 * $kind)) as u8 as usize];
+                    let list = list.iter().map(|&at| (places[at as usize], dc[at as usize]));
+                    // SAFETY: NEON as in `Layout::transform`, which also found the
+                    // planes to hold what the places reach into.
+                    unsafe {
+                        match SIDE {
+                            8 => run::<$reach>(list, self),
+                            _ => half::<$reach, $columns>(list, self)
+                        }
+                    };
+                )+};
+            }
+            run! {
+                0: 1, 1; 1: 3, 2; 2: 10, 4; 3: 15, 5; 4: 21, 6; 5: 28, 7; 6: 43, 8; 7: 64, 8;
+            }
+        }
+        reasonable
+    }
+}
+
+/// Room to list blocks by their kind, and for their DC values.
+pub(crate) struct Lists {
+    kinds: [[u8; SORTED + 1]; REACHES.len()],
+    dc: [i32; SORTED + 1]
+}
+
+impl Lists {
+    pub(crate) fn new() -> Lists {
+        Lists { kinds: [[0; SORTED + 1]; REACHES.len()], dc: [0; SORTED + 1] }
+    }
+
+    /// List blocks by their kind, no more than [`SORTED`] of them, and work out
+    /// their DC values. How many there are of each kind is eight bits of what
+    /// this gives.
+    #[inline(always)]
+    fn sort<'a>(
+        &mut self, blocks: impl Iterator<Item = (&'a [i16; 64], &'a Place)>,
+        planes: &mut [Plane]
+    ) -> u64 {
+        // In one register: counters in memory would tie each block to the last.
+        let mut counts = 0_u64;
+        for (at, (block, place)) in blocks.enumerate() {
+            self.dc[at & SORTED] = planes[place.component as usize].next_dc(block[0]);
+            // SAFETY: NEON is part of every target this is built for.
+            let kind = unsafe { kind(block) } % REACHES.len();
+            self.kinds[kind][(counts >> (8 * kind)) as u8 as usize] = at as u8;
+            counts += 1 << (8 * kind);
+        }
+        counts
+    }
+}
+
 /// Eight values from `at` on.
 #[inline]
-fn load(values: &[i16; 64], at: usize) -> int16x8_t {
+pub(super) fn load(values: &[i16; 64], at: usize) -> int16x8_t {
     let values = &values[at..at + 8];
     // SAFETY: eight values are read, which `values` has.
     unsafe { vld1q_s16(values.as_ptr()) }
@@ -205,7 +354,7 @@ fn load_words(values: &[i16; 8]) -> int16x8_t {
 }
 
 #[inline]
-fn load_bytes(values: &[u8; 16]) -> uint8x16_t {
+pub(super) fn load_bytes(values: &[u8; 16]) -> uint8x16_t {
     // SAFETY: sixteen bytes are read, which `values` has.
     unsafe { vld1q_u8(values.as_ptr()) }
 }
@@ -435,16 +584,7 @@ static WIDEN: [[u8; 16]; 4] = {
     widen
 };
 
-/// The blocks a list is of, and where their samples go.
-struct Work<'a> {
-    blocks: &'a [[i16; 64]],
-    places: &'a [(u32, u32)],
-    dc: &'a [i32; SORTED + 1],
-    strides: &'a [usize; COMPONENTS],
-    planes: &'a mut [Plane]
-}
-
-/// Transform the blocks of one kind.
+/// Transform the blocks of one kind, listed with their DC values.
 ///
 /// **Why 16 bits are enough.** The weights of a column's rows 1 to 7 in a line
 /// come to at most 53022 / 8192 together, and to 1 more with row 0. So with
@@ -458,13 +598,17 @@ struct Work<'a> {
 /// stride apart, have to lie inside its component's samples.
 #[inline(never)]
 #[target_feature(enable = "neon")]
-unsafe fn run<const REACH: usize>(list: &[u8], work: &mut Work) {
+unsafe fn run<const REACH: usize>(
+    list: impl Iterator<Item = (Place, i32)>, work: &mut Work
+) {
     let constants = Constants::new();
-    for &at in list {
-        let (block, (start, component)) =
-            (&work.blocks[at as usize], work.places[at as usize]);
-        let (start, component, dc) = (start as usize, component as usize, work.dc[at as usize]);
+    for (place, dc) in list {
+        let (block, start, component) =
+            (work.block(place), place.start as usize, place.component as usize);
         let (stride, plane) = (work.strides[component], &mut work.planes[component]);
+        let Factors::Full(quantization) = &plane.factors else {
+            unreachable!("a plane is made for what its blocks become")
+        };
         // SAFETY: inside the samples, says the caller.
         let out = unsafe { plane.samples.as_mut_ptr().add(start) };
         let store = |line: usize, samples: uint16x8_t| {
@@ -482,14 +626,14 @@ unsafe fn run<const REACH: usize>(list: &[u8], work: &mut Work) {
         let mut over = vdupq_n_s16(0);
         for (at, value) in values.iter_mut().enumerate().take(REACH.div_ceil(8)) {
             let coefficients = load(block, at * 8);
-            let limits = load(&plane.quantization.limits, at * 8);
+            let limits = load(&quantization.limits, at * 8);
             over = vorrq_s16(over, vqrdmulhq_s16(coefficients, limits));
-            *value = vmulq_s16(coefficients, load(&plane.quantization.scaled, at * 8));
+            *value = vmulq_s16(coefficients, load(&quantization.scaled, at * 8));
         }
         let over = vmaxvq_u16(vreinterpretq_u16_s16(over)) != 0
             || dc.wrapping_add(MOST_DC) as u32 > 2 * MOST_DC as u32;
-        if over && !fit_as_few(block, dc, &plane.quantization) {
-            transform_one(block, dc, plane, start, stride);
+        if over && !fit_as_few(block, dc, quantization) {
+            transform_one(block, dc, quantization, &mut plane.samples[start..], stride);
             continue;
         }
         let columns = columns::<REACH>(&values, dc, &constants);
@@ -526,10 +670,12 @@ fn fit_as_few(block: &[i16; 64], dc: i32, quantization: &Quantization) -> bool {
 /// Transform a block with values out of the ordinary, in 32 bits.
 #[cold]
 #[inline(never)]
-fn transform_one(block: &[i16; 64], dc: i32, plane: &mut Plane, start: usize, stride: usize) {
+fn transform_one(
+    block: &[i16; 64], dc: i32, quantization: &Quantization, out: &mut [i16], stride: usize
+) {
     let mut coefficients = [0; 64];
     for (&value, &to) in block.iter().zip(&UN_ZIGZAG) {
-        coefficients[to] = i32::from(value).wrapping_mul(plane.quantization.natural[to]);
+        coefficients[to] = i32::from(value).wrapping_mul(quantization.natural[to]);
     }
     coefficients[0] = dc;
     let mut samples = [0; 64];
@@ -537,6 +683,6 @@ fn transform_one(block: &[i16; 64], dc: i32, plane: &mut Plane, start: usize, st
     // the eight lines of eight that are written.
     unsafe { idct_neon_nonzero(&mut coefficients, &mut samples, 8) };
     for (line, samples) in samples.chunks_exact(8).enumerate() {
-        plane.samples[start + line * stride..][..8].copy_from_slice(samples);
+        out[line * stride..][..8].copy_from_slice(samples);
     }
 }

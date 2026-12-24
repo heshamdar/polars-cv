@@ -182,7 +182,7 @@ fn scaled_plane_sample_count(stride: usize, rows: usize) -> Result<usize, Decode
 }
 
 impl ScaledOutput {
-    pub(crate) fn new<T: ZByteReaderTrait>(
+    fn new<T: ZByteReaderTrait>(
         decoder: &JpegDecoder<T>, scale: JpegScale
     ) -> Result<Self, DecodeErrors> {
         let width = usize::from(decoder.info.width);
@@ -330,7 +330,7 @@ impl ScaledOutput {
         Ok(())
     }
 
-    pub(crate) fn pack<T: ZByteReaderTrait>(
+    fn pack<T: ZByteReaderTrait>(
         &self, decoder: &JpegDecoder<T>, output: &mut [u8]
     ) -> Result<(), DecodeErrors> {
         let padded_width = self

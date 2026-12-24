@@ -486,7 +486,8 @@ impl Team for Threads {
 }
 
 /// Images large enough to share have the same pixels from any number of
-/// threads, whatever the sampling and with or without restart markers.
+/// threads, whatever the sampling and the output, with or without restart
+/// markers.
 #[test]
 fn threads_that_share_an_image_give_the_pixels_of_decode() {
     let mut random = Random(4);
@@ -499,8 +500,8 @@ fn threads_that_share_an_image_give_the_pixels_of_decode() {
         } else {
             file.sampling
         };
-        // The blocks it has, over and over, to 1.1 megapixels.
-        (file.width, file.height) = (1100 + at, 1000 + 3 * at);
+        // The blocks it has, over and over, to 1.6 megapixels.
+        (file.width, file.height) = (1300 + at, 1250 + 3 * at);
         let mcus = file.width.div_ceil(8 * across) * file.height.div_ceil(8 * down);
         file.blocks = file
             .blocks
@@ -510,15 +511,16 @@ fn threads_that_share_an_image_give_the_pixels_of_decode() {
             .take(mcus * mcu)
             .collect();
         let bytes = file.write();
-        for colour in [ColorSpace::RGB, ColorSpace::Luma] {
+        let other = outputs().nth(1 + at % 7).unwrap();
+        for output in [(ColorSpace::RGB, None), other] {
             let decode = |team: &dyn Team| {
-                decoder(&bytes, (colour, None))
+                decoder(&bytes, output)
                     .unwrap()
                     .decode_sound(team)
                     .expect("a sound file")
             };
             let alone = decode(&Alone);
-            assert!(alone == decoder(&bytes, (colour, None)).unwrap().decode().unwrap());
+            assert!(alone == decoder(&bytes, output).unwrap().decode().unwrap());
             for size in [2, 3, 16] {
                 let threads = Threads(size, AtomicUsize::new(0));
                 assert!(decode(&threads) == alone, "file {at}, {size} threads");

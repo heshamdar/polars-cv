@@ -43,8 +43,8 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  level = "warn"
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-25 01:57:53
-@@ -0,0 +1,86 @@
++++ b/VENDORED.md	2026-12-25 03:09:11
+@@ -0,0 +1,89 @@
 +# Vendored `zune-jpeg` 0.5.19
 +
 +Source: crates.io `zune-jpeg` 0.5.19 (MIT OR Apache-2.0 OR Zlib, all three
@@ -64,13 +64,14 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +
 +- **`JpegDecoder::decode_sound`** (new modules `src/baseline.rs`,
 +  `src/lanes.rs` with `src/lanes/shared.rs`, `src/idct/neon_rows.rs`,
-+  `src/team.rs`; 64-bit ARM only): a second decode
++  `src/idct/neon_reduced.rs`, `src/team.rs`; 64-bit ARM only): a second decode
 +  beside the release's, for undamaged baseline files in one scan, with 4:4:4,
 +  4:2:2, 4:4:0 or 4:2:0 chroma or none: most photos. It gives `decode`'s
 +  pixels, or `None` and leaves the decoder as it was, so a file it gives up on
-+  is the release's to decode, damage and all. About twice as fast (one core of
-+  an Apple M4 Max, us a file: COCO photos 935 to 427, 4:2:0 ones of the same
-+  size 549 to 278, 11 megapixels 17,600 to 8,700). Four parts:
++  is the release's to decode, damage and all. Two to three times as fast (one
++  core of an Apple M4 Max, us a file: COCO photos 931 to 424, 4:2:0 ones of the
++  same size 550 to 278, at half the size 508 to 211, 11 megapixels 17,600 to
++  9,000). Four parts:
 +  - *The scan* is decoded by five lanes in one loop on one core, each in its
 +    own part, which fill each other's waits. A lane that starts in the middle
 +    guesses where a block starts and is believed from where the lane before it
@@ -78,7 +79,9 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +    to JPEG Files", 2003); restart intervals need no guess. No unsafe code.
 +  - *The inverse DCT* runs over a row of MCUs at a time, sorted by how many
 +    coefficients the blocks have, columns first from the file's own order: 42
-+    cycles a block where the kernels for one block take about 85.
++    cycles a block where the kernels for one block take about 85. It has
++    kernels for 8x8, 4x4, 2x2 and 1x1 samples a block, for the full size and a
++    half, a quarter and an eighth of it.
 +  - *Upsampling and colour* are the release's, a row of MCUs at a time.
 +  - *A megapixel or more* is shared between the caller's threads (`Team`), if it
 +    has any idle: each decodes a stretch of the scan from a guess, the stretches
@@ -86,8 +89,8 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +    cores. That holds the image's coefficients, as much memory as its pixels.
 +
 +  Guarded by `view-buffer/tests/it/jpeg_sound.rs`: random files, extreme
-+  values and damaged files held to `decode`. When it was written, 108,000
-+  damaged photos gave no other pixel either.
++  values and damaged files held to `decode`, at every size and shared or not.
++  When it was written, 158,000 damaged photos gave no other pixel either.
 +- **AC symbols two at a time** (new module `src/ac_pairs.rs`, one table a
 +  baseline AC Huffman table, read by `decode_mcu_block_fast`): one lookup of
 +  the 10-bit lookahead gives every whole symbol in it, up to two coefficients
@@ -248,14 +251,15 @@ diff -ruN a/src/ac_pairs.rs b/src/ac_pairs.rs
 +}
 diff -ruN a/src/baseline.rs b/src/baseline.rs
 --- a/src/baseline.rs	1970-01-01 09:00:00
-+++ b/src/baseline.rs	2026-12-25 02:13:53
-@@ -0,0 +1,460 @@
++++ b/src/baseline.rs	2026-12-25 03:09:11
+@@ -0,0 +1,456 @@
 +//! A sound baseline file, from its scan to its pixels (polars-cv vendoring).
 +//!
 +//! [`JpegDecoder::decode_sound`] gives the pixels [`JpegDecoder::decode`] does in
-+//! about half the time: [`lanes`](crate::lanes) decode the scan a few thousand
-+//! blocks at a time, and each row of MCUs that completes is transformed,
-+//! upsampled and converted while it is in the cache.
++//! about half the time, or less: [`lanes`](crate::lanes) decode the scan a few
++//! thousand blocks at a time, and each row of MCUs that completes is transformed,
++//! upsampled and converted while it is in the cache. A large image is shared
++//! between threads.
 +//!
 +//! It keeps to the files most photos are, and to undamaged ones. It changes
 +//! nothing of the decoder it is asked of, so that a file it gives up on, in the
@@ -273,30 +277,31 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +};
 +use crate::color_convert::ycbcr_to_grayscale;
 +use crate::components::Components;
-+use crate::idct::neon_rows::{Layout, Plane, Spot, COMPONENTS};
++use crate::idct::neon_rows::{Layout, Lists, Plane, Size, Spot, COMPONENTS};
 +use crate::lanes::{collect, with_room, Blocks, Room, Scan, Source, Stored, Tables};
-+use crate::misc::{SOFMarkers, UN_ZIGZAG};
-+use crate::scaled::ScaledOutput;
++use crate::misc::SOFMarkers;
 +use crate::team::Team;
 +use crate::{JpegDecoder, JpegScale};
 +
 +/// Pixels up to which building the lanes' tables takes as long as they save.
 +const WORTHWHILE_PIXELS: usize = 64 * 64;
-+/// Pixels from which on a decode takes long enough, a millisecond, to be worth
-+/// waking other threads for.
-+const LARGE: usize = 1 << 20;
++/// The blocks of an image that is shared between threads. With fewer, about a
++/// megapixel's, a decode is over in a millisecond. With more the coefficients,
++/// which are then held all at once, would take over 256 MB.
++const LARGE: Range<usize> = 24_000..2 << 20;
 +
-+/// A file [`JpegDecoder::decode_sound`] is for, as its headers have it.
++/// A file [`JpegDecoder::decode_sound`] is for, as its headers have it, and what
++/// is asked of it.
 +struct Frame {
++    /// Pixels of the output, if no fewer to a line than [`TOGETHER`].
 +    width: usize,
 +    height: usize,
 +    /// Rows of MCUs, and MCUs in one.
 +    rows: usize,
 +    mcus: usize,
-+    /// The components. The first is as large as the image.
++    /// The components that the output takes, one for each of its channels. The
++    /// first has a sample for every pixel.
 +    components: Vec<Component>,
-+    /// How many of them the output takes, which is how many channels it has.
-+    needed: usize,
 +    /// The blocks of an MCU, in the order of the file.
 +    mcu: Vec<Block>,
 +    /// MCUs from one restart marker to the next: all if there are none.
@@ -304,12 +309,19 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +}
 +
 +struct Component {
-+    /// Blocks to an MCU.
++    /// Blocks to an MCU, across.
 +    across: usize,
-+    down: usize,
++    /// What a block becomes.
++    size: Size,
++    /// Pixels to a sample, across and down. Where there are two the samples are
++    /// upsampled, the way the release does.
++    pixels: (usize, usize),
 +    /// Samples of the image itself, without what pads its last blocks.
 +    width: usize,
 +    height: usize,
++    /// Samples from one line to the next, and lines to a row of MCUs.
++    stride: usize,
++    lines: usize,
 +    /// In natural order.
 +    quantization: [i32; 64]
 +}
@@ -376,31 +388,58 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +        if !full_or_half || chroma.iter().any(|chroma| sampling(chroma) != (1, 1)) {
 +            return None;
 +        }
-+        let mut components = Vec::with_capacity(self.components.len());
-+        for component in &self.components {
-+            let (across, down) = sampling(component);
-+            let table = usize::from(component.quantization_table_number);
-+            components.push(Component {
-+                across,
-+                down,
-+                width: (width * across).div_ceil(most_across),
-+                height: (height * down).div_ceil(most_down),
-+                quantization: (*self.qt_tables.get(table)?)?
-+            });
-+        }
 +        let mut mcu = Vec::new();
-+        for &component in &self.z_order[..components.len()] {
-+            let Component { across, down, .. } = *components.get(component)?;
++        for &component in &self.z_order[..self.components.len()] {
++            let (across, down) = sampling(self.components.get(component)?);
 +            for row in 0..down {
 +                mcu.extend((0..across).map(|column| Block { component, column, row }));
 +            }
 +        }
 +        let (rows, mcus) = (height.div_ceil(8 * most_down), width.div_ceil(8 * most_across));
++
++        // Samples to a side of a block of luma.
++        let side = match self.options.jpeg_get_scale() {
++            None => 8,
++            Some(JpegScale::Half) => 4,
++            Some(JpegScale::Quarter) => 2,
++            Some(JpegScale::Eighth) => 1,
++            Some(_) => return None
++        };
++        let (width, height) = ((width * side).div_ceil(8), (height * side).div_ceil(8));
++        let mut components = Vec::with_capacity(needed);
++        for component in self.components.get(..needed)? {
++            let (across, down) = sampling(component);
++            let pixels = (most_across / across, most_down / down);
++            // At a reduced size the release does as libjpeg: the blocks of chroma
++            // that is subsampled both ways become twice as large, and it is not
++            // upsampled. At an eighth other subsampled chroma is only repeated.
++            let (size, pixels) = match (side, pixels) {
++                (1 | 2 | 4, (2, 2)) => ((2 * side, 2 * side), (1, 1)),
++                (1, _) => (pixels, (1, 1)),
++                _ => ((side, side), pixels)
++            };
++            // With less than three samples to a line it interpolates nowhere.
++            if pixels.0 == 2 && width < 5 {
++                return None;
++            }
++            let table = usize::from(component.quantization_table_number);
++            components.push(Component {
++                across,
++                size,
++                pixels,
++                width: width.div_ceil(pixels.0),
++                height: height.div_ceil(pixels.1),
++                stride: (mcus * across * size.0).next_multiple_of(TOGETHER),
++                lines: down * size.1,
++                quantization: (*self.qt_tables.get(table)?)?
++            });
++        }
 +        let interval = match self.restart_interval {
 +            0 => rows * mcus,
 +            interval => interval
 +        };
-+        Some(Frame { width, height, rows, mcus, components, needed, mcu, interval })
++        let width = width.max(TOGETHER);
++        Some(Frame { width, height, rows, mcus, components, mcu, interval })
 +    }
 +
 +    fn decode_frame(
@@ -417,108 +456,34 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +        }
 +        let to_blocks = |mcus: usize| mcus * frame.mcu.len();
 +        let (total, interval) = (to_blocks(frame.rows * frame.mcus), to_blocks(frame.interval));
-+        let scale = self.options.jpeg_get_scale();
-+        if scale.is_none() && frame.width * frame.height >= LARGE && team.size() > 1 {
++        if LARGE.contains(&total) && team.size() > 1 {
 +            if let Some(stored) = Stored::decode(team, room, &blocks, total, interval) {
 +                return frame.decode_stored(team, &stored);
 +            }
 +        }
 +        let Room { data, ends, tables, lanes } = room;
 +        let tables = Tables::new(tables, &blocks)?;
-+        let mut scan = Scan::new(data, (0, ends), &tables, lanes, total, interval)?;
-+        match scale {
-+            None => frame.decode(&mut scan),
-+            Some(scale) => self.decode_reduced(scale, frame, scan)
-+        }
-+    }
-+
-+    fn decode_reduced(&self, scale: JpegScale, frame: &Frame, mut scan: Scan) -> Option<Vec<u8>> {
-+        let mut output = ScaledOutput::new(self, scale).ok()?;
-+        let dc_only: Vec<_> =
-+            (0..frame.components.len()).map(|component| output.reads_dc_only(component)).collect();
-+        let mut predictions: Vec<_> = frame.components.iter().map(|_| 0_i32).collect();
-+        for row in 0..frame.rows {
-+            let mut places = (0..frame.mcus).flat_map(|at| frame.mcu.iter().map(move |block| (at, block)));
-+            let mut left = frame.mcus * frame.mcu.len();
-+            while left > 0 {
-+                let blocks = scan.blocks(left)?;
-+                left -= blocks.values.len();
-+                if blocks.restart {
-+                    predictions.fill(0);
-+                }
-+                for (values, (at, &Block { component, column, row: line })) in blocks.values.iter().zip(&mut places) {
-+                    if component >= frame.needed {
-+                        continue;
-+                    }
-+                    let Component { across, down, quantization, .. } = &frame.components[component];
-+                    let prediction = &mut predictions[component];
-+                    *prediction = prediction.wrapping_add(i32::from(values[0]));
-+                    let (mut coefficients, count) = match dc_only[component] {
-+                        true => ([0; 64], 1),
-+                        false => dequantize(values, quantization)
-+                    };
-+                    coefficients[0] = prediction.wrapping_mul(quantization[0]);
-+                    let (column, line) = (at * across + column, row * down + line);
-+                    output.write_block(component, column, line, &mut coefficients, count).ok()?;
-+                }
-+            }
-+        }
-+        let mut pixels = alloc::vec![0; self.scaled_output_buffer_size(scale)?];
-+        output.pack(self, &mut pixels).ok()?;
-+        Some(pixels)
++        frame.decode(&mut Scan::new(data, (0, ends), &tables, lanes, total, interval)?)
 +    }
 +}
 +
-+/// A block's coefficients in natural order, dequantized, and a bound on how many
-+/// of the file's order there are: 1, 10 or all, which is what kernels go by.
-+fn dequantize(block: &[i16; 64], quantization: &[i32; 64]) -> ([i32; 64], u16) {
-+    let mut coefficients = [0; 64];
-+    for (&value, &to) in block.iter().zip(&UN_ZIGZAG) {
-+        coefficients[to] = i32::from(value) * quantization[to];
-+    }
-+    let any = |values: &[i16]| values.iter().fold(0, |any, value| any | value) != 0;
-+    let count = match (any(&block[1..10]), any(&block[10..])) {
-+        (_, true) => 64,
-+        (true, _) => 10,
-+        _ => 1
-+    };
-+    (coefficients, count)
-+}
-+
-+/// Lines of a component kept from one row of MCUs for the next. Vertically
-+/// subsampled chroma is upsampled from the lines above and below too, so that
-+/// its last line, and the luma that goes with it, waits for the next row.
-+const KEPT: usize = 2;
-+
-+/// A frame being decoded at full size: a row of MCUs at a time.
-+struct Rows<'a> {
-+    frame: &'a Frame,
-+    layout: Layout,
-+    /// The samples of each component, those of the row under the [`KEPT`] lines.
-+    planes: Vec<Plane>,
-+    /// Rows of MCUs before the one in the planes.
-+    row: usize
-+}
++/// Pixels that the colour kernels convert at a time, and the fewest they can.
++const TOGETHER: usize = 16;
 +
 +impl Frame {
-+    fn stride(&self, component: usize) -> usize {
-+        self.mcus * self.components[component].across * 8
-+    }
-+
-+    /// Lines of luma to one of chroma, for output that takes both.
++    /// Lines of luma to one of chroma that is upsampled, else 1.
 +    fn pairing(&self) -> usize {
-+        if self.needed == 1 { 1 } else { self.components[0].down }
++        self.components.last().map_or(1, |component| component.pixels.1)
 +    }
 +
-+    /// The lines of the image in a row of MCUs.
-+    fn lines(&self) -> usize {
-+        self.components[0].down * 8
++    fn bytes_to_a_line(&self) -> usize {
++        self.width * self.components.len()
 +    }
 +
 +    fn decode(&self, source: &mut impl Source) -> Option<Vec<u8>> {
-+        let mut pixels = alloc::vec![0; self.width * self.needed * self.height];
-+        self.render(0..self.rows, source, [0; COMPONENTS], &mut pixels)?;
-+        Some(pixels)
++        let mut pixels = alloc::vec![0; self.bytes_to_a_line() * self.height];
++        self.render(0..self.rows, source, &[[0; COMPONENTS]], &mut pixels)?;
++        Some(self.trim(pixels))
 +    }
 +
 +    /// The first row of MCUs whose blocks it takes to render those from `row` on.
@@ -527,37 +492,42 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +    }
 +
 +    /// Write the lines of some rows of MCUs to `pixels`. `source` gives blocks
-+    /// from [`Frame::from`] on, where the last DC values were `predictions`.
++    /// from [`Frame::from`] on. `predictions` are the DC values before each row,
++    /// from the image's first on.
 +    fn render(
-+        &self, range: Range<usize>, source: &mut impl Source, predictions: [i32; COMPONENTS],
-+        pixels: &mut [u8]
++        &self, range: Range<usize>, source: &mut impl Source,
++        predictions: &[[i32; COMPONENTS]], pixels: &mut [u8]
 +    ) -> Option<()> {
-+        let pairing = self.pairing();
-+        // Lines that wait for the next row: see `KEPT`.
++        let (pairing, lines_to_a_row) = (self.pairing(), self.components[0].lines);
++        // Lines that wait for the next row: see `Rows::kept`.
 +        let waiting = if pairing == 1 { 0 } else { pairing };
-+        let mut rows = Rows::new(self, self.from(range.start), predictions)?;
-+        if rows.row < range.start {
++        let from = self.from(range.start);
++        let mut rows = Rows::new(self, from, predictions.get(from)?)?;
++        if from < range.start {
 +            rows.fill(source, false)?;
 +            rows.advance();
++            rows.planes[0].prediction = predictions.get(range.start)?[0];
 +        }
-+        let first = range.start * self.lines() / pairing;
-+        let mut lines = pixels.chunks_mut(pairing * self.width * self.needed);
-+        let mut write = |rows: &Rows, end: usize, first: &mut usize| {
-+            for (at, lines) in (*first..end.div_ceil(pairing)).zip(&mut lines) {
++        let mut lines = pixels.chunks_mut(pairing * self.bytes_to_a_line());
++        let mut done = range.start * lines_to_a_row / pairing;
++        let mut write = |rows: &Rows, end: usize| {
++            let end = end.div_ceil(pairing);
++            for (at, lines) in (done..end).zip(&mut lines) {
 +                rows.convert(at, lines);
 +            }
-+            *first = end.div_ceil(pairing);
++            done = end;
 +        };
-+        let mut done = first;
 +        for row in range.start + 1..=range.end {
 +            rows.fill(source, true)?;
-+            let end = if row == self.rows { self.height } else { row * self.lines() - waiting };
-+            write(&rows, end, &mut done);
++            write(&rows, match row == self.rows {
++                true => self.height,
++                false => row * lines_to_a_row - waiting
++            });
 +            rows.advance();
 +        }
 +        if waiting > 0 && range.end < self.rows {
 +            rows.fill(source, false)?;
-+            write(&rows, range.end * self.lines(), &mut done);
++            write(&rows, range.end * lines_to_a_row);
 +        }
 +        Some(())
 +    }
@@ -583,18 +553,18 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +            }
 +        }
 +
-+        let bytes = self.width * self.needed * self.lines() * each;
-+        let mut pixels = alloc::vec![0; self.width * self.needed * self.height];
++        let bytes = self.bytes_to_a_line() * self.components[0].lines * each;
++        let mut pixels = alloc::vec![0; self.bytes_to_a_line() * self.height];
 +        let parts: Vec<_> = pixels.chunks_mut(bytes).map(Mutex::new).collect();
 +        collect(team, bands, |band| {
 +            let rows = band * each..self.rows.min((band + 1) * each);
 +            let from = self.from(rows.start);
 +            let mut source = stored.from(from * to_a_row);
 +            let mut pixels = parts[band].lock().ok()?;
-+            self.render(rows, &mut source, predictions[from], &mut pixels)
++            self.render(rows, &mut source, &predictions, &mut pixels)
 +        })?;
 +        drop(parts);
-+        Some(pixels)
++        Some(self.trim(pixels))
 +    }
 +
 +    /// The sums of the DC differences of the next `count` blocks, a row of MCUs,
@@ -616,79 +586,109 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +        }
 +        Some((restarted, sums))
 +    }
++
++    /// The image can be narrower than what was converted.
++    fn trim(&self, mut pixels: Vec<u8>) -> Vec<u8> {
++        let converted = self.bytes_to_a_line();
++        let image = self.components[0].width * self.components.len();
++        if image < converted {
++            for line in 1..self.height {
++                pixels.copy_within(line * converted..line * converted + image, line * image);
++            }
++            pixels.truncate(image * self.height);
++        }
++        pixels
++    }
++}
++
++/// A frame being decoded: a row of MCUs at a time.
++struct Rows<'a> {
++    frame: &'a Frame,
++    layout: Layout,
++    lists: Lists,
++    /// The samples of each component.
++    planes: Vec<Plane>,
++    /// Lines in the planes before those of the row. Vertically subsampled chroma
++    /// is upsampled from the lines above and below too, so that its last line,
++    /// and the luma that goes with it, waits for the next row.
++    kept: usize,
++    /// Rows of MCUs before the one in the planes.
++    row: usize
 +}
 +
 +impl<'a> Rows<'a> {
-+    fn new(frame: &'a Frame, row: usize, predictions: [i32; COMPONENTS]) -> Option<Rows<'a>> {
++    /// `predictions` are the DC values before the row numbered `row`.
++    fn new(
++        frame: &'a Frame, row: usize, predictions: &[i32; COMPONENTS]
++    ) -> Option<Rows<'a>> {
 +        let mut strides = [0; COMPONENTS];
 +        let mut planes = Vec::with_capacity(frame.components.len());
++        let kept = if frame.pairing() > 1 { 2 } else { 0 };
 +        for (at, component) in frame.components.iter().enumerate() {
-+            strides[at] = frame.stride(at);
-+            let lines = if at < frame.needed { KEPT + component.down * 8 } else { 0 };
-+            let samples = alloc::vec![0; strides[at] * lines];
-+            planes.push(Plane::new(samples, &component.quantization, predictions[at]));
++            let Component { size, stride, lines, ref quantization, .. } = *component;
++            let samples = alloc::vec![0; stride * (kept + lines)];
++            planes.push(Plane::new(samples, stride, size, quantization, predictions[at])?);
++            strides[at] = stride;
 +        }
-+        let spot = |&Block { component, column, row }: &Block| Spot {
-+            component,
-+            start: (KEPT + row * 8) * strides[component] + column * 8,
-+            step: frame.components[component].across * 8
++        let spot = |&Block { component, column, row }: &Block| {
++            let Component { across, size, stride, .. } = *frame.components.get(component)?;
++            let start = (kept + row * size.1) * stride + column * size.0;
++            Some(Spot { component, size, start, step: across * size.0 })
 +        };
 +        let mcu: Vec<_> = frame.mcu.iter().map(spot).collect();
 +        let layout = Layout::new(&mcu, frame.mcus, strides)?;
-+        Some(Rows { frame, layout, planes, row })
++        Some(Rows { frame, layout, lists: Lists::new(), planes, kept, row })
 +    }
 +
 +    /// Transform the next row of MCUs into the planes, without `luma` only its
-+    /// chroma.
++    /// chroma: the DC value of the luma is then lost.
 +    fn fill(&mut self, source: &mut impl Source, luma: bool) -> Option<()> {
-+        // A plane without samples is passed over.
-+        let kept = if luma { Vec::new() } else { core::mem::take(&mut self.planes[0].samples) };
++        let chroma = if luma { None } else { Some(self.layout.without(0)) };
++        let layout = chroma.as_ref().unwrap_or(&self.layout);
 +        let all = self.frame.mcus * self.frame.mcu.len();
 +        let mut done = 0;
 +        while done < all {
 +            let Blocks { values, restart } = source.blocks(all - done)?;
 +            if restart {
-+                self.planes.iter_mut().for_each(Plane::restart);
++                self.planes.iter_mut().for_each(|plane| plane.prediction = 0);
 +            }
-+            if !self.layout.transform(values, done, &mut self.planes) {
++            if !layout.transform(values, done, &mut self.planes, &mut self.lists) {
 +                return None;
 +            }
 +            done += values.len();
 +        }
-+        if !luma {
-+            self.planes[0].samples = kept;
-+        }
-+        // Repeat the image's last column over what pads its last blocks.
-+        for (at, component) in self.frame.components[..self.frame.needed].iter().enumerate() {
-+            let stride = self.frame.stride(at);
-+            for line in self.planes[at].samples.chunks_exact_mut(stride).skip(KEPT) {
-+                let last = line[component.width - 1];
-+                line[component.width..].fill(last);
++        // Upsampling takes in what is past the end of a line: its last sample.
++        for (component, plane) in self.frame.components.iter().zip(&mut self.planes) {
++            if component.pixels.0 > 1 {
++                for line in plane.samples.chunks_exact_mut(component.stride).skip(self.kept) {
++                    let last = line[component.width - 1];
++                    line[component.width..].fill(last);
++                }
 +            }
 +        }
 +        Some(())
 +    }
 +
 +    /// Line `at` of a component, or its last.
++    #[inline(always)]
 +    fn line(&self, component: usize, at: usize) -> &[i16] {
-+        let Component { down, height, .. } = self.frame.components[component];
-+        let at = KEPT + at.min(height - 1) - self.row * down * 8;
-+        let stride = self.frame.stride(component);
++        let Component { height, stride, lines, .. } = self.frame.components[component];
++        let at = self.kept + at.min(height - 1) - self.row * lines;
 +        &self.planes[component].samples[at * stride..][..stride]
 +    }
 +
 +    /// Write line `at` of the chroma, with the one or two of luma that go with
 +    /// it: one is missing at the end of an image of odd height.
 +    fn convert(&self, at: usize, pixels: &mut [u8]) {
-+        let Frame { width, needed, ref components, .. } = *self.frame;
-+        let (top, bottom) = pixels.split_at_mut(width * needed);
-+        let bottom = (!bottom.is_empty()).then_some(bottom);
-+        if needed == 1 {
-+            return ycbcr_to_grayscale(self.line(0, at), width, self.frame.stride(0), top);
++        let Frame { width, ref components, .. } = *self.frame;
++        if components.len() == 1 {
++            return ycbcr_to_grayscale(self.line(0, at), width, components[0].stride, pixels);
 +        }
++        let (top, bottom) = pixels.split_at_mut(width * 3);
++        let bottom = (!bottom.is_empty()).then_some(bottom);
 +        let (cb, cr) = (self.line(1, at), self.line(2, at));
 +        let near = |component| [at.saturating_sub(1), at + 1].map(|at| self.line(component, at));
-+        let pair = match (components[0].across, components[0].down) {
++        let pair = match components[1].pixels {
 +            (1, 1) => return ycbcr_to_rgb_row_neon::<false>(self.line(0, at), cb, cr, top, width),
 +            (_, 1) => return ycbcr_h2v1_row_neon::<3, false>(self.line(0, at), cb, cr, top, width),
 +            (1, _) => ycbcr_h1v2_pair_neon::<3, false>,
@@ -703,9 +703,8 @@ diff -ruN a/src/baseline.rs b/src/baseline.rs
 +
 +    /// Make room for the next row.
 +    fn advance(&mut self) {
-+        for (at, plane) in self.planes[..self.frame.needed].iter_mut().enumerate() {
-+            let kept = plane.samples.len() - KEPT * self.frame.stride(at);
-+            plane.samples.copy_within(kept.., 0);
++        for (component, plane) in self.frame.components.iter().zip(&mut self.planes) {
++            plane.samples.copy_within(component.lines * component.stride.., 0);
 +        }
 +        self.row += 1;
 +    }
@@ -2282,10 +2281,303 @@ diff -ruN a/src/huffman.rs b/src/huffman.rs
                      }
                  }
              }
+diff -ruN a/src/idct/neon_reduced.rs b/src/idct/neon_reduced.rs
+--- a/src/idct/neon_reduced.rs	1970-01-01 09:00:00
++++ b/src/idct/neon_reduced.rs	2026-12-25 03:07:15
+@@ -0,0 +1,289 @@
++//! The inverse DCT to 4x4, 2x2 and 1x1 samples a block (polars-cv vendoring).
++//!
++//! What [`idct_scaled_4x4`](super::scalar::idct_scaled_4x4) and its like give,
++//! to the bit, for the blocks [`neon_rows`](super::neon_rows) hands out. As there
++//! the columns come first, from coefficients in the file's order.
++//!
++//! The sums are the scalar functions' own, in 32 bits that wrap around. So no
++//! value is out of range, and there is nothing to test for. It costs nothing: a
++//! 4x4 block has as many lines as a register has lanes of 32 bits.
++
++use core::arch::aarch64::*;
++use core::hint::black_box;
++
++use super::neon_rows::{load, load_bytes, Factors, Place, Work};
++use super::scalar::{HALF_WEIGHTS, QUARTER_WEIGHTS};
++use crate::misc::UN_ZIGZAG;
++
++#[inline]
++fn load_four(values: &[i32; 4]) -> int32x4_t {
++    // SAFETY: four values are read, which `values` has.
++    unsafe { vld1q_s32(values.as_ptr()) }
++}
++
++/// The weights of a column's coefficients in its four lines, by row.
++static LINES: [[i32; 4]; 8] = {
++    let [outer, inner] = HALF_WEIGHTS;
++    let mut lines = [[0; 4]; 8];
++    let mut row = 0;
++    while row < 8 {
++        let sign = if row % 2 == 0 { 1 } else { -1 };
++        lines[row] = [outer[row], inner[row], sign * inner[row], sign * outer[row]];
++        row += 1;
++    }
++    lines
++};
++/// The weights in the second pass, taken by lane: of columns 2 and 6, then of 1,
++/// 3, 5 and 7 in the outer two samples of a line and in the inner two.
++static FACTORS: [[i32; 4]; 3] = {
++    let [outer, inner] = HALF_WEIGHTS;
++    [
++        [outer[2], outer[6], 0, 0],
++        [outer[1], outer[3], outer[5], outer[7]],
++        [inner[1], inner[3], inner[5], inner[7]]
++    ]
++};
++/// Four columns of four samples as four lines.
++static TURN: [u8; 16] = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15];
++
++/// Transform blocks of one kind, listed with their DC values, to 4x4 samples.
++/// None has a value from place `REACH` or from column `COLUMNS` on.
++///
++/// # Safety
++/// For every block listed, four lines of four samples from its place on, a
++/// stride apart, have to lie inside its component's samples.
++#[inline(never)]
++#[target_feature(enable = "neon")]
++pub(super) unsafe fn half<const REACH: usize, const COLUMNS: usize>(
++    list: impl Iterator<Item = (Place, i32)>, work: &mut Work
++) {
++    // Through `black_box`: knowing them, the compiler builds some anew for every
++    // block.
++    let lines = black_box(&LINES).each_ref().map(load_four);
++    let [f0, f1, f2] = black_box(&FACTORS).each_ref().map(load_four);
++    let turn = load_bytes(black_box(&TURN));
++    let round = black_box(vdupq_n_s32(1 << 11));
++    let middle = black_box(vdupq_n_s8(-128));
++    for (place, dc) in list {
++        let (block, component) = (work.block(place), place.component as usize);
++        let (stride, plane) = (work.strides[component], &mut work.planes[component]);
++        let Factors::Half(quantizers) = &plane.factors else {
++            unreachable!("a plane is made for what its blocks become")
++        };
++
++        let mut values = [round; 16];
++        for (at, values) in values.as_chunks_mut().0.iter_mut().enumerate() {
++            if at * 8 < REACH {
++                let (block, quantizers) = (load(block, at * 8), load(quantizers, at * 8));
++                let low = vmull_s16(vget_low_s16(block), vget_low_s16(quantizers));
++                *values = [low, vmull_high_s16(block, quantizers)];
++            }
++        }
++        // The columns. The second pass multiplies the first of them by 2^14: 16
++        // more in it is that pass's rounding.
++        let mut sums = [round; 8];
++        sums[0] = vdupq_n_s32(dc.wrapping_shl(14).wrapping_add((1 << 11) + (16 << 12)));
++        macro_rules! add {
++            ($($at:literal)+) => {$(
++                let (row, column) = (UN_ZIGZAG[$at] / 8, UN_ZIGZAG[$at] % 8);
++                // Row 4 and column 4 weigh nothing.
++                if $at < REACH && row != 4 && column != 4 {
++                    let value = values[$at / 4];
++                    sums[column] = vmlaq_laneq_s32::<{ $at % 4 }>(sums[column], lines[row], value);
++                }
++            )+};
++        }
++        add!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31);
++        add!(32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59);
++        add!(60 61 62 63);
++        let q = sums.map(|sum| vshrq_n_s32::<12>(sum));
++
++        // The lines, four at once, one to a lane.
++        let first = vshlq_n_s32::<14>(q[0]);
++        let mut even = vmulq_laneq_s32::<0>(q[2], f0);
++        let mut odd_outer = vmlaq_laneq_s32::<1>(vmulq_laneq_s32::<0>(q[1], f1), q[3], f1);
++        let mut odd_inner = vmlaq_laneq_s32::<1>(vmulq_laneq_s32::<0>(q[1], f2), q[3], f2);
++        if COLUMNS > 5 {
++            odd_outer = vmlaq_laneq_s32::<2>(odd_outer, q[5], f1);
++            odd_inner = vmlaq_laneq_s32::<2>(odd_inner, q[5], f2);
++        }
++        if COLUMNS > 6 {
++            even = vmlaq_laneq_s32::<1>(even, q[6], f0);
++        }
++        if COLUMNS > 7 {
++            odd_outer = vmlaq_laneq_s32::<3>(odd_outer, q[7], f1);
++            odd_inner = vmlaq_laneq_s32::<3>(odd_inner, q[7], f2);
++        }
++        let (outer, inner) = (vaddq_s32(first, even), vsubq_s32(first, even));
++        // The high halves are a shift right by 16 of the 19 there are to do.
++        let left = vaddhn_high_s32(vaddhn_s32(outer, odd_outer), inner, odd_inner);
++        let right = vsubhn_high_s32(vsubhn_s32(inner, odd_inner), outer, odd_outer);
++        let samples = vqtbl1q_s8(vqshrn_high_n_s16::<3>(vqshrn_n_s16::<3>(left), right), turn);
++        let upper = vsubl_s8(vget_low_s8(samples), vget_low_s8(middle));
++        let lower = vsubl_high_s8(samples, middle);
++        // SAFETY: four lines of four samples from the block's place on, which the
++        // caller says are there.
++        unsafe {
++            let out = plane.samples.as_mut_ptr().add(place.start as usize);
++            vst1_s16(out, vget_low_s16(upper));
++            vst1_s16(out.add(stride), vget_high_s16(upper));
++            vst1_s16(out.add(2 * stride), vget_low_s16(lower));
++            vst1_s16(out.add(3 * stride), vget_high_s16(lower));
++        }
++    }
++}
++
++/// The places in the file's order of the coefficients that 2x2 samples take, those
++/// of rows and columns 0, 1, 3, 5 and 7, as [`quarter`] has them in registers:
++/// - In the low halves the odd rows of columns 0, 1, 3 and 5, a lane to a column.
++///   Which row is in which register makes no difference.
++/// - In the high half of the first, row 0 of these columns but for the DC value.
++/// - Of column 7, row 0 in the high half of the third, and the odd rows in that of
++///   the last.
++const LANES: [[usize; 8]; 5] = [
++    [2, 4, 13, 58, NONE, 1, 6, 15],
++    [9, 11, 49, 51, NONE, NONE, NONE, NONE],
++    [20, 22, 24, 26, 28, NONE, NONE, NONE],
++    [35, 36, 38, 40, NONE, NONE, NONE, NONE],
++    [NONE, NONE, NONE, NONE, 42, 53, 60, 63]
++];
++const NONE: usize = 64;
++/// The eights of coefficients that each register is gathered from: as few as can
++/// be. Place 58 is in none of its own, and put in after that.
++const SOURCES: [&[usize]; 5] = [&[0, 1], &[1, 6], &[2, 3], &[4, 5], &[5, 6, 7]];
++
++/// Lookups that gather [`LANES`] from [`SOURCES`].
++static GATHER: [[u8; 16]; 5] = {
++    let mut gather = [[255; 16]; 5];
++    let mut at = 0;
++    while at < 5 * 8 * 3 {
++        let (register, lane, source) = (at / 24, at / 3 % 8, at % 3);
++        let place = LANES[register][lane];
++        if source < SOURCES[register].len() && place / 8 == SOURCES[register][source] {
++            let byte = (source * 16 + place % 8 * 2) as u8;
++            gather[register][lane * 2] = byte;
++            gather[register][lane * 2 + 1] = byte + 1;
++        }
++        at += 1;
++    }
++    gather
++};
++
++/// A component's quantizers times the weights of the first pass, wrapping around,
++/// for the low and the high half of each register of [`LANES`].
++pub(super) struct Products([[[i32; 4]; 2]; 5]);
++
++impl Products {
++    /// `quantization` is in natural order.
++    pub(super) fn new(quantization: &[i32; 64]) -> Products {
++        let product = |place: usize| match UN_ZIGZAG[..64].get(place) {
++            Some(&at) => quantization[at].wrapping_mul(QUARTER_WEIGHTS[at / 8]),
++            None => 0
++        };
++        Products(LANES.map(|lanes| {
++            let [a, b, c, d, e, f, g, h] = lanes.map(product);
++            [[a, b, c, d], [e, f, g, h]]
++        }))
++    }
++}
++
++/// The weights in the second pass of columns 0, 1, 3 and 5 in the left sample of
++/// a line and in the right one, then of column 7 in both, for either line.
++static WEIGHTS: [[i32; 4]; 3] = {
++    let [zero, one, _, three, _, five, _, seven] = QUARTER_WEIGHTS;
++    [[zero, one, three, five], [zero, -one, -three, -five], [seven, -seven, seven, -seven]]
++};
++
++/// Transform blocks to 2x2 samples.
++///
++/// They are not sorted: the kernel for all the coefficients there may be takes
++/// about as long as sorting and a smaller one do.
++///
++/// # Safety
++/// For every place, two lines of two samples from there on, a stride apart, have
++/// to lie inside the component's samples.
++#[inline(never)]
++#[target_feature(enable = "neon")]
++pub(super) unsafe fn quarter(places: &[Place], work: &mut Work) {
++    // Through `black_box` as in `half`.
++    let gather = black_box(&GATHER).each_ref().map(load_bytes);
++    let [left, right, last] = black_box(&WEIGHTS).each_ref().map(load_four);
++    let signs = load_four(black_box(&[1, 1, -1, -1]));
++    let round = black_box(vdupq_n_s32(1 << 12));
++    let middle = black_box(vdup_n_s8(-128));
++    for &place in places {
++        let (block, component) = (work.block(place), place.component as usize);
++        let (stride, plane) = (work.strides[component], &mut work.planes[component]);
++        let dc = plane.next_dc(block[0]);
++        let Factors::Quarter(Products(products)) = &plane.factors else {
++            unreachable!("a plane is made for what its blocks become")
++        };
++
++        let r = |at: usize| vreinterpretq_u8_s16(load(block, at * 8));
++        let mut lanes = [
++            vqtbl2q_u8(uint8x16x2_t(r(0), r(1)), gather[0]),
++            vqtbl2q_u8(uint8x16x2_t(r(1), r(6)), gather[1]),
++            vqtbl2q_u8(uint8x16x2_t(r(2), r(3)), gather[2]),
++            vqtbl2q_u8(uint8x16x2_t(r(4), r(5)), gather[3]),
++            vqtbl3q_u8(uint8x16x3_t(r(5), r(6), r(7)), gather[4])
++        ]
++        .map(|lanes| vreinterpretq_s16_u8(lanes));
++        lanes[0] = vcopyq_laneq_s16::<3, 2>(lanes[0], load(block, 56));
++        let low = |at: usize| (vmovl_s16(vget_low_s16(lanes[at])), load_four(&products[at][0]));
++        let high = |at: usize| (vmovl_high_s16(lanes[at]), load_four(&products[at][1]));
++        let add = |sum, (values, products)| vmlaq_s32(sum, values, products);
++
++        // The columns. A sample of the upper line is row 0 and the odd rows added
++        // up, one of the lower line row 0 less the odd rows.
++        let (values, factors) = low(0);
++        let odd = add(add(add(vmulq_s32(values, factors), low(1)), low(2)), low(3));
++        let even = add(round, high(0));
++        let upper = vshrq_n_s32::<13>(vaddq_s32(even, odd));
++        let lower = vshrq_n_s32::<13>(vsubq_s32(even, odd));
++        // Column 7, for which there is no lane: its upper sample twice, then its
++        // lower one twice.
++        let (values, factors) = high(4);
++        let odd = vaddvq_s32(vmulq_s32(values, factors));
++        let even = vmlaq_laneq_s32::<0>(round, vdupq_n_s32(products[2][1][0]), high(2).0);
++        let seven = vshrq_n_s32::<13>(vmlaq_n_s32(even, signs, odd));
++
++        // The lines. Of the DC value both passes make 2^17 times as much, in all
++        // the samples. With it comes the rounding.
++        let line = |line| vpaddq_s32(vmulq_s32(line, left), vmulq_s32(line, right));
++        let sums = vpaddq_s32(line(upper), line(lower));
++        let dc = vdupq_n_s32(dc.wrapping_shl(17).wrapping_add((1 << 19) - (1 << 15)));
++        // The high halves are a shift right by 16 of the 20 there are to do. They
++        // are rounded, which is taken off above: a plain addition the compiler
++        // would mix up with those before it, and have more of them to do.
++        let samples = vraddhn_s32(sums, vmlaq_s32(dc, seven, last));
++        let samples = vqshrn_n_s16::<4>(vcombine_s16(samples, vdup_n_s16(0)));
++        let samples = vreinterpretq_s32_s16(vsubl_s8(samples, middle));
++        // SAFETY: two lines of two samples from the block's place on, which the
++        // caller says are there.
++        unsafe {
++            let out = plane.samples.as_mut_ptr().add(place.start as usize);
++            out.cast::<i32>().write_unaligned(vgetq_lane_s32::<0>(samples));
++            out.add(stride).cast::<i32>().write_unaligned(vgetq_lane_s32::<1>(samples));
++        }
++    }
++}
++
++/// Transform blocks of one component to a sample: their mean, which is the DC
++/// value.
++pub(super) fn average(places: &[Place], work: &mut Work) {
++    let Some(first) = places.first() else { return };
++    let plane = &mut work.planes[first.component as usize];
++    let Factors::Eighth(repeat) = plane.factors else { return };
++    // In locals, or they are read from memory for every block.
++    let (samples, mut prediction) = (plane.samples.as_mut_slice(), plane.prediction);
++    for &place in places {
++        let difference = work.blocks[place.block as usize - work.first][0];
++        prediction = prediction.wrapping_add(i32::from(difference));
++        let sample = (prediction.wrapping_mul(plane.quantizer).wrapping_add(4) >> 3) + 128;
++        let start = place.start as usize;
++        for at in [start, start + repeat] {
++            samples[at] = sample.clamp(0, 255) as i16;
++        }
++    }
++    plane.prediction = prediction;
++}
 diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 --- a/src/idct/neon_rows.rs	1970-01-01 09:00:00
-+++ b/src/idct/neon_rows.rs	2026-12-25 01:56:49
-@@ -0,0 +1,542 @@
++++ b/src/idct/neon_rows.rs	2026-12-25 03:07:15
+@@ -0,0 +1,688 @@
 +//! The inverse DCT of the blocks of a row of MCUs (polars-cv vendoring).
 +//!
 +//! What [`idct_int`](super::scalar::idct_int) gives, to the bit, in half the
@@ -2302,12 +2594,16 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +//!   [`MOST_DC`] (see [`run`]), and for larger ones while they are few (see
 +//!   [`fit_as_few`]): the hard edges of text and drawings. Any other block goes to
 +//!   the kernel for one.
++//!
++//! At a reduced size a block becomes fewer samples, for which the kernels are in
++//! [`neon_reduced`](super::neon_reduced).
 +
 +use alloc::vec::Vec;
 +use core::arch::aarch64::*;
 +use core::hint::black_box;
 +
 +use super::neon::idct_neon_nonzero;
++use super::neon_reduced::{average, half, quarter, Products};
 +use crate::misc::UN_ZIGZAG;
 +
 +/// How many places of the file's order the blocks of each kind may use.
@@ -2331,9 +2627,9 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +    place
 +};
 +
-+/// A component's quantization table, as the kernels want it.
++/// A component's quantization table, as the 8x8 kernels want it.
 +#[repr(C, align(64))]
-+struct Quantization {
++pub(super) struct Quantization {
 +    /// In the file's order, times 32: the high half of a sum of the first pass
 +    /// is then what the pass gives, a sum shifted right by 11.
 +    scaled: [i16; 64],
@@ -2358,28 +2654,65 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +    }
 +}
 +
++/// What a component's coefficients are multiplied by, for what a block becomes.
++pub(super) enum Factors {
++    Full(Quantization),
++    /// The quantizers in the file's order.
++    Half([i16; 64]),
++    Quarter(Products),
++    /// A block is a single sample, which is repeated this far on.
++    Eighth(usize)
++}
++
 +/// The samples of a component, and what its blocks become them with.
 +pub(crate) struct Plane {
 +    pub(crate) samples: Vec<i16>,
-+    quantization: Quantization,
++    pub(super) factors: Factors,
++    /// The quantizer of the DC values.
++    pub(super) quantizer: i32,
 +    /// The DC value of the last block, before quantization.
-+    prediction: i32
++    pub(crate) prediction: i32
 +}
 +
 +impl Plane {
-+    /// `quantization` is in natural order, and `prediction` the DC value of the
-+    /// block before the first. A plane without samples takes none of its blocks:
-+    /// its component is not needed.
++    /// `quantization` is in natural order, `stride` how many samples there are to
++    /// a line, and `prediction` the DC value of the block before the first. `None`
++    /// for quantizers that there is no kernel for: those of 16 bits, which no
++    /// photo has.
 +    pub(crate) fn new(
-+        samples: Vec<i16>, quantization: &[i32; 64], prediction: i32
-+    ) -> Plane {
-+        Plane { samples, quantization: Quantization::new(quantization), prediction }
++        samples: Vec<i16>, stride: usize, size: Size, quantization: &[i32; 64], prediction: i32
++    ) -> Option<Plane> {
++        let factors = match size {
++            (8, 8) => Factors::Full(Quantization::new(quantization)),
++            (4, 4) => {
++                let mut quantizers = [0; 64];
++                for (quantizer, &from) in quantizers.iter_mut().zip(&UN_ZIGZAG) {
++                    *quantizer = i16::try_from(quantization[from]).ok()?;
++                }
++                Factors::Half(quantizers)
++            }
++            (2, 2) => Factors::Quarter(Products::new(quantization)),
++            (across, down) => Factors::Eighth(across - 1 + (down - 1) * stride)
++        };
++        Some(Plane { samples, factors, quantizer: quantization[0], prediction })
 +    }
 +
-+    /// The next block's DC value is not the difference to the last one's.
-+    pub(crate) fn restart(&mut self) {
-+        self.prediction = 0;
++    /// The DC value of the component's next block, given what the file has: its
++    /// difference to the last one's.
++    #[inline(always)]
++    pub(super) fn next_dc(&mut self, difference: i16) -> i32 {
++        self.prediction = self.prediction.wrapping_add(i32::from(difference));
++        self.prediction.wrapping_mul(self.quantizer)
 +    }
++}
++
++/// How many samples a block becomes, across and down: (8, 8), (4, 4), (2, 2) or
++/// (1, 1), or, where its one sample is repeated, (2, 1) or (1, 2).
++pub(crate) type Size = (usize, usize);
++
++/// Whether a block of this size is only its mean, the DC value.
++pub(crate) fn is_mean(size: Size) -> bool {
++    size.0.min(size.1) == 1
 +}
 +
 +/// Where a block of each MCU of a row goes: a component, where in its samples
@@ -2387,15 +2720,28 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +#[derive(Clone, Copy)]
 +pub(crate) struct Spot {
 +    pub(crate) component: usize,
++    pub(crate) size: Size,
 +    pub(crate) start: usize,
 +    pub(crate) step: usize
++}
++
++/// Where a block goes: its number in the row of MCUs, the first of its samples
++/// and its component.
++#[derive(Clone, Copy)]
++pub(super) struct Place {
++    pub(super) block: u32,
++    pub(super) start: u32,
++    pub(super) component: u32
 +}
 +
 +/// Where all the blocks of a row of MCUs go. Rows are alike, so that this is
 +/// worked out, and [checked](Layout::transform), once.
 +pub(crate) struct Layout {
-+    /// For each block, the first of its samples and its component.
-+    places: Vec<(u32, u32)>,
++    /// How many blocks there are.
++    blocks: usize,
++    /// What a kernel takes together: the size of the blocks and their places, in
++    /// order. A block that is not needed is in none.
++    groups: Vec<(Size, Vec<Place>)>,
 +    /// Samples from one line of a component to the next.
 +    strides: [usize; COMPONENTS],
 +    /// How many samples of each component the blocks reach into.
@@ -2403,84 +2749,179 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +}
 +
 +impl Layout {
++    /// `None` in `mcu` is a block of a component that is not needed.
++    ///
 +    /// `None` if the samples are too many to count.
 +    pub(crate) fn new(
-+        mcu: &[Spot], mcus: usize, strides: [usize; COMPONENTS]
++        mcu: &[Option<Spot>], mcus: usize, strides: [usize; COMPONENTS]
 +    ) -> Option<Layout> {
-+        let mut places = Vec::with_capacity(mcu.len() * mcus);
++        let blocks = mcu.len().checked_mul(mcus)?;
++        // A group is of one size, and of one component if that is a sample.
++        let alike = |a: &Spot, b: &Spot| {
++            a.size == b.size && (a.component == b.component || !is_mean(a.size))
++        };
++        let mut groups = Vec::new();
 +        let mut ends = [0; COMPONENTS];
-+        for at in 0..mcus {
-+            for spot in mcu {
-+                let start = at.checked_mul(spot.step)?.checked_add(spot.start)?;
-+                let last_line = strides.get(spot.component)?.checked_mul(7)?;
-+                let end = start.checked_add(last_line)?.checked_add(8)?;
-+                ends[spot.component] = end.max(ends[spot.component]);
-+                places.push((u32::try_from(start).ok()?, spot.component as u32));
++        for (at, first) in mcu.iter().enumerate() {
++            let Some(first) = first else { continue };
++            if mcu[..at].iter().flatten().any(|before| alike(before, first)) {
++                continue;
 +            }
++            let mut places = Vec::with_capacity(blocks);
++            for at in 0..mcus {
++                for (block, spot) in (at * mcu.len()..).zip(mcu) {
++                    let Some(spot) = spot.filter(|spot| alike(spot, first)) else { continue };
++                    let Spot { component, size, start, step } = spot;
++                    let start = at.checked_mul(step)?.checked_add(start)?;
++                    let last_line = strides.get(component)?.checked_mul(size.1 - 1)?;
++                    let end = start.checked_add(last_line)?.checked_add(size.0)?;
++                    ends[component] = end.max(ends[component]);
++                    let (block, start) = (u32::try_from(block).ok()?, u32::try_from(start).ok()?);
++                    places.push(Place { block, start, component: component as u32 });
++                }
++            }
++            groups.push((first.size, places));
 +        }
-+        Some(Layout { places, strides, ends })
++        Some(Layout { blocks, groups, strides, ends })
++    }
++
++    /// The same without the blocks of one component.
++    pub(crate) fn without(&self, component: usize) -> Layout {
++        let others = |places: &[Place]| {
++            places.iter().filter(|place| place.component as usize != component).copied().collect()
++        };
++        let groups = self.groups.iter().map(|(size, places)| (*size, others(places))).collect();
++        Layout { blocks: self.blocks, groups, strides: self.strides, ends: self.ends }
 +    }
 +
 +    /// Turn blocks of a row of MCUs, from its `first`th on, into samples. Their
 +    /// coefficients are in the file's order, the DC value less the last one's.
 +    ///
-+    /// `false` if a DC value is out of all reason. The kernels for one block
++    /// `false` if a DC value is out of all reason. The 8x8 kernels for one block
 +    /// then differ in how they overflow, and which of them the release takes
 +    /// depends on how the block is coded: such a file is the release's.
 +    #[must_use]
 +    pub(crate) fn transform(
-+        &self, blocks: &[[i16; 64]], first: usize, planes: &mut [Plane]
++        &self, blocks: &[[i16; 64]], first: usize, planes: &mut [Plane], lists: &mut Lists
 +    ) -> bool {
-+        let places = &self.places[first..][..blocks.len()];
-+        let mut state = [(0, 0, 0); COMPONENTS];
-+        for ((plane, state), &end) in planes.iter().zip(&mut state).zip(&self.ends) {
-+            let needed = !plane.samples.is_empty();
-+            assert!(!needed || end <= plane.samples.len(), "blocks outside their plane");
-+            let dc = if needed { plane.quantization.natural[0] } else { 0 };
-+            *state = (plane.prediction, dc, u64::from(needed));
++        for (plane, &end) in planes.iter().zip(&self.ends) {
++            assert!(end <= plane.samples.len(), "blocks outside their plane");
 +        }
++        // Of each group the places of these blocks, which most often are a row's.
++        let before = |places: &[Place], block: usize| match block {
++            0 => 0,
++            _ if block == self.blocks => places.len(),
++            _ => places.partition_point(|place| (place.block as usize) < block)
++        };
++        let mut work = Work { blocks, first, strides: &self.strides, planes };
 +        let mut reasonable = true;
-+        let mut lists = [[0; SORTED + 1]; REACHES.len()];
-+        let mut dc = [0; SORTED + 1];
-+        for (blocks, places) in blocks.chunks(SORTED).zip(places.chunks(SORTED)) {
-+            // How many blocks of each kind there are, eight bits apiece in one
-+            // register: counters in memory would tie each block to the last.
-+            let mut counts = 0_u64;
-+            for (at, (block, place)) in blocks.iter().zip(places).enumerate() {
-+                let (prediction, table, needed) = &mut state[place.1 as usize % COMPONENTS];
-+                *prediction = prediction.wrapping_add(i32::from(block[0]));
-+                dc[at & SORTED] = prediction.wrapping_mul(*table);
-+                // SAFETY: NEON is part of every target this is built for.
-+                let kind = unsafe { kind(block) } % REACHES.len();
-+                lists[kind][(counts >> (8 * kind)) as u8 as usize] = at as u8;
-+                counts += *needed << (8 * kind);
++        for (size, places) in &self.groups {
++            let places = &places[before(places, first)..before(places, first + blocks.len())];
++            match size {
++                (8, 8) => reasonable &= work.sorted::<8>(places, lists),
++                (4, 4) => _ = work.sorted::<4>(places, lists),
++                // SAFETY: NEON is part of every target this is built for. The
++                // planes were found to hold all that the places reach into.
++                (2, 2) => unsafe { quarter(places, &mut work) },
++                _ => average(places, &mut work)
 +            }
-+            reasonable &= dc[..blocks.len()].iter().fold(true, |all, dc| {
-+                all & (-65536..=64507).contains(dc)
-+            });
-+            let mut work = Work { blocks, places, dc: &dc, strides: &self.strides, planes };
-+            macro_rules! run {
-+                ($($kind:literal: $reach:literal)+) => {$(
-+                    const { assert!(REACHES[$kind] == $reach) };
-+                    let list = &lists[$kind][..(counts >> (8 * $kind)) as u8 as usize];
-+                    // SAFETY: NEON as above. A needed plane was found to hold
-+                    // all that the layout's blocks reach into, and the lists
-+                    // have the blocks of needed planes only.
-+                    unsafe { run::<$reach>(list, &mut work) };
-+                )+};
-+            }
-+            run!(0: 1 1: 3 2: 10 3: 15 4: 21 5: 28 6: 43 7: 64);
-+        }
-+        for (plane, state) in planes.iter_mut().zip(state) {
-+            plane.prediction = state.0;
 +        }
 +        reasonable
 +    }
 +}
 +
++/// The blocks to transform, and where their samples go.
++pub(super) struct Work<'a> {
++    pub(super) blocks: &'a [[i16; 64]],
++    /// The number in its row of the first of them.
++    pub(super) first: usize,
++    pub(super) strides: &'a [usize; COMPONENTS],
++    pub(super) planes: &'a mut [Plane]
++}
++
++impl<'a> Work<'a> {
++    #[inline(always)]
++    pub(super) fn block(&self, place: Place) -> &'a [i16; 64] {
++        &self.blocks[place.block as usize - self.first]
++    }
++
++    /// Transform blocks that become `SIDE` by `SIDE` samples, 8 or 4, sorted by
++    /// their kind. `false` as [`Layout::transform`] has it.
++    fn sorted<const SIDE: usize>(&mut self, places: &[Place], lists: &mut Lists) -> bool {
++        let Work { blocks, first, .. } = *self;
++        // Blocks that are all of this size are taken as they come.
++        let all = places.len() == blocks.len();
++        let mut reasonable = true;
++        for (at, places) in places.chunks(SORTED).enumerate() {
++            let counts = if all {
++                lists.sort(blocks[at * SORTED..].iter().zip(places), self.planes)
++            } else {
++                let block = |place: &Place| &blocks[place.block as usize - first];
++                lists.sort(places.iter().map(block).zip(places), self.planes)
++            };
++            let Lists { kinds, dc } = &*lists;
++            // The 4x4 kernels are right for any.
++            reasonable &= SIDE == 4 || dc[..places.len()].iter().fold(true, |all, dc| {
++                all & (-65536..=64507).contains(dc)
++            });
++            macro_rules! run {
++                ($($kind:literal: $reach:literal, $columns:literal;)+) => {$(
++                    const { assert!(REACHES[$kind] == $reach) };
++                    let list = &kinds[$kind][..(counts >> (8 * $kind)) as u8 as usize];
++                    let list = list.iter().map(|&at| (places[at as usize], dc[at as usize]));
++                    // SAFETY: NEON as in `Layout::transform`, which also found the
++                    // planes to hold what the places reach into.
++                    unsafe {
++                        match SIDE {
++                            8 => run::<$reach>(list, self),
++                            _ => half::<$reach, $columns>(list, self)
++                        }
++                    };
++                )+};
++            }
++            run! {
++                0: 1, 1; 1: 3, 2; 2: 10, 4; 3: 15, 5; 4: 21, 6; 5: 28, 7; 6: 43, 8; 7: 64, 8;
++            }
++        }
++        reasonable
++    }
++}
++
++/// Room to list blocks by their kind, and for their DC values.
++pub(crate) struct Lists {
++    kinds: [[u8; SORTED + 1]; REACHES.len()],
++    dc: [i32; SORTED + 1]
++}
++
++impl Lists {
++    pub(crate) fn new() -> Lists {
++        Lists { kinds: [[0; SORTED + 1]; REACHES.len()], dc: [0; SORTED + 1] }
++    }
++
++    /// List blocks by their kind, no more than [`SORTED`] of them, and work out
++    /// their DC values. How many there are of each kind is eight bits of what
++    /// this gives.
++    #[inline(always)]
++    fn sort<'a>(
++        &mut self, blocks: impl Iterator<Item = (&'a [i16; 64], &'a Place)>,
++        planes: &mut [Plane]
++    ) -> u64 {
++        // In one register: counters in memory would tie each block to the last.
++        let mut counts = 0_u64;
++        for (at, (block, place)) in blocks.enumerate() {
++            self.dc[at & SORTED] = planes[place.component as usize].next_dc(block[0]);
++            // SAFETY: NEON is part of every target this is built for.
++            let kind = unsafe { kind(block) } % REACHES.len();
++            self.kinds[kind][(counts >> (8 * kind)) as u8 as usize] = at as u8;
++            counts += 1 << (8 * kind);
++        }
++        counts
++    }
++}
++
 +/// Eight values from `at` on.
 +#[inline]
-+fn load(values: &[i16; 64], at: usize) -> int16x8_t {
++pub(super) fn load(values: &[i16; 64], at: usize) -> int16x8_t {
 +    let values = &values[at..at + 8];
 +    // SAFETY: eight values are read, which `values` has.
 +    unsafe { vld1q_s16(values.as_ptr()) }
@@ -2493,7 +2934,7 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +}
 +
 +#[inline]
-+fn load_bytes(values: &[u8; 16]) -> uint8x16_t {
++pub(super) fn load_bytes(values: &[u8; 16]) -> uint8x16_t {
 +    // SAFETY: sixteen bytes are read, which `values` has.
 +    unsafe { vld1q_u8(values.as_ptr()) }
 +}
@@ -2723,16 +3164,7 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +    widen
 +};
 +
-+/// The blocks a list is of, and where their samples go.
-+struct Work<'a> {
-+    blocks: &'a [[i16; 64]],
-+    places: &'a [(u32, u32)],
-+    dc: &'a [i32; SORTED + 1],
-+    strides: &'a [usize; COMPONENTS],
-+    planes: &'a mut [Plane]
-+}
-+
-+/// Transform the blocks of one kind.
++/// Transform the blocks of one kind, listed with their DC values.
 +///
 +/// **Why 16 bits are enough.** The weights of a column's rows 1 to 7 in a line
 +/// come to at most 53022 / 8192 together, and to 1 more with row 0. So with
@@ -2746,13 +3178,17 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +/// stride apart, have to lie inside its component's samples.
 +#[inline(never)]
 +#[target_feature(enable = "neon")]
-+unsafe fn run<const REACH: usize>(list: &[u8], work: &mut Work) {
++unsafe fn run<const REACH: usize>(
++    list: impl Iterator<Item = (Place, i32)>, work: &mut Work
++) {
 +    let constants = Constants::new();
-+    for &at in list {
-+        let (block, (start, component)) =
-+            (&work.blocks[at as usize], work.places[at as usize]);
-+        let (start, component, dc) = (start as usize, component as usize, work.dc[at as usize]);
++    for (place, dc) in list {
++        let (block, start, component) =
++            (work.block(place), place.start as usize, place.component as usize);
 +        let (stride, plane) = (work.strides[component], &mut work.planes[component]);
++        let Factors::Full(quantization) = &plane.factors else {
++            unreachable!("a plane is made for what its blocks become")
++        };
 +        // SAFETY: inside the samples, says the caller.
 +        let out = unsafe { plane.samples.as_mut_ptr().add(start) };
 +        let store = |line: usize, samples: uint16x8_t| {
@@ -2770,14 +3206,14 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +        let mut over = vdupq_n_s16(0);
 +        for (at, value) in values.iter_mut().enumerate().take(REACH.div_ceil(8)) {
 +            let coefficients = load(block, at * 8);
-+            let limits = load(&plane.quantization.limits, at * 8);
++            let limits = load(&quantization.limits, at * 8);
 +            over = vorrq_s16(over, vqrdmulhq_s16(coefficients, limits));
-+            *value = vmulq_s16(coefficients, load(&plane.quantization.scaled, at * 8));
++            *value = vmulq_s16(coefficients, load(&quantization.scaled, at * 8));
 +        }
 +        let over = vmaxvq_u16(vreinterpretq_u16_s16(over)) != 0
 +            || dc.wrapping_add(MOST_DC) as u32 > 2 * MOST_DC as u32;
-+        if over && !fit_as_few(block, dc, &plane.quantization) {
-+            transform_one(block, dc, plane, start, stride);
++        if over && !fit_as_few(block, dc, quantization) {
++            transform_one(block, dc, quantization, &mut plane.samples[start..], stride);
 +            continue;
 +        }
 +        let columns = columns::<REACH>(&values, dc, &constants);
@@ -2814,10 +3250,12 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +/// Transform a block with values out of the ordinary, in 32 bits.
 +#[cold]
 +#[inline(never)]
-+fn transform_one(block: &[i16; 64], dc: i32, plane: &mut Plane, start: usize, stride: usize) {
++fn transform_one(
++    block: &[i16; 64], dc: i32, quantization: &Quantization, out: &mut [i16], stride: usize
++) {
 +    let mut coefficients = [0; 64];
 +    for (&value, &to) in block.iter().zip(&UN_ZIGZAG) {
-+        coefficients[to] = i32::from(value).wrapping_mul(plane.quantization.natural[to]);
++        coefficients[to] = i32::from(value).wrapping_mul(quantization.natural[to]);
 +    }
 +    coefficients[0] = dc;
 +    let mut samples = [0; 64];
@@ -2825,16 +3263,44 @@ diff -ruN a/src/idct/neon_rows.rs b/src/idct/neon_rows.rs
 +    // the eight lines of eight that are written.
 +    unsafe { idct_neon_nonzero(&mut coefficients, &mut samples, 8) };
 +    for (line, samples) in samples.chunks_exact(8).enumerate() {
-+        plane.samples[start + line * stride..][..8].copy_from_slice(samples);
++        out[line * stride..][..8].copy_from_slice(samples);
 +    }
 +}
+diff -ruN a/src/idct/scalar.rs b/src/idct/scalar.rs
+--- a/src/idct/scalar.rs	2006-07-24 10:21:28
++++ b/src/idct/scalar.rs	2026-12-25 03:06:11
+@@ -46,13 +46,13 @@
+ // frequencies vanish at quarter scale. Sample n - 1 - i shares the even weights
+ // of sample i and negates the odd ones, so only the first half is stored.
+ #[cfg(feature = "scaled")]
+-const HALF_WEIGHTS: [[i32; 8]; 2] = [
++pub(super) const HALF_WEIGHTS: [[i32; 8]; 2] = [
+     [16384, 20995, 15137, 7373, 0, -4926, -6270, -4176],
+     [16384, 8697, -15137, -17799, 0, 11893, 6270, -1730]
+ ];
+ 
+ #[cfg(feature = "scaled")]
+-const QUARTER_WEIGHTS: [i32; 8] = [32768, 29692, 0, -10426, 0, 6967, 0, -5906];
++pub(super) const QUARTER_WEIGHTS: [i32; 8] = [32768, 29692, 0, -10426, 0, 6967, 0, -5906];
+ 
+ #[cfg(feature = "scaled")]
+ #[inline(always)]
 diff -ruN a/src/idct.rs b/src/idct.rs
 --- a/src/idct.rs	2006-07-24 10:21:28
-+++ b/src/idct.rs	2026-12-25 01:56:49
-@@ -52,6 +52,15 @@
++++ b/src/idct.rs	2026-12-25 03:06:11
+@@ -52,6 +52,24 @@
  #[cfg(feature = "neon")]
  pub mod neon;
  
++#[cfg(all(
++    feature = "std",
++    feature = "scaled",
++    feature = "neon",
++    target_arch = "aarch64",
++    target_feature = "neon",
++    target_endian = "little"
++))]
++mod neon_reduced;
 +#[cfg(all(
 +    feature = "std",
 +    feature = "scaled",
@@ -4325,16 +4791,7 @@ diff -ruN a/src/mcu_prog.rs b/src/mcu_prog.rs
              if matches!(e, DecodeErrors::Cancelled) {
 diff -ruN a/src/scaled.rs b/src/scaled.rs
 --- a/src/scaled.rs	2006-07-24 10:21:28
-+++ b/src/scaled.rs	2026-12-25 01:24:32
-@@ -182,7 +182,7 @@
- }
- 
- impl ScaledOutput {
--    fn new<T: ZByteReaderTrait>(
-+    pub(crate) fn new<T: ZByteReaderTrait>(
-         decoder: &JpegDecoder<T>, scale: JpegScale
-     ) -> Result<Self, DecodeErrors> {
-         let width = usize::from(decoder.info.width);
++++ b/src/scaled.rs	2026-12-25 03:06:11
 @@ -272,6 +272,14 @@
          })
      }
@@ -4350,15 +4807,6 @@ diff -ruN a/src/scaled.rs b/src/scaled.rs
      pub(crate) fn write_block(
          &mut self, component: usize, x: usize, y: usize, coefficients: &mut [i32; 64],
          coefficient_count: u16
-@@ -322,7 +330,7 @@
-         Ok(())
-     }
- 
--    fn pack<T: ZByteReaderTrait>(
-+    pub(crate) fn pack<T: ZByteReaderTrait>(
-         &self, decoder: &JpegDecoder<T>, output: &mut [u8]
-     ) -> Result<(), DecodeErrors> {
-         let padded_width = self
 diff -ruN a/src/team.rs b/src/team.rs
 --- a/src/team.rs	1970-01-01 09:00:00
 +++ b/src/team.rs	2026-12-25 01:54:40

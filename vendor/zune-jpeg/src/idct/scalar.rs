@@ -46,13 +46,13 @@ pub fn idct_int_1x1(in_vector: &mut [i32; 64], mut out_vector: &mut [i16], strid
 // frequencies vanish at quarter scale. Sample n - 1 - i shares the even weights
 // of sample i and negates the odd ones, so only the first half is stored.
 #[cfg(feature = "scaled")]
-const HALF_WEIGHTS: [[i32; 8]; 2] = [
+pub(super) const HALF_WEIGHTS: [[i32; 8]; 2] = [
     [16384, 20995, 15137, 7373, 0, -4926, -6270, -4176],
     [16384, 8697, -15137, -17799, 0, 11893, 6270, -1730]
 ];
 
 #[cfg(feature = "scaled")]
-const QUARTER_WEIGHTS: [i32; 8] = [32768, 29692, 0, -10426, 0, 6967, 0, -5906];
+pub(super) const QUARTER_WEIGHTS: [i32; 8] = [32768, 29692, 0, -10426, 0, 6967, 0, -5906];
 
 #[cfg(feature = "scaled")]
 #[inline(always)]
