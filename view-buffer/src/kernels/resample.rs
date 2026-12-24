@@ -77,9 +77,6 @@ pub(crate) fn nearest_indices(src: usize, dst: usize) -> Vec<usize> {
 /// other layout is packed first.
 pub(crate) fn nearest(buf: &ViewBuffer, target_w: usize, target_h: usize) -> ViewBuffer {
     let ((h, w, c), out_shape) = dims(buf, target_w, target_h);
-    if target_w == 0 || target_h == 0 || h == 0 || w == 0 {
-        return with_dtype!(buf.dtype(), T => ViewBuffer::from_vec_with_shape(Vec::<T>::new(), out_shape));
-    }
     let rows = nearest_indices(h, target_h);
     let packed;
     let src = if buf.layout_facts().is_dense_rows() {
@@ -284,9 +281,6 @@ fn resample_with(
 ) -> ViewBuffer {
     let ((h, w, c), out_shape) = dims(buf, target_w, target_h);
     let dtype = buf.dtype();
-    if target_w == 0 || target_h == 0 || buf.shape().contains(&0) {
-        return ViewBuffer::from_vec_with_shape(Vec::<f64>::new(), out_shape).cast(dtype);
-    }
     // Converted into the working buffer in one read of the input where it
     // lies (`core::map`): casting first allocated the f64 copy and then copied
     // it again, and an f64 input's cast is the input itself.

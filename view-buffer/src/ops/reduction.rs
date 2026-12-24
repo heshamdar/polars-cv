@@ -743,9 +743,9 @@ mod one_implementation_tests {
 
     /// Every reduction of a whole buffer (`reduce`, over its own typed
     /// kernels) is [`Reduction::of`] over the same values (the masks',
-    /// regions' and blocks' reduction): globally and per line, on integers,
-    /// floats with a NaN, and no values. Swept over every `Statistic`, so a
-    /// new one is held to it.
+    /// regions' and blocks' reduction), bit for bit: globally and per line,
+    /// on integers, floats with a NaN, zeros of either sign, and no values.
+    /// Swept over every `Statistic`, so a new one is held to it.
     #[test]
     fn a_whole_buffer_reduces_as_its_values_do() {
         let mut reductions: Vec<Reduction> = Statistic::NAMED
@@ -769,6 +769,7 @@ mod one_implementation_tests {
                 vec![3, 4],
             ),
             ViewBuffer::from_vec_with_shape(floats, vec![3, 4]),
+            ViewBuffer::from_vec_with_shape(vec![-0.0f32; 12], vec![3, 4]),
             ViewBuffer::from_vec_with_shape(Vec::<f32>::new(), vec![0, 4]),
         ];
         for buf in &buffers {
@@ -803,9 +804,7 @@ mod one_implementation_tests {
                         buf.shape()
                     );
                     for (g, w) in got.iter().zip(&want) {
-                        let same = (g.is_nan() && w.is_nan())
-                            || g == w
-                            || (g - w).abs() <= 1e-12 * w.abs().max(1.0);
+                        let same = g.to_bits() == w.to_bits() || (g.is_nan() && w.is_nan());
                         assert!(
                             same,
                             "{reduction:?} {axis:?} {:?} {}: {g} vs {w}",

@@ -617,6 +617,7 @@ mod tests {
     use super::*;
     use crate::core::dispatch::{has_intrinsics, KernelOutput};
     use crate::core::dtype::DType;
+    use crate::kernels::test_images::noise;
 
     /// The warp as it was before Phase 7, kept verbatim as the parity oracle.
     // Verbatim includes its `NumCast` conversions (clippy.toml).
@@ -968,7 +969,6 @@ mod tests {
     /// or off by less than the fixed-point coordinates resolve.
     #[test]
     fn bytes_match_the_reference_kernel_bit_for_bit() {
-        let noise = |i: usize| ((i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8;
         // The maps from output to input, which the warp inverts to get back.
         let mut maps = vec![
             [0.5, 0.0, 0.25, 0.0, 0.5, 0.75],
@@ -1038,7 +1038,6 @@ mod tests {
     /// A warp by its inverse map, of a noisy image: the usual kernel, and the
     /// one for any channel count, which blends in `f64` throughout.
     fn both_ways<const C: usize>(inverse: [f64; 6], [h, w]: [usize; 2]) -> [Vec<u8>; 2] {
-        let noise = |i: usize| ((i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8;
         let src: Vec<u8> = (0..h * w * C).map(noise).collect();
         let warp = Warp::<u8, 0> {
             src: &src,

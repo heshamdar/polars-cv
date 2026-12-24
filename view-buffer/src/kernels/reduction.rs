@@ -9,6 +9,7 @@ use crate::core::order::Ranked;
 use crate::core::strided::RunSink;
 use crate::kernels::axis::{self, arg_extremes, Lines};
 use crate::kernels::counts::{is_countable, Counts};
+use crate::kernels::sum::{sum, sum_terms, SquaredFrom, SUM_START};
 use crate::ops::reduction::{Percent, Reduction, ReductionOp, SharedSum, Statistic};
 use crate::ops::util::extreme;
 use std::cmp::Ordering::{Greater, Less};
@@ -310,8 +311,13 @@ pub(crate) fn pool_blocks(
             for ch in 0..c {
                 block.clear();
                 for y in by * bh..((by + 1) * bh).min(h) {
-                    for x in bx * bw..((bx + 1) * bw).min(w) {
-                        block.push(values[(y * w + x) * c + ch]);
+                    let row = &values[(y * w + bx * bw) * c..(y * w + ((bx + 1) * bw).min(w)) * c];
+                    if c == 1 && row.len() >= 8 {
+                        block.extend_from_slice(row);
+                    } else {
+                        for x in (ch..row.len()).step_by(c) {
+                            block.push(row[x]);
+                        }
                     }
                 }
                 out.push(reduction.of(&mut block));
@@ -333,20 +339,12 @@ impl Reduction {
             Reduction::Named(stat) => stat,
         };
         match stat {
-            Statistic::Count => return n as f64,
-            // Not `sum()` of nothing, which is -0 (`f64`'s `Sum` identity).
-            Statistic::Sum if n == 0 => return 0.0,
-            Statistic::Sum => return values.iter().sum(),
-            _ if n == 0 => return f64::NAN,
-            Statistic::Mean
-            | Statistic::Min
-            | Statistic::Max
-            | Statistic::Std
-            | Statistic::SampleStd
-            | Statistic::Median => {}
-        }
-        match stat {
-            Statistic::Mean => values.iter().sum::<f64>() / n as f64,
+            Statistic::Count => n as f64,
+            // Not `f64`'s `Sum` identity, -0, over zeros of that sign or none.
+            Statistic::Sum => 0.0 + sum(SUM_START, values),
+            Statistic::Median => percentile_of(values, Percent::MEDIAN.q()),
+            _ if n == 0 => f64::NAN,
+            Statistic::Mean => sum(SUM_START, values) / n as f64,
             Statistic::Min => extreme(values, Less),
             Statistic::Max => extreme(values, Greater),
             Statistic::Std | Statistic::SampleStd => {
@@ -354,12 +352,10 @@ impl Reduction {
                 if n <= ddof {
                     return f64::NAN;
                 }
-                let mean = values.iter().sum::<f64>() / n as f64;
-                let squares = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>();
+                let mean = sum(SUM_START, values) / n as f64;
+                let squares = sum_terms(SUM_START, values, SquaredFrom(mean));
                 (squares / (n - ddof) as f64).sqrt()
             }
-            Statistic::Median => percentile_of(values, 50.0),
-            Statistic::Count | Statistic::Sum => unreachable!("answered above"),
         }
     }
 

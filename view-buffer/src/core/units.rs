@@ -490,8 +490,7 @@ impl Block for Copied {
 
 /// A block of `W` x `W` adjacent `N`-byte units (`N * W == 16`), turned in
 /// registers: each source column's `W` units are one vector, and
-/// `log2(W)` rounds of interleaving the first half of the vectors with the
-/// second leave a destination row in each.
+/// [`transposed`] leaves a destination row in each.
 #[derive(Clone, Copy)]
 struct Turned<const N: usize, const W: usize>;
 
@@ -520,19 +519,39 @@ impl<const N: usize, const W: usize> Block for Turned<N, W> {
                 .cast::<V16>()
                 .read_unaligned()
         };
-        let mut v: [V16; W] = std::array::from_fn(column);
-        for _ in 0..W.ilog2() {
-            let halves = v;
-            for i in 0..W / 2 {
-                (v[2 * i], v[2 * i + 1]) = zip::<N>(halves[i], halves[i + W / 2]);
-            }
-        }
-        for (r, row) in v.into_iter().enumerate() {
+        let rows = transposed::<N, W>(std::array::from_fn(column));
+        for (r, row) in rows.into_iter().enumerate() {
             let to = dst.wrapping_offset(r as isize * plane.dst_row);
             // SAFETY: the `W` units of destination row `r` are the 16 bytes
             // from it (the caller's contract).
             unsafe { to.cast::<V16>().write_unaligned(row) };
         }
+    }
+}
+
+/// The `W` x `W` block of `N`-byte units (`N * W == 16`) whose rows are `v`,
+/// its rows and columns swapped, by `log2(W)` rounds of interleaving the first
+/// half of the vectors with the second: each rotates the bits of a unit's
+/// index by one.
+#[inline(always)]
+fn transposed<const N: usize, const W: usize>(mut v: [V16; W]) -> [V16; W] {
+    for _ in 0..W.ilog2() {
+        let halves = v;
+        for i in 0..W / 2 {
+            (v[2 * i], v[2 * i + 1]) = zip::<N>(halves[i], halves[i + W / 2]);
+        }
+    }
+    v
+}
+
+/// The rows and columns of an 8 x 8 block of samples swapped, in registers.
+#[inline(always)]
+pub(crate) fn transpose_8x8(rows: [[i16; 8]; 8]) -> [[i16; 8]; 8] {
+    // SAFETY: `[i16; 8]` and `V16` are both 16 bytes for which every bit
+    // pattern is valid, and so are eight of them.
+    unsafe {
+        let rows = std::mem::transmute::<[[i16; 8]; 8], [V16; 8]>(rows);
+        std::mem::transmute::<[V16; 8], [[i16; 8]; 8]>(transposed::<2, 8>(rows))
     }
 }
 
@@ -650,5 +669,17 @@ mod tests {
         check::<8>();
         let (lo, _) = zip_bytes::<2>([1; 16], [2; 16]);
         assert_eq!(lo[..8], [1, 1, 2, 2, 1, 1, 2, 2]);
+    }
+
+    #[test]
+    fn a_transpose_swaps_rows_and_columns() {
+        let block: [[i16; 8]; 8] =
+            std::array::from_fn(|r| std::array::from_fn(|c| (r * 8 + c) as i16 * 517));
+        let transposed = transpose_8x8(block);
+        for (r, row) in transposed.iter().enumerate() {
+            for (c, &sample) in row.iter().enumerate() {
+                assert_eq!(sample, block[c][r]);
+            }
+        }
     }
 }

@@ -4,14 +4,15 @@ A 2-channel image is gray + alpha and a 4-channel one RGBA (decision D5). The
 resamplers' premultiply, the shape rule's carried alpha, grayscale's gray
 channel and the colour conversions read that one declaration
 (``has_alpha``/``color_channels``). Each used to test the channel count itself
-(``matches!(c, 2 | 4)``, ``C == 2``), and fast_image_resize premultiplied by
-its own pixel-type default.
+(``matches!(c, 2 | 4)``, ``C == 2``, or for the images without alpha
+``matches!(c, 1 | 3)``), and fast_image_resize premultiplied by its own
+pixel-type default.
 
 This is a source scan (the property is "nothing else restates the rule",
 which neither the compiler nor a runtime check can express). Its limits: it
 recognises a channel-count comparison written against a channel-ish name
-(``c``, ``C``, ``ch``, ``channels``, ...) or a ``matches!(x, 2 | 4)``; a count
-compared under another name is not seen. The fixtures below pin what it must
+(``c``, ``C``, ``ch``, ``channels``, ...) or a ``matches!(x, 2 | 4)`` or
+``(x, 1 | 3)``; a count compared under another name is not seen. The fixtures below pin what it must
 and must not report.
 """
 
@@ -31,7 +32,7 @@ AUTHORITY = ROOT / "view-buffer/src/ops/color.rs"
 _CHANNEL_NAME = r"(?:c|C|ch|channels|num_channels|n_channels|channel_count)"
 RESTATEMENT = re.compile(
     rf"\b{_CHANNEL_NAME}\s*==\s*[24]\b"
-    r"|matches!\(\s*[\w.()]+\s*,\s*2\s*\|\s*4\s*\)"
+    r"|matches!\(\s*[\w.()]+\s*,\s*(?:2\s*\|\s*4|1\s*\|\s*3)\s*\)"
     r"|\b2\s*\|\s*4\s*=>"
 )
 
@@ -55,6 +56,7 @@ def restatements(source: str) -> list[str]:
         "d.write(if C == 2 { p[0] } else { luma(p) });",
         "if channels == 4 { premultiply(&mut px) }",
         "match c { 2 | 4 => alpha(), _ => plain() }",
+        "matches!(shape.get(2).copied().unwrap_or(1), 1 | 3)",
     ],
 )
 def test_a_restated_alpha_rule_is_reported(snippet: str) -> None:
@@ -68,6 +70,7 @@ def test_a_restated_alpha_rule_is_reported(snippet: str) -> None:
         "if color_channels(C) == 1 { p[0] }",
         "shape.len() == 2 || shape.len() == 3",
         "let mask = flags | 4;",
+        "matches!(channels, 1 | 3 | 4)",
         "// a 4-channel image: C == 4 is RGBA",
         "(DType::U8, 4) => resize_pixels::<U8x4>(buf, w, h, filter),",
     ],

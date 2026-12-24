@@ -1,6 +1,7 @@
 //! Standard pHash: the DCT-based perceptual hash.
 
 use crate::core::buffer::ViewBuffer;
+use crate::kernels::reduction::percentile_of;
 
 /// Standard pHash, the steps of `imagehash.phash`: BT.601 grayscale, a
 /// Lanczos3 resize to a `4 * side` square, a 2-D DCT-II, its `side x side`
@@ -68,14 +69,7 @@ pub(crate) fn phash(buffer: &ViewBuffer, side: usize, n_bytes: usize) -> Vec<u8>
             *v = 0.0;
         }
     }
-    let mut sorted = coeffs.clone();
-    sorted.sort_by(f64::total_cmp);
-    let m = sorted.len();
-    let median = if m % 2 == 1 {
-        sorted[m / 2]
-    } else {
-        (sorted[m / 2 - 1] + sorted[m / 2]) / 2.0
-    };
+    let median = percentile_of(&mut coeffs.clone(), 50.0);
 
     let mut out = vec![0u8; n_bytes];
     for (i, &v) in coeffs.iter().enumerate() {

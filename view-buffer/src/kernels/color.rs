@@ -711,8 +711,16 @@ fn linear_to_srgb(v: f64) -> f64 {
     if v <= 0.0031308 {
         12.92 * v
     } else {
-        1.055 * v.powf(1.0 / 2.4) - 0.055
+        encoded(v)
     }
+}
+
+/// The curved part of the sRGB transfer. A call of its own, so that a dark
+/// pixel does not pay for it: inlined into a loop, both sides of the branch
+/// above are computed for every pixel, and one kept.
+#[inline(never)]
+fn encoded(v: f64) -> f64 {
+    1.055 * v.powf(1.0 / 2.4) - 0.055
 }
 
 /// Lab f(t) function.

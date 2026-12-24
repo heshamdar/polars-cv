@@ -6,8 +6,8 @@ use crate::core::buffer::ViewBuffer;
 use crate::core::cut::{AgainstCut, Cut};
 use crate::core::dtype::DType;
 use crate::core::dtype::{with_dtype, ViewType};
+use crate::core::layout::Dims;
 use crate::core::map::{map_new, map_owned, map_pixels, ElementMap, ElementMapInPlace, PixelMap};
-use std::marker::PhantomData;
 use std::mem::MaybeUninit;
 
 /// Convert a buffer to U8 for image operations.
@@ -127,9 +127,8 @@ unsafe impl<T: crate::kernels::color::Luma, const C: usize> PixelMap<T, T, C, 1>
 /// element map (`core::map`): a u8 buffer only this op reads is written in
 /// place, and any view is read where it lies.
 ///
-/// A u8 input with the threshold inside the u8 range compares in u8 (`p > t`
-/// for an integer `p` is `p > floor(t)`); any other integer compares exactly
-/// exactly ([`Cut`]), and a float in `f64`.
+/// Exact for every dtype ([`Cut`]): an element exceeds `thresh` where it
+/// exceeds the greatest value of its dtype that does not.
 pub(crate) fn threshold_generic(buf: ViewBuffer, thresh: f64) -> ViewBuffer {
     let shape = buf.shape();
 
@@ -142,53 +141,50 @@ pub(crate) fn threshold_generic(buf: ViewBuffer, thresh: f64) -> ViewBuffer {
         );
     }
 
-    if buf.dtype() == DType::U8 && (0.0..=255.0).contains(&thresh) {
-        return map_owned::<u8, _>(buf, &ThresholdU8(thresh as u8));
+    let cut = Cut::of(thresh);
+    if buf.dtype() == DType::U8 {
+        if let Some(last) = u8::last_within(&cut) {
+            return map_owned::<u8, _>(buf, &Threshold(last));
+        }
     }
-    with_dtype!(buf.dtype(), T => map_new(&buf, &Threshold::<T>::new(thresh)))
+    with_dtype!(buf.dtype(), T => match T::last_within(&cut) {
+        Some(last) => map_new(&buf, &Threshold(last)),
+        None => ViewBuffer::from_vec_with_shape(
+            vec![255u8; shape.iter().product()],
+            Dims::from_slice(shape),
+        ),
+    })
 }
 
-/// u8 threshold compared in u8.
-struct ThresholdU8(u8);
+/// `255` above the value it holds, `0` at it and below.
+struct Threshold<T>(T);
 
-// SAFETY: `map_into` writes every element of `dst`.
-unsafe impl ElementMap<u8, u8> for ThresholdU8 {
+impl<T: PartialOrd> Threshold<T> {
     #[inline(always)]
-    fn map_into(&self, src: &[u8], dst: &mut [MaybeUninit<u8>], _at: usize) {
-        let t = self.0;
-        for (d, &p) in dst.iter_mut().zip(src) {
-            d.write(if p > t { 255 } else { 0 });
+    fn of(&self, x: &T) -> u8 {
+        if *x > self.0 {
+            255
+        } else {
+            0
         }
     }
 }
 
-impl ElementMapInPlace<u8> for ThresholdU8 {
-    #[inline(always)]
-    fn map_in_place(&self, data: &mut [u8]) {
-        let t = self.0;
-        for p in data.iter_mut() {
-            *p = if *p > t { 255 } else { 0 };
-        }
-    }
-}
-
-/// Threshold of any dtype, compared exactly against the threshold
-/// (`core::cut`, the one pixel-against-boundary comparison).
-struct Threshold<T>(Cut, PhantomData<fn(T)>);
-
-impl<T> Threshold<T> {
-    fn new(thresh: f64) -> Self {
-        Threshold(Cut::of(thresh), PhantomData)
-    }
-}
-
 // SAFETY: `map_into` writes every element of `dst`.
-unsafe impl<T: ViewType + AgainstCut> ElementMap<T, u8> for Threshold<T> {
+unsafe impl<T: ViewType + PartialOrd> ElementMap<T, u8> for Threshold<T> {
     #[inline(always)]
     fn map_into(&self, src: &[T], dst: &mut [MaybeUninit<u8>], _at: usize) {
-        let cut = &self.0;
-        for (d, &x) in dst.iter_mut().zip(src) {
-            d.write(if x.above(cut) { 255 } else { 0 });
+        for (d, x) in dst.iter_mut().zip(src) {
+            d.write(self.of(x));
+        }
+    }
+}
+
+impl ElementMapInPlace<u8> for Threshold<u8> {
+    #[inline(always)]
+    fn map_in_place(&self, data: &mut [u8]) {
+        for x in data {
+            *x = self.of(x);
         }
     }
 }

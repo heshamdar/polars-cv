@@ -110,8 +110,7 @@ impl BlurAcc for f64 {
 /// vertical pass.  Mathematically equivalent to 2-D Gaussian convolution but
 /// O(k) per pixel instead of O(k²) — ~6.5× fewer multiply-adds for σ=2.
 ///
-/// Border handling: replicate (edge pixels clamped to image boundary), matching
-/// the behaviour of `morph_minmax_typed` (`kernels::morph`).
+/// Border handling: replicate (edge pixels clamped to image boundary).
 ///
 /// Structured for auto-vectorization:
 /// - the input is converted to f32 once up front (n casts instead of k·n

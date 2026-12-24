@@ -1,8 +1,10 @@
 //! Resize with fast_image_resize, and the dispatch to the exact resamplers
 //! (`kernels::resample`) for what it cannot hold.
 
+use super::{area, bilinear, box_mean};
 use crate::core::buffer::ViewBuffer;
-use crate::core::dtype::DType;
+use crate::core::dtype::{with_dtype, DType};
+use crate::core::layout::Dims;
 use crate::ops::FilterType;
 
 use fast_image_resize as fir;
@@ -48,28 +50,26 @@ pub(crate) fn resize_strided(
     if buf.shape()[..2] == [h as usize, w as usize] {
         return buf.to_contiguous();
     }
+    // No pixel to read or to make, or pixels of no channel: no kernel's work.
+    let mut resized = Dims::from_slice(buf.shape());
+    (resized[0], resized[1]) = (h as usize, w as usize);
+    if buf.shape().contains(&0) || resized.contains(&0) {
+        return with_dtype!(buf.dtype(), T => {
+            let zeros = vec![T::default(); resized.iter().product()];
+            ViewBuffer::from_vec_with_shape(zeros, resized)
+        });
+    }
     if filter == FilterType::Nearest {
         return super::resample::nearest(&buf, w as usize, h as usize);
     }
-    // At a half and a quarter `area` is the mean of a box, and `linear` at a half.
-    if let Some(side) = super::box_mean::side(&buf, w as usize, h as usize) {
-        if filter == FilterType::Area || (filter == FilterType::Linear && side == 2) {
-            return super::box_mean::resize(&buf, side);
-        }
+    if let Some(out) = resize_plain_bytes(&buf, w as usize, h as usize, filter) {
+        return out;
     }
     // fir has no area resampler (its `Box` is a centre-sampled box, which
     // includes or drops a pixel on a rounding tie): every dtype takes the
-    // exact overlap weights in f64, or the kernel that gives the same bytes.
+    // exact overlap weights in f64.
     if filter == FilterType::Area {
-        let (w, h) = (w as usize, h as usize);
-        if super::area::serves(&buf, w, h) {
-            return super::area::resize(&buf, w, h);
-        }
-        return super::resample::resample(&buf, w, h, filter);
-    }
-    // A two-tap kernel is fir's slowest case (`kernels::bilinear`).
-    if super::bilinear::serves(&buf, w, h, filter) {
-        return super::bilinear::resize(&buf, w as usize, h as usize);
+        return super::resample::resample(&buf, w as usize, h as usize, filter);
     }
     let channels = buf.shape().get(2).copied().unwrap_or(1);
     match (buf.dtype(), channels) {
@@ -97,6 +97,34 @@ pub(crate) fn resize_strided(
         }
         _ => super::resample::resample(&buf, w as usize, h as usize, filter),
     }
+}
+
+/// `buf` resized to `width` x `height` by the kernel written for u8 images
+/// without alpha, gray or RGB, if one takes this resize: a pixel with alpha is
+/// premultiplied, which only the general resamplers do.
+fn resize_plain_bytes(
+    buf: &ViewBuffer,
+    width: usize,
+    height: usize,
+    filter: FilterType,
+) -> Option<ViewBuffer> {
+    let channels = buf.shape().get(2).copied().unwrap_or(1);
+    if buf.dtype() != DType::U8 || crate::ops::color::has_alpha(channels) {
+        return None;
+    }
+    let from = [buf.shape()[0], buf.shape()[1]];
+    let to = [height, width];
+    // At a half and a quarter `area` is the mean of a box, and `linear` at a half.
+    if let Some(side) = box_mean::side(from, to) {
+        if filter == FilterType::Area || (filter == FilterType::Linear && side == 2) {
+            return Some(box_mean::resize(buf, side));
+        }
+    }
+    if filter == FilterType::Area {
+        return area::serves(from, to).then(|| area::resize(buf, width, height));
+    }
+    // A two-tap kernel is fir's slowest case.
+    bilinear::serves(from, to, filter).then(|| bilinear::resize(buf, width, height))
 }
 
 /// Resample the top-left `region` (`(width, height)` in pixels, fractional,
@@ -214,11 +242,11 @@ mod tests {
     use super::*;
     use crate::interop::fir::FirViewAdapter;
     use crate::interop::ExternalView;
+    use crate::kernels::test_images::noise;
     use fir::pixels::{U8x2, U8x4};
 
     /// `alpha(i)` is pixel `i`'s; the colours are noise.
     fn image(h: usize, w: usize, c: usize, alpha: impl Fn(usize) -> u8) -> ViewBuffer {
-        let noise = |i: usize| ((i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8;
         let element = |i: usize| {
             if i % c == c - 1 {
                 alpha(i / c)
@@ -227,6 +255,51 @@ mod tests {
             }
         };
         ViewBuffer::from_vec_with_shape((0..h * w * c).map(element).collect(), vec![h, w, c])
+    }
+
+    /// An image of no channel, or no pixel, has nothing to resize, and takes
+    /// the shape it would have: every filter, dtype and kernel alike.
+    #[test]
+    fn an_empty_image_takes_the_new_shape() {
+        for dtype in [DType::U8, DType::U16, DType::F32, DType::F64] {
+            for &(_, filter) in FilterType::NAMED {
+                for (h, w) in [(4, 4), (5, 5), (3, 20), (16, 16)] {
+                    let of = |shape: [usize; 3]| {
+                        ViewBuffer::from_vec_with_shape(Vec::<u8>::new(), shape.to_vec())
+                            .cast(dtype)
+                    };
+                    let out = resize_strided(of([8, 8, 0]), w as u32, h as u32, filter);
+                    assert_eq!((out.shape(), out.dtype()), (&[h, w, 0][..], dtype));
+                    let out = resize_strided(of([0, 8, 3]), w as u32, h as u32, filter);
+                    assert_eq!((out.shape(), out.dtype()), (&[h, w, 3][..], dtype));
+                }
+            }
+        }
+    }
+
+    /// A pixel with alpha is premultiplied at every scale: none of the kernels
+    /// for plain bytes takes an image that has it.
+    #[test]
+    fn a_kernel_for_plain_bytes_never_reads_alpha() {
+        for c in 1..=4 {
+            let buf = image(12, 16, c, |i| i as u8);
+            // A half, a quarter, another shrink and an enlargement.
+            for (w, h) in [(8, 6), (4, 3), (7, 5), (20, 13)] {
+                for filter in [FilterType::Area, FilterType::Linear, FilterType::Triangle] {
+                    let out = resize_plain_bytes(&buf, w, h, filter);
+                    let serves = match filter {
+                        FilterType::Area => w < 16,
+                        FilterType::Triangle => w > 16,
+                        _ => true,
+                    };
+                    assert_eq!(
+                        out.is_some(),
+                        serves && c % 2 == 1,
+                        "{c} {w}x{h} {filter:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// fir's resize with both alpha passes, whatever the alpha.

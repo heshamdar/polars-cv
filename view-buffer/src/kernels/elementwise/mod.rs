@@ -847,18 +847,26 @@ fn lookup_typed<S: Ranked + CastFrom<f64>>(
     entries: &[f64],
     out: DType,
 ) -> ViewBuffer {
+    // An entry for every value: the fused kernels' table, whose reads need no
+    // check.
+    let whole = entries.get(..S::DOMAIN);
     if out == S::DTYPE {
-        return map_owned::<S, _>(buf, &Entries::<S, S>::new(convert_slice(entries)));
+        return match whole {
+            Some(whole) => map_owned::<S, _>(buf, &Lut::<S, S>::of_values(convert_slice(whole))),
+            None => map_owned::<S, _>(buf, &Entries::<S, S>::new(convert_slice(entries))),
+        };
     }
-    with_dtype!(out, D => map_new(&buf, &Entries::<S, D>::new(convert_slice(entries))))
+    with_dtype!(out, D => match whole {
+        Some(whole) => through_table::<S, D>(&buf, convert_slice(whole)),
+        None => map_new(&buf, &Entries::<S, D>::new(convert_slice(entries))),
+    })
 }
 
-/// A lookup table of its own entries, indexed by value. Unlike [`Lut`] (a
-/// table over every possible value, for the fused kernels), it holds only
-/// what it was given and checks each index: `apply_lut` has range-checked
-/// its input, so the check never fails, and a caller that had not would
-/// panic rather than read past the table. A table with an entry for every
-/// value ([`Entries::whole`]) needs no check, and its length says so.
+/// A lookup table of fewer entries than there are values, indexed by value.
+/// Unlike [`Lut`] (a table over every possible value), it holds only what it
+/// was given and checks each index: `apply_lut` has range-checked its input,
+/// so the check never fails, and a caller that had not would panic rather
+/// than read past the table.
 struct Entries<S, D> {
     table: Vec<D>,
     _source: PhantomData<fn(S)>,
@@ -873,27 +881,12 @@ impl<S, D> Entries<S, D> {
     }
 }
 
-impl<S: Ranked, D> Entries<S, D> {
-    /// The table when it has an entry for every value of `S`: a slice of
-    /// `S::DOMAIN` entries, by which the compiler drops the index check.
-    #[inline(always)]
-    fn whole(&self) -> Option<&[D]> {
-        self.table.get(..S::DOMAIN)
-    }
-}
-
 // SAFETY: `map_into` writes every element of `dst` (one per `src` element).
 unsafe impl<S: Ranked, D: ViewType> ElementMap<S, D> for Entries<S, D> {
     #[inline(always)]
     fn map_into(&self, src: &[S], dst: &mut [MaybeUninit<D>], _at: usize) {
-        if let Some(whole) = self.whole() {
-            for (d, &x) in dst.iter_mut().zip(src) {
-                d.write(whole[x.rank()]);
-            }
-        } else {
-            for (d, &x) in dst.iter_mut().zip(src) {
-                d.write(self.table[x.rank()]);
-            }
+        for (d, &x) in dst.iter_mut().zip(src) {
+            d.write(self.table[x.rank()]);
         }
     }
 }
@@ -901,14 +894,8 @@ unsafe impl<S: Ranked, D: ViewType> ElementMap<S, D> for Entries<S, D> {
 impl<S: Ranked> ElementMapInPlace<S> for Entries<S, S> {
     #[inline(always)]
     fn map_in_place(&self, data: &mut [S]) {
-        if let Some(whole) = self.whole() {
-            for x in data.iter_mut() {
-                *x = whole[x.rank()];
-            }
-        } else {
-            for x in data.iter_mut() {
-                *x = self.table[x.rank()];
-            }
+        for x in data.iter_mut() {
+            *x = self.table[x.rank()];
         }
     }
 }
@@ -937,7 +924,7 @@ pub(crate) fn apply_channel_tables_u8(
 /// # Panics
 /// Panics unless `table` holds `S::DOMAIN` entries.
 pub(crate) fn through_table<S: Ranked, D: ViewType>(buf: &ViewBuffer, table: Vec<D>) -> ViewBuffer {
-    map_new(buf, &Lut::<S, D>::from_tables(table, 1))
+    map_new(buf, &Lut::<S, D>::of_values(table))
 }
 
 /// Table strategy: the kernels over every possible value of `S`, then a
@@ -997,6 +984,12 @@ impl<S: Ranked, D: ViewType> Lut<S, D> {
             channels,
             _source: PhantomData,
         }
+    }
+
+    /// One table, an entry for every value of `S` in their order, for every
+    /// channel.
+    fn of_values(table: Vec<D>) -> Self {
+        Lut::from_tables(table, 1)
     }
 }
 

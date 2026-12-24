@@ -413,6 +413,8 @@ pub fn boundary_distances_sets(
 
 /// The `q` quantile of `values` by linear interpolation between order
 /// statistics (NumPy's default `percentile` method). `values` is non-empty.
+/// Not `kernels::reduction::percentile_of`, whose interpolation rounds the
+/// last bits otherwise: this one is NumPy's to the bit nearly always.
 fn percentile(mut values: Vec<f64>, q: f64) -> f64 {
     values.sort_by(f64::total_cmp);
     let pos = q * (values.len() - 1) as f64;

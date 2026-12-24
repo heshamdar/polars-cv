@@ -320,6 +320,7 @@ mod isa {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kernels::test_images::noise;
 
     /// [`Bytes::new`] in the build this CPU runs, `None` where that has none.
     fn made(inverse: [f64; 6], size: [usize; 2]) -> Option<Bytes> {
@@ -338,7 +339,6 @@ mod tests {
     /// The share of a noisy 128x128 image's pixels that `inverse` leaves unsure.
     fn unsure<const C: usize>(inverse: [f64; 6]) -> f64 {
         const SIDE: usize = 128;
-        let noise = |i: usize| ((i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8;
         let src: Vec<u8> = (0..SIDE * SIDE * C).map(noise).collect();
         let bytes = made(inverse, [BLOCK, SIDE]).unwrap();
         let [a, b, tx, c, d, ty] = inverse;

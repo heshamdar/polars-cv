@@ -22,7 +22,6 @@
 use super::pairs::{Block, PairSum, Tap, BITS, REGISTER};
 use crate::core::buffer::ViewBuffer;
 use crate::core::dispatch::{dispatch, has_intrinsics, IntrinsicKernel};
-use crate::core::dtype::DType;
 use crate::ops::FilterType;
 
 /// A pair's weights together.
@@ -45,17 +44,14 @@ fn taps(from: usize, to: usize) -> Vec<Tap> {
         .collect()
 }
 
-/// Whether [`resize`] computes this resize of `buf`: u8 with 1 or 3
-/// channels, and a kernel of two taps on both axes.
-pub(crate) fn serves(buf: &ViewBuffer, width: u32, height: u32, filter: FilterType) -> bool {
-    let shape = buf.shape();
-    let channels = shape.get(2).copied().unwrap_or(1);
-    let two_taps = match filter {
+/// Whether [`resize`] computes a resize of a u8 gray or RGB image from `from`
+/// to `to` (height and width): `filter` samples two taps on both axes.
+pub(crate) fn serves(from: [usize; 2], to: [usize; 2], filter: FilterType) -> bool {
+    match filter {
         FilterType::Linear => true,
-        FilterType::Triangle => width as usize >= shape[1] && height as usize >= shape[0],
+        FilterType::Triangle => to[0] >= from[0] && to[1] >= from[1],
         _ => false,
-    };
-    buf.dtype() == DType::U8 && matches!(channels, 1 | 3) && two_taps
+    }
 }
 
 /// Resize `buf` (u8, `[H, W]` or `[H, W, C]` with C 1 or 3) to `width` x
@@ -65,9 +61,6 @@ pub(crate) fn resize(buf: &ViewBuffer, width: usize, height: usize) -> ViewBuffe
     let (h, w) = (shape[0], shape[1]);
     let channels = shape.get(2).copied().unwrap_or(1);
     (shape[0], shape[1]) = (height, width);
-    if shape.contains(&0) || h == 0 || w == 0 {
-        return ViewBuffer::from_vec_with_shape(vec![0u8; shape.iter().product()], shape);
-    }
     let src = buf.to_dense_rows();
     let mut rows = src.dense_rows::<u8>().expect("to_dense_rows packs rows");
     let mut wider = Vec::new();
@@ -250,7 +243,7 @@ impl<const N: usize> IntrinsicKernel for Shrink<'_, N> {
             match job.channels {
                 1 => blend_across::<1>(&sums, job.across, out),
                 3 => blend_across::<3>(&sums, job.across, out),
-                c => unreachable!("`serves` admits 1 or 3 channels, not {c}"),
+                c => unreachable!("only gray and RGB images come here, not {c} channels"),
             }
         }
         out
@@ -272,6 +265,7 @@ fn blend_across<const C: usize>(sums: &[u32], taps: &[Tap], out: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kernels::test_images::noise;
 
     /// The kernel this one replaced, one element at a time.
     mod scalar {
@@ -329,11 +323,6 @@ mod tests {
             }
             out
         }
-    }
-
-    fn noise(i: usize) -> u8 {
-        let x = (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        ((x ^ (x >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 56) as u8
     }
 
     /// Noise with runs of black and white, whose sums are the least and the

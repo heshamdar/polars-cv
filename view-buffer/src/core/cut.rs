@@ -52,6 +52,10 @@ pub(crate) trait AgainstCut: Copy {
     /// no value of the type is.
     fn first_above(cut: &Cut) -> Option<Self>;
     fn first_reaching(cut: &Cut) -> Option<Self>;
+    /// The greatest value that is not above `t`: `x` is above it iff
+    /// `x > last`, one comparison of two elements. `None` when every value of
+    /// the type is above `t`.
+    fn last_within(cut: &Cut) -> Option<Self>;
 }
 
 macro_rules! against_cut_int {
@@ -70,6 +74,9 @@ macro_rules! against_cut_int {
             }
             fn first_reaching(cut: &Cut) -> Option<Self> {
                 <$t>::try_from(cut.ceil.max(i128::from(<$t>::MIN))).ok()
+            }
+            fn last_within(cut: &Cut) -> Option<Self> {
+                <$t>::try_from(cut.floor.min(i128::from(<$t>::MAX))).ok()
             }
         }
     )+};
@@ -97,6 +104,11 @@ macro_rules! against_cut_float {
                 let first = if near.reaches(cut) { near } else { near.next_up() };
                 first.reaches(cut).then_some(first)
             }
+            fn last_within(cut: &Cut) -> Option<Self> {
+                // A NaN is itself: nothing is above it either.
+                let near = cut.t as $t;
+                Some(if near.above(cut) { near.next_down() } else { near })
+            }
         }
     )+};
 }
@@ -122,10 +134,12 @@ mod tests {
 
     /// The first value past a boundary is past it, and the one before is not;
     /// there is none exactly when the type's greatest value is not past it.
+    /// The last value within it is the one before the first above, and there
+    /// is none exactly when the type's least value is above.
     #[test]
     fn the_first_value_past_a_boundary() {
         fn check<T: AgainstCut + PartialOrd + std::fmt::Debug>(
-            greatest: T,
+            [least, greatest]: [T; 2],
             before: impl Fn(T) -> Option<T>,
         ) {
             let near = [
@@ -153,6 +167,19 @@ mod tests {
                 .chain([f64::NAN])
             {
                 let cut = Cut::of(t);
+                let last = T::last_within(&cut);
+                assert_eq!(last.is_none(), least.above(&cut), "{t}");
+                if let Some(last) = last {
+                    assert!(!last.above(&cut), "{t}: {last:?}");
+                    let above = T::first_above(&cut);
+                    assert!(
+                        above.is_none_or(|x| before(x) == Some(last)),
+                        "{t}: {last:?}"
+                    );
+                    for x in [least, greatest, last].into_iter().chain(above) {
+                        assert_eq!(x > last, x.above(&cut), "{t}: {x:?}");
+                    }
+                }
                 for (first, past) in [
                     (T::first_above(&cut), T::above as fn(T, &Cut) -> bool),
                     (T::first_reaching(&cut), T::reaches),
@@ -168,15 +195,15 @@ mod tests {
                 }
             }
         }
-        check(u8::MAX, |x| x.checked_sub(1));
-        check(i8::MAX, |x| x.checked_sub(1));
-        check(u16::MAX, |x| x.checked_sub(1));
-        check(i64::MAX, |x| x.checked_sub(1));
-        check(u64::MAX, |x| x.checked_sub(1));
-        check(f32::INFINITY, |x| {
+        check([0, u8::MAX], |x| x.checked_sub(1));
+        check([i8::MIN, i8::MAX], |x| x.checked_sub(1));
+        check([0, u16::MAX], |x| x.checked_sub(1));
+        check([i64::MIN, i64::MAX], |x| x.checked_sub(1));
+        check([0, u64::MAX], |x| x.checked_sub(1));
+        check([f32::NEG_INFINITY, f32::INFINITY], |x| {
             (x > f32::NEG_INFINITY).then(|| x.next_down())
         });
-        check(f64::INFINITY, |x| {
+        check([f64::NEG_INFINITY, f64::INFINITY], |x| {
             (x > f64::NEG_INFINITY).then(|| x.next_down())
         });
     }

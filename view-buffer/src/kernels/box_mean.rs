@@ -9,28 +9,24 @@
 
 use crate::core::buffer::ViewBuffer;
 use crate::core::dispatch::{dispatch, has_intrinsics, IntrinsicKernel};
-use crate::core::dtype::DType;
 
 /// RGB pixels made at a time by the shuffles, and the pixels past a run that
 /// they may touch: AVX2 loads and stores whole registers.
 const RUN: usize = 8;
 const PAST: usize = if cfg!(target_arch = "aarch64") { 0 } else { 2 };
 
-/// The side of the boxes whose means are `buf` resized to `width` x `height`
-/// by [`resize`]: u8 with 1 or 3 channels, both axes at a half or a quarter.
-pub(crate) fn side(buf: &ViewBuffer, width: usize, height: usize) -> Option<usize> {
-    let shape = buf.shape();
-    if buf.dtype() != DType::U8 || !matches!(shape.get(2).copied().unwrap_or(1), 1 | 3) {
-        return None;
-    }
-    let is_side = |side: &usize| shape[..2] == [side * height, side * width];
+/// The side of the boxes whose means are an image of `from` pixels (height and
+/// width) resized to `to`, by [`resize`]: both axes at a half or a quarter.
+pub(crate) fn side(from: [usize; 2], to: [usize; 2]) -> Option<usize> {
+    let is_side = |side: &usize| from == [side * to[0], side * to[1]];
     [2, 4]
         .into_iter()
         .find(is_side)
-        .filter(|_| width * height > 0)
+        .filter(|_| !to.contains(&0))
 }
 
-/// The means of `buf`'s boxes of `side` pixels a side, as [`side`] gives it.
+/// The means of `buf`'s (u8, gray or RGB) boxes of `side` pixels a side, as
+/// [`side`] gives it.
 pub(crate) fn resize(buf: &ViewBuffer, side: usize) -> ViewBuffer {
     let mut shape = buf.shape().to_vec();
     (shape[0], shape[1]) = (shape[0] / side, shape[1] / side);
@@ -41,7 +37,7 @@ pub(crate) fn resize(buf: &ViewBuffer, side: usize) -> ViewBuffer {
         (1, 4) => dispatch(BoxMean::<1, 4> { rows }),
         (3, 2) => dispatch(BoxMean::<3, 2> { rows }),
         (3, 4) => dispatch(BoxMean::<3, 4> { rows }),
-        (channels, side) => unreachable!("`side` gave {side} for {channels} channels"),
+        (c, side) => unreachable!("only gray and RGB images come here, not {c} channels by {side}"),
     };
     ViewBuffer::from_vec_with_shape(out, shape)
 }
@@ -221,17 +217,9 @@ mod avx2 {
 #[cfg(test)]
 mod tests {
     use crate::core::buffer::ViewBuffer;
+    use crate::kernels::test_images::{image, noise};
     use crate::kernels::{area, bilinear, resample::resample, resize::resize_strided};
     use crate::ops::FilterType;
-
-    fn noise(i: usize) -> u8 {
-        let x = (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        ((x ^ (x >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 56) as u8
-    }
-
-    fn image(shape: Vec<usize>, at: impl Fn(usize) -> u8) -> ViewBuffer {
-        ViewBuffer::from_vec_with_shape((0..shape.iter().product()).map(at).collect(), shape)
-    }
 
     /// `src` reduced `side` times as a resize does it, against the kernels of
     /// `area` and `linear` that know nothing of boxes.
@@ -291,12 +279,17 @@ mod tests {
     /// Only both axes at one scale are boxes, and only of whole pixels.
     #[test]
     fn other_scales_are_not_boxes() {
-        let side = |h, w, th, tw| super::side(&image(vec![h, w, 3], noise), tw, th);
-        assert_eq!((side(8, 12, 4, 6), side(8, 12, 2, 3)), (Some(2), Some(4)));
-        for (h, w, th, tw) in [(8, 12, 4, 3), (9, 12, 4, 6), (8, 13, 4, 6), (6, 9, 2, 3)] {
-            assert_eq!(side(h, w, th, tw), None, "{h}x{w} -> {th}x{tw}");
+        let side = super::side;
+        assert_eq!(side([8, 12], [4, 6]), Some(2));
+        assert_eq!(side([8, 12], [2, 3]), Some(4));
+        for (from, to) in [
+            ([8, 12], [4, 3]),
+            ([9, 12], [4, 6]),
+            ([8, 13], [4, 6]),
+            ([6, 9], [2, 3]),
+            ([0, 0], [0, 0]),
+        ] {
+            assert_eq!(side(from, to), None, "{from:?} -> {to:?}");
         }
-        let two = image(vec![8, 12, 2], noise);
-        assert_eq!(super::side(&two, 6, 4), None, "alpha is premultiplied");
     }
 }

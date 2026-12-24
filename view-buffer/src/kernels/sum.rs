@@ -106,6 +106,9 @@ where
     f64: CastFrom<T>,
     i64: CastFrom<T>,
 {
+    if largest(T::DTYPE).is_none() {
+        return one_nan(in_order(start, values, Value));
+    }
     let mut sum = start;
     for chunk in values.chunks(NARROW_CHUNK) {
         sum = match exact_sum(sum, chunk) {
@@ -195,6 +198,16 @@ pub(crate) const fn is_narrow(dtype: DType) -> bool {
 /// `2^15 · 65535 < 2^31`.
 pub(crate) const NARROW_CHUNK: usize = 1 << 15;
 
+/// What no value of an integer `dtype` of at most 32 bits passes in size;
+/// `None` for the others, whose sums are not [`exact_sum`]'s.
+const fn largest(dtype: DType) -> Option<f64> {
+    match dtype {
+        DType::U8 | DType::I8 | DType::U16 | DType::I16 => Some(65_536.0),
+        DType::U32 | DType::I32 => Some(4_294_967_296.0),
+        DType::U64 | DType::I64 | DType::F32 | DType::F64 => None,
+    }
+}
+
 /// `start` plus the sum of `chunk` (at most [`NARROW_CHUNK`] integers of at
 /// most 32 bits, `start` an integer), when every partial sum is an integer
 /// of at most 2^53: f64 holds each exactly, so no addition rounds and the
@@ -205,13 +218,8 @@ fn exact_sum<T: ViewType>(start: f64, chunk: &[T]) -> Option<f64>
 where
     i64: CastFrom<T>,
 {
-    let largest = match T::DTYPE {
-        DType::U8 | DType::I8 | DType::U16 | DType::I16 => 65_536.0,
-        DType::U32 | DType::I32 => 4_294_967_296.0,
-        DType::U64 | DType::I64 | DType::F32 | DType::F64 => return None,
-    };
     const EXACT: f64 = 9_007_199_254_740_992.0; // 2^53
-    if start.abs() + chunk.len() as f64 * largest > EXACT {
+    if start.abs() + chunk.len() as f64 * largest(T::DTYPE)? > EXACT {
         return None;
     }
     let mut total = 0i64;
@@ -458,6 +466,8 @@ mod tests {
             ),
             ("noise", make(&mut |r, _| r.unit() * 255.0)),
             ("around zero", make(&mut |r, _| r.unit() * 2.0 - 1.0)),
+            // A full mantissa each, so that every addition rounds.
+            ("thirds", make(&mut |r, _| (r.unit() * 2.0 - 1.0) / 3.0)),
             ("negative", make(&mut |r, _| -1000.0 + r.unit() * 30.0)),
             ("offset", make(&mut |r, _| 1e6 + r.unit())),
             // Multiples of 1/2^30 and halves of large units: ties are common.
@@ -536,6 +546,8 @@ mod tests {
                 -0.0,
                 1.0,
                 -3.5,
+                1024.3,
+                -1024.3,
                 2f64.powi(53),
                 -(2f64.powi(60)),
                 1e300,
@@ -547,6 +559,23 @@ mod tests {
                 let want = one_by_one(start, &levels, Value);
                 assert_same(sum(start, &levels), want, &format!("{case}, u16"));
             }
+        }
+    }
+
+    /// Terms that take the sum below its power of two, where f64s are finer,
+    /// are added one by one.
+    #[test]
+    fn a_sum_that_leaves_its_power_of_two_is_refused() {
+        let block: [f64; BLOCK] = std::array::from_fn(|i| -0.001 / (i + 3) as f64 - 0.0015);
+        for (start, block) in [(1.1, block), (-1.1, block.map(|x| -x))] {
+            assert_eq!(of_block(start, &block, Value), None);
+            assert_same(
+                sum(start, &block),
+                one_by_one(start, &block, Value),
+                "below 1",
+            );
+            // From the middle of it the same terms stay inside.
+            assert!(of_block(1.5f64.copysign(start), &block, Value).is_some());
         }
     }
 

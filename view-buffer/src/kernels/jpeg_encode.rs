@@ -17,6 +17,7 @@
 //! waits for that block's DCT to resolve.
 
 use crate::core::dispatch::{dispatch, SimdKernel};
+use crate::core::units::transpose_8x8;
 
 /// Pixels per side of a block.
 const N: usize = 8;
@@ -377,56 +378,6 @@ fn push_stuffed_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
-/// Two rows as one, their elements alternating.
-///
-/// By intrinsic on the two targets whose baseline has the instruction: a
-/// transpose written over plain arrays compiles to one lane load per element,
-/// which made the whole encode 10% slower on aarch64 and 39% on SSE2.
-#[inline(always)]
-fn interleave(a: [i16; N], b: [i16; N]) -> [[i16; N]; 2] {
-    #[cfg(target_arch = "aarch64")]
-    {
-        use std::arch::aarch64::{int16x8_t, vzip1q_s16, vzip2q_s16};
-        // SAFETY: NEON is part of the aarch64 baseline, and `[i16; 8]` and
-        // `int16x8_t` are both 16 bytes for which every bit pattern is valid.
-        unsafe {
-            let [a, b] = std::mem::transmute::<[[i16; N]; 2], [int16x8_t; 2]>([a, b]);
-            std::mem::transmute([vzip1q_s16(a, b), vzip2q_s16(a, b)])
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        use std::arch::x86_64::{__m128i, _mm_unpackhi_epi16, _mm_unpacklo_epi16};
-        // SAFETY: SSE2 is part of the x86_64 baseline, and `[i16; 8]` and
-        // `__m128i` are both 16 bytes for which every bit pattern is valid.
-        unsafe {
-            let [a, b] = std::mem::transmute::<[[i16; N]; 2], [__m128i; 2]>([a, b]);
-            std::mem::transmute([_mm_unpacklo_epi16(a, b), _mm_unpackhi_epi16(a, b)])
-        }
-    }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-    interleave_portable(a, b)
-}
-
-#[cfg(any(test, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
-fn interleave_portable(a: [i16; N], b: [i16; N]) -> [[i16; N]; 2] {
-    std::array::from_fn(|half| std::array::from_fn(|i| [a, b][i % 2][half * N / 2 + i / 2]))
-}
-
-/// Swap a block's rows and columns.
-#[inline(always)]
-fn transpose(mut rows: [[i16; N]; N]) -> [[i16; N]; N] {
-    // Each round is a perfect shuffle of the 64 elements: it rotates the six
-    // bits of their index left by one, and three swap the row and the column.
-    for _ in 0..3 {
-        let [a, b, c, d, e, f, g, h] = rows;
-        let ([r0, r1], [r2, r3]) = (interleave(a, e), interleave(b, f));
-        let ([r4, r5], [r6, r7]) = (interleave(c, g), interleave(d, h));
-        rows = [r0, r1, r2, r3, r4, r5, r6, r7];
-    }
-    rows
-}
-
 /// Fractional bits of the DCT's weights.
 const WEIGHT_BITS: u32 = 13;
 /// Fractional bits the first pass keeps and the second drops.
@@ -484,8 +435,8 @@ fn dct_pass<const SECOND: bool>(v: [[i16; N]; N]) -> [[i16; N]; N] {
 /// The forward DCT of a level-shifted block, times 8.
 #[inline(always)]
 fn fdct(samples: [[i16; N]; N]) -> [[i16; N]; N] {
-    let rows = dct_pass::<false>(transpose(samples));
-    dct_pass::<true>(transpose(rows))
+    let rows = dct_pass::<false>(transpose_8x8(samples));
+    dct_pass::<true>(transpose_8x8(rows))
 }
 
 /// Level-shifted samples of one tile, by component, row and column.
@@ -894,22 +845,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_transpose_swaps_rows_and_columns_on_every_target() {
-        let block: [[i16; N]; N] =
-            std::array::from_fn(|r| std::array::from_fn(|c| (r * N + c) as i16 * 517));
-        let transposed = transpose(block);
-        for r in 0..N {
-            for c in 0..N {
-                assert_eq!(transposed[r][c], block[c][r]);
-            }
-        }
-        assert_eq!(
-            interleave(block[1], block[6]),
-            interleave_portable(block[1], block[6])
-        );
     }
 
     #[test]

@@ -15,7 +15,9 @@
 //!
 //! **Only AVX2 is enabled, never FMA.** Rust never contracts `a * b + c`
 //! into a fused multiply-add on its own, so both builds perform the same IEEE
-//! operations and the outputs are bit-identical. That is not left as a
+//! operations and the outputs are bit-identical, a NaN's sign and payload
+//! aside: which of two NaNs an operation returns is the order the compiler
+//! gave its operands. That is not left as a
 //! promise: in a debug build every dispatched call on an AVX2 machine also
 //! runs the portable build (on a helper thread, see `run_portable_aside`;
 //! [`dispatch_into`] runs it in the same memory first) and asserts the two
@@ -29,7 +31,7 @@
 use std::mem::MaybeUninit;
 
 use crate::core::buffer::ViewBuffer;
-use crate::core::dtype::ViewType;
+use crate::core::dtype::{DType, ViewType};
 
 /// A kernel [`dispatch`] can compile for AVX2.
 ///
@@ -76,7 +78,7 @@ impl<K: SimdKernel> IntrinsicKernel for K {
     }
 }
 
-/// A kernel output's bytes, for the debug parity check.
+/// A kernel output's bytes and dtype, for the debug parity check.
 pub(crate) trait KernelOutput {
     #[cfg_attr(
         not(any(test, all(debug_assertions, target_arch = "x86_64"))),
@@ -87,11 +89,19 @@ pub(crate) trait KernelOutput {
         )
     )]
     fn output_bytes(&self) -> &[u8];
+    #[cfg_attr(
+        not(any(test, all(debug_assertions, target_arch = "x86_64"))),
+        expect(dead_code, reason = "as `output_bytes`")
+    )]
+    fn output_dtype(&self) -> DType;
 }
 
 impl<T: ViewType> KernelOutput for Vec<T> {
     fn output_bytes(&self) -> &[u8] {
         self.as_slice().output_bytes()
+    }
+    fn output_dtype(&self) -> DType {
+        T::DTYPE
     }
 }
 
@@ -99,9 +109,15 @@ impl<T: ViewType, const N: usize> KernelOutput for [T; N] {
     fn output_bytes(&self) -> &[u8] {
         self.as_slice().output_bytes()
     }
+    fn output_dtype(&self) -> DType {
+        T::DTYPE
+    }
 }
 
 impl<T: ViewType> KernelOutput for [T] {
+    fn output_dtype(&self) -> DType {
+        T::DTYPE
+    }
     fn output_bytes(&self) -> &[u8] {
         // SAFETY: every `ViewType` is a plain numeric type with no padding,
         // so its elements are readable as `size_of::<T>()` bytes each.
@@ -112,6 +128,9 @@ impl<T: ViewType> KernelOutput for [T] {
 }
 
 impl KernelOutput for ViewBuffer {
+    fn output_dtype(&self) -> DType {
+        self.dtype()
+    }
     fn output_bytes(&self) -> &[u8] {
         assert!(
             self.layout_facts().is_contiguous(),
@@ -316,12 +335,29 @@ unsafe fn run_avx2<K: IntrinsicKernel>(kernel: K) -> K::Output {
     unsafe { kernel.run_build::<true>() }
 }
 
-/// Panic unless the two builds of a kernel produced the same bytes (only
+/// Whether two outputs hold the same values: the same bytes, or in a float
+/// one a NaN each.
+#[cfg(any(test, all(debug_assertions, target_arch = "x86_64")))]
+fn same_values<O: KernelOutput + ?Sized>(a: &O, b: &O) -> bool {
+    let (x, y) = (a.output_bytes(), b.output_bytes());
+    fn or_nans<const N: usize>(x: &[u8], y: &[u8], is_nan: fn([u8; N]) -> bool) -> bool {
+        let pairs = x.as_chunks::<N>().0.iter().zip(y.as_chunks::<N>().0);
+        x.len() == y.len() && { pairs }.all(|(&x, &y)| x == y || (is_nan(x) && is_nan(y)))
+    }
+    x == y
+        || match a.output_dtype() {
+            DType::F32 => or_nans(x, y, |v| f32::from_ne_bytes(v).is_nan()),
+            DType::F64 => or_nans(x, y, |v| f64::from_ne_bytes(v).is_nan()),
+            _ => false,
+        }
+}
+
+/// Panic unless the two builds of a kernel produced the same values (only
 /// x86_64 has a second build; the tests hold the check itself everywhere).
 #[cfg(any(test, all(debug_assertions, target_arch = "x86_64")))]
 fn assert_bit_identical<O: KernelOutput + ?Sized>(portable: &O, dispatched: &O) {
-    let (a, b) = (portable.output_bytes(), dispatched.output_bytes());
-    if a != b {
+    if !same_values(portable, dispatched) {
+        let (a, b) = (portable.output_bytes(), dispatched.output_bytes());
         let first = a.iter().zip(b).position(|(x, y)| x != y);
         panic!(
             "internal error: a dispatched kernel's AVX2 build disagrees with its portable \
@@ -530,5 +566,19 @@ pub(crate) mod tests {
         let result =
             std::panic::catch_unwind(|| assert_bit_identical(&vec![0.0f32], &vec![-0.0f32]));
         assert!(result.is_err(), "-0.0 and 0.0 differ in their bits");
+    }
+
+    /// Which of two NaNs a sum keeps is the compiler's choice; that it is one
+    /// is not.
+    #[test]
+    fn the_parity_check_takes_any_nan_for_another() {
+        assert_bit_identical(&vec![1.0f32, f32::NAN], &vec![1.0f32, -f32::NAN]);
+        assert_bit_identical(&vec![f64::NAN, 1.0], &vec![-f64::NAN, 1.0]);
+        for other in [vec![1.0f32, 2.0], vec![2.0, f32::NAN], vec![1.0]] {
+            assert!(!same_values(&vec![1.0f32, f32::NAN], &other), "{other:?}");
+        }
+        // The bits of a NaN are a value like any other in an integer.
+        let bits = [f32::NAN, -f32::NAN].map(|x| vec![x.to_bits()]);
+        assert!(!same_values(&bits[0], &bits[1]));
     }
 }

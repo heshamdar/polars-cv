@@ -89,3 +89,20 @@ pub(super) fn clamp_for_dtype(v: f64, dtype: DType) -> f64 {
         DType::F32 | DType::F64 => v,
     }
 }
+
+/// The u8 images the kernels' tests share.
+#[cfg(test)]
+pub(super) mod test_images {
+    use crate::core::buffer::ViewBuffer;
+
+    /// Byte `i` of noise.
+    pub(crate) fn noise(i: usize) -> u8 {
+        let x = (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        ((x ^ (x >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 56) as u8
+    }
+
+    /// An image of `shape` whose element `i` is `at(i)`.
+    pub(crate) fn image(shape: Vec<usize>, at: impl Fn(usize) -> u8) -> ViewBuffer {
+        ViewBuffer::from_vec_with_shape((0..shape.iter().product()).map(at).collect(), shape)
+    }
+}

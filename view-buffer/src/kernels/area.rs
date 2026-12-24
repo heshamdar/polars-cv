@@ -13,13 +13,12 @@
 //! does it. Weights that are powers of two (halving, quartering) make both
 //! sums exact, and nothing is summed twice.
 //!
-//! Only 1- and 3-channel images: `resample` premultiplies alpha for 2 and 4.
+//! Only gray and RGB images: `resample` premultiplies alpha.
 
 use super::resample::{area_coefficients, Taps};
 use crate::core::buffer::ViewBuffer;
 use crate::core::convert::CastFrom;
 use crate::core::dispatch::{dispatch, SimdKernel};
-use crate::core::dtype::DType;
 
 /// Most input pixels an output pixel may cover along an axis: a u16 holds the
 /// sum of this many u8 rows.
@@ -56,43 +55,32 @@ impl Cover {
     }
 }
 
-/// Whether [`resize`] computes this resize of `buf`: u8 with 1 or 3 channels,
-/// neither axis growing, neither shrinking more than [`MAX_COVER`] - 1 times.
-pub(crate) fn serves(buf: &ViewBuffer, width: usize, height: usize) -> bool {
-    let shape = buf.shape();
-    let shrinks = |from: usize, to: usize| (to..to * (MAX_COVER - 1)).contains(&from);
-    buf.dtype() == DType::U8
-        && matches!(shape.get(2).copied().unwrap_or(1), 1 | 3)
-        && shrinks(shape[0], height)
-        && shrinks(shape[1], width)
+/// Whether [`resize`] computes a resize of a u8 gray or RGB image from `from`
+/// to `to` (height and width): neither axis growing, neither shrinking more
+/// than [`MAX_COVER`] - 1 times.
+pub(crate) fn serves(from: [usize; 2], to: [usize; 2]) -> bool {
+    let shrinks = |axis: usize| (to[axis]..to[axis] * (MAX_COVER - 1)).contains(&from[axis]);
+    shrinks(0) && shrinks(1)
 }
 
-/// Resize `buf` to `width` x `height`, where [`serves`] says so.
+/// Resize `buf` (u8, gray or RGB) to `width` x `height`, where [`serves`] says
+/// so.
 pub(crate) fn resize(buf: &ViewBuffer, width: usize, height: usize) -> ViewBuffer {
     let src = buf.to_dense_rows();
     let rows = &src.dense_rows::<u8>().expect("to_dense_rows packs rows");
     let mut shape = buf.shape().to_vec();
-    let taps = [area_taps(shape[0], height), area_taps(shape[1], width)];
+    let taps = [
+        area_coefficients(shape[0], height),
+        area_coefficients(shape[1], width),
+    ];
     (shape[0], shape[1]) = (height, width);
     let taps = &taps;
     let out = match shape.get(2).copied().unwrap_or(1) {
         1 => dispatch(Kernel::<1> { rows, taps }),
         3 => dispatch(Kernel::<3> { rows, taps }),
-        c => unreachable!("`serves` admits 1 or 3 channels, not {c}"),
+        c => unreachable!("only gray and RGB images come here, not {c} channels"),
     };
     ViewBuffer::from_vec_with_shape(out, shape)
-}
-
-/// `resample`'s weights, which it has none of for an axis that keeps its size.
-fn area_taps(from: usize, to: usize) -> Vec<Taps> {
-    if from == to {
-        let one = |start| Taps {
-            start,
-            weights: vec![1.0],
-        };
-        return (0..to).map(one).collect();
-    }
-    area_coefficients(from, to)
 }
 
 #[derive(Clone)]
@@ -240,10 +228,12 @@ fn is_near(v: f32, margin: f32) -> bool {
 mod tests {
     use super::*;
     use crate::kernels::resample::resample;
+    use crate::kernels::test_images::{image, noise};
     use crate::ops::FilterType;
 
     fn assert_same(src: &ViewBuffer, width: usize, height: usize, what: &str) {
-        assert!(serves(src, width, height), "{what}");
+        let from = [src.shape()[0], src.shape()[1]];
+        assert!(serves(from, [height, width]), "{what}");
         let want = resample(src, width, height, FilterType::Area);
         let got = resize(src, width, height);
         assert_eq!(got.shape(), want.shape());
@@ -252,15 +242,6 @@ mod tests {
             "{what}: {:?} -> {height}x{width}",
             src.shape()
         );
-    }
-
-    fn image(shape: Vec<usize>, at: impl Fn(usize) -> u8) -> ViewBuffer {
-        ViewBuffer::from_vec_with_shape((0..shape.iter().product()).map(at).collect(), shape)
-    }
-
-    fn noise(i: usize) -> u8 {
-        let x = (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        ((x ^ (x >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 56) as u8
     }
 
     /// Every pair of sizes to 24, on noise and on values that make ties.
@@ -299,7 +280,7 @@ mod tests {
         let widest = |c| image(vec![MAX_COVER - 2, MAX_COVER - 2, c], |_| 255);
         assert_same(&widest(1), 1, 1, "white");
         assert_same(&widest(3), 1, 1, "white");
-        assert!(!serves(&image(vec![9, MAX_COVER], noise), 1, 9));
+        assert!(!serves([9, MAX_COVER], [9, 1]));
     }
 
     #[test]
