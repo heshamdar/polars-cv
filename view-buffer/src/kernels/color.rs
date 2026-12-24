@@ -65,12 +65,24 @@ pub(crate) fn apply_color_convert_core(buf: &ViewBuffer, op: &ColorConvertOp) ->
         return apply_channel_merge(&[&gray; 3]);
     }
 
-    // The usual image into Lab: the sRGB curve of a byte is read off a table.
-    if (buf.dtype(), op.to_space) == (DType::U8, ColorSpace::Lab)
-        && matches!(op.from_space, ColorSpace::Rgb | ColorSpace::Bgr)
-    {
-        let reversed = op.from_space == ColorSpace::Bgr;
-        return map_pixels::<u8, f32, 3, 3, _>(buf, &BytesToLab { reversed });
+    // The usual image, bytes, has kernels of its own: the sRGB curve of a byte
+    // is read off a table, and HSV is a ratio of small integers.
+    if buf.dtype() == DType::U8 {
+        use ColorSpace::{Bgr, Hsv, Lab, Rgb};
+        let reversed = op.from_space == Bgr;
+        match (op.from_space, op.to_space) {
+            (Rgb | Bgr, Lab) => {
+                return map_pixels::<u8, f32, 3, 3, _>(buf, &BytesToLab { reversed })
+            }
+            (Rgb | Bgr, Hsv) => {
+                return map_pixels::<u8, u8, 3, 3, _>(buf, &BytesToHsv { reversed })
+            }
+            (Hsv, Rgb | Bgr) => {
+                let reversed = op.to_space == Bgr;
+                return map_pixels::<u8, u8, 3, 3, _>(buf, &HsvToBytes { reversed });
+            }
+            _ => {}
+        }
     }
 
     // Every other pair: decode to RGB, encode the target, in each dtype's
@@ -443,6 +455,183 @@ where
                 for (plane, x) in block.planes.iter().zip(out) {
                     x.write(D::cast_from(plane[i]));
                 }
+            }
+        }
+    }
+}
+
+// =============================================================================
+// RGB ↔ HSV of bytes
+// =============================================================================
+
+/// A block's pixels and where they go, seen by the compiler to be as many, and
+/// no more than [`BLOCK`]. A loop over them then has one way to end; with a
+/// bounds check inside for a second, it finishes every block a pixel at a time.
+#[inline(always)]
+fn block_of<'a, S, D>(src: &'a [S], dst: &'a mut [D]) -> (&'a [S], &'a mut [D]) {
+    let len = src.len().min(dst.len()).min(BLOCK);
+    (&src[..len], &mut dst[..len])
+}
+
+/// The whole part of a small non-negative `x`.
+#[inline(always)]
+fn whole_byte(x: f32) -> u8 {
+    // SAFETY: both kernels below pass values in `[0, 256)`, whatever the pixel
+    // (`every_byte_colour_*`, over every colour).
+    unsafe { x.to_int_unchecked::<i32>() as u8 }
+}
+
+/// `n / d` of each pair, rounded down, for quotients below 256.
+///
+/// An f32 holds both exactly, and a quotient that is not whole falls short of
+/// the next whole number by `1 / d`, `1 / 255` at least: more than the
+/// division rounds by.
+#[inline(always)]
+fn quotients(n: &[u16; BLOCK], d: &[u16; BLOCK]) -> [u8; BLOCK] {
+    std::array::from_fn(|i| whole_byte(i32::from(n[i]) as f32 / i32::from(d[i]) as f32))
+}
+
+/// u8 RGB (BGR when `reversed`) to HSV: what [`Ranged`] computes, to the bit.
+///
+/// Hue and saturation are each one ratio of two small integers, which rounds
+/// half up as `(n + d / 2) / d` rounded down.
+struct BytesToHsv {
+    reversed: bool,
+}
+
+// SAFETY: `map_into` writes the three slots of every output pixel.
+unsafe impl PixelMap<u8, u8, 3, 3> for BytesToHsv {
+    #[inline(always)]
+    fn map_into(&self, src: &[[u8; 3]], dst: &mut [MaybeUninit<u8>]) {
+        let (mut values, mut turns) = ([0u8; BLOCK], [0u8; BLOCK]);
+        let mut hues = ([0u16; BLOCK], [1u16; BLOCK]);
+        let mut saturations = ([0u16; BLOCK], [1u16; BLOCK]);
+        let dst = dst.as_chunks_mut::<3>().0;
+        for (src, dst) in src.chunks(BLOCK).zip(dst.chunks_mut(BLOCK)) {
+            let (src, dst) = block_of(src, dst);
+            for i in 0..src.len() {
+                let [r, g, b] = src[i];
+                let (r, b) = if self.reversed { (b, r) } else { (r, b) };
+                let max = r.max(g).max(b);
+                let diff = max - r.min(g).min(b);
+                // As in `rgb_to_hsv`: the hue counts from the largest channel's
+                // own, by the difference of the other two.
+                let (red, green) = (max == r, max == g);
+                let (up, down) = if green { (b, r) } else { (r, g) };
+                let (up, down) = if red { (g, b) } else { (up, down) };
+                let turn = if green { 60 } else { 120 };
+                let red_turn = if up < down { 180 } else { 0 };
+                turns[i] = if red { red_turn } else { turn };
+                values[i] = max;
+                // Half-degrees, from 30 below the largest channel's hue so that
+                // no numerator is negative. A grey has no difference: over 1 it
+                // is 30 on from there, at 0.
+                let d = diff.max(1);
+                let from = u16::from(up) + u16::from(d) - u16::from(down);
+                hues.0[i] = 30 * from + u16::from(d / 2);
+                hues.1[i] = u16::from(d);
+                let d = max.max(1);
+                saturations.0[i] = 255 * u16::from(diff) + u16::from(d / 2);
+                saturations.1[i] = u16::from(d);
+            }
+            let mut hue = quotients(&hues.0, &hues.1);
+            for (hue, turn) in hue.iter_mut().zip(&turns) {
+                let turned = hue.wrapping_add(*turn).wrapping_sub(30);
+                *hue = if turned == 180 { 0 } else { turned };
+            }
+            let saturation = quotients(&saturations.0, &saturations.1);
+            for i in 0..dst.len() {
+                dst[i][0].write(hue[i]);
+                dst[i][1].write(saturation[i]);
+                dst[i][2].write(values[i]);
+            }
+        }
+    }
+}
+
+/// u8 HSV to RGB (or BGR): what [`Ranged`] computes, to the bit.
+///
+/// A channel's exact value is a whole number of `1 / FULL`, which an f32 tells
+/// from a half, unless it is one. There [`Ranged`]'s own rounding on the way
+/// decides, so its arithmetic is repeated: for about one pixel in 500.
+struct HsvToBytes {
+    reversed: bool,
+}
+
+impl HsvToBytes {
+    /// The channel between the largest and the smallest, as [`Ranged`] has it.
+    fn slope([h, s, v]: [u8; 3]) -> u8 {
+        let (sector, s, v) = (
+            f64::from(h) * 2.0 / 60.0,
+            f64::from(s) / 255.0,
+            f64::from(v),
+        );
+        let past = sector - sector.floor();
+        let falling = sector.floor() % 2.0 == 1.0;
+        let away = if falling { past } else { 1.0 - past };
+        u8::cast_from(v * (1.0 - s * away))
+    }
+}
+
+// SAFETY: `map_into` writes the three slots of every output pixel.
+unsafe impl PixelMap<u8, u8, 3, 3> for HsvToBytes {
+    #[inline(always)]
+    fn map_into(&self, src: &[[u8; 3]], dst: &mut [MaybeUninit<u8>]) {
+        /// Saturation's full scale by a sixth of the circle in half-degrees.
+        const FULL: u16 = 255 * 30;
+        /// What an f32 result is off by at most (2e-5), and some: added to a
+        /// half, it puts the halves, and nothing else, in the first
+        /// `2 * LIFT` above a whole number.
+        const LIFT: f32 = 4e-5;
+        let mut hsv = [[0u8; BLOCK]; 3];
+        let [mut sixths, mut lows, mut slopes] = [[0u8; BLOCK]; 3];
+        let mut halves = [false; BLOCK];
+        let dst = dst.as_chunks_mut::<3>().0;
+        for (src, dst) in src.chunks(BLOCK).zip(dst.chunks_mut(BLOCK)) {
+            let (src, dst) = block_of(src, dst);
+            let [hues, saturations, values] = &mut hsv;
+            for i in 0..src.len() {
+                [hues[i], saturations[i], values[i]] = src[i];
+            }
+            for i in 0..BLOCK {
+                let (sixth, past) = (hues[i] / 30, hues[i] % 30);
+                sixths[i] = if sixth < 6 { sixth } else { sixth - 6 };
+                let (s, v) = (u16::from(saturations[i]), u16::from(values[i]));
+                // `v * (255 - s) / 255`, rounded, without a division.
+                let low = v * (255 - s) + 128;
+                lows[i] = ((low + (low >> 8)) >> 8) as u8;
+                // The channel between, falling in the odd sixths, rising in the
+                // even ones.
+                let away = if sixth % 2 == 1 { past } else { 30 - past };
+                let share = f32::from(FULL - s * u16::from(away));
+                let slope = share * f32::from(v) * (1.0 / f32::from(FULL)) + (0.5 + LIFT);
+                slopes[i] = whole_byte(slope);
+                halves[i] = slope - f32::from(slopes[i]) < 2.0 * LIFT;
+            }
+            if halves.iter().fold(false, |any, half| any | half) {
+                for i in (0..src.len()).filter(|&i| halves[i]) {
+                    slopes[i] = Self::slope(src[i]);
+                }
+            }
+            for i in 0..dst.len() {
+                // Read whichever is picked: a read only one case makes is a branch.
+                let (low, slope, value) = (lows[i], slopes[i], values[i]);
+                let is = |sixth| sixths[i] == sixth;
+                let channel = |sloping: bool, whole: bool| {
+                    let x = if sloping { slope } else { low };
+                    if whole {
+                        value
+                    } else {
+                        x
+                    }
+                };
+                let r = channel(is(1) | is(4), is(5) | is(0));
+                let g = channel(is(3) | is(0), is(1) | is(2));
+                let b = channel(is(5) | is(2), is(3) | is(4));
+                let (r, b) = if self.reversed { (b, r) } else { (r, b) };
+                dst[i][0].write(r);
+                dst[i][1].write(g);
+                dst[i][2].write(b);
             }
         }
     }
@@ -862,6 +1051,56 @@ mod tests {
         for other in [ColorSpace::Hsv, ColorSpace::YCbCr] {
             assert_is_scalar::<u8, u8>(&ranged(ColorSpace::Rgb, other, DType::U8), &colours);
             assert_is_scalar::<u8, u8>(&ranged(other, ColorSpace::Rgb, DType::U8), &colours);
+        }
+        assert_hsv_of_bytes(&colours);
+    }
+
+    /// Bytes to HSV and back, in both channel orders, as the engine converts
+    /// them, against the scalar conversion.
+    fn assert_hsv_of_bytes(values: &[u8]) {
+        let pixels = values.as_chunks::<3>().0;
+        let buf = ViewBuffer::from_vec_with_shape(values.to_vec(), vec![1, pixels.len(), 3]);
+        for order in [ColorSpace::Rgb, ColorSpace::Bgr] {
+            for (from_space, to_space) in [(order, ColorSpace::Hsv), (ColorSpace::Hsv, order)] {
+                let op = ColorConvertOp {
+                    from_space,
+                    to_space,
+                };
+                let out = apply_color_convert_core(&buf, &op);
+                assert_eq!((out.dtype(), out.shape()), (DType::U8, buf.shape()));
+                let map = ranged(from_space, to_space, DType::U8);
+                for (px, got) in pixels.iter().zip(out.as_slice::<u8>().as_chunks::<3>().0) {
+                    let want = scalar::convert(&map, &px.map(f64::from)).map(u8::cast_from);
+                    assert_eq!(*got, want, "{px:?}, {from_space:?} to {to_space:?}");
+                }
+            }
+        }
+    }
+
+    /// The colours where a case changes: greys, black, equal and neighbouring
+    /// channels, a hue on either side of red and of every sixth, and the
+    /// saturations and values whose ratios fall on a half; at lengths that
+    /// leave every remainder of a block.
+    #[test]
+    fn hsv_of_bytes_is_the_scalar_conversion() {
+        let levels = [
+            0u8, 1, 2, 3, 29, 30, 31, 89, 90, 127, 128, 179, 180, 210, 254, 255,
+        ];
+        let mut values = Vec::new();
+        for r in levels {
+            for g in levels {
+                for b in levels {
+                    values.extend([r, g, b]);
+                }
+            }
+        }
+        // Every hue at every third saturation.
+        for i in 0..256usize * 86 {
+            values.extend([i as u8, (i / 256 * 3) as u8, (i * 7 + i / 256) as u8]);
+        }
+        assert_hsv_of_bytes(&values);
+        for pixels in 1..=2 * BLOCK + 1 {
+            assert_hsv_of_bytes(&values[values.len() / 2..][..3 * pixels]);
         }
     }
 

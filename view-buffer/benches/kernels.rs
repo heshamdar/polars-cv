@@ -167,6 +167,14 @@ fn color_convert_kernels(c: &mut Criterion) {
     bench_sizes(c, "convert_rgb_to_hsv_u8", rgb, |b| {
         exec(b, |e| e.apply_op(convert_from_rgb(ColorSpace::Hsv)))
     });
+    bench_sizes(c, "convert_hsv_to_rgb_u8", rgb, |b| {
+        exec(b, |e| {
+            e.apply_op(ViewDto::Color(ColorConvertOp {
+                from_space: ColorSpace::Hsv,
+                to_space: ColorSpace::Rgb,
+            }))
+        })
+    });
     bench_sizes(c, "convert_rgb_to_hsv_f32", rgb_f32, |b| {
         exec(b, |e| e.apply_op(convert_from_rgb(ColorSpace::Hsv)))
     });
