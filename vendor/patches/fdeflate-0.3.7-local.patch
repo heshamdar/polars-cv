@@ -81,7 +81,7 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +tests of `view-buffer` and `polars-cv`.
 diff -ruN a/src/decompress.rs b/src/decompress.rs
 --- a/src/decompress.rs	2006-07-24 10:21:28
-+++ b/src/decompress.rs	2026-12-25 05:00:38
++++ b/src/decompress.rs	2026-12-25 05:59:40
 @@ -1,5 +1,7 @@
  use simd_adler32::Adler32;
  
@@ -723,7 +723,18 @@ diff -ruN a/src/decompress.rs b/src/decompress.rs
                  }
                  State::UncompressedData => {
                      // Drain any bytes from our buffer.
-@@ -1007,15 +1149,24 @@
+@@ -990,7 +1132,9 @@
+ 
+                     let align_bits = self.nbits % 8;
+                     if self.nbits >= 32 + align_bits {
+-                        self.checksum.write(&output[output_position..output_index]);
++                        if !self.ignore_adler32 {
++                            self.checksum.write(&output[output_position..output_index]);
++                        }
+                         if align_bits != 0 {
+                             self.consume_bits(align_bits);
+                         }
+@@ -1007,15 +1151,25 @@
                  }
                  State::Done => unreachable!(),
              }
@@ -746,12 +757,13 @@ diff -ruN a/src/decompress.rs b/src/decompress.rs
 -            let input_left = remaining_input.len();
 -            Ok((input.len() - input_left, output_index - output_position))
 +        let consumed = input.len() - remaining_input.len();
-+        if self.state == State::Done || !end_of_input || consumed + produced > 0 {
++        let is_full = output_index == output.len();
++        if self.state == State::Done || !end_of_input || consumed + produced > 0 || is_full {
 +            Ok((consumed, produced))
          } else {
              Err(DecompressionError::InsufficientInput)
          }
-@@ -1189,6 +1340,44 @@
+@@ -1189,6 +1343,44 @@
          roundtrip_miniz_oxide(&vec![5; 2048]);
          roundtrip_miniz_oxide(&vec![128; 2048]);
          roundtrip_miniz_oxide(&vec![254; 2048]);

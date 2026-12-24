@@ -1132,7 +1132,9 @@ impl Decompressor {
 
                     let align_bits = self.nbits % 8;
                     if self.nbits >= 32 + align_bits {
-                        self.checksum.write(&output[output_position..output_index]);
+                        if !self.ignore_adler32 {
+                            self.checksum.write(&output[output_position..output_index]);
+                        }
                         if align_bits != 0 {
                             self.consume_bits(align_bits);
                         }
@@ -1165,7 +1167,8 @@ impl Decompressor {
         }
 
         let consumed = input.len() - remaining_input.len();
-        if self.state == State::Done || !end_of_input || consumed + produced > 0 {
+        let is_full = output_index == output.len();
+        if self.state == State::Done || !end_of_input || consumed + produced > 0 || is_full {
             Ok((consumed, produced))
         } else {
             Err(DecompressionError::InsufficientInput)
