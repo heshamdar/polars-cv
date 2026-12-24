@@ -20,7 +20,7 @@
 
 [package]
 edition = "2021"
-rust-version = "1.77.1"
+rust-version = "1.96"
 name = "zune-jpeg"
 version = "0.5.19"
 authors = ["caleb <etemesicaleb@gmail.com>"]

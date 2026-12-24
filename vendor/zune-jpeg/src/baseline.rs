@@ -315,7 +315,7 @@ impl Frame {
         // What each row of MCUs does to the DC values: the sum of its
         // differences, or of those since the last restart marker in it.
         let to_a_row = self.mcus * self.mcu.len();
-        let each = self.rows.div_ceil(team.size() * 3);
+        let each = self.rows.div_ceil(stored.pieces);
         let bands = self.rows.div_ceil(each);
         let sums = collect(team, bands, |band| {
             let rows = band * each..self.rows.min((band + 1) * each);

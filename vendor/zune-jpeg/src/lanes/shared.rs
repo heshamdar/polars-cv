@@ -30,7 +30,7 @@ pub(crate) fn collect<T: Send>(
     found.into_iter().map(|found| found.into_inner().ok()?).collect()
 }
 
-/// Bytes of a scan that are worth a thread, a millisecond's work or a third.
+/// Bytes of a scan that are worth waking a thread for: some 200 us of work.
 const SMALLEST_STRETCH: usize = 48 << 10;
 /// Stretches to a thread: they differ, and so do cores.
 const TO_A_THREAD: usize = 3;
@@ -38,7 +38,9 @@ const TO_A_THREAD: usize = 3;
 /// All the blocks of a scan.
 pub(crate) struct Stored {
     runs: Vec<Run>,
-    interval: usize
+    interval: usize,
+    /// Pieces that work on them all is worth: a thread is not woken for less.
+    pub(crate) pieces: usize
 }
 
 /// Blocks that follow one another.
@@ -104,7 +106,7 @@ impl Stored {
                 })?
             }
         };
-        Some(Stored { runs, interval })
+        Some(Stored { runs, interval, pieces: count })
     }
 
     /// Its blocks from the one numbered `at` on.
@@ -150,7 +152,7 @@ fn decode_stretch(
         ready: Default::default()
     };
     while scan.bit / 8 < bytes.end {
-        scan.decode_parts(KEPT).ok()?;
+        scan.decode_parts().ok()?;
         for ready in scan.ready.drain(..) {
             let values = scan.lanes[ready.lane].values.as_chunks().0;
             stretch.blocks.extend_from_slice(&values[ready.blocks]);
@@ -206,7 +208,7 @@ pub(crate) struct Following<'a> {
 
 impl Source for Following<'_> {
     fn blocks(&mut self, most: usize) -> Option<Blocks<'_>> {
-        let Stored { runs, interval } = self.stored;
+        let Stored { runs, interval, .. } = self.stored;
         // The last run that starts here or before: others here are empty.
         let run = &runs[runs.partition_point(|run| run.first <= self.at).checked_sub(1)?];
         let blocks = run.blocks.get(run.skipped + self.at - run.first..)?;

@@ -1,8 +1,8 @@
 //! A baseline scan decoded by several lanes on one core (polars-cv vendoring).
 //!
 //! Entropy decoding is most of a JPEG decode, and a core spends most of it
-//! waiting: where a symbol starts depends on the one before it. [`Lanes`]
-//! decodes [`LANES`] parts of the scan in one loop, so that the work of one
+//! waiting: where a symbol starts depends on the one before it. A [`Scan`] is
+//! decoded in [`LANES`] parts at a time, by one loop, so that the work of one
 //! lane fills the waits of the others.
 //!
 //! **Where a lane starts.** Only the first lane knows where a block starts. The
@@ -186,7 +186,9 @@ fn seconds(ac: &HuffmanTable) -> [u64; 2 << MOST_LEFT] {
 
 /// The entries of one Huffman table, whose symbols are followed by AC symbols
 /// that add `seconds`.
-fn fill(entries: &mut [Entry; ENTRIES], table: &HuffmanTable, dc: bool, seconds: &[u64; 2 << MOST_LEFT]) {
+fn fill(
+    entries: &mut [Entry; ENTRIES], table: &HuffmanTable, dc: bool, seconds: &[u64; 2 << MOST_LEFT]
+) {
     entries.fill(NONE);
     for (at, length, symbol) in codes(table) {
         let size = u32::from(if dc { symbol } else { symbol & 15 });
@@ -545,8 +547,14 @@ macro_rules! lanes {
                     $bits = (bytes | 1) << (used & 7);
                 )+
                 // Two of the longest codes with their values are in reach.
-                $(step!(tables, order, RECORD, $bits, $from, $place, $entries, $damaged, $values, $after);)+
-                $(step!(tables, order, RECORD, $bits, $from, $place, $entries, $damaged, $values, $after);)+
+                $(step!(
+                    tables, order, RECORD, $bits, $from, $place, $entries, $damaged, $values,
+                    $after
+                );)+
+                $(step!(
+                    tables, order, RECORD, $bits, $from, $place, $entries, $damaged, $values,
+                    $after
+                );)+
                 if (0 $(| $place)+) >= MOST_BLOCKS * 64 || (RECORD $(&& $place >= kept * 64)+) {
                     break;
                 }
@@ -601,14 +609,15 @@ std::thread_local! {
     static LAST: RefCell<Option<Room>> = const { RefCell::new(None) };
 }
 
-/// Have `work` done in this thread's room. It is kept between images: it comes
-/// to about a megabyte, and new memory costs a page fault for every few blocks.
+/// Have `work` done in this thread's room. It is kept between images, one or two
+/// megabytes: new memory costs a page fault for every few blocks.
 pub(crate) fn with_room<R>(work: impl FnOnce(&mut Room) -> R) -> R {
     let mut room = LAST.take().unwrap_or_else(Room::new);
     let result = work(&mut room);
-    if room.data.capacity() <= 4 << 20 {
-        LAST.set(Some(room));
+    if room.data.capacity() > 1 << 20 {
+        room.data = Vec::new();
     }
+    LAST.set(Some(room));
     result
 }
 
@@ -782,7 +791,7 @@ impl Source for Scan<'_> {
                 let several = self.left == 0 && self.ends.len() > 1;
                 let decoded = match several && self.interval <= MOST_BLOCKS {
                     true => self.decode_intervals(),
-                    false => self.decode_parts(KEPT)
+                    false => self.decode_parts()
                 };
                 decoded.ok()?;
             }
@@ -868,9 +877,8 @@ impl<'t> Scan<'t> {
     }
 
     /// Decode the next few thousand blocks of a restart interval, or of a scan
-    /// without them, a part in each lane. The lanes keep the starts of their
-    /// first `kept` blocks.
-    fn decode_parts(&mut self, kept: usize) -> Result<(), Unsound> {
+    /// without them, a part in each lane.
+    fn decode_parts(&mut self) -> Result<(), Unsound> {
         let restart = self.left == 0;
         if restart {
             self.next_interval().ok_or(Unsound)?;
@@ -898,7 +906,7 @@ impl<'t> Scan<'t> {
             lane.clear(block);
             lane.start(data, bit, start + part);
         }
-        while run(data, tables, lanes, kept) {}
+        while run(data, tables, lanes, KEPT) {}
 
         // A lane's blocks count from where the lane before met it, up to where
         // it meets the next.
