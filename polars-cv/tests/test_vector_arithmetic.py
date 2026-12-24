@@ -15,7 +15,7 @@ import pytest
 from PIL import Image
 
 from polars_cv import Pipeline
-from polars_cv._ops_generated import OP_DOMAINS
+from polars_cv._ops_generated import OP_DOMAINS, OP_FIELDS
 from tests._op_cases import OP_CASES
 from tests.conftest import plugin_required
 
@@ -70,6 +70,56 @@ def test_an_op_maps_a_vector_as_a_1d_buffer(op: str, kind: str) -> None:
     np.testing.assert_array_equal(
         got.explode().to_numpy(), want.explode().to_numpy(), strict=True
     )
+
+
+#: The ops that combine a vector with a vector, but those on bits: a shape is
+#: f64, which has none.
+BINARY_OPS = sorted(
+    op
+    for op, params in OP_FIELDS.items()
+    if params.get("other") == {"kind": "node"}
+    and {"input": "vector", "output": "vector"} in OP_DOMAINS.get(op, [])
+    and not op.startswith("bitwise_")
+)
+
+
+def test_the_sweep_sees_the_binary_ops() -> None:
+    assert {"add", "subtract", "multiply", "divide", "maximum"} <= set(BINARY_OPS)
+
+
+@plugin_required
+@pytest.mark.parametrize("optimize", [True, False])
+@pytest.mark.parametrize("op", BINARY_OPS)
+def test_a_binary_op_reads_a_vector_in_either_form(op: str, optimize: bool) -> None:
+    """A shape is a list of f64 and a mapped one a buffer: neither operand's
+    form, nor a cast the optimizer drops as the identity, decides the result."""
+    shape = pl.col("i").cv.pipe(VECTORS["shape"][0])
+    mapped, cast = shape.scale(2.0), shape.cast("f64")
+    pairs = {
+        "list_list": (shape, shape),
+        "list_buffer": (shape, mapped),
+        "buffer_list": (mapped, shape),
+        "cast_list": (cast, shape),
+    }
+    got = FRAME.select(
+        **{
+            name: getattr(a, op)(b).sink(opt_flags=optimize)
+            for name, (a, b) in pairs.items()
+        }
+    )
+    values = FRAME.select(shape=shape.sink(), mapped=mapped.sink())
+    as_buffer = {
+        name: pl.col(name).cv.pipe(Pipeline().source("list", dtype="f64"))
+        for name in ("shape", "mapped")
+    }
+    for name, (a, b) in {
+        "list_list": ("shape", "shape"),
+        "list_buffer": ("shape", "mapped"),
+        "buffer_list": ("mapped", "shape"),
+        "cast_list": ("shape", "shape"),
+    }.items():
+        want = values.select(v=getattr(as_buffer[a], op)(as_buffer[b]).sink("list"))
+        assert got[name].to_list() == want["v"].to_list(), name
 
 
 @plugin_required

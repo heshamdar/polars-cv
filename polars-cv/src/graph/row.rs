@@ -425,7 +425,7 @@ fn step_buffers(
     operands: &[&NodeOutput],
 ) -> Result<SmallVec<[Arc<ViewBuffer>; 4]>, String> {
     let mut buffers: SmallVec<[Arc<ViewBuffer>; 4]> = SmallVec::new();
-    buffers.push(read_buffer(input, step, &step.input_domains(), name)?);
+    buffers.push(read_buffer(input, &step.input_domains(), name)?);
     for operand in operands {
         buffers.push(operand_buffer(step, name, operand)?);
     }
@@ -460,74 +460,21 @@ fn operand_buffer(
 ) -> Result<Arc<ViewBuffer>, String> {
     read_buffer(
         operand,
-        step,
         &step.operand_domains(),
         &format!("{name}'s operand"),
     )
-}
-
-/// Whether a runtime `NodeOutput::Vector` may be read as a 1-D buffer here.
-///
-/// The planner's `vector` *domain* and the runtime `Vector` *representation*
-/// are not the same set. `perceptual_hash` and the histogram vector
-/// modes plan as `vector` but execute as `Buffer`, so the only steps that
-/// ever receive a runtime `Vector` are those fed by `ExtractShape`,
-/// `LabelReduce` or a contour measure.
-///
-/// Coercing one is sound only where the step's published output shape
-/// derives from *this* operand alone.
-///
-/// - `Reduction` qualifies: rank and domain fold from its single input, so
-///   `extract_shape().reduce("sum")` plans and executes the same scalar.
-/// - `Binary` does **not**. Its output shape is both operands' one shape,
-///   so it does not derive from this operand alone. (Coercing once let a
-///   vector broadcast against a rank-3 image, executing at rank 3 after
-///   the plan promised rank 1. Binary ops now broadcast nothing and the
-///   planner refuses that pair where it is written; this keeps the
-///   runtime representation from being read as what the plan did not
-///   check.)
-///
-/// A `Buffer` step does not ask: its segment reads the vector
-/// (`compiled::run::run_segment`).
-///
-/// Exhaustive, so a new variant has to answer this question rather than
-/// inherit an answer.
-fn vector_reads_as_buffer(step: &GraphStep) -> bool {
-    match step {
-        GraphStep::Reduction(_) => true,
-        GraphStep::Buffer(_)
-        | GraphStep::Geometry(_)
-        | GraphStep::Histogram(_)
-        | GraphStep::Lut(_)
-        | GraphStep::PerceptualHash(_) => false,
-        GraphStep::Graph(graph) => match graph.role() {
-            Role::Binary(..)
-            | Role::Regions(..)
-            | Role::ApplyMask { .. }
-            | Role::ReduceMasked { .. }
-            | Role::MaskedSelect { .. }
-            | Role::NormalizePercentileMasked { .. }
-            | Role::ResizeLike { .. }
-            | Role::ChannelMerge { .. }
-            | Role::ExtractShape
-            | Role::AssertShape { .. }
-            | Role::LabelReduce { .. }
-            | Role::Crops { .. } => false,
-        },
-    }
 }
 
 /// The buffer `output` holds, honouring the step's *declared* domains.
 ///
 /// **Read the contract; never restate it.** `accepted` is the step's own
 /// declaration (`input_domains` or `operand_domains`), the single authority
-/// the planner validates against through `Plan::push`. It decides
-/// *rejection*; `vector_reads_as_buffer` decides the narrower question of
-/// whether a runtime vector can stand in for a buffer, which the domain
-/// vocabulary alone cannot answer.
+/// the planner validates against through `Plan::push`. The planner's `vector`
+/// has two forms at run time, a 1-D buffer (a hash, a histogram's counts) and
+/// the list of a shape or a measure: a step that reads one reads the other,
+/// or an op between them that changes nothing would decide whether it runs.
 fn read_buffer(
     output: &NodeOutput,
-    step: &GraphStep,
     accepted: &[Domain],
     what: &str,
 ) -> Result<Arc<ViewBuffer>, String> {
@@ -538,14 +485,9 @@ fn read_buffer(
         NodeOutput::Scalar(value) if accepted.contains(&Domain::Scalar) => {
             Ok(Arc::new(ViewBuffer::from_scalar(*value)))
         }
-        NodeOutput::Vector(vals) if vector_reads_as_buffer(step) => {
+        NodeOutput::Vector(vals) if accepted.contains(&Domain::Vector) => {
             Ok(Arc::new(ViewBuffer::from_vec(vals.as_ref().clone())))
         }
-        NodeOutput::Vector(_) if accepted.contains(&Domain::Vector) => Err(format!(
-            "{what} declares it accepts a vector, but cannot read one whose \
-             rank the plan did not fix: its output shape depends on another \
-             operand. Reduce or rasterize the vector first."
-        )),
         _ => Err(format!(
             "{what} accepts {} input but received {:?}",
             accepted
