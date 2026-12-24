@@ -366,8 +366,7 @@ pub enum ImageOpKind<M: Mode = Exec> {
 }
 
 impl<M: Mode> ImageOpKind<M> {
-    /// Refuse a parameter combination no row can execute. Every image op's
-    /// parameters are independent, so there is none.
+    /// Refuse a parameter, or a combination of them, no row can execute.
     pub fn check(&self) -> Result<(), String> {
         // A rank filter's window has a centre pixel (its q is a `Percent`).
         if let ImageOpKind::RankFilter { height, width, .. } = self {
@@ -375,6 +374,14 @@ impl<M: Mode> ImageOpKind<M> {
                 if let Some(n) = M::sym(side).known().filter(|n| n % 2 == 0) {
                     return Err(format!(
                         "rank_filter: {name} = {n}, but a window's side is odd (1, 3, 5, ...)"
+                    ));
+                }
+            }
+            let side = |side| M::sym(side).known().map(u64::from);
+            if let (Some(h), Some(w)) = (side(height), side(width)) {
+                if h * w > u64::from(u32::MAX) {
+                    return Err(format!(
+                        "rank_filter: a window of {h} x {w} has more than 2^32 - 1 pixels"
                     ));
                 }
             }

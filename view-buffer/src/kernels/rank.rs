@@ -4,8 +4,9 @@
 //! a selection network up to [`NETWORK_PIXELS`] (`rank_network`, any dtype),
 //! column histograms past it for 8-bit elements ([`Columns`]), whose cost no
 //! longer depends on the window, and for a wider element the network still,
-//! until its scratch would outgrow [`NETWORK_SCRATCH`], then a selection
-//! per window ([`rank_filter_values`]).
+//! until its scratch would outgrow [`SCRATCH`], then a selection per window
+//! ([`rank_filter_values`]). An image too small to repay building a network
+//! ([`compares`]) goes without.
 
 use std::marker::PhantomData;
 
@@ -24,9 +25,11 @@ use crate::ops::filter::BorderMode;
 /// window of as many pixels is within a third of its cheaper way.
 const NETWORK_PIXELS: usize = 15 * 15;
 
-/// The most scratch a network may take, in bytes: 127 x 127 windows over
-/// three f64 channels fit. Past it each window is selected on its own.
-const NETWORK_SCRATCH: usize = 64 << 20;
+/// The most scratch a filter takes, in bytes, where another way takes less.
+/// Networks of 127 x 127 windows over three f64 channels fit, past it each
+/// window is selected on its own; histograms fit for 20,000 RGB pixels a row,
+/// past it the image is filtered a strip at a time ([`in_strips`]).
+const SCRATCH: usize = 64 << 20;
 
 /// Each pixel's `height` x `width` window `q`-th percentile, per channel
 /// (`reduction::PercentileAt`, the one interpolation), outside the image
@@ -41,16 +44,21 @@ pub(crate) fn apply_rank_filter(
 ) -> ViewBuffer {
     let buf = buf.to_dense_rows();
     let pixels = height.saturating_mul(width);
-    if pixels > NETWORK_PIXELS {
+    let elements: usize = buf.shape().iter().product();
+    // An element costs the histograms and the largest network the same, and
+    // building a network costs about as much as it has compares.
+    if pixels > NETWORK_PIXELS || elements < compares(pixels) {
         if buf.dtype() == DType::U8 {
-            return over_rows::<u8>(&buf, border, |image| columns(image, height, width, q));
+            return over_rows::<u8>(&buf, border, |image| in_strips(image, height, width, q));
         }
         if buf.dtype() == DType::I8 {
-            return over_rows::<i8>(&buf, border, |image| columns(image, height, width, q));
+            return over_rows::<i8>(&buf, border, |image| in_strips(image, height, width, q));
         }
     }
+    // A window selected on its own costs about three steps a value.
+    let repaid = elements.saturating_mul(pixels) >= 2 * compares(pixels);
     with_dtype!(buf.dtype(), T => over_rows::<T>(&buf, border, |image| {
-        if scratch_bytes(&image, height, width) <= NETWORK_SCRATCH {
+        if repaid && scratch_bytes(&image, height, width) <= SCRATCH {
             network(image, height, width, q)
         } else {
             rank_filter_values(&buf, height, width, q, border)
@@ -59,6 +67,13 @@ pub(crate) fn apply_rank_filter(
                 .collect()
         }
     }))
+}
+
+/// About how many compares the network of a window of `pixels` has: a merge
+/// sort's `n * log2(n)^2 / 4`.
+fn compares(pixels: usize) -> usize {
+    let levels = pixels.ilog2() as usize + 1;
+    pixels.saturating_mul(levels * levels) / 4
 }
 
 /// The buffer `filter` makes of the image `buf` (its elements `T`, its rows
@@ -318,6 +333,42 @@ fn rank_filter_values(
 /// Bins of a [`Columns`] histogram level: 16 of 16 values, then 16 values.
 const BINS: usize = 16;
 
+/// [`columns`], over vertical strips of the image where the histograms of a
+/// whole row's columns would outgrow [`SCRATCH`]. Each strip is filtered with
+/// the columns its windows reach either side, which are then left out.
+fn in_strips<T: Ranked<Key = u8>>(
+    image: Image<'_, T>,
+    height: usize,
+    width: usize,
+    q: f64,
+) -> Vec<T> {
+    let (w, c, reach) = (image.width, image.channels, width / 2);
+    let a_column = c * (BINS + 1) * BINS * size_of::<u32>();
+    if (w + 1).saturating_mul(a_column) <= SCRATCH {
+        return columns(image, height, width, q);
+    }
+    let strip = (SCRATCH / a_column).saturating_sub(2 * reach);
+    let strip = strip.max(reach + 1);
+    let mut out = vec![T::default(); image.rows.len() * w * c];
+    for from in (0..w).step_by(strip) {
+        let to = w.min(from + strip);
+        let (left, right) = (from.saturating_sub(reach), w.min(to + reach));
+        let rows: Vec<&[T]> = image.rows.iter().map(|r| &r[left * c..right * c]).collect();
+        let part = Image {
+            rows: &rows,
+            width: right - left,
+            ..image
+        };
+        let part = columns(part, height, width, q);
+        let part = part.chunks_exact((right - left) * c);
+        for (out, part) in out.chunks_exact_mut(w * c).zip(part) {
+            let part = &part[(from - left) * c..][..(to - from) * c];
+            out[from * c..to * c].copy_from_slice(part);
+        }
+    }
+    out
+}
+
 /// The rank filter of 8-bit elements by [`Columns`].
 fn columns<T: Ranked<Key = u8>>(
     image: Image<'_, T>,
@@ -325,7 +376,8 @@ fn columns<T: Ranked<Key = u8>>(
     width: usize,
     q: f64,
 ) -> Vec<T> {
-    // Every count is at most the window's pixels.
+    // Every count is at most the window's pixels, which `ImageOp::check` holds
+    // to 32 bits.
     if height * width <= usize::from(u16::MAX) {
         dispatch(Columns::<T, u16>::of(image, height, width, q))
     } else {
@@ -686,7 +738,7 @@ mod rank_filter_tests {
     }
 
     /// A window past [`NETWORK_PIXELS`] in every dtype, one whose counts
-    /// outgrow 16 bits, and one whose scratch outgrows [`NETWORK_SCRATCH`].
+    /// outgrow 16 bits, and one whose scratch outgrows [`SCRATCH`].
     #[test]
     fn large_windows_are_the_selection() {
         let mut random = Random(0x94d0_49bb_1331_11eb);
@@ -699,10 +751,32 @@ mod rank_filter_tests {
         assert_selected(&buf, (257, 257), &[50.0], filtered);
         let buf = image(DType::F32, [2, 3, 1], false, &mut random);
         over_rows::<f32>(&buf, BorderMode::Zero, |image| {
-            assert!(scratch_bytes(&image, 251, 251) > NETWORK_SCRATCH);
+            assert!(scratch_bytes(&image, 251, 251) > SCRATCH);
             image.rows.concat()
         });
         assert_selected(&buf, (251, 251), &[50.0], filtered);
+    }
+
+    /// An image whose histograms outgrow [`SCRATCH`] is filtered in strips:
+    /// the whole image's pixels, at a strip's edges too.
+    #[test]
+    fn strips_are_the_whole_image() {
+        let mut random = Random(0xd6e8_feb8_6659_fd93);
+        let row = SCRATCH / ((BINS + 1) * BINS * size_of::<u32>());
+        for (c, height, width) in [(1, 1, 257), (3, 5, 3), (1, 3, row / 2 + 1), (1, 1, 3 * row)] {
+            let buf = image(DType::U8, [2, 2 * row / c + 7, c], false, &mut random);
+            for border in BORDERS {
+                over_rows::<u8>(&buf, border, |image| {
+                    let whole = columns(image, height, width, 50.0);
+                    let strips = in_strips(image, height, width, 50.0);
+                    assert!(
+                        strips == whole,
+                        "{c} channels {height} x {width} {border:?}"
+                    );
+                    whole
+                });
+            }
+        }
     }
 
     /// A view is read where it lies when its rows are packed, and packed
