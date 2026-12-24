@@ -40,6 +40,7 @@ pub(crate) mod resample;
 pub(crate) mod resize;
 pub(crate) mod sum;
 pub(crate) mod warp;
+mod warp_bytes;
 
 /// Check if a shape represents a single-channel image.
 ///

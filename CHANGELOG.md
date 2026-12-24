@@ -81,7 +81,9 @@ is in the git history of this file.
 - `resize(filter="linear")` of `u8` gray and RGB images is 2x to 6x as fast, as
   is enlarging them with `"bilinear"`; images whose alpha is all 255 resize
   about 20% faster.
-- `rotate` and `warp_affine` are about 1.5x as fast.
+- `rotate` and `warp_affine` are 2.6x to 3.6x as fast on `u8` images with
+  bilinear interpolation, the default (1.3x to 2x where coordinates land on
+  tenths, as a shear by 0.1 does), and about 1.5x on others.
 - `normalize` with a preset or min-max is about 11x as fast on `f32` images and
   1.4x to 1.9x on `u8`; casting `f32` to `u8` or `u16` is 4x as fast.
 - `apply_lut` with one entry per value is 3.5x as fast on `u8`.
@@ -90,8 +92,8 @@ is in the git history of this file.
   other transposes 1.2x to 9x.
 - `channel_swap` and RGB to BGR are 8x as fast, `channel_merge` 7x to 49x, and
   gray to RGB 5x.
-- `to_lab` of `u8` images is 5x as fast; conversions to and from HSV and YCbCr
-  are 1.6x to 3.6x.
+- `u8` conversions to and from HSV are 9x as fast and `to_lab` 5x; HSV of other
+  dtypes and YCbCr are 1.6x to 3.6x.
 - A crop whose offsets are columns runs before the filters it follows, as a
   literal one does: random crops filter only what they keep.
   `OptFlags(row_window_pushdown=False)` turns it off.

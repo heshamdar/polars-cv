@@ -223,6 +223,7 @@ has no usable header. The rest of each header (in the file) says more.
 - [`resize.rs`](view-buffer/src/kernels/resize.rs): Resize with fast_image_resize, and the dispatch to the exact resamplers (`kernels::resample`) for what it cannot hold.
 - [`sum.rs`](view-buffer/src/kernels/sum.rs): Sums in f64, vectorised with the bits of adding one element after another: what every mean and standard deviation starts from.
 - [`warp.rs`](view-buffer/src/kernels/warp.rs): The affine warp: `rotate` by a non-lattice angle and `warp_affine`.
+- [`warp_bytes.rs`](view-buffer/src/kernels/warp_bytes.rs): Bilinear samples of a u8 image along a line, in whole numbers: the warp's inner loop (`kernels::warp`) for the pixels whose samples all lie inside.
 
 ### `view-buffer/src/kernels/elementwise/`
 

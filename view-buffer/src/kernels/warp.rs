@@ -8,6 +8,9 @@
 //! found once per row: they are computed a block at a time, coordinates first,
 //! with no test per pixel. Only the pixels on the image's edge take the
 //! general path, and one that misses the image altogether is never visited.
+//! Those spans of a u8 image, the usual one, are blended in whole numbers
+//! (`kernels::warp_bytes`), and in `f64` only where that might round
+//! differently.
 //!
 //! **Bit-identical to the kernel it replaced**, which the tests keep as their
 //! oracle: every source coordinate is `a * x + b * y + t`, added in that
@@ -15,8 +18,9 @@
 
 use crate::core::buffer::ViewBuffer;
 use crate::core::convert::CastFrom;
-use crate::core::dispatch::{dispatch, SimdKernel};
-use crate::core::dtype::{with_dtype, ViewType};
+use crate::core::dispatch::{dispatch, IntrinsicKernel};
+use crate::core::dtype::{with_dtype, DType, ViewType};
+use crate::kernels::warp_bytes::{self, Bytes};
 use crate::ops::affine::{AffineParams, InterpolationType};
 use std::ops::Range;
 
@@ -190,6 +194,16 @@ where
 /// the compiler vectorises, then their samples.
 const BLOCK: usize = 16;
 
+/// What computing a pixel again in `f64` costs, in pixels that were not: each of
+/// those saved a quarter as much.
+const REPEAT: isize = 4;
+
+/// By how many pixels the cost of those computed again may exceed what the
+/// others saved, before the rest of a warp goes straight to `f64`: a few rows'
+/// worth, as single rows of any map can lie where most blends are close to a
+/// half.
+const REPEATS: isize = 1024;
+
 /// One source coordinate along an output row: `slope * x + row + shift`,
 /// added in that order. `row` is the output row's own term, the same value for
 /// every `x`, so it is computed once and never re-associated.
@@ -224,6 +238,11 @@ impl Line {
     /// none has.
     #[inline(always)]
     fn first(self, n: usize, bound: f64, crossed: impl Fn(f64) -> bool) -> usize {
+        if self.slope == 0.0 {
+            // The same coordinate all along: no line to invert, and with a
+            // slope of `-0.0` the guess would be the wrong end of the row.
+            return if crossed(self.at(0.0)) { 0 } else { n };
+        }
         let guess = ((bound - self.row - self.shift) / self.slope).ceil();
         let mut x = (guess as usize).min(n);
         while x > 0 && crossed(self.at((x - 1) as f64)) {
@@ -306,14 +325,14 @@ where
     }
 }
 
-impl<T: WarpElem, const C: usize> SimdKernel for Warp<'_, T, C>
+impl<T: WarpElem, const C: usize> IntrinsicKernel for Warp<'_, T, C>
 where
     f64: CastFrom<T>,
 {
     type Output = Vec<T>;
 
     #[inline(always)]
-    fn run(self) -> Vec<T> {
+    unsafe fn run_build<const AVX2: bool>(self) -> Vec<T> {
         let ch = if C == 0 { self.ch } else { C };
         // Stored by the conversion rule, as every blended pixel is.
         let border: T = T::cast_from(self.border_value);
@@ -322,6 +341,8 @@ where
             return dst;
         }
         let [a, b, tx, c, d, ty] = self.inverse;
+        let mut bytes = self.bytes::<AVX2>();
+        let mut repeats = 0;
         for (y, row) in dst.chunks_exact_mut(self.out_w * ch).enumerate() {
             let y = y as f64;
             let line = |slope, row, shift| Line { slope, row, shift };
@@ -330,7 +351,11 @@ where
                 v: line(c, d * y, ty),
                 n: self.out_w,
             };
-            self.warp_row(row, map, ch);
+            // SAFETY: the caller's CPU has the build's instructions.
+            repeats += unsafe { self.warp_row::<AVX2>(row, map, ch, bytes) };
+            if repeats > REPEATS {
+                bytes = None;
+            }
         }
         dst
     }
@@ -340,11 +365,32 @@ impl<T: WarpElem, const C: usize> Warp<'_, T, C>
 where
     f64: CastFrom<T>,
 {
+    /// The sampler of [`Self::bytes_block`], for a warp it can run.
+    #[inline(always)]
+    fn bytes<const AVX2: bool>(&self) -> Option<Bytes> {
+        let runs = T::DTYPE == DType::U8
+            && matches!(C, 1..=4)
+            && self.interpolation == InterpolationType::Bilinear
+            && self.out_w >= warp_bytes::BLOCK
+            && self.in_w * self.in_h <= u32::MAX as usize;
+        runs.then(|| Bytes::new::<AVX2>(self.inverse, [self.out_w, self.out_h]))?
+    }
+
     /// One output row, holding the border value: its pixels inside the image a
     /// block at a time, with no bounds left to test, and those on the edge one
-    /// by one.
+    /// by one. Returns what computing pixels again after `bytes` cost, less what
+    /// it saved ([`REPEAT`]).
+    ///
+    /// # Safety
+    /// With `AVX2`, the CPU must support AVX2.
     #[inline(always)]
-    fn warp_row(&self, row: &mut [T], map: RowMap, ch: usize) {
+    unsafe fn warp_row<const AVX2: bool>(
+        &self,
+        row: &mut [T],
+        map: RowMap,
+        ch: usize,
+        bytes: Option<Bytes>,
+    ) -> isize {
         let (reached, inside) = self.spans(map);
         for x in (reached.start..inside.start).chain(inside.end..reached.end) {
             let px = &mut row[x * ch..(x + 1) * ch];
@@ -355,16 +401,83 @@ where
             }
         }
         let mut x = inside.start;
-        while x < inside.end {
-            // The last block is a whole one too: it reaches back over pixels
-            // already written, with the values it writes again.
-            let first = x.min(inside.end - BLOCK);
+        let mut repeats = 0;
+        if let Some(sampler) = bytes {
+            let within = self.within_margin(map);
+            if within.len() >= warp_bytes::BLOCK {
+                self.blocks(row, map, ch, x..within.start, inside.end);
+                x = within.start;
+                while x < within.end {
+                    let first = x.min(within.end - warp_bytes::BLOCK);
+                    // SAFETY: the pixels from `first` are `within_margin`, and
+                    // the caller's CPU has the build's instructions.
+                    let unsure = unsafe { self.bytes_block(sampler, row, map, first) };
+                    repeats -= warp_bytes::BLOCK as isize;
+                    for (i, _) in unsure.iter().flatten().enumerate().filter(|(_, u)| **u) {
+                        let x = first + i;
+                        let (u, v) = map.at(x, 0);
+                        self.bilinear(&mut row[x * ch..(x + 1) * ch], u, v);
+                        repeats += REPEAT;
+                    }
+                    x = first + warp_bytes::BLOCK;
+                }
+            }
+        }
+        self.blocks(row, map, ch, x..inside.end, inside.end);
+        repeats
+    }
+
+    /// The pixels `xs` of a row, a [`BLOCK`] at a time. The last block is a
+    /// whole one too: it reaches back from `end`, the end of the row's `inside`
+    /// pixels, over some already written, with the values it writes again.
+    #[inline(always)]
+    fn blocks(&self, row: &mut [T], map: RowMap, ch: usize, xs: Range<usize>, end: usize) {
+        let mut x = xs.start;
+        while x < xs.end {
+            let first = x.min(end - BLOCK);
             let block = &mut row[first * ch..(first + BLOCK) * ch];
             match self.interpolation {
                 InterpolationType::Nearest => self.nearest_block(block, map, first, ch),
                 InterpolationType::Bilinear => self.bilinear_block(block, map, first, ch),
             }
             x = first + BLOCK;
+        }
+    }
+
+    /// The pixels of a row as far within the image as [`Bytes::block`] asks:
+    /// some of its `inside` ones.
+    #[inline(always)]
+    fn within_margin(&self, map: RowMap) -> Range<usize> {
+        let last = |n: usize, after: usize| n as f64 - (1 + after) as f64 - warp_bytes::MARGIN;
+        map.within(
+            warp_bytes::MARGIN,
+            last(self.in_w, 0),
+            last(self.in_h, warp_bytes::rows_after(C)),
+        )
+    }
+
+    /// The [`warp_bytes::BLOCK`] pixels from `first`, by `sampler`: which of
+    /// them may differ from [`Self::bilinear`]'s, if any.
+    ///
+    /// # Safety
+    /// They are `within_margin`, and `sampler` is this warp's ([`Self::bytes`]),
+    /// made in a build whose instructions the CPU has.
+    #[inline(always)]
+    unsafe fn bytes_block(
+        &self,
+        sampler: Bytes,
+        row: &mut [T],
+        map: RowMap,
+        first: usize,
+    ) -> Option<[bool; warp_bytes::BLOCK]> {
+        let block = &mut row[first * C..(first + warp_bytes::BLOCK) * C];
+        // SAFETY: `bytes` made the sampler because `T` is u8, whose slices these
+        // are; `block` is that many pixels. The rest is the caller's contract.
+        unsafe {
+            let src = std::slice::from_raw_parts(self.src.as_ptr().cast(), self.src.len());
+            let block = &mut *block.as_mut_ptr().cast();
+            let step = (map.u.slope, map.v.slope);
+            sampler.block::<C>(src, self.in_w, map.at(first, 0), step, block)
         }
     }
 
@@ -502,7 +615,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::dispatch::KernelOutput;
+    use crate::core::dispatch::{has_intrinsics, KernelOutput};
     use crate::core::dtype::DType;
 
     /// The warp as it was before Phase 7, kept verbatim as the parity oracle.
@@ -844,6 +957,129 @@ mod tests {
             check(buf.clone(), 17.0, "real size");
             check(buf.flip(&[1]), 17.0, "flipped");
             check(buf.slice(&[3, 5, 0], &[200, 211, 2]), -40.0, "cropped");
+        }
+    }
+
+    /// The whole-number blend of a u8 image, on images wide enough for it:
+    /// noise, and only 0 and 255, where a weight's error shows the most. Under
+    /// turns, scales and shears; under maps whose blends often land on a half,
+    /// exactly (halves, quarters) or but for rounding (tenths, sixths); and
+    /// under ones that run along the image's edges and pixel centres, on them
+    /// or off by less than the fixed-point coordinates resolve.
+    #[test]
+    fn bytes_match_the_reference_kernel_bit_for_bit() {
+        let noise = |i: usize| ((i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8;
+        // The maps from output to input, which the warp inverts to get back.
+        let mut maps = vec![
+            [0.5, 0.0, 0.25, 0.0, 0.5, 0.75],
+            [1.0, 0.0, 0.5, 0.0, 1.0, 0.5],
+            [0.9, 0.0, 0.3, 0.0, 0.9, 0.7],
+            [1.0 / 6.0, 0.0, 0.5, 0.0, 1.0 / 6.0, 0.5],
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            [1.0, 0.0, 1.0, 0.0, 1.0, 2.0],
+            [2.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            [-1.0, 0.0, 96.0, 0.0, 1.0, 0.0],
+            [1.0, 0.0, -1e-12, 0.0, 1.0, -1e-12],
+            [1.0, 0.0, 1e-12, 0.0, 1.0, 1e-12],
+            [1.0 + 1e-10, 1e-10, 0.0, -1e-10, 1.0 - 1e-10, 0.0],
+            [1.0, 1e-3, 0.0, 1e-3, 1.0, 0.0],
+            [1.0, 0.0, 0.0, 0.02, 1.0, -1.0],
+            [0.01, 0.0, 40.0, 0.0, 0.01, 20.0],
+            // Exact slopes and shifts that are not: tenths, a shift of 16
+            // fractional bits, and the one found furthest from exact, which a
+            // chequerboard shows.
+            [1.0, 0.0, 0.1, 0.0, 1.0, 0.1],
+            [1.0, 0.0, 1.0001068115234375, 0.0, 1.0, 1.566680908203125],
+            [1.0, 0.0, 1.9999700742959976, 0.0, 1.0, 1.9980690437555313],
+        ];
+        for turn in [0.3f64, 17.0, 45.0, 90.0, 133.0, 180.0, 269.9] {
+            for scale in [0.37, 1.0, 1.9] {
+                let (sin, cos) = turn.to_radians().sin_cos();
+                let (sin, cos) = (sin * scale, cos * scale);
+                let (x, y) = (
+                    48.0 - cos * 48.0 + sin * 20.0,
+                    20.0 - sin * 48.0 - cos * 20.0,
+                );
+                maps.push([cos, -sin, x, sin, cos, y]);
+            }
+        }
+        for ch in 1..=5 {
+            for (h, w) in [(41, 97), (3, 160), (120, 34)] {
+                let values = (0..h * w * ch).map(noise);
+                let noisy = ViewBuffer::from_vec_with_shape(values.collect(), vec![h, w, ch]);
+                let values = (0..h * w * ch).map(|i| if noise(i) < 128 { 0u8 } else { 255 });
+                let harsh = ViewBuffer::from_vec_with_shape(values.collect(), vec![h, w, ch]);
+                let values = (0..h * w * ch).map(|i| match (i / ch / w + i / ch % w) % 2 {
+                    0 => 0u8,
+                    _ => 255,
+                });
+                let chequered = ViewBuffer::from_vec_with_shape(values.collect(), vec![h, w, ch]);
+                for [a, b, x, c, d, y] in maps.clone() {
+                    let det = a * d - b * c;
+                    let (a, b, c, d) = (d / det, -b / det, -c / det, a / det);
+                    let params = AffineParams {
+                        matrix: [a, b, -(a * x + b * y), c, d, -(c * x + d * y)],
+                        output_height: h as u32,
+                        output_width: w as u32 + 5,
+                        interpolation: InterpolationType::Bilinear,
+                        border_value: 9.0,
+                    };
+                    for buf in [&noisy, &harsh, &chequered] {
+                        let got = apply_affine_warp(buf.clone(), params.clone());
+                        let want = reference(buf.clone(), &params);
+                        let what = format!("{h}x{w}x{ch} {:?}", params.matrix);
+                        assert_same(&got, &want, &what);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A warp by its inverse map, of a noisy image: the usual kernel, and the
+    /// one for any channel count, which blends in `f64` throughout.
+    fn both_ways<const C: usize>(inverse: [f64; 6], [h, w]: [usize; 2]) -> [Vec<u8>; 2] {
+        let noise = |i: usize| ((i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8;
+        let src: Vec<u8> = (0..h * w * C).map(noise).collect();
+        let warp = Warp::<u8, 0> {
+            src: &src,
+            in_h: h,
+            in_w: w,
+            ch: C,
+            out_h: 6,
+            out_w: 70,
+            inverse,
+            interpolation: InterpolationType::Bilinear,
+            border_value: 9.0,
+        };
+        // The build that has a sampler for it, where there is one.
+        const AVX2: bool = cfg!(target_arch = "x86_64");
+        let bytes = warp.clone().channels::<C>().bytes::<AVX2>();
+        assert_eq!(bytes.is_some(), has_intrinsics(AVX2), "{C} channels");
+        [dispatch(warp.clone().channels::<C>()), dispatch(warp)]
+    }
+
+    /// Rows that end on the image's first column, or its first row, where only
+    /// rounding puts the last pixel inside: in `f64`, but not always in the
+    /// fixed point stepped there from the block's start. In the first row a
+    /// column of -1 is off the image altogether, as a row of -1 is anywhere.
+    #[test]
+    fn a_coordinate_on_the_edge_stays_inside() {
+        for i in 0..600 {
+            // Every bit of a fraction, for its sums to round.
+            let bits = (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 11;
+            let slope = bits as f64 / (1u64 << 53) as f64;
+            let (x, y) = (40 + i % 7, i % 5);
+            let [x, y] = [x, y].map(f64::from);
+            let to_edge = x - slope * y;
+            for inverse in [
+                [-1.0, slope, to_edge, 0.0, 1.0, 0.25 - y],
+                [0.0, 1.0, 0.25, -1.0, slope, to_edge],
+            ] {
+                let [got, want] = both_ways::<1>(inverse, [70, 64]);
+                assert!(got == want, "{inverse:?}");
+                let [got, want] = both_ways::<3>(inverse, [70, 64]);
+                assert!(got == want, "{inverse:?}, RGB");
+            }
         }
     }
 
