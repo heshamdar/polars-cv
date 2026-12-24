@@ -94,7 +94,7 @@ is in the git history of this file.
 - `histogram` is 8x to 12x as fast on `u8` images and 2x to 3.5x on `f32`;
   percentile normalization 3x to 9x.
 - `sink("jpeg")` encodes about 4x as fast; the files are byte for byte the same.
-- `sink("tiff")` encodes 8- and 16-bit photos about 10x as fast, floats 2x.
+- `sink("tiff")` encodes 8- and 16-bit photos 6x to 8x as fast, floats 2x.
 
 ## [0.44.0] — 2026-12-14
 
