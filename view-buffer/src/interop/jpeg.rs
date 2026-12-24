@@ -177,6 +177,17 @@ impl<'a> Jpeg<'a> {
         Some(2 * scaled + coefficients)
     }
 
+    /// The pixels `decode` gives, in half the time, of an undamaged baseline
+    /// file: most photos (`vendor/zune-jpeg/src/baseline.rs`). `None` for any
+    /// other. Its kernels are ARM's, and it has been measured on Apple's cores
+    /// alone, so only there is it asked.
+    fn decode_sound(&mut self) -> Option<Vec<u8>> {
+        #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+        return self.decoder.decode_sound();
+        #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
+        None
+    }
+
     fn decode_as(
         mut self,
         scale: Option<JpegScale>,
@@ -188,7 +199,10 @@ impl<'a> Jpeg<'a> {
             .jpeg_set_out_colorspace(output)
             .jpeg_set_scale(scale);
         self.decoder.set_options(options);
-        let pixels = self.decoder.decode().map_err(error)?;
+        let pixels = match self.decode_sound() {
+            Some(pixels) => pixels,
+            None => self.decoder.decode().map_err(error)?,
+        };
         let (w, h) = self
             .decoder
             .output_dimensions()

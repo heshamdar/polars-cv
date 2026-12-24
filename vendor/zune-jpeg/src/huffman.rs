@@ -12,6 +12,7 @@
 
 use alloc::boxed::Box;
 use alloc::string::ToString;
+use alloc::sync::Arc;
 
 use crate::ac_pairs::AcPairs;
 use crate::errors::DecodeErrors;
@@ -51,7 +52,26 @@ pub struct HuffmanTable {
     /// \# number of symbols with codes of length `k` bits
     // bits[0] is unused
     /// Symbols in order of increasing code length
-    pub(crate) values: [u8; 256]
+    pub(crate) values: [u8; 256],
+
+    /// With `values`, all that the table is made of (polars-cv vendoring).
+    pub(crate) definition: Definition
+}
+
+/// What [`HuffmanTable::shared`] tells tables apart by, besides their values
+/// (polars-cv vendoring).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Definition {
+    codes: [u8; 17],
+    is_dc: bool,
+    dc_symbol_limit: u8
+}
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    /// The tables of the last files (polars-cv vendoring).
+    static RECENT: core::cell::RefCell<alloc::collections::VecDeque<Arc<HuffmanTable>>> =
+        const { core::cell::RefCell::new(alloc::collections::VecDeque::new()) };
 }
 
 impl HuffmanTable {
@@ -61,17 +81,39 @@ impl HuffmanTable {
         Self::new_with_dc_symbol_limit(codes, values, is_dc, is_progressive, 15)
     }
 
-    pub(crate) fn new_lossless(
-        codes: &[u8; 17], values: [u8; 256]
-    ) -> Result<HuffmanTable, DecodeErrors> {
-        Self::new_with_dc_symbol_limit(codes, values, true, false, 16)
-    }
-
     pub(crate) fn validate_dc_symbol_limit(&self, limit: u8) -> Result<(), DecodeErrors> {
         if self.values.iter().any(|&symbol| symbol > limit) {
             return Err(DecodeErrors::HuffmanDecode("Bad Huffman Table".to_string()));
         }
         Ok(())
+    }
+
+    /// The table of a DHT segment: one of the last files' if that is the same.
+    /// Most files have the four tables of the standard's Annex K, and building
+    /// those takes most of the time their headers do (polars-cv vendoring).
+    pub(crate) fn shared(
+        codes: &[u8; 17], values: [u8; 256], is_dc: bool, dc_symbol_limit: u8
+    ) -> Result<Arc<HuffmanTable>, DecodeErrors> {
+        let build =
+            || Self::new_with_dc_symbol_limit(codes, values, is_dc, false, dc_symbol_limit);
+        #[cfg(feature = "std")]
+        return RECENT.with_borrow_mut(|recent| {
+            /// Two files' worth.
+            const KEPT: usize = 8;
+            let definition = Definition { codes: *codes, is_dc, dc_symbol_limit };
+            let same = |table: &&Arc<HuffmanTable>| {
+                table.definition == definition && table.values == values
+            };
+            if let Some(table) = recent.iter().find(same) {
+                return Ok(Arc::clone(table));
+            }
+            let table = Arc::new(build()?);
+            recent.truncate(KEPT - 1);
+            recent.push_front(Arc::clone(&table));
+            Ok(table)
+        });
+        #[cfg(not(feature = "std"))]
+        build().map(Arc::new)
     }
 
     fn new_with_dc_symbol_limit(
@@ -85,7 +127,8 @@ impl HuffmanTable {
             lookup: [too_long_code; 1 << HUFF_LOOKAHEAD],
             values,
             ac_lookup: None,
-            ac_pairs: None
+            ac_pairs: None,
+            definition: Definition { codes: *codes, is_dc, dc_symbol_limit }
         };
 
         p.make_derived_table(is_dc, is_progressive, codes, dc_symbol_limit)?;

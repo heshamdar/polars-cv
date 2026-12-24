@@ -1,0 +1,464 @@
+//! `JpegDecoder::decode_sound`, the vendored zune-jpeg's fast decode of sound
+//! baseline files (`vendor/zune-jpeg/src/baseline.rs`), held to `decode`.
+//!
+//! Its contract: the pixels `decode` gives, or `None` and a decoder as if it
+//! had not been asked. So a wrong pixel is the one way to fail, and a sound
+//! photo left to `decode` only a slow one: both are tested here, on files
+//! written coefficient by coefficient, to reach every Huffman code length,
+//! coefficient and run that a file may have, and on damaged ones.
+#![cfg(target_arch = "aarch64")]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "holds the crate's two decodes to each other"
+)]
+
+use zune_jpeg::zune_core::bytestream::ZCursor;
+use zune_jpeg::zune_core::colorspace::ColorSpace;
+use zune_jpeg::zune_core::options::DecoderOptions;
+use zune_jpeg::{JpegDecoder, JpegScale};
+
+/// Random numbers, the same ones every run.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let x = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^ (x >> 31)
+    }
+
+    fn below(&mut self, end: usize) -> usize {
+        (self.next() % end as u64) as usize
+    }
+
+    fn within(&mut self, most: i32) -> i32 {
+        self.below(2 * most as usize + 1) as i32 - most
+    }
+
+    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+        from[self.below(from.len())]
+    }
+}
+
+/// A Huffman table: how many codes there are of each length, and the symbols in
+/// the order of their codes.
+struct Table {
+    counts: [u8; 16],
+    symbols: Vec<u8>,
+}
+
+impl Table {
+    /// Random code lengths for `symbols`: about equal for a `skew` of 0, from 1
+    /// to 16 bits for one near 100.
+    fn random(random: &mut Random, mut symbols: Vec<u8>, skew: usize) -> Table {
+        // The leaves of a tree, one more than there are symbols: a code of all
+        // ones is not allowed.
+        let mut leaves = vec![0_u8];
+        while leaves.len() <= symbols.len() {
+            let splits: Vec<_> = (0..leaves.len()).filter(|&at| leaves[at] < 16).collect();
+            let deepest = splits.iter().copied().max_by_key(|&at| leaves[at]).unwrap();
+            let shallowest = splits.iter().copied().min_by_key(|&at| leaves[at]).unwrap();
+            // Every leaf left may have to be split down to 16 bits.
+            let room = leaves
+                .iter()
+                .map(|&leaf| (1_usize << (16 - leaf)) - 1)
+                .sum::<usize>();
+            let missing = symbols.len() + 1 - leaves.len();
+            let deep = random.below(100) < skew && room > 4 * missing;
+            let at = if deep { deepest } else { shallowest };
+            leaves[at] += 1;
+            leaves.push(leaves[at]);
+        }
+        leaves.sort_unstable();
+        let mut counts = [0; 16];
+        for &leaf in &leaves[..symbols.len()] {
+            counts[usize::from(leaf) - 1] += 1;
+        }
+        for at in (1..symbols.len()).rev() {
+            symbols.swap(at, random.below(at + 1));
+        }
+        Table { counts, symbols }
+    }
+
+    /// The code of `symbol` and its length.
+    fn code(&self, symbol: u8) -> (u32, u32) {
+        let at = self
+            .symbols
+            .iter()
+            .position(|&other| other == symbol)
+            .unwrap();
+        let (mut code, mut first) = (0, 0);
+        for (length, &count) in (1..).zip(&self.counts) {
+            if at < first + usize::from(count) {
+                return (code + (at - first) as u32, length);
+            }
+            code = (code + u32::from(count)) << 1;
+            first += usize::from(count);
+        }
+        unreachable!("the symbol has a code")
+    }
+}
+
+/// A baseline file to be, as its coefficients.
+struct File {
+    width: usize,
+    height: usize,
+    /// How many blocks of the first component an MCU has, across and down.
+    sampling: (usize, usize),
+    components: usize,
+    /// MCUs from one restart marker to the next, 0 for none.
+    interval: usize,
+    quantization: [[u8; 64]; 2],
+    dc: [Table; 2],
+    ac: [Table; 2],
+    /// Of every block in the order of the file: the DC value, then the AC ones
+    /// in zigzag order.
+    blocks: Vec<[i32; 64]>,
+}
+
+impl File {
+    /// The component of each block of an MCU.
+    fn mcu(components: usize, (across, down): (usize, usize)) -> Vec<usize> {
+        let luma = if components == 1 { 1 } else { across * down };
+        let mut mcu = vec![0; luma];
+        mcu.extend(1..components);
+        mcu
+    }
+
+    fn write(&self) -> Vec<u8> {
+        let mut out = vec![0xFF, 0xD8];
+        let mut segment = |marker: u8, body: Vec<u8>| {
+            out.extend([0xFF, marker]);
+            out.extend((body.len() as u16 + 2).to_be_bytes());
+            out.extend(body);
+        };
+        for (id, table) in (0..).zip(&self.quantization) {
+            segment(0xDB, [&[id][..], table].concat());
+        }
+        let mut frame = vec![8];
+        frame.extend((self.height as u16).to_be_bytes());
+        frame.extend((self.width as u16).to_be_bytes());
+        frame.push(self.components as u8);
+        for id in 0..self.components as u8 {
+            let (across, down) = if id == 0 { self.sampling } else { (1, 1) };
+            frame.extend([id + 1, (across << 4 | down) as u8, id.min(1)]);
+        }
+        segment(0xC0, frame);
+        for (class, tables) in [(0x00, &self.dc), (0x10, &self.ac)] {
+            for (id, table) in (0..).zip(tables) {
+                segment(
+                    0xC4,
+                    [&[class | id][..], &table.counts, &table.symbols].concat(),
+                );
+            }
+        }
+        if self.interval > 0 {
+            segment(0xDD, (self.interval as u16).to_be_bytes().to_vec());
+        }
+        let mut scan = vec![self.components as u8];
+        for id in 0..self.components as u8 {
+            scan.extend([id + 1, id.min(1) << 4 | id.min(1)]);
+        }
+        scan.extend([0, 63, 0]);
+        segment(0xDA, scan);
+
+        let mut bits = Bits::default();
+        let mut predictions = [0; 3];
+        let mcu = File::mcu(self.components, self.sampling);
+        let interval = self.interval * mcu.len();
+        let blocks = self.blocks.iter().zip(mcu.iter().cycle());
+        for (at, (block, &component)) in blocks.enumerate() {
+            if interval > 0 && at > 0 && at % interval == 0 {
+                bits.end();
+                bits.bytes
+                    .extend([0xFF, 0xD0 + (at / interval - 1) as u8 % 8]);
+                predictions = [0; 3];
+            }
+            let (dc, ac) = (&self.dc[component.min(1)], &self.ac[component.min(1)]);
+            bits.value(dc, 0, block[0] - predictions[component]);
+            predictions[component] = block[0];
+            let last = block.iter().skip(1).rposition(|&value| value != 0);
+            let mut run = 0;
+            for &value in &block[1..last.map_or(1, |last| last + 2)] {
+                if value == 0 {
+                    run += 1;
+                    continue;
+                }
+                while run > 15 {
+                    bits.code(ac, 0xF0);
+                    run -= 16;
+                }
+                bits.value(ac, run, value);
+                run = 0;
+            }
+            if last != Some(62) {
+                bits.code(ac, 0);
+            }
+        }
+        bits.end();
+        out.extend(bits.bytes);
+        out.extend([0xFF, 0xD9]);
+        out
+    }
+}
+
+/// Entropy-coded data being written.
+#[derive(Default)]
+struct Bits {
+    bytes: Vec<u8>,
+    held: u64,
+    count: u32,
+}
+
+impl Bits {
+    fn push(&mut self, bits: u32, count: u32) {
+        self.held = self.held << count | u64::from(bits);
+        self.count += count;
+        while self.count >= 8 {
+            self.count -= 8;
+            let byte = (self.held >> self.count) as u8;
+            self.bytes.push(byte);
+            if byte == 0xFF {
+                self.bytes.push(0);
+            }
+        }
+    }
+
+    /// Fill the last byte with ones.
+    fn end(&mut self) {
+        self.push(0x7F, 7);
+        self.count = 0;
+    }
+
+    fn code(&mut self, table: &Table, symbol: u8) {
+        let (code, length) = table.code(symbol);
+        self.push(code, length);
+    }
+
+    fn value(&mut self, table: &Table, run: u8, value: i32) {
+        let size = 32 - value.unsigned_abs().leading_zeros();
+        self.code(table, run << 4 | size as u8);
+        let low = if value < 0 { value - 1 } else { value };
+        self.push(low as u32 & ((1 << size) - 1), size);
+    }
+}
+
+/// How a random file is made.
+struct Kind {
+    /// The largest AC value, of those a file can have.
+    most: i32,
+    /// The largest DC value once dequantized.
+    most_dc: i32,
+    /// The largest quantizer.
+    quantizer: usize,
+}
+
+const ORDINARY: Kind = Kind {
+    most: 40,
+    most_dc: 1024,
+    quantizer: 24,
+};
+
+fn random_file(random: &mut Random, kind: &Kind) -> File {
+    let components = random.pick(&[1, 3, 3, 3]);
+    let sampling = random.pick(&[(1, 1), (2, 1), (1, 2), (2, 2)]);
+    let (width, height) = (65 + random.below(150), 65 + random.below(150));
+    let quantization =
+        std::array::from_fn(|_| std::array::from_fn(|_| 1 + random.below(kind.quantizer) as u8));
+    let mut table = |symbols: Vec<u8>| {
+        let skew = random.pick(&[0, 50, 90, 99]);
+        Table::random(random, symbols, skew)
+    };
+    let dc = std::array::from_fn(|_| table((0..12).collect()));
+    let ac = std::array::from_fn(|_| {
+        let values = (0..16).flat_map(|run| (1..11).map(move |size| run << 4 | size));
+        table(values.chain([0x00, 0xF0]).collect())
+    });
+    let (across, down) = if components == 1 { (1, 1) } else { sampling };
+    let mcus = width.div_ceil(8 * across) * height.div_ceil(8 * down);
+    let mcu = File::mcu(components, sampling);
+    let most_dc = |component: usize| {
+        let quantization: &[[u8; 64]; 2] = &quantization;
+        (kind.most_dc / i32::from(quantization[component.min(1)][0])).min(1023)
+    };
+    let blocks = (0..mcus).flat_map(|_| mcu.iter()).map(|&component| {
+        let mut block = [0; 64];
+        block[0] = random.within(most_dc(component));
+        // How far it reaches, and how many of the values there are.
+        let reach = random.pick(&[1, 2, 3, 4, 10, 11, 15, 16, 21, 22, 28, 29, 43, 44, 64]);
+        let filled = random.pick(&[5, 30, 100]);
+        let most = random.pick(&[1, 3, kind.most]);
+        for value in &mut block[1..reach] {
+            if random.below(100) < filled {
+                *value = random.within(most);
+            }
+        }
+        if reach > 1 {
+            block[reach - 1] = random.within(most);
+        }
+        block
+    });
+    let blocks = blocks.collect();
+    let interval = random.pick(&[0, 0, 0, 1, 2, 7, 30, 500]);
+    File {
+        width,
+        height,
+        sampling,
+        components,
+        interval,
+        quantization,
+        dc,
+        ac,
+        blocks,
+    }
+}
+
+/// Every output a decode is asked for.
+fn outputs() -> impl Iterator<Item = (ColorSpace, Option<JpegScale>)> {
+    let scales = [
+        None,
+        Some(JpegScale::Half),
+        Some(JpegScale::Quarter),
+        Some(JpegScale::Eighth),
+    ];
+    let colours = [ColorSpace::RGB, ColorSpace::Luma];
+    colours
+        .into_iter()
+        .flat_map(move |colour| scales.map(|scale| (colour, scale)))
+}
+
+fn decoder(
+    bytes: &[u8],
+    (colour, scale): (ColorSpace, Option<JpegScale>),
+) -> Option<JpegDecoder<ZCursor<&[u8]>>> {
+    let options = DecoderOptions::default()
+        .set_strict_mode(false)
+        .jpeg_set_out_colorspace(colour)
+        .jpeg_set_scale(scale);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    decoder.decode_headers().ok()?;
+    if decoder.input_colorspace() == Some(ColorSpace::Luma) {
+        decoder.set_options(options.jpeg_set_out_colorspace(ColorSpace::Luma));
+    }
+    Some(decoder)
+}
+
+/// Whether `bytes` were decoded without `decode`, whose pixels they then have to
+/// be. That still gives the same afterwards, asked of the same decoder.
+fn is_sound(bytes: &[u8], output: (ColorSpace, Option<JpegScale>), name: &str) -> bool {
+    let Some(mut asked) = decoder(bytes, output) else {
+        return false;
+    };
+    let sound = asked.decode_sound();
+    let decoded = decoder(bytes, output).unwrap().decode().ok();
+    assert!(
+        asked.decode().ok() == decoded,
+        "{name} {output:?}: `decode` after `decode_sound`"
+    );
+    if let Some(sound) = &sound {
+        assert!(
+            decoded.as_ref() == Some(sound),
+            "{name} {output:?}: other pixels"
+        );
+    }
+    sound.is_some()
+}
+
+#[test]
+fn a_sound_file_has_the_pixels_of_decode() {
+    let mut random = Random(1);
+    for at in 0..150 {
+        let bytes = random_file(&mut random, &ORDINARY).write();
+        for output in outputs() {
+            assert!(
+                is_sound(&bytes, output, &format!("file {at}")),
+                "file {at} {output:?}"
+            );
+        }
+    }
+}
+
+/// Values the 16-bit transform cannot take, and DC values that overflow.
+#[test]
+fn extreme_values_have_the_pixels_of_decode() {
+    let mut random = Random(2);
+    let mut sound = [0, 0];
+    for at in 0..200 {
+        let most_dc = random.pick(&[4096, 65_536, 300_000]);
+        let kind = Kind {
+            most: random.pick(&[300, 1023]),
+            most_dc,
+            quantizer: 255,
+        };
+        let bytes = random_file(&mut random, &kind).write();
+        let output = outputs().nth(random.below(8)).unwrap();
+        sound[usize::from(is_sound(&bytes, output, &format!("file {at}")))] += 1;
+    }
+    assert!(sound[1] > 100, "{sound:?}");
+}
+
+/// Damage of the kinds files come with: an end cut off, bits flipped, bytes
+/// lost, markers in the scan.
+#[test]
+fn a_damaged_file_has_the_pixels_of_decode_or_is_left_to_it() {
+    let mut random = Random(3);
+    let mut sound = 0;
+    for _ in 0..40 {
+        let whole = random_file(&mut random, &ORDINARY).write();
+        let scan = whole
+            .windows(2)
+            .position(|pair| pair == [0xFF, 0xDA])
+            .unwrap()
+            + 14;
+        for damage in 0..60 {
+            let mut bytes = whole.clone();
+            let at = scan + random.below(bytes.len() - scan);
+            match damage % 6 {
+                0 => bytes.truncate(at),
+                1 | 2 => bytes[at] ^= 1 << random.below(8),
+                3 => drop(bytes.drain(at..(at + 1 + random.below(9)).min(whole.len()))),
+                4 => drop(bytes.splice(at..at, [0xFF, random.pick(&[0xD0, 0xD9, 0xC4, 0xFF])])),
+                _ => bytes[at..]
+                    .iter_mut()
+                    .take(20)
+                    .for_each(|byte| *byte = random.next() as u8),
+            }
+            let output = outputs().nth(random.below(8)).unwrap();
+            sound += usize::from(is_sound(&bytes, output, "a damaged file"));
+        }
+    }
+    // A flipped bit of a value leaves a file as sound as it was.
+    assert!((100..1500).contains(&sound), "{sound}");
+}
+
+/// The files it is not for: `None`, and `decode` is as if never asked.
+#[test]
+fn other_files_are_left_to_decode() {
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/it/jpeg_scaled/");
+    let mut sound = Vec::new();
+    for entry in std::fs::read_dir(fixtures).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "jpg") {
+            let bytes = std::fs::read(&path).unwrap();
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let all: Vec<_> = outputs()
+                .map(|output| is_sound(&bytes, output, &name))
+                .collect();
+            assert!(all.iter().all(|&one| one == all[0]), "{name}: {all:?}");
+            if all[0] {
+                sound.push(name);
+            }
+        }
+    }
+    sound.sort();
+    // The rest are progressive, have a scan a component or other sampling, or are
+    // too small.
+    let photos = [
+        "b420_130x97",
+        "b420_137x121",
+        "b420_q100_100x75",
+        "b420_q100_137x121",
+    ];
+    assert_eq!(sound, [&photos[..], &["b420_rst_100x75"]].concat());
+}

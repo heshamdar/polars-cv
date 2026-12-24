@@ -1,0 +1,888 @@
+//! A baseline scan decoded by several lanes on one core (polars-cv vendoring).
+//!
+//! Entropy decoding is most of a JPEG decode, and a core spends most of it
+//! waiting: where a symbol starts depends on the one before it. [`Lanes`]
+//! decodes [`LANES`] parts of the scan in one loop, so that the work of one
+//! lane fills the waits of the others.
+//!
+//! **Where a lane starts.** Only the first lane knows where a block starts. The
+//! others start at a guess, the first bit of a later byte. A Huffman decoder
+//! started at a wrong bit soon falls into step with the right one (Klein and
+//! Wiseman, "Parallel Huffman Decoding with Applications to JPEG Files", 2003):
+//! after 2 to 12 blocks of a photo on average. So a lane keeps where its first
+//! blocks start, and the lane before it runs on until it comes to one of them
+//! at the same place in an MCU. From there on the two would decode the same, and
+//! what the later lane has is right. What it decoded before that is dropped. A
+//! guess that never falls into step costs time, never a wrong result.
+//!
+//! **What a lookup does.** [`Entry`] holds what the next [`LOOKAHEAD`] bits
+//! decode to, one or two symbols, so that a step has no branch that depends on
+//! the data: the end of a block is a mask, and the sign of a value is part of a
+//! constant that is added to its bits.
+//!
+//! **What it takes.** A scan that is all there: as many blocks as the image has,
+//! ending in the last byte before the end of image marker, with no marker before
+//! that but restart markers where they belong. Anything else is [`Unsound`], and
+//! the caller decodes the file as the release does. No code here is unsafe.
+
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::ops::Range;
+
+use crate::huffman::HuffmanTable;
+
+/// Parts of the scan decoded at a time.
+const LANES: usize = 5;
+/// Bits a lookup is made with.
+const LOOKAHEAD: u32 = 11;
+const ENTRIES: usize = 1 << LOOKAHEAD;
+/// Blocks each lane is given to decode at a time, about.
+const SHARE: usize = 800;
+/// Blocks after which a lane is stopped: its part can hold more than the others.
+const MOST_BLOCKS: usize = 2048;
+/// Blocks a lane has room for. A power of two, so that no index into its values
+/// needs a check; memory that no lane gets to is never touched.
+const ROOM: usize = 2 * MOST_BLOCKS;
+/// Blocks a lane keeps the starts of. 99 of 100 guesses are in step by then.
+const KEPT: usize = 96;
+/// Bytes under which a part is not worth a lane.
+const SMALLEST_PART: usize = 320;
+/// Bytes at the end of the data that no part takes in. A lane is up to 8 bytes
+/// past its stop when it does stop, and any block it is in then is one of the
+/// scan's: only the end of the last byte is not.
+const TAIL: usize = 16;
+/// How far past its block a value of damaged data can be written.
+const SPILL: usize = 32;
+
+/// The scan is not one the lanes can answer for: it is damaged, or holds
+/// something a sound photo does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unsound;
+
+/// What some lookahead bits decode to: a coefficient, two of them, or either
+/// with the end of the block, or the end alone.
+///
+/// From the lowest bit:
+/// - 6 bits: the length of all the symbols, values included;
+/// - 6 at 8: 64 less the length of the first;
+/// - 4 at 16 and 5 at 20: how far on in the block the two values go. With one
+///   value both are its place, and the first is written last;
+/// - 7 at 25: how far the block's place moves;
+/// - 8 at 32: the second value;
+/// - 16 at 40: what to add to the first symbol's bits to have its value. It
+///   takes away the code, and `2^size - 1` where the value is negative, which
+///   its first bit says;
+/// - 7 at 57: a mask for the place, its sign bit first: all ones, or six zeros,
+///   which take the place to the next block.
+type Entry = u64;
+
+const fn entry(
+    length: u32, first: u32, at: u32, second_at: u32, advance: u32, ends: bool, second: i32,
+    add: u32
+) -> Entry {
+    length as u64
+        | ((64 - first) as u64) << 8
+        | (at as u64) << 16
+        | (second_at as u64) << 20
+        | (advance as u64) << 25
+        | (second as u8 as u64) << 32
+        | (add as u16 as u64) << 40
+        | (if ends { 0x40_u64 } else { 0x7f }) << 57
+}
+
+/// Bits no entry holds: a long code, one whose sign is out of sight, or no code
+/// at all. Its advance leaves any block, which is how [`Tables::rare`] gets it.
+const NONE: Entry = entry(1, 1, 0, 0, 65, false, 0, 0);
+
+/// The symbol whose code is the first `length` bits of `bits` (from the top),
+/// alone. `symbol` is a run of zeros and a value's size, for DC the size only.
+fn single(length: u32, symbol: u8, dc: bool, bits: u64) -> Entry {
+    let run = if dc { 0 } else { u32::from(symbol >> 4) };
+    let size = u32::from(if dc { symbol } else { symbol & 15 });
+    let code = (bits >> (64 - length)) as u32;
+    if size > 0 {
+        let positive = (bits << length) >> 63 == 1;
+        let below = if positive { 0 } else { (1 << size) - 1 };
+        let add = 0_u32.wrapping_sub(code << size).wrapping_sub(below);
+        return entry(length + size, length + size, run, run, run + 1, false, 0, add);
+    }
+    let add = 0_u32.wrapping_sub(code);
+    match (dc, run) {
+        (true, _) => entry(length, length, 0, 0, 1, false, 0, add),
+        (false, 15) => entry(length, length, 15, 15, 16, false, 0, add),
+        (false, _) => entry(length, length, 0, 0, 64, true, 0, add)
+    }
+}
+
+/// The largest size of a value in an 8-bit baseline file: DC, then AC. A larger
+/// one is left to the release's decoder.
+const MOST_BITS: [u32; 2] = [11, 10];
+
+/// The length and the symbol of the code the top 16 of `bits` start with.
+fn code(table: &HuffmanTable, bits: u64) -> Option<(u32, u8)> {
+    let bits = (bits >> 48) as i32;
+    let length = (1..=16).find(|&length| bits < table.maxcode[length])?;
+    Some((length as u32, symbol(table, bits >> (16 - length), length)))
+}
+
+fn symbol(table: &HuffmanTable, code: i32, length: usize) -> u8 {
+    table.values[(code + table.offset[length]) as usize & 0xff]
+}
+
+/// The codes in sight of a lookup, in order: the first lookahead that starts
+/// with each, its length and its symbol.
+fn codes(table: &HuffmanTable) -> impl Iterator<Item = (usize, u32, u8)> + '_ {
+    let mut end = 0;
+    (1..=LOOKAHEAD).flat_map(move |length| {
+        let (first, left) = (end, LOOKAHEAD - length);
+        end = first.max(table.maxcode[length as usize] >> (16 - LOOKAHEAD));
+        (first..end)
+            .step_by(1 << left)
+            .map(move |at| (at as usize, length, symbol(table, at >> left, length as usize)))
+    })
+}
+
+/// The most bits that can follow a first symbol in sight.
+const MOST_LEFT: u32 = LOOKAHEAD - 1;
+
+/// What an AC symbol adds to the entry of the symbol before it, by the bits in
+/// sight after that one: for `n` bits, 2^n of them from place 2^n. The fields
+/// add up without carrying into each other.
+fn seconds(ac: &HuffmanTable) -> [u64; 2 << MOST_LEFT] {
+    let mut seconds = [0; 2 << MOST_LEFT];
+    for (at, length, symbol) in codes(ac) {
+        let (run, size) = (u32::from(symbol >> 4), u32::from(symbol & 15));
+        let all = length + size;
+        // An entry has eight bits for the value, and none for 16 zeros.
+        if all > MOST_LEFT || size > 7 || symbol == 0xf0 {
+            continue;
+        }
+        let same = 1 << (MOST_LEFT - all);
+        let seconds = seconds[(1 << MOST_LEFT) + (at >> 1)..].chunks_exact_mut(same);
+        for (magnitude, seconds) in (0..1 << size).zip(seconds) {
+            let add = if size == 0 {
+                u64::from(length) | 64 << 25 | 0x41 << 57
+            } else {
+                let below = if magnitude < 1 << (size - 1) { (1 << size) - 1 } else { 0 };
+                let (value, on) = ((magnitude - below) as u8, u64::from(run + 1));
+                u64::from(all) | on << 20 | on << 25 | u64::from(value) << 32
+            };
+            seconds.fill(add);
+        }
+    }
+    for at in (1..1_usize << MOST_LEFT).rev() {
+        let (left, add) = (at.ilog2(), seconds[2 * at]);
+        seconds[at] = if add & 63 <= u64::from(left) { add } else { 0 };
+    }
+    seconds
+}
+
+/// The entries of one Huffman table, whose symbols are followed by AC symbols
+/// that add `seconds`.
+fn fill(entries: &mut [Entry; ENTRIES], table: &HuffmanTable, dc: bool, seconds: &[u64; 2 << MOST_LEFT]) {
+    entries.fill(NONE);
+    for (at, length, symbol) in codes(table) {
+        let size = u32::from(if dc { symbol } else { symbol & 15 });
+        if size > MOST_BITS[usize::from(!dc)] || (size > 0 && length == LOOKAHEAD) {
+            continue;
+        }
+        let bits = |at: usize| (at as u64) << (64 - LOOKAHEAD);
+        let run = 1 << (LOOKAHEAD - length);
+        let left = LOOKAHEAD.saturating_sub(length + size);
+        let ends = !dc && size == 0;
+        // A value's first bit is its sign, and parts the entries in two.
+        let part = if size > 0 { run / 2 } else { run };
+        for at in [at, at + part].into_iter().take(run / part) {
+            let one = single(length, symbol, dc, bits(at));
+            let entries = &mut entries[at..at + part];
+            if ends || left == 0 {
+                entries.fill(one);
+                continue;
+            }
+            let seconds = &seconds[1 << left..2 << left];
+            for entries in entries.chunks_exact_mut(seconds.len()) {
+                for (entry, second) in entries.iter_mut().zip(seconds) {
+                    *entry = one.wrapping_add(*second);
+                }
+            }
+        }
+    }
+}
+
+/// An array made on the heap: these are too large for a stack.
+fn heap<T, const N: usize>(values: Vec<T>) -> Box<[T; N]> {
+    match values.into_boxed_slice().try_into() {
+        Ok(values) => values,
+        Err(_) => unreachable!("an array is made of as many values")
+    }
+}
+
+/// The Huffman tables of a block, with the entries made of them: DC and AC.
+struct Pair {
+    dc: Arc<HuffmanTable>,
+    ac: Arc<HuffmanTable>,
+    entries: Box<[[Entry; ENTRIES]; 2]>
+}
+
+impl Pair {
+    fn new(dc: &Arc<HuffmanTable>, ac: &Arc<HuffmanTable>) -> Pair {
+        let mut entries = heap(alloc::vec![[NONE; ENTRIES]; 2]);
+        let seconds = seconds(ac);
+        fill(&mut entries[0], dc, true, &seconds);
+        fill(&mut entries[1], ac, false, &seconds);
+        Pair { dc: Arc::clone(dc), ac: Arc::clone(ac), entries }
+    }
+
+    fn is_of(&self, dc: &Arc<HuffmanTable>, ac: &Arc<HuffmanTable>) -> bool {
+        Arc::ptr_eq(&self.dc, dc) && Arc::ptr_eq(&self.ac, ac)
+    }
+}
+
+/// The tables of a scan, by its blocks.
+struct Tables<'t> {
+    /// For each block of an MCU, its tables.
+    mcu: Vec<&'t Pair>,
+    /// For each block a lane has room for, the entries that follow it.
+    order: Vec<Next<'t>>
+}
+
+/// What a lookup is made in after one in some block.
+#[derive(Clone, Copy)]
+struct Next<'t> {
+    /// In the same block: the block's AC table.
+    same: &'t [Entry; ENTRIES],
+    /// At the start of the block after it: that one's DC table.
+    after: &'t [Entry; ENTRIES]
+}
+
+/// The DC and the AC table of a block.
+pub(crate) type BlockTables<'a> = (&'a Arc<HuffmanTable>, &'a Arc<HuffmanTable>);
+
+impl<'t> Tables<'t> {
+    /// The tables of an MCU's blocks, `kept` being those of the last scan.
+    fn new(kept: &'t mut Vec<Pair>, blocks: &[BlockTables]) -> Option<Tables<'t>> {
+        let place = |kept: &[Pair], (dc, ac): &BlockTables| {
+            kept.iter().position(|pair| pair.is_of(dc, ac))
+        };
+        if blocks.iter().any(|block| place(kept, block).is_none()) {
+            kept.clear();
+        }
+        for block in blocks {
+            if place(kept, block).is_none() {
+                kept.push(Pair::new(block.0, block.1));
+            }
+        }
+        let kept: &'t [Pair] = kept;
+        let mcu = blocks.iter().map(|block| Some(&kept[place(kept, block)?]));
+        let mcu = mcu.collect::<Option<Vec<_>>>()?;
+        let after = mcu.iter().cycle().skip(1);
+        let next = mcu.iter().zip(after).map(|(block, after)| Next {
+            same: &block.entries[1],
+            after: &after.entries[0]
+        });
+        let order = next.collect::<Vec<_>>().repeat(ROOM.div_ceil(mcu.len().max(1)));
+        (order.len() >= ROOM).then_some(Tables { mcu, order })
+    }
+
+    fn order(&self) -> &[Next<'t>; ROOM] {
+        self.order.first_chunk().expect("`new` made as many")
+    }
+
+    /// The entries a lane at `place` looks up.
+    fn at(&self, place: usize) -> &'t [Entry; ENTRIES] {
+        let block = place / 64;
+        match place % 64 {
+            0 => self.order[block + self.mcu.len() - 1].after,
+            _ => self.order[block].same
+        }
+    }
+
+    /// What the entries leave out: a long code, a value that fills its block or
+    /// would run past it, and damage, which is noted and passed over.
+    #[cold]
+    #[inline(never)]
+    fn rare(&self, bits: u64, place: usize, entry: Entry, damaged: &mut usize) -> Entry {
+        let (block, at) = (place / 64, place % 64);
+        let dc = at == 0;
+        let mut damage = || {
+            *damaged = block + 1;
+            single(1, 0, dc, bits)
+        };
+        let mut entry = entry;
+        if entry == NONE {
+            let tables = self.mcu[block % self.mcu.len()];
+            let Some((length, symbol)) = code(if dc { &tables.dc } else { &tables.ac }, bits) else {
+                return damage();
+            };
+            let size = if dc { symbol } else { symbol & 15 };
+            if u32::from(size) > MOST_BITS[usize::from(!dc)] {
+                return damage();
+            }
+            entry = single(length, symbol, dc, bits);
+            if dc || (size == 0 && symbol != 0xf0) {
+                return entry;
+            }
+        }
+        // The first symbol alone, whatever comes after it.
+        let first = 64 - (entry >> 8 & 63) as u32;
+        let run = (entry >> 16 & 15) as u32;
+        if at + run as usize > 63 {
+            return damage();
+        }
+        self::entry(first, first, run, run, run + 1, false, 0, (entry >> 40) as u32)
+    }
+}
+
+/// Where a lane is in the data: the bits it has read and not used, and the byte
+/// they were read from.
+///
+/// The bits are at the top, with a 1 below the last of them. Bits are used up by
+/// shifting them out, so the zeros below that 1 say how many are gone.
+#[derive(Clone, Copy, Default)]
+struct Reader {
+    bits: u64,
+    from: u64
+}
+
+impl Reader {
+    fn new(data: &[u8], bit: usize) -> Reader {
+        let mut reader = Reader { bits: 1 << (bit % 8), from: (bit / 8) as u64 };
+        reader.fill(data);
+        reader
+    }
+
+    fn bit(self) -> usize {
+        self.from as usize * 8 + self.bits.trailing_zeros() as usize
+    }
+
+    /// Read on: at least 56 bits, zeros past the end of the data.
+    #[inline(always)]
+    fn fill(&mut self, data: &[u8]) {
+        let used = self.bits.trailing_zeros();
+        self.from += u64::from(used >> 3);
+        let from = usize::try_from(self.from).unwrap_or(usize::MAX);
+        let bytes = data.get(from..).and_then(|data| data.first_chunk::<8>());
+        self.bits = (bytes.map_or(0, |bytes| u64::from_be_bytes(*bytes)) | 1) << (used & 7);
+    }
+}
+
+/// One lookup of a lane, whose state is in locals.
+macro_rules! step {
+    (
+        $tables:expr, $order:expr, $record:expr, $bits:ident, $from:ident, $place:ident,
+        $entries:ident, $damaged:ident, $values:expr, $after:expr
+    ) => {
+        let mut entry = $entries[($bits >> (64 - LOOKAHEAD)) as usize];
+        let mut next = moved($place, entry);
+        if (next.wrapping_sub(1) ^ $place) & 64 != 0 {
+            entry = $tables.rare($bits, $place, entry, &mut $damaged);
+            next = moved($place, entry);
+        }
+        let at = $place & (ROOM * 64 - 1);
+        $values[at + (entry >> 20 & 31) as usize] = (entry >> 32) as i8 as i16;
+        $values[at + (entry >> 16 & 15) as usize] =
+            ($bits >> (entry >> 8 & 63)).wrapping_add(entry >> 40) as i16;
+        $bits <<= entry & 63;
+        let block = $place >> 6 & (ROOM - 1);
+        if $record {
+            $after[block] = Reader { bits: $bits, from: $from };
+        }
+        let follow = $order[block];
+        $entries = if next % 64 == 0 { follow.after } else { follow.same };
+        $place = next;
+    };
+}
+
+/// The place after an entry's symbols.
+#[inline(always)]
+fn moved(place: usize, entry: Entry) -> usize {
+    (place + (entry >> 25 & 127) as usize) & (entry as i64 >> 57) as usize
+}
+
+struct Lane {
+    reader: Reader,
+    /// Where its next value goes, 64 places to a block.
+    place: usize,
+    /// One more than the last block with damage in it, 0 if there is none.
+    damaged: usize,
+    /// The byte from which on it does not go on by itself.
+    stop: usize,
+    /// 64 to a block, in the file's (zigzag) order, a DC value being the
+    /// difference to the one before.
+    values: Box<[i16; ROOM * 64 + SPILL]>,
+    /// Where the block after each of its first [`KEPT`] blocks starts.
+    after: Box<[Reader; ROOM]>
+}
+
+impl Lane {
+    fn new() -> Lane {
+        let reader = Reader::default();
+        let values = heap(alloc::vec![0; ROOM * 64 + SPILL]);
+        let after = heap(alloc::vec![reader; ROOM]);
+        Lane { reader, place: 0, damaged: 0, stop: 0, values, after }
+    }
+
+    fn block(&self) -> usize {
+        self.place / 64
+    }
+
+    /// Clear what the last blocks wrote, and go to the start of block `block`.
+    fn clear(&mut self, block: usize) {
+        self.values[..self.place.next_multiple_of(64) + SPILL].fill(0);
+        self.place = block * 64;
+        self.damaged = 0;
+        self.stop = 0;
+    }
+
+    /// Go to bit `bit` of the data, to run up to byte `stop`.
+    fn start(&mut self, data: &[u8], bit: usize, stop: usize) {
+        self.reader = Reader::new(data, bit);
+        self.stop = stop;
+    }
+
+    /// Whether it has not come to its stop, nor has as many blocks as it may.
+    fn is_going(&self) -> bool {
+        self.reader.bit() / 8 < self.stop && self.block() < MOST_BLOCKS
+    }
+
+    /// One lookup.
+    fn step(&mut self, data: &[u8], tables: &Tables) {
+        self.reader.fill(data);
+        let Reader { mut bits, from } = self.reader;
+        let (mut place, mut damaged) = (self.place, self.damaged);
+        let mut entries = tables.at(place);
+        let (values, after) = (&mut *self.values, &mut *self.after);
+        step!(tables, tables.order(), true, bits, from, place, entries, damaged, values, after);
+        let _ = entries;
+        (self.reader, self.place, self.damaged) = (Reader { bits, from }, place, damaged);
+    }
+
+    /// Finish the block it is in.
+    fn finish_block(&mut self, data: &[u8], tables: &Tables) {
+        while self.place % 64 != 0 {
+            self.step(data, tables);
+        }
+    }
+
+    /// Decode the last of some blocks that end at `end`. Those of sound data
+    /// leave less than a byte over.
+    fn finish(
+        &mut self, blocks: &Range<usize>, end: usize, data: &[u8], tables: &Tables
+    ) -> Result<(), Unsound> {
+        while self.place < blocks.end * 64 {
+            self.step(data, tables);
+        }
+        let over = (end * 8).checked_sub(self.reader.bit());
+        let sound = self.damaged <= blocks.start && self.place == blocks.end * 64;
+        if sound && over.is_some_and(|over| over < 8) { Ok(()) } else { Err(Unsound) }
+    }
+
+    /// Run on until a block starts where one of the first of `later` does, at
+    /// the same place in an MCU: which one, or `None` if there is no such block
+    /// among those `later` kept the starts of.
+    fn meet(&mut self, later: &Lane, data: &[u8], tables: &Tables) -> Option<usize> {
+        let (mcu, guess) = (tables.mcu.len(), self.stop * 8);
+        let mut starts = (0..later.block().min(KEPT)).map(|block| match block {
+            0 => (block, guess),
+            _ => (block, later.after[block - 1].bit())
+        });
+        let (mut block, mut start) = starts.next()?;
+        while self.block() < MOST_BLOCKS {
+            let bit = self.reader.bit();
+            while start < bit {
+                (block, start) = starts.next()?;
+            }
+            if start == bit && block % mcu == self.block() % mcu {
+                return Some(block);
+            }
+            self.step(data, tables);
+            self.finish_block(data, tables);
+        }
+        None
+    }
+}
+
+/// A function that runs some lanes until one of them comes to its stop or to
+/// [`MOST_BLOCKS`], or, with `RECORD`, until all have the starts of [`KEPT`]
+/// blocks. The state is in locals: arrays of it the compiler keeps in memory.
+macro_rules! lanes {
+    ($name:ident, $n:literal: $($lane:ident $bits:ident $from:ident $place:ident $entries:ident
+        $damaged:ident $data:ident $values:ident $after:ident),+) => {
+        #[inline(never)]
+        fn $name<const RECORD: bool>(data: &[u8], tables: &Tables, lanes: [&mut Lane; $n]) {
+            let order = tables.order();
+            let [$($lane),+] = lanes;
+            $(
+                let Reader { bits: mut $bits, from: mut $from } = $lane.reader;
+                let (mut $place, mut $damaged) = ($lane.place, $lane.damaged);
+                let mut $entries = tables.at($place);
+                let $data = &data[..$lane.stop + 7];
+                let ($values, $after) = (&mut *$lane.values, &mut *$lane.after);
+            )+
+            'run: loop {
+                $(
+                    let used = $bits.trailing_zeros();
+                    let from = $from as u32 + (used >> 3);
+                    let Some(bytes) = $data.get(from as usize..from as usize + 8) else {
+                        break 'run;
+                    };
+                    $from = u64::from(from);
+                    let bytes = u64::from_be_bytes(bytes.try_into().unwrap_or_default());
+                    $bits = (bytes | 1) << (used & 7);
+                )+
+                // Two of the longest codes with their values are in reach.
+                $(step!(tables, order, RECORD, $bits, $from, $place, $entries, $damaged, $values, $after);)+
+                $(step!(tables, order, RECORD, $bits, $from, $place, $entries, $damaged, $values, $after);)+
+                if (0 $(| $place)+) >= MOST_BLOCKS * 64 || (RECORD $(&& $place >= KEPT * 64)+) {
+                    break;
+                }
+            }
+            $(
+                $lane.reader = Reader { bits: $bits, from: $from };
+                ($lane.place, $lane.damaged) = ($place, $damaged);
+                let _ = $entries;
+            )+
+        }
+    };
+}
+
+lanes!(one, 1: a ab af ap ae ad aa av ar);
+lanes!(two, 2: a ab af ap ae ad aa av ar, b bb bf bp be bd ba bv br);
+lanes!(three, 3: a ab af ap ae ad aa av ar, b bb bf bp be bd ba bv br, c cb cf cp ce cd ca cv cr);
+lanes!(four, 4: a ab af ap ae ad aa av ar, b bb bf bp be bd ba bv br, c cb cf cp ce cd ca cv cr,
+    d db df dp de dd da dv dr);
+lanes!(five, 5: a ab af ap ae ad aa av ar, b bb bf bp be bd ba bv br, c cb cf cp ce cd ca cv cr,
+    d db df dp de dd da dv dr, e eb ef ep ee ed ea ev er);
+
+/// Run the lanes that are going until one of them no longer is. `false` if there
+/// are none. `guessed` lanes keep the starts of their first blocks.
+fn run(data: &[u8], tables: &Tables, lanes: &mut [Lane], guessed: bool) -> bool {
+    let mut record = false;
+    let mut going = Vec::with_capacity(LANES);
+    for lane in lanes.iter_mut().filter(|lane| lane.is_going()) {
+        record |= guessed && lane.block() < KEPT;
+        going.push(lane);
+    }
+    /// The function for as many lanes as are going.
+    macro_rules! run {
+        ($($lanes:ident)+) => {
+            $(going = match going.try_into() {
+                Ok(lanes) => {
+                    match record {
+                        true => $lanes::<true>(data, tables, lanes),
+                        false => $lanes::<false>(data, tables, lanes)
+                    }
+                    return true;
+                }
+                Err(going) => going
+            };)+
+        };
+    }
+    run!(five four three two one);
+    false
+}
+
+/// What a scan is decoded in. Worth keeping between images: it comes to about a
+/// megabyte, and new memory costs a page fault for every few blocks.
+pub(crate) struct Room {
+    /// The scan without its stuffed bytes and markers, then zeros.
+    data: Vec<u8>,
+    /// Where the data of each restart interval end: of the whole scan if there
+    /// are no restart markers.
+    ends: Vec<usize>,
+    /// The tables of the last scan. Many files have the same, a table then being
+    /// the same `Arc` (`HuffmanTable::shared`).
+    tables: Vec<Pair>,
+    lanes: [Lane; LANES]
+}
+
+/// Zeros after the data, so that no lane has to look out for its end.
+const PADDING: usize = 64;
+
+impl Room {
+    pub(crate) fn new() -> Room {
+        let lanes = core::array::from_fn(|_| Lane::new());
+        Room { data: Vec::new(), ends: Vec::new(), tables: Vec::new(), lanes }
+    }
+
+    /// Take in the scan that `read` fills buffers with. `None` if a marker in it
+    /// is neither the next restart marker nor the end of the image.
+    pub(crate) fn take(&mut self, mut read: impl FnMut(&mut [u8]) -> usize) -> Option<()> {
+        self.data.clear();
+        self.ends.clear();
+        let mut buffer = [0; 1 << 13];
+        let mut kept = 0;
+        loop {
+            let new = read(&mut buffer[kept..]);
+            let mut bytes = &buffer[..kept + new];
+            kept = loop {
+                bytes = &bytes[unstuff(bytes, &mut self.data)..];
+                match *bytes {
+                    [] => break 0,
+                    // The byte after it says what this one is.
+                    [_] => break 1,
+                    [_, 0xd9, ..] => {
+                        self.ends.push(self.data.len());
+                        self.data.extend([0; PADDING]);
+                        return (self.data.len() <= MOST_BYTES).then_some(());
+                    }
+                    [_, marker, ref rest @ ..] => {
+                        if usize::from(marker) != 0xd0 + self.ends.len() % 8 {
+                            return None;
+                        }
+                        self.ends.push(self.data.len());
+                        bytes = rest;
+                    }
+                }
+            };
+            if new == 0 {
+                return None;
+            }
+            buffer[0] = 0xff;
+        }
+    }
+
+    /// Whether what is kept is small enough to keep.
+    pub(crate) fn is_small(&self) -> bool {
+        self.data.capacity() <= 4 << 20
+    }
+}
+
+/// The longest scan, for which the number of a bit is still an `u32`.
+const MOST_BYTES: usize = 1 << 29;
+
+/// Append `bytes` to `data` without the zero after each 0xFF, up to an 0xFF
+/// that has another byte after it, or none: how many bytes that takes in.
+fn unstuff(bytes: &[u8], data: &mut Vec<u8>) -> usize {
+    let start = data.len();
+    data.resize(start + bytes.len(), 0);
+    let out = &mut data[start..];
+    let (mut at, mut to) = (0, 0);
+    while let Some(step) = bytes[at..].first_chunk() {
+        out[to..to + step.len()].copy_from_slice(step);
+        let Some(place) = first_ff(step) else {
+            (at, to) = (at + step.len(), to + step.len());
+            continue;
+        };
+        (at, to) = (at + place, to + place);
+        if bytes.get(at + 1) != Some(&0) {
+            data.truncate(start + to);
+            return at;
+        }
+        (at, to) = (at + 2, to + 1);
+    }
+    while let Some(&byte) = bytes.get(at) {
+        if byte == 0xff {
+            if bytes.get(at + 1) != Some(&0) {
+                break;
+            }
+            at += 1;
+        }
+        out[to] = byte;
+        (at, to) = (at + 1, to + 1);
+    }
+    data.truncate(start + to);
+    at
+}
+
+/// Where the first 0xFF is.
+fn first_ff(bytes: &[u8; 32]) -> Option<usize> {
+    if bytes.iter().fold(0, |most, &byte| byte.max(most)) < 0xff {
+        return None;
+    }
+    let mut first = 0;
+    for (at, word) in bytes.as_chunks().0.iter().enumerate().rev() {
+        let word = u64::from_le_bytes(*word);
+        // The lowest byte whose top bit this leaves is 0xFF.
+        let found = (!word).wrapping_sub(u64::MAX / 255) & word & (u64::MAX / 255 * 128);
+        if found != 0 {
+            first = at * 8 + found.trailing_zeros() as usize / 8;
+        }
+    }
+    Some(first)
+}
+
+/// A scan being decoded, a few thousand blocks at a time.
+pub(crate) struct Scan<'t> {
+    data: &'t [u8],
+    tables: Tables<'t>,
+    lanes: &'t mut [Lane; LANES],
+    /// Where the data of the restart intervals not begun yet end, and how many
+    /// blocks there are to one, and in all of them.
+    ends: &'t [usize],
+    interval: usize,
+    waiting: usize,
+    /// Where the data of this interval end.
+    end: usize,
+    /// Its blocks not decoded yet, the bit the first of them starts at, and its
+    /// number in its MCU.
+    left: usize,
+    bit: usize,
+    in_mcu: usize,
+    /// The blocks that are decoded and not handed out, in order.
+    ready: VecDeque<Ready>
+}
+
+#[derive(Clone, Default)]
+struct Ready {
+    lane: usize,
+    blocks: Range<usize>,
+    /// See [`Blocks::restart`].
+    restart: bool
+}
+
+/// Blocks that follow one another in a scan.
+pub(crate) struct Blocks<'a> {
+    /// In the file's (zigzag) order, a DC value being the difference to that of
+    /// the component's block before.
+    pub(crate) values: &'a [[i16; 64]],
+    /// Whether a restart interval starts here: there is no block before.
+    pub(crate) restart: bool
+}
+
+impl<'t> Scan<'t> {
+    /// The scan in `room`, of `total` blocks, `interval` of them to a restart
+    /// interval. `blocks` are the tables of an MCU's blocks, in order.
+    pub(crate) fn new(
+        room: &'t mut Room, blocks: &[BlockTables], total: usize, interval: usize
+    ) -> Option<Scan<'t>> {
+        let Room { data, ends, tables, lanes } = room;
+        if ends.len() != total.div_ceil(interval) {
+            return None;
+        }
+        let tables = Tables::new(tables, blocks)?;
+        Some(Scan {
+            data,
+            tables,
+            lanes,
+            ends,
+            interval,
+            waiting: total,
+            end: 0,
+            left: 0,
+            bit: 0,
+            in_mcu: 0,
+            ready: VecDeque::new()
+        })
+    }
+
+    /// The scan's next blocks: at least one, `most` if they are at hand.
+    pub(crate) fn blocks(&mut self, most: usize) -> Result<Blocks<'_>, Unsound> {
+        while self.ready.front().map_or(true, |ready| ready.blocks.is_empty()) {
+            if self.ready.pop_front().is_none() {
+                let several = self.left == 0 && self.ends.len() > 1;
+                match several && self.interval <= MOST_BLOCKS {
+                    true => self.decode_intervals()?,
+                    false => self.decode_parts()?
+                }
+            }
+        }
+        let Ready { lane, blocks, restart } = &mut self.ready[0];
+        let taken = blocks.start..blocks.end.min(blocks.start + most);
+        blocks.start = taken.end;
+        let values = &self.lanes[*lane].values.as_chunks().0[taken];
+        Ok(Blocks { values, restart: core::mem::take(restart) })
+    }
+
+    /// Go on to the next restart interval: it starts where the last one ends.
+    fn next_interval(&mut self) -> Option<()> {
+        let (&end, ends) = self.ends.split_first()?;
+        self.ends = ends;
+        self.left = self.waiting.min(self.interval);
+        self.waiting -= self.left;
+        (self.bit, self.in_mcu) = (self.end * 8, 0);
+        self.end = end;
+        Some(())
+    }
+
+    /// Decode the next few thousand blocks' worth of restart intervals, each in
+    /// one lane: where they start is known. A lane that is done with one takes
+    /// the next.
+    fn decode_intervals(&mut self) -> Result<(), Unsound> {
+        let count = (LANES * SHARE).div_ceil(self.interval).max(LANES).min(self.ends.len());
+        let mut doing: [Option<(usize, usize)>; LANES] = [None; LANES];
+        self.lanes.iter_mut().for_each(|lane| lane.clear(0));
+        self.ready.resize(count, Ready::default());
+        let mut next = 0;
+        loop {
+            for at in 0..LANES {
+                if self.lanes[at].is_going() {
+                    continue;
+                }
+                if let Some((ready, end)) = doing[at].take() {
+                    let blocks = &self.ready[ready].blocks;
+                    self.lanes[at].finish(blocks, end, self.data, &self.tables)?;
+                }
+                let first = self.lanes[at].block();
+                if next < count && first + self.interval <= MOST_BLOCKS {
+                    self.next_interval().ok_or(Unsound)?;
+                    let blocks = first..first + core::mem::take(&mut self.left);
+                    self.ready[next] = Ready { lane: at, blocks, restart: true };
+                    let stop = self.end.saturating_sub(TAIL);
+                    self.lanes[at].start(self.data, self.bit, stop);
+                    doing[at] = Some((next, self.end));
+                    next += 1;
+                }
+            }
+            if !run(self.data, &self.tables, self.lanes, false) && doing.iter().all(Option::is_none) {
+                return if next == count { Ok(()) } else { Err(Unsound) };
+            }
+        }
+    }
+
+    /// Decode the next few thousand blocks of a restart interval, or of a scan
+    /// without them, a part in each lane.
+    fn decode_parts(&mut self) -> Result<(), Unsound> {
+        let restart = self.left == 0;
+        if restart {
+            self.next_interval().ok_or(Unsound)?;
+        }
+        let (data, tables, from) = (self.data, &self.tables, self.bit / 8);
+        let parted = self.end.saturating_sub(from + TAIL);
+        let count = parted.div_ceil(SMALLEST_PART).min(LANES);
+        if count == 0 {
+            // The last blocks, which are counted.
+            let blocks = self.in_mcu..self.in_mcu + self.left.min(MOST_BLOCKS);
+            let lane = &mut self.lanes[0];
+            lane.clear(blocks.start);
+            lane.start(data, self.bit, 0);
+            lane.finish(&blocks, self.end, data, tables)?;
+            self.left -= blocks.len();
+            self.ready.push_back(Ready { lane: 0, blocks, restart });
+            return if self.left == 0 { Ok(()) } else { Err(Unsound) };
+        }
+        let lanes = &mut self.lanes[..count];
+        let part = (parted * SHARE / self.left).max(SMALLEST_PART).min(parted / count);
+        let starts = (from..).step_by(part);
+        for (at, (lane, start)) in lanes.iter_mut().zip(starts).enumerate() {
+            // A guess is taken for the start of an MCU.
+            let (bit, block) = if at == 0 { (self.bit, self.in_mcu) } else { (start * 8, 0) };
+            lane.clear(block);
+            lane.start(data, bit, start + part);
+        }
+        while run(data, tables, lanes, true) {}
+
+        // A lane's blocks count from where the lane before met it, up to where
+        // it meets the next.
+        let mut first = self.in_mcu;
+        for at in 0..count {
+            let [lane, later @ ..] = &mut lanes[at..] else { break };
+            lane.finish_block(data, tables);
+            let met = later.first().and_then(|later| lane.meet(later, data, tables));
+            let blocks = first..lane.block();
+            if lane.damaged > first || blocks.len() > self.left {
+                return Err(Unsound);
+            }
+            self.left -= blocks.len();
+            (self.bit, self.in_mcu) = (lane.reader.bit(), blocks.end % tables.mcu.len());
+            self.ready.push_back(Ready { lane: at, blocks, restart: restart && at == 0 });
+            let Some(block) = met else { break };
+            first = block;
+        }
+        let over = (self.end * 8).checked_sub(self.bit);
+        let sound = over.is_some_and(|over| self.left > 0 || over < 8);
+        if sound { Ok(()) } else { Err(Unsound) }
+    }
+}

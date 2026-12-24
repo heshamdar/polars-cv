@@ -144,7 +144,6 @@ pub(crate) fn parse_huffman<T: ZByteReaderTrait>(
 where
 {
     with_marker_body(decoder, |decoder, mut cursor| {
-        let is_progressive = decoder.is_progressive;
         // Parse the body in two passes so we never mutate `decoder` if the body
         // turns out to be malformed: first build all tables into a local Vec,
         // then commit them in a tight loop.
@@ -184,16 +183,12 @@ where
             // symbols in increasing code length
             let mut symbols = [0; 256];
             cursor.read_exact(&mut symbols[0..(symbols_sum as usize)])?;
-            let table = if dc_or_ac == 0
-                && (!decoder.seen_sof || decoder.info.sof.is_lossless())
-            {
-                HuffmanTable::new_lossless(&num_symbols, symbols)?
-            } else {
-                HuffmanTable::new(&num_symbols, symbols, dc_or_ac == 0, is_progressive)?
-            };
-            // Shared from here on, so its tables (some 7 KiB) are not moved
-            // again (polars-cv vendoring).
-            let table = alloc::sync::Arc::new(table);
+            // Shared, so its tables (some 7 KiB) are not moved again, nor built
+            // again for a file that has the last one's (polars-cv vendoring).
+            let is_dc = dc_or_ac == 0;
+            let lossless = is_dc && (!decoder.seen_sof || decoder.info.sof.is_lossless());
+            let dc_symbol_limit = if lossless { 16 } else { 15 };
+            let table = HuffmanTable::shared(&num_symbols, symbols, is_dc, dc_symbol_limit)?;
             // A later table replaces an earlier one in the same slot, so keep one table
             // per slot. A segment can hold thousands of tables of a few bytes each.
             match new_tables

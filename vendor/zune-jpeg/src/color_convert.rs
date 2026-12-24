@@ -100,18 +100,10 @@ pub(crate) fn choose_ycbcr_to_rgb_row_func(
     if options.use_neon() {
         use crate::color_convert::neon64::{ycbcr_to_rgb_row_neon, ycbcr_to_rgba_row_neon};
         return match type_need {
-            ColorSpace::RGB => Some(|y, cb, cr, out, w| unsafe {
-                ycbcr_to_rgb_row_neon::<false>(y, cb, cr, out, w);
-            }),
-            ColorSpace::RGBA => Some(|y, cb, cr, out, w| unsafe {
-                ycbcr_to_rgba_row_neon::<false>(y, cb, cr, out, w);
-            }),
-            ColorSpace::BGR => Some(|y, cb, cr, out, w| unsafe {
-                ycbcr_to_rgb_row_neon::<true>(y, cb, cr, out, w);
-            }),
-            ColorSpace::BGRA => Some(|y, cb, cr, out, w| unsafe {
-                ycbcr_to_rgba_row_neon::<true>(y, cb, cr, out, w);
-            }),
+            ColorSpace::RGB => Some(ycbcr_to_rgb_row_neon::<false>),
+            ColorSpace::RGBA => Some(ycbcr_to_rgba_row_neon::<false>),
+            ColorSpace::BGR => Some(ycbcr_to_rgb_row_neon::<true>),
+            ColorSpace::BGRA => Some(ycbcr_to_rgba_row_neon::<true>),
             _ => None
         };
     }

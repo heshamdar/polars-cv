@@ -15,6 +15,27 @@ None changes a pixel of a valid file: the release's output is
 libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
 `view-buffer/tests/it/jpeg_scaled.rs`.
 
+- **`JpegDecoder::decode_sound`** (new modules `src/baseline.rs`,
+  `src/lanes.rs`, `src/idct/neon_rows.rs`; 64-bit ARM only): a second decode
+  beside the release's, for undamaged baseline files in one scan, with 4:4:4,
+  4:2:2, 4:4:0 or 4:2:0 chroma or none: most photos. It gives `decode`'s
+  pixels, or `None` and leaves the decoder as it was, so a file it gives up on
+  is the release's to decode, damage and all. About twice as fast (one core of
+  an Apple M4 Max, us a file: COCO photos 935 to 427, 4:2:0 ones of the same
+  size 549 to 278, 11 megapixels 17,600 to 8,700). Three parts:
+  - *The scan* is decoded by five lanes in one loop on one core, each in its
+    own part, which fill each other's waits. A lane that starts in the middle
+    guesses where a block starts and is believed from where the lane before it
+    meets it (Klein and Wiseman, "Parallel Huffman Decoding with Applications
+    to JPEG Files", 2003); restart intervals need no guess. No unsafe code.
+  - *The inverse DCT* runs over a row of MCUs at a time, sorted by how many
+    coefficients the blocks have, columns first from the file's own order: 42
+    cycles a block where the kernels for one block take about 85.
+  - *Upsampling and colour* are the release's, a row of MCUs at a time.
+
+  Guarded by `view-buffer/tests/it/jpeg_sound.rs`: random files, extreme
+  values and damaged files held to `decode`. When it was written, 108,000
+  damaged photos gave no other pixel either.
 - **AC symbols two at a time** (new module `src/ac_pairs.rs`, one table a
   baseline AC Huffman table, read by `decode_mcu_block_fast`): one lookup of
   the 10-bit lookahead gives every whole symbol in it, up to two coefficients
@@ -42,11 +63,17 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
   subsampled reads past its short rows: wrong pixels where the image is one MCU
   row high, "Missing samples" elsewhere. Such a file is decoded in full here.
   Not reported upstream when this was written (2026-12-24).
-- **Huffman tables built faster** (`make_derived_table` in
-  `src/huffman.rs`, `parse_huffman` in `src/headers.rs`): the AC table is
-  filled a run of entries at a time, and a finished table is moved once, not
-  four times. Parsing the headers takes 4.2 us, not 7.5: all of a metadata
-  read, a sixth of a 64x64 decode.
+- **Huffman tables built faster, and once** (`make_derived_table` and `shared`
+  in `src/huffman.rs`, `parse_huffman` in `src/headers.rs`): the AC table is
+  filled a run of entries at a time, a finished table is moved once, not four
+  times, and a file whose tables are those of the last ones on the thread, as
+  most files' are (libjpeg's defaults), builds none. Parsing the headers takes
+  0.8 us, or 4.2 with tables of the file's own, not 7.5: all of a metadata
+  read, and up to a third of a 64x64 decode.
+- **ARM colour conversion** (`src/color_convert/neon64.rs`, `post_process` in
+  `src/mcu.rs`): 1.3 to 1.5 times as fast by fewer operations a pixel, in safe
+  functions. The fused 4:2:0 kernel takes every width, not only multiples of
+  16, and 4:2:2 has one too.
 - The manifest declares an empty `[workspace]`, so the crate is its own
   workspace root wherever the checkout sits (see the comment there).
 

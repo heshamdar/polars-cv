@@ -347,6 +347,8 @@ pub use crate::marker::Marker;
 pub use zune_core::options::JpegScale;
 mod ac_pairs;
 mod alloc_util;
+#[cfg(all(feature = "std", feature = "scaled", feature = "neon", target_arch = "aarch64"))]
+mod baseline;
 mod bitstream;
 #[cfg(feature = "arith")]
 mod bitstream_arith;
@@ -363,6 +365,8 @@ mod huffman_recovery_tests;
 mod idct;
 #[cfg(fuzzing)]
 pub mod idct;
+#[cfg(all(feature = "std", feature = "scaled", feature = "neon", target_arch = "aarch64"))]
+mod lanes;
 mod lossless;
 #[cfg(feature = "arith")]
 mod lossless_arith;

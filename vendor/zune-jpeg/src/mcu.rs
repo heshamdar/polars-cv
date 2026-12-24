@@ -2902,6 +2902,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             None
                         };
                         // SAFETY: Target SIMD support is verified above and slice bounds are checked inside.
+                        #[allow(unused_unsafe)] // a safe function on aarch64
                         unsafe {
                             match out_cs {
                                 ColorSpace::BGRA => ycbcr_h1v2_pair::<4, true>(
@@ -3003,9 +3004,6 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 ColorSpace::RGBA | ColorSpace::BGRA | ColorSpace::RGB | ColorSpace::BGR
             )
             && comps.len() == 3
-            && width >= 32
-            && width == padded_width
-            && width % 16 == 0
             && self.coeff == 1
             && self.v_max == 2
             && self.h_max == 2
@@ -3034,28 +3032,17 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         } else {
                             None
                         };
-                        // SAFETY: AArch64 NEON is enabled and slice bounds are checked inside.
-                        unsafe {
-                            match out_cs {
-                                ColorSpace::BGRA => ycbcr_h2v2_pair_neon::<4, true>(
-                                    $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
-                                    &mut row0[..row_bytes], row1, width
-                                ),
-                                ColorSpace::RGBA => ycbcr_h2v2_pair_neon::<4, false>(
-                                    $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
-                                    &mut row0[..row_bytes], row1, width
-                                ),
-                                ColorSpace::BGR => ycbcr_h2v2_pair_neon::<3, true>(
-                                    $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
-                                    &mut row0[..row_bytes], row1, width
-                                ),
-                                ColorSpace::RGB => ycbcr_h2v2_pair_neon::<3, false>(
-                                    $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
-                                    &mut row0[..row_bytes], row1, width
-                                ),
-                                _ => unreachable!()
-                            }
-                        }
+                        let convert = match out_cs {
+                            ColorSpace::BGRA => ycbcr_h2v2_pair_neon::<4, true>,
+                            ColorSpace::RGBA => ycbcr_h2v2_pair_neon::<4, false>,
+                            ColorSpace::BGR => ycbcr_h2v2_pair_neon::<3, true>,
+                            ColorSpace::RGB => ycbcr_h2v2_pair_neon::<3, false>,
+                            _ => unreachable!()
+                        };
+                        convert(
+                            $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
+                            &mut row0[..row_bytes], row1, width
+                        );
                         px += if has_second { output_stride * 2 } else { output_stride };
                     }
                 }};
@@ -3123,6 +3110,47 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     .copy_from_slice(&comps[2].raw_coeff[7 * cw..8 * cw]);
             }
 
+            *pixels_written = px;
+            return Ok(());
+        }
+
+        #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
+        if self.is_interleaved
+            && self.options.use_neon()
+            && self.input_colorspace == ColorSpace::YCbCr
+            && matches!(
+                out_cs,
+                ColorSpace::RGBA | ColorSpace::BGRA | ColorSpace::RGB | ColorSpace::BGR
+            )
+            && comps.len() == 3
+            && self.coeff == 1
+            && self.v_max == 1
+            && self.h_max == 2
+            && comps[0].sample_ratio == SampleRatios::None
+            && comps[1].sample_ratio == SampleRatios::H
+            && comps[2].sample_ratio == SampleRatios::H
+            && comps[0].width_stride == padded_width
+            && comps[1].width_stride == padded_width / 2
+            && comps[2].width_stride == padded_width / 2
+        {
+            use crate::color_convert::neon64::ycbcr_h2v1_row_neon;
+
+            let convert = match out_cs {
+                ColorSpace::BGRA => ycbcr_h2v1_row_neon::<4, true>,
+                ColorSpace::RGBA => ycbcr_h2v1_row_neon::<4, false>,
+                ColorSpace::BGR => ycbcr_h2v1_row_neon::<3, true>,
+                ColorSpace::RGB => ycbcr_h2v1_row_neon::<3, false>,
+                _ => unreachable!()
+            };
+            let rows = pixels[px..]
+                .chunks_exact_mut(output_stride)
+                .zip(comps[0].raw_coeff.chunks_exact(padded_width))
+                .zip(comps[1].raw_coeff.chunks_exact(padded_width / 2))
+                .zip(comps[2].raw_coeff.chunks_exact(padded_width / 2));
+            for (((out, y), cb), cr) in rows {
+                convert(y, cb, cr, &mut out[..row_bytes], width);
+                px += output_stride;
+            }
             *pixels_written = px;
             return Ok(());
         }
