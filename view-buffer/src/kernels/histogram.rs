@@ -29,6 +29,8 @@ pub(crate) struct Bins<T> {
     n: usize,
     /// Which of `firsts` is nearest a value, where arithmetic can tell.
     nearest: Option<Nearest>,
+    /// About where in `firsts` a value is, where the edges are evenly spaced.
+    even: Option<Even>,
 }
 
 /// The place, in a list of values near enough evenly spaced, of the one
@@ -81,6 +83,46 @@ impl Nearest {
     }
 }
 
+/// The slot of `x` among evenly spaced edges, to within a few: `(x - from) *
+/// per_step + 1`, where `from` is the first edge.
+#[derive(Clone, Copy)]
+struct Even {
+    from: f64,
+    per_step: f64,
+}
+
+impl Even {
+    /// For `edges`, or `None` when one is a bin or more off the line.
+    fn among(edges: &[f64]) -> Option<Self> {
+        let &[from, .., to] = edges else {
+            return None;
+        };
+        let per_step = (edges.len() - 1) as f64 / (to - from);
+        let near = |(i, &edge): (usize, &f64)| ((edge - from) * per_step - i as f64).abs() < 1.0;
+        let even = edges.iter().enumerate().all(near);
+        even.then_some(Even { from, per_step })
+    }
+
+    /// How many of `firsts` are at most `x`: a step or two from the guess.
+    #[inline(always)]
+    fn slot<T>(self, x: T, firsts: &[T]) -> usize
+    where
+        T: Copy + PartialOrd,
+        f64: CastFrom<T>,
+    {
+        let guess = (f64::cast_from(x) - self.from) * self.per_step + 1.0;
+        // A NaN casts to 0, and stays there.
+        let mut slot = (guess as usize).min(firsts.len());
+        while slot > 0 && x < firsts[slot - 1] {
+            slot -= 1;
+        }
+        while slot < firsts.len() && x >= firsts[slot] {
+            slot += 1;
+        }
+        slot
+    }
+}
+
 /// Elements a block: their slots are found together, on the stack.
 const BLOCK: usize = 256;
 
@@ -103,6 +145,7 @@ where
         let firsts: Vec<T> = edges.iter().enumerate().map_while(first_past).collect();
         Bins {
             nearest: Nearest::among(&firsts),
+            even: Even::among(edges),
             firsts,
             n,
         }
@@ -113,7 +156,10 @@ where
         let firsts = &self.firsts[..];
         let Some(nearest) = self.nearest else {
             for (slot, &x) in out.iter_mut().zip(values) {
-                *slot = firsts.partition_point(|&first| x >= first) as u32;
+                *slot = match self.even {
+                    Some(even) => even.slot(x, firsts),
+                    None => firsts.partition_point(|&first| x >= first),
+                } as u32;
             }
             return;
         };
@@ -436,7 +482,13 @@ mod tests {
         }
         let unit = HistogramOp::new(100).uniform_edges(0.0, 1.0);
         assert!(found::<f32>(&unit) && !found::<i32>(&unit));
-        assert!(!found::<f32>(&[0.0, 1.0, 10.0, 100.0, 1000.0]));
+        // Bins narrower than an integer, or than an f32 resolves out there.
+        let far = HistogramOp::new(4096).uniform_edges(1e6, 1e6 + 1.0);
+        assert!(!found::<f64>(&far));
+        let uneven = [0.0, 1.0, 10.0, 100.0, 1000.0];
+        assert!(!found::<f32>(&uneven));
+        let even = |edges: &[f64]| Bins::<f64>::new(edges, Left).even.is_some();
+        assert!(even(&unit) && even(&far) && !even(&uneven));
     }
 
     /// The detected range is the least and greatest element, one comparison
