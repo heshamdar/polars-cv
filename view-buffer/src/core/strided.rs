@@ -119,10 +119,10 @@ impl Geometry {
     }
 }
 
-#[cfg(debug_assertions)]
 impl Geometry {
     /// Panic unless every byte the walk reads from `offset` lies in
-    /// `0..data_len`: a coalescing fault fails here, not as a wild read.
+    /// `0..data_len`: a layout or coalescing fault fails here, in a release
+    /// build too, not as a wild read. A few nanoseconds a view.
     fn assert_inside(&self, offset: usize, data_len: usize) {
         let axes = self
             .outer
@@ -171,14 +171,13 @@ impl<'a> Walk<'a> {
     pub(crate) fn of(buf: &'a ViewBuffer) -> Self {
         let layout = &buf.layout;
         let empty = layout.shape.contains(&0);
-        // SAFETY: the offset is inside the data (layouts are validated when
-        // built); for an empty view it is never dereferenced.
-        let base = unsafe { buf.data.as_ptr().add(layout.offset) };
         let geometry = Geometry::of(&layout.shape, &layout.strides, layout.dtype.size_of());
-        #[cfg(debug_assertions)]
         if !empty {
             geometry.assert_inside(layout.offset, buf.data.len());
         }
+        // `wrapping_add`: an empty view's offset may lie past the data, and is
+        // never read; any other's was just checked.
+        let base = buf.data.as_ptr().wrapping_add(layout.offset);
         Walk {
             base,
             geometry,

@@ -1535,9 +1535,10 @@ impl ViewBuffer {
         let mut new_offset = self.layout.offset as isize;
 
         for &axis in axes {
-            let dim_len = self.layout.shape[axis];
-            let stride = self.layout.strides[axis];
-            new_offset += (dim_len as isize - 1) * stride;
+            // Read back from `new_strides`: an axis named twice is flipped
+            // twice, and stays within the buffer.
+            let stride = new_strides[axis];
+            new_offset += self.layout.shape[axis].saturating_sub(1) as isize * stride;
             new_strides[axis] = -stride;
         }
 

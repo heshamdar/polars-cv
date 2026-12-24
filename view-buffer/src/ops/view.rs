@@ -814,7 +814,17 @@ impl<M: Mode> Op for ViewOp<M> {
                     })
                 }
             }
-            ViewOp::Flip { .. } => require_axes(shape, &self.axes()),
+            ViewOp::Flip { .. } => {
+                let axes = self.axes();
+                require_axes(shape, &axes)?;
+                match (1..axes.len()).find(|&i| axes[..i].contains(&axes[i])) {
+                    Some(i) => Err(ValidationError::InvalidParameter {
+                        param: "axes".to_string(),
+                        reason: format!("{axes:?} names axis {} twice", axes[i]),
+                    }),
+                    None => Ok(()),
+                }
+            }
             ViewOp::CropHalo { .. } => {
                 let asked = self.halo_window().expect("a checked window").asked;
                 asked.validate(input_shapes, input_dtypes)

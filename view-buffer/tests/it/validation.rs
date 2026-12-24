@@ -353,3 +353,27 @@ mod output_size_budget {
         }
     }
 }
+
+/// An axis named twice is refused (as NumPy's `flip` does), and the engine's
+/// own flip of one stays inside the buffer: twice over is not at all.
+#[test]
+fn a_flip_names_each_axis_once() {
+    use view_buffer::ops::{ViewDto, ViewOp};
+    use view_buffer::{ViewBuffer, ViewExpr};
+    let image = ViewBuffer::from_vec_with_shape((0..24u8).collect(), vec![4, 3, 2]);
+    let flip = |axes: Vec<u32>| {
+        let op = ViewDto::View(ViewOp::Flip { axes, when: true });
+        ViewExpr::new_source(image.clone()).try_apply_op(op)
+    };
+    assert!(flip(vec![2, 0, 1]).is_ok());
+    for axes in [vec![0, 0], vec![1, 0, 1]] {
+        let refused = flip(axes).expect_err("a repeated axis").to_string();
+        assert!(refused.contains("twice"), "{refused}");
+    }
+    for axes in [&[0, 0][..], &[1, 0, 1, 0]] {
+        let twice = image.flip(axes).to_contiguous();
+        assert_eq!(twice.as_slice::<u8>(), image.as_slice::<u8>());
+    }
+    let empty = ViewBuffer::from_vec_with_shape(Vec::<u8>::new(), vec![0, 3]);
+    assert!(empty.flip(&[0]).to_contiguous().as_slice::<u8>().is_empty());
+}
