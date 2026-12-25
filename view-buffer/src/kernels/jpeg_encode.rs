@@ -535,8 +535,9 @@ fn convert_rows<const S: usize, const C: usize, const M: usize>(
     if M == 1 {
         // The general case, but each pixel is read once.
         for (x, px) in rows[0].iter().enumerate() {
-            planes[0][y][x] = luma(rgb(px));
-            [planes[1][y][x], planes[2][y][x]] = chroma::<M>(rgb(px));
+            let rgb = rgb(px);
+            planes[0][y][x] = luma(rgb);
+            [planes[1][y][x], planes[2][y][x]] = chroma::<M>(rgb);
         }
         return;
     }
