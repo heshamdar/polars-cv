@@ -151,7 +151,7 @@ is in the git history of this file.
   percentile normalization 3x to 9x.
 - `sink("jpeg")` encodes about 4x as fast; the files are byte for byte the same.
 - `sink("tiff")` encodes 8- and 16-bit photos 6x to 8x as fast, floats 2x.
-- `sink("png")` encodes 1.2x as fast on ARM.
+- `sink("png")` encodes photos 2.3x as fast on ARM, to the same files.
 
 ## [0.44.0] — 2026-12-14
 
