@@ -141,6 +141,7 @@ _SINK_FIELDS: dict[str, set[str]] = {
 #: A non-default value per sink keyword, for the grid below.
 _SINK_SAMPLES: dict[str, object] = {
     "quality": 50,
+    "chroma": "half",
     "shape": [2, 2, 1],
     "dtype": "f16",
     "compact": True,

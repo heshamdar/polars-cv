@@ -15,7 +15,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use view_buffer::interop::image::ImageAdapter;
-use view_buffer::ViewBuffer;
+use view_buffer::{ChromaResolution, ViewBuffer};
 
 struct Tracking;
 
@@ -122,7 +122,7 @@ fn jpeg_encodes_every_layout_with_packed_rows_in_place() {
         let flipped = image.flip(&[0]);
         for (layout, buf) in [("whole", image), ("crop", crop), ("flip_v", flipped)] {
             assert_no_pixel_copy(&format!("jpeg u8 x{c} {layout}"), &buf, 0, |b| {
-                ImageAdapter::encode_jpeg(b, 90).unwrap()
+                ImageAdapter::encode_jpeg(b, 90, ChromaResolution::Full).unwrap()
             });
         }
     }
@@ -140,7 +140,7 @@ fn a_rank_2_buffer_encodes_in_place() {
 #[test]
 fn jpeg_with_alpha_encodes_without_it() {
     for (c, decoded_channels) in [(2usize, 1u8), (4, 3)] {
-        let bytes = ImageAdapter::encode_jpeg(&flat_u8(c), 90).unwrap();
+        let bytes = ImageAdapter::encode_jpeg(&flat_u8(c), 90, ChromaResolution::Full).unwrap();
         let decoded = image::load_from_memory(&bytes).unwrap();
         assert_eq!(decoded.color().channel_count(), decoded_channels, "x{c}");
         assert_eq!((decoded.width(), decoded.height()), (W as u32, H as u32));

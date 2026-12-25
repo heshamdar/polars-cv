@@ -7,6 +7,10 @@
 //! conversion's rounding, the 13-bit forward DCT's, the quantiser's), so the
 //! output does not change; `tests` holds it to the encoder itself.
 //!
+//! [`ChromaResolution::Half`] is the one choice `image` does not offer: 4:2:0,
+//! the same file but for the chroma, which is that of the mean colour of each
+//! 2x2 pixels. `tests` holds it to a plain encoder of one block at a time.
+//!
 //! What differs is the shape of the work. A tile (eight rows of [`TILE`]
 //! pixels) goes through each stage whole, on the stack: colour conversion;
 //! DCT and quantisation, eight 16-bit lanes at once, multiplying by a
@@ -19,9 +23,25 @@
 use crate::core::dispatch::{dispatch, SimdKernel};
 use crate::core::units::transpose_8x8;
 
+/// The resolution a JPEG stores colour at. Its brightness is always stored in
+/// full, and a gray image has no colour to store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChromaResolution {
+    /// One sample for each pixel (4:4:4).
+    #[default]
+    Full,
+    /// One for each 2x2 pixels (4:2:0).
+    Half,
+}
+
+crate::naming::named_variants!(ChromaResolution: "The resolution a JPEG stores colour at; its brightness is always stored in full.\n\n- FULL: a colour for each pixel (4:4:4; the default).\n- HALF: one for each 2x2 pixels, their mean (4:2:0), as OpenCV, Pillow and most cameras write. Files are smaller and written faster. Photos look the same; thin coloured lines and coloured text blur." {
+    "full" => Full,
+    "half" => Half,
+});
+
 /// Pixels per side of a block.
 const N: usize = 8;
-/// Blocks per tile; everything a tile needs stays in the L1 cache.
+/// Blocks in a tile row; everything a tile needs stays in the L1 cache.
 const TILE_BLOCKS: usize = 8;
 /// Pixels per tile row.
 const TILE: usize = TILE_BLOCKS * N;
@@ -439,32 +459,59 @@ fn fdct(samples: [[i16; N]; N]) -> [[i16; N]; N] {
     dct_pass::<true>(transpose_8x8(rows))
 }
 
-/// Level-shifted samples of one tile, by component, row and column.
-type Planes<const C: usize> = [[[i16; TILE]; N]; C];
+/// Level-shifted samples of one tile, by component, row and column. Chroma
+/// fills the first `N` rows, and of those the first `TILE / M` columns.
+type Planes<const C: usize> = [[[i16; TILE]; 2 * N]; C];
 
-/// Row `y` of a tile's planes, from [`TILE`] pixels of `S` samples. One or
-/// two samples are gray (and alpha), three or four RGB (and alpha); alpha is
-/// dropped.
+/// The level-shifted luma of a pixel: BT.601 full range in 16-bit fixed point,
+/// with `image`'s weights and rounding, as chroma is.
 #[inline(always)]
-fn convert_row<const S: usize, const C: usize>(
-    pixels: &[[u8; S]; TILE],
+fn luma([r, g, b]: [i32; 3]) -> i16 {
+    const ROUND: i32 = (1 << 15) - 1;
+    (((19595 * r + 38469 * g + 7471 * b + ROUND) >> 16) - 128) as i16
+}
+
+/// The level-shifted Cb and Cr of the mean of `M * M` pixels, from their sum:
+/// the offset of 128 and the level shift cancel.
+#[inline(always)]
+fn chroma<const M: usize>([r, g, b]: [i32; 3]) -> [i16; 2] {
+    let shift = 16 + 2 * M.ilog2();
+    let round = (1 << (shift - 1)) - 1;
+    let cb = -11059 * r - 21709 * g + (b << 15);
+    let cr = (r << 15) - 27439 * g - 5329 * b;
+    [cb, cr].map(|c| ((c + round) >> shift) as i16)
+}
+
+/// Rows `y` to `y + M` of a tile's luma, and the row of chroma they share, from
+/// [`TILE`] pixels of `S` samples each. One or two samples are gray (and
+/// alpha), three or four RGB (and alpha); alpha is dropped.
+#[inline(always)]
+fn convert_rows<const S: usize, const C: usize, const M: usize>(
+    rows: [&[[u8; S]; TILE]; M],
     planes: &mut Planes<C>,
     y: usize,
 ) {
     if C == 1 {
-        for (out, px) in planes[0][y].iter_mut().zip(pixels) {
+        for (out, px) in planes[0][y].iter_mut().zip(rows[0]) {
             *out = i16::from(px[0]) - 128;
         }
         return;
     }
-    // BT.601 full range in 16-bit fixed point, `image`'s weights and
-    // rounding, less the chroma offset of 128 that the level shift removes.
-    const ROUND: i32 = (1 << 15) - 1;
-    for (x, px) in pixels.iter().enumerate() {
-        let [r, g, b] = [px[0], px[1], px[2]].map(i32::from);
-        planes[0][y][x] = (((19595 * r + 38469 * g + 7471 * b + ROUND) >> 16) - 128) as i16;
-        planes[1][y][x] = ((-11059 * r - 21709 * g + (b << 15) + ROUND) >> 16) as i16;
-        planes[2][y][x] = (((r << 15) - 27439 * g - 5329 * b + ROUND) >> 16) as i16;
+    for (row, pixels) in rows.iter().enumerate() {
+        for (x, px) in pixels.iter().enumerate() {
+            planes[0][y + row][x] = luma([px[0], px[1], px[2]].map(i32::from));
+        }
+    }
+    // Rows are added before columns: in one step this loop is not vectorised.
+    let mut sums = [[0; TILE]; 3];
+    for x in 0..TILE {
+        for (c, sums) in sums.iter_mut().enumerate() {
+            sums[x] = rows.iter().map(|row| u16::from(row[x][c])).sum();
+        }
+    }
+    for x in 0..TILE / M {
+        let sum = |c: usize| (0..M).map(|i| i32::from(sums[c][M * x + i])).sum();
+        [planes[1][y / M][x], planes[2][y / M][x]] = chroma::<M>([sum(0), sum(1), sum(2)]);
     }
 }
 
@@ -477,12 +524,23 @@ struct Image<'a> {
     header: Vec<u8>,
 }
 
-/// The scan of an image of `S` samples per pixel and `C` components, appended
-/// to its header.
+/// The scan of an image of `S` samples per pixel and `C` components, with `M`
+/// rows of `M` luma blocks to each chroma block, appended to its header.
 #[derive(Clone)]
-struct Scan<'a, const S: usize, const C: usize>(Image<'a>);
+struct Scan<'a, const S: usize, const C: usize, const M: usize>(Image<'a>);
 
-impl<const S: usize, const C: usize> SimdKernel for Scan<'_, S, C> {
+impl<const S: usize, const C: usize, const M: usize> Scan<'_, S, C, M> {
+    /// Blocks in an MCU: the unit the scan repeats, luma first.
+    const IN_MCU: usize = M * M + C - 1;
+
+    /// The component of a block, by its number in its MCU.
+    #[inline(always)]
+    fn component(block: usize) -> usize {
+        (block + 1).saturating_sub(M * M)
+    }
+}
+
+impl<const S: usize, const C: usize, const M: usize> SimdKernel for Scan<'_, S, C, M> {
     type Output = Vec<u8>;
 
     #[inline(always)]
@@ -493,8 +551,9 @@ impl<const S: usize, const C: usize> SimdKernel for Scan<'_, S, C> {
             quantizers,
             header,
         } = self.0;
-        let mut planes: Planes<C> = [[[0; TILE]; N]; C];
-        let mut coefficients = [[Coefficients::ZERO; C]; TILE_BLOCKS];
+        let mut edge = [[[0; S]; TILE]; M];
+        let mut planes: Planes<C> = [[[0; TILE]; 2 * N]; C];
+        let mut coefficients = [Coefficients::ZERO; TileCodes::BLOCKS];
         let mut codes = TileCodes {
             codes: [Bits(0); TileCodes::MAX],
             len: 0,
@@ -506,34 +565,44 @@ impl<const S: usize, const C: usize> SimdKernel for Scan<'_, S, C> {
             free: 64,
         };
         let last_row = rows.len() - 1;
-        for y0 in (0..rows.len()).step_by(N) {
+        for y0 in (0..rows.len()).step_by(N * M) {
             for x0 in (0..width).step_by(TILE) {
-                for y in 0..N {
+                for y in (0..N * M).step_by(M) {
+                    let mut at = y0 + y;
                     // Past an edge the nearest pixel repeats.
-                    let row = &rows[(y0 + y).min(last_row)].as_chunks::<S>().0[x0..];
-                    match row.first_chunk::<TILE>() {
-                        Some(pixels) => convert_row(pixels, &mut planes, y),
-                        None => {
-                            let mut pixels = [row[row.len() - 1]; TILE];
-                            pixels[..row.len()].copy_from_slice(row);
-                            convert_row(&pixels, &mut planes, y);
-                        }
-                    }
+                    let pixels = edge.each_mut().map(|edge| {
+                        let row = &rows[at.min(last_row)].as_chunks::<S>().0[x0..];
+                        at += 1;
+                        row.first_chunk::<TILE>().unwrap_or_else(|| {
+                            edge.fill(row[row.len() - 1]);
+                            edge[..row.len()].copy_from_slice(row);
+                            edge
+                        })
+                    });
+                    convert_rows(pixels, &mut planes, y);
                 }
-                let blocks = (width - x0).min(TILE).div_ceil(N);
-                for (b, block) in coefficients[..blocks].iter_mut().enumerate() {
-                    for (c, out) in block.iter_mut().enumerate() {
+                let mcus = (width - x0).min(TILE).div_ceil(N * M);
+                let blocks = &mut coefficients[..mcus * Self::IN_MCU];
+                for (mcu, blocks) in blocks.chunks_exact_mut(Self::IN_MCU).enumerate() {
+                    for (b, out) in blocks.iter_mut().enumerate() {
+                        let c = Self::component(b);
+                        // Chroma has one block to an MCU, luma `M` rows of `M`.
+                        let (row, column) = match c {
+                            0 => (b / M, mcu * M + b % M),
+                            _ => (0, mcu),
+                        };
                         let samples = std::array::from_fn(|y| {
-                            std::array::from_fn(|x| planes[c][y][b * N + x])
+                            std::array::from_fn(|x| planes[c][row * N + y][column * N + x])
                         });
                         quantizers[usize::from(c > 0)].apply(&fdct(samples), out);
                     }
                 }
                 codes.len = 0;
-                for block in &coefficients[..blocks] {
-                    for (c, component) in block.iter().enumerate() {
+                for blocks in blocks.chunks_exact(Self::IN_MCU) {
+                    for (b, block) in blocks.iter().enumerate() {
+                        let c = Self::component(b);
                         let tables = [&LUMA_CODES, &CHROMA_CODES][usize::from(c > 0)];
-                        codes.push_block(tables, component, &mut previous_dc[c]);
+                        codes.push_block(tables, block, &mut previous_dc[c]);
                     }
                 }
                 bits.write(&codes.codes[..codes.len]);
@@ -550,8 +619,10 @@ struct TileCodes {
 }
 
 impl TileCodes {
+    /// The blocks of a tile in colour: 8 MCUs of 3, or 4 of 6.
+    const BLOCKS: usize = 3 * TILE_BLOCKS;
     /// A block has at most one code per coefficient.
-    const MAX: usize = 64 * 3 * TILE_BLOCKS;
+    const MAX: usize = 64 * Self::BLOCKS;
 
     #[inline(always)]
     fn push(&mut self, code: Bits) {
@@ -596,12 +667,14 @@ impl TileCodes {
     }
 }
 
-/// Everything before the scan: `tables` are the luma and chroma quantisation
-/// tables in natural order.
+/// Everything before the scan: `sampling` is the luma blocks to a chroma block,
+/// across and down, and `tables` are the luma and chroma quantisation tables in
+/// natural order.
 fn write_header(
     out: &mut Vec<u8>,
     (width, height): (u16, u16),
     components: u8,
+    sampling: u8,
     tables: &[[u8; 64]; 2],
 ) {
     out.extend_from_slice(&[0xFF, 0xD8]); // start of image
@@ -617,8 +690,8 @@ fn write_header(
     // JFIF 1.2, a pixel aspect ratio of 1:1, no thumbnail.
     segment(0xE0, &[b"JFIF\0", &[1, 2, 0, 0, 1, 0, 1, 0, 0]]);
     let (h, w) = (height.to_be_bytes(), width.to_be_bytes());
-    // Per component: its id, 1x1 sampling and its quantisation table.
-    let frame = [1, 0x11, 0, 2, 0x11, 1, 3, 0x11, 1];
+    // Per component: its id, its sampling and its quantisation table.
+    let frame = [1, sampling * 0x11, 0, 2, 0x11, 1, 3, 0x11, 1];
     segment(0xC0, &[&[8], &h, &w, &[components], &frame[..3 * count]]);
     for (id, table) in tables.iter().enumerate().take(ids) {
         segment(0xDB, &[&[id as u8], &ZIGZAG.map(|i| table[usize::from(i)])]);
@@ -643,25 +716,39 @@ fn write_header(
 ///
 /// # Panics
 /// Panics when the image is empty or `channels` is not 1 to 4.
-pub(crate) fn encode(rows: &[&[u8]], size: (u16, u16), channels: usize, quality: u8) -> Vec<u8> {
+pub(crate) fn encode(
+    rows: &[&[u8]],
+    size: (u16, u16),
+    channels: usize,
+    quality: u8,
+    chroma: ChromaResolution,
+) -> Vec<u8> {
     let tables = [&LUMA_QUANT, &CHROMA_QUANT].map(|table| scaled_table(table, quality));
     let quantizers = &tables.each_ref().map(Quantizer::new);
-    let components = if channels < 3 { 1 } else { 3 };
     let width = usize::from(size.0);
+    let (components, sampling) = match (channels, chroma) {
+        (..3, _) => (1, 1),
+        (_, ChromaResolution::Full) => (3, 1),
+        (_, ChromaResolution::Half) => (3, 2),
+    };
+    let luma = rows.len() * width;
+    let samples = luma + luma * usize::from(components - 1) / usize::from(sampling * sampling);
     // Photographs take about an eighth of their samples at quality 85.
-    let mut header = Vec::with_capacity(1024 + rows.len() * width * usize::from(components) / 8);
-    write_header(&mut header, size, components, &tables);
+    let mut header = Vec::with_capacity(1024 + samples / 8);
+    write_header(&mut header, size, components, sampling, &tables);
     let image = Image {
         rows,
         width,
         quantizers,
         header,
     };
-    let mut out = match channels {
-        1 => dispatch(Scan::<1, 1>(image)),
-        2 => dispatch(Scan::<2, 1>(image)),
-        3 => dispatch(Scan::<3, 3>(image)),
-        4 => dispatch(Scan::<4, 3>(image)),
+    let mut out = match (channels, sampling) {
+        (1, _) => dispatch(Scan::<1, 1, 1>(image)),
+        (2, _) => dispatch(Scan::<2, 1, 1>(image)),
+        (3, 1) => dispatch(Scan::<3, 3, 1>(image)),
+        (3, _) => dispatch(Scan::<3, 3, 2>(image)),
+        (4, 1) => dispatch(Scan::<4, 3, 1>(image)),
+        (4, _) => dispatch(Scan::<4, 3, 2>(image)),
         _ => unreachable!("an image to encode has 1 to 4 channels, not {channels}"),
     };
     out.extend_from_slice(&[0xFF, 0xD9]); // end of image
@@ -691,12 +778,16 @@ mod tests {
         out
     }
 
+    fn encode_full(rows: &[&[u8]], size: (u16, u16), channels: usize, quality: u8) -> Vec<u8> {
+        encode(rows, size, channels, quality, ChromaResolution::Full)
+    }
+
     fn assert_same_file(pixels: &[u8], size: (u16, u16), channels: usize, quality: u8, what: &str) {
         let rows: Vec<&[u8]> = pixels
             .chunks_exact(usize::from(size.0) * channels)
             .collect();
         assert!(
-            encode(&rows, size, channels, quality) == oracle(pixels, size, channels, quality),
+            encode_full(&rows, size, channels, quality) == oracle(pixels, size, channels, quality),
             "{what}, {size:?} x{channels} at quality {quality}"
         );
     }
@@ -821,6 +912,149 @@ mod tests {
             (index >> (4 * c) & 15) as u8 * 17
         };
         assert_same_file(&draw(at, (512, 512), 3), (512, 512), 3, 100, "colours");
+    }
+
+    /// A plain encoder of 4:2:0 files, one block, coefficient and bit at a time.
+    fn plain_half(pixels: &[u8], size: (u16, u16), channels: usize, quality: u8) -> Vec<u8> {
+        let tables = [&LUMA_QUANT, &CHROMA_QUANT].map(|table| scaled_table(table, quality));
+        let mut out = Vec::new();
+        write_header(&mut out, size, 3, 2, &tables);
+        let (w, h) = (usize::from(size.0), usize::from(size.1));
+        let pixel = |x: usize, y: usize| {
+            let at = (y.min(h - 1) * w + x.min(w - 1)) * channels;
+            [0, 1, 2].map(|c| i32::from(pixels[at + c]))
+        };
+        let weigh = |rgb: [i32; 3], by: [i32; 3]| (0..3).map(|c| rgb[c] * by[c]).sum::<i32>();
+        // Sample `(x, y)` of a component, less 128.
+        let sample = |c: usize, x: usize, y: usize| match c {
+            0 => {
+                (weigh(pixel(x, y), [19595, 38469, 7471]) + (1 << 15) - 1).div_euclid(1 << 16) - 128
+            }
+            _ => {
+                let by = [[-11059, -21709, 32768], [32768, -27439, -5329]][c - 1];
+                let square = [(0, 0), (1, 0), (0, 1), (1, 1)];
+                let sum: i32 = square
+                    .map(|(i, j)| weigh(pixel(2 * x + i, 2 * y + j), by))
+                    .iter()
+                    .sum();
+                (sum + (1 << 17) - 1).div_euclid(1 << 18)
+            }
+        };
+        let mut bits: Vec<bool> = Vec::new();
+        let mut put = |code: Bits, value: i32| {
+            // A negative value is written as its magnitude inverted.
+            let size = 32 - value.unsigned_abs().leading_zeros();
+            let value = (value - i32::from(value < 0)) as u32 & ((1 << size) - 1);
+            let (code, len) = code.with_value(value).parts();
+            bits.extend((0..len).rev().map(|at| code >> at & 1 == 1));
+        };
+        let mut previous = [0; 3];
+        for y0 in (0..h).step_by(16) {
+            for x0 in (0..w).step_by(16) {
+                for (c, x0, y0) in [
+                    (0, x0, y0),
+                    (0, x0 + 8, y0),
+                    (0, x0, y0 + 8),
+                    (0, x0 + 8, y0 + 8),
+                    (1, x0 / 2, y0 / 2),
+                    (2, x0 / 2, y0 / 2),
+                ] {
+                    let samples = std::array::from_fn(|y| {
+                        std::array::from_fn(|x| sample(c, x0 + x, y0 + y) as i16)
+                    });
+                    let dct = fdct(samples);
+                    let zigzag = ZIGZAG.map(|i| {
+                        let i = usize::from(i);
+                        let q = f32::from(tables[c.min(1)][i]);
+                        ((i32::from(dct[i / 8][i % 8]) / 8) as f32 / q).round() as i32
+                    });
+                    let codes = [&LUMA_CODES, &CHROMA_CODES][c.min(1)];
+                    let size = |v: i32| (32 - v.unsigned_abs().leading_zeros()) as usize;
+                    let difference = zigzag[0] - previous[c];
+                    previous[c] = zigzag[0];
+                    put(codes.dc[size(difference)], difference);
+                    let mut zeros = 0;
+                    for k in 1..64 {
+                        if zigzag[k..].iter().all(|&v| v == 0) {
+                            put(codes.ac[END_OF_BLOCK], 0);
+                            break;
+                        }
+                        if zigzag[k] == 0 {
+                            zeros += 1;
+                            continue;
+                        }
+                        for _ in 0..zeros / 16 {
+                            put(codes.ac[ZERO_RUN_16], 0);
+                        }
+                        put(codes.ac[zeros % 16 << 4 | size(zigzag[k])], zigzag[k]);
+                        zeros = 0;
+                    }
+                }
+            }
+        }
+        while bits.len() % 8 != 0 {
+            bits.push(true);
+        }
+        for byte in bits.as_chunks::<8>().0 {
+            let byte = byte.iter().fold(0, |byte, &bit| byte << 1 | u8::from(bit));
+            out.push(byte);
+            if byte == 0xFF {
+                out.push(0);
+            }
+        }
+        out.extend([0xFF, 0xD9]);
+        out
+    }
+
+    fn assert_half(at: Sample, size: (u16, u16), channels: usize, quality: u8, what: &str) {
+        let pixels = draw(at, size, channels);
+        let rows: Vec<&[u8]> = pixels
+            .chunks_exact(usize::from(size.0) * channels)
+            .collect();
+        assert!(
+            encode(&rows, size, channels, quality, ChromaResolution::Half)
+                == plain_half(&pixels, size, channels, quality),
+            "{what}, {size:?} x{channels} at quality {quality}"
+        );
+    }
+
+    #[test]
+    fn half_chroma_is_the_plain_encoders_file_at_every_small_size() {
+        for w in 1..=40u16 {
+            for h in 1..=40u16 {
+                let i = usize::from(w) * 41 + usize::from(h) * 7;
+                let (what, at) = CONTENT[i % CONTENT.len()];
+                assert_half(at, (w, h), 3 + i % 2, (i % 100 + 1) as u8, what);
+            }
+        }
+    }
+
+    #[test]
+    fn half_chroma_is_the_plain_encoders_file_around_a_tile_and_at_a_real_size() {
+        let around = [1, 2].map(|tiles| tiles * TILE as u16);
+        let sizes = around
+            .into_iter()
+            .flat_map(|w| [w - 16, w - 1, w, w + 1, w + 16].map(|w| (w, 33)))
+            .chain([(500, 375)]);
+        for size in sizes {
+            for (what, at) in CONTENT {
+                for (channels, quality) in [(3, 85), (4, 100)] {
+                    assert_half(at, size, channels, quality, what);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_gray_image_has_no_chroma_to_halve() {
+        for channels in [1, 2] {
+            let pixels = draw(CONTENT[0].1, (43, 29), channels);
+            let rows: Vec<&[u8]> = pixels.chunks_exact(43 * channels).collect();
+            assert_eq!(
+                encode(&rows, (43, 29), channels, 85, ChromaResolution::Half),
+                encode_full(&rows, (43, 29), channels, 85),
+            );
+        }
     }
 
     /// The quantiser against `image`'s expression, for every table entry and

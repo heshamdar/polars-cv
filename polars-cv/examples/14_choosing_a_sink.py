@@ -86,10 +86,12 @@ def main() -> None:
     # --8<-- [end:persist]
 
     # --8<-- [start:encoded]
-    # Persisting images: an encoder. PNG is lossless, JPEG takes a quality.
+    # Persisting images: an encoder. PNG is lossless, JPEG takes a quality, and
+    # stores colour at half the resolution if asked to.
     files = df.select(
         png=pl.col("image").cv.pipe(resized).sink("png"),
         jpeg=pl.col("image").cv.pipe(resized).sink("jpeg", quality=80),
+        small=pl.col("image").cv.pipe(resized).sink("jpeg", quality=80, chroma="half"),
     )
     assert files["png"][0][:4] == b"\x89PNG"
     assert files["jpeg"][0][:2] == b"\xff\xd8"

@@ -1,7 +1,7 @@
 //! Sink formats: how an output node is encoded.
 
 use polars_cv_macros::Ops;
-use view_buffer::ImageCodec;
+use view_buffer::{ChromaResolution, ImageCodec};
 
 pub use super::sink_dtype::SinkDType;
 use crate::catalog::Literal;
@@ -19,11 +19,17 @@ pub enum Sink {
     #[op(name = "blob", sample = {})]
     Blob,
     /// Re-encoded as JPEG.
-    #[op(name = "jpeg", sample = {"quality": 90})]
+    #[op(name = "jpeg", sample = {"quality": 90, "chroma": "half"})]
     Jpeg {
         /// JPEG quality, 1-100. Only the JPEG encoder takes one.
         #[param(default = 85)]
         quality: Literal<u8>,
+        /// The resolution colour is stored at: ``"full"``, the default, or
+        /// ``"half"``, a colour for each 2x2 pixels (4:2:0). Half is what
+        /// OpenCV and Pillow write by default: smaller files, written faster,
+        /// that look the same for photos but blur thin coloured lines and text.
+        #[param(default = "full")]
+        chroma: Literal<ChromaResolution>,
     },
     /// A nested Polars `List`.
     #[op(name = "list", sample = {})]
@@ -280,7 +286,8 @@ mod tests {
         assert_eq!(
             sink,
             Sink::Jpeg {
-                quality: Literal(85)
+                quality: Literal(85),
+                chroma: Literal(ChromaResolution::Full),
             }
         );
         assert_eq!(

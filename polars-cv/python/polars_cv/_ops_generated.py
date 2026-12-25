@@ -37,6 +37,7 @@ __all__ = [
     "BorderMode",
     "BoxFormat",
     "ChannelLayout",
+    "ChromaResolution",
     "ColorSpace",
     "CoordOrder",
     "DType",
@@ -129,6 +130,17 @@ class ChannelLayout(str, Enum):
 
     STORED = "stored"
     RGB = "rgb"
+
+
+class ChromaResolution(str, Enum):
+    """The resolution a JPEG stores colour at; its brightness is always stored in full.
+
+    - FULL: a colour for each pixel (4:4:4; the default).
+    - HALF: one for each 2x2 pixels, their mean (4:2:0), as OpenCV, Pillow and most cameras write. Files are smaller and written faster. Photos look the same; thin coloured lines and coloured text blur.
+    """
+
+    FULL = "full"
+    HALF = "half"
 
 
 class ColorSpace(str, Enum):
@@ -2107,7 +2119,14 @@ SINK_FIELDS: dict[str, dict[str, Any]] = {
     },
     "blob": {},
     "jpeg": {
-        "quality": {"kind": "scalar", "per_row": False, "py": "int", "this": False}
+        "quality": {"kind": "scalar", "per_row": False, "py": "int", "this": False},
+        "chroma": {
+            "kind": "scalar",
+            "per_row": False,
+            "py": "ChromaResolution",
+            "this": False,
+            "variants": ["full", "half"],
+        },
     },
     "list": {},
     "long": {
@@ -2184,13 +2203,17 @@ class Sink:
         return cls("blob", {})
 
     @classmethod
-    def jpeg(cls, *, quality: int | None = None) -> Sink:
+    def jpeg(cls, *, quality: int | None = None, chroma: str | None = None) -> Sink:
         """Re-encoded as JPEG.
 
         Args:
             quality: JPEG quality, 1-100. Only the JPEG encoder takes one.
+            chroma: The resolution colour is stored at: ``"full"``, the default, or
+                ``"half"``, a colour for each 2x2 pixels (4:2:0). Half is what OpenCV
+                and Pillow write by default: smaller files, written faster, that look
+                the same for photos but blur thin coloured lines and text.
         """
-        return cls("jpeg", {"quality": quality})
+        return cls("jpeg", {"quality": quality, "chroma": chroma})
 
     @classmethod
     def list(cls) -> Sink:
@@ -4097,6 +4120,7 @@ class _LazyOpsMixin:
         | None = None,
         *,
         opt_flags: OptFlags | bool | None = None,
+        chroma: str | None = None,
         compact: bool | None = None,
         dtype: str | None = None,
         names: Sequence[str] | None = None,
@@ -4144,6 +4168,10 @@ class _LazyOpsMixin:
                 :class:`polars_cv.OptFlags` selects passes individually. Every pass is
                 output-preserving, so this only changes the physical graph
                 (:mod:`polars_cv._optimize`).
+            chroma: ``jpeg``: The resolution colour is stored at: ``"full"``, the
+                default, or ``"half"``, a colour for each 2x2 pixels (4:2:0). Half is
+                what OpenCV and Pillow write by default: smaller files, written faster,
+                that look the same for photos but blur thin coloured lines and text.
             compact: ``tensor``: Make each row's ``data`` exactly its elements, row-
                 major, at offset zero, instead of the storage the row is a view into
                 (whole, with the strides and offset that read the view out of it).
@@ -4166,6 +4194,7 @@ class _LazyOpsMixin:
         return self._sink(
             format,
             {
+                "chroma": chroma,
                 "compact": compact,
                 "dtype": dtype,
                 "names": names,

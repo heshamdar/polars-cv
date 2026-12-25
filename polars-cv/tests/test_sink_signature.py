@@ -156,6 +156,7 @@ class TestSinkValues:
     def test_every_constructor_builds_a_sink_rust_accepts(self) -> None:
         samples: dict[str, Any] = {
             "quality": 50,
+            "chroma": "half",
             "shape": [8, 8, 3],
             "dtype": "f16",
             "compact": True,

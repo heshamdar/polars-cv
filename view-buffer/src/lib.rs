@@ -41,6 +41,7 @@ pub use core::layout::{ExternalLayout, LayoutFacts};
 // Re-exports - Execution
 pub use execution::{execute_plan, ExecutionPlan, PlanStep};
 pub use kernels::channel::{apply_channel_merge, apply_channel_swap};
+pub use kernels::jpeg_encode::ChromaResolution;
 
 // Re-exports - Expression
 pub use expr::{OptConfig, ViewExpr, ENGINE_PASSES};

@@ -714,6 +714,21 @@
             "py": "int",
             "this": false
           }
+        },
+        {
+          "name": "chroma",
+          "doc": "The resolution colour is stored at: ``\"full\"``, the default, or\n``\"half\"``, a colour for each 2x2 pixels (4:2:0). Half is what\nOpenCV and Pillow write by default: smaller files, written faster,\nthat look the same for photos but blur thin coloured lines and text.",
+          "default": "full",
+          "type": {
+            "kind": "scalar",
+            "per_row": false,
+            "py": "ChromaResolution",
+            "this": false,
+            "variants": [
+              "full",
+              "half"
+            ]
+          }
         }
       ]
     },

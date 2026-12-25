@@ -258,7 +258,9 @@ pub fn encode_sink(buffer: &ViewBuffer, sink: &Sink) -> PolarsResult<Vec<u8>> {
     // Each codec's settings are its sink's fields.
     let encoded = match sink {
         Sink::Png => ImageAdapter::encode(buffer, image::ImageFormat::Png),
-        Sink::Jpeg { quality } => ImageAdapter::encode_jpeg(buffer, quality.get()),
+        Sink::Jpeg { quality, chroma } => {
+            ImageAdapter::encode_jpeg(buffer, quality.get(), chroma.get())
+        }
         Sink::WebP => ImageAdapter::encode(buffer, image::ImageFormat::WebP),
         Sink::Tiff => ImageAdapter::encode_tiff(buffer),
         Sink::Array { .. } | Sink::Blob | Sink::List | Sink::Long { .. } | Sink::Tensor { .. } => {
@@ -271,12 +273,12 @@ pub fn encode_sink(buffer: &ViewBuffer, sink: &Sink) -> PolarsResult<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::{decode_jpeg_reduced, ScaleRule};
-    use view_buffer::{ImageAdapter, Jpeg, JpegScale, ViewBuffer};
+    use view_buffer::{ChromaResolution, ImageAdapter, Jpeg, JpegScale, ViewBuffer};
 
     /// A small JPEG whose frame header claims `width` x `height`.
     fn jpeg_claiming(width: u16, height: u16, progressive: bool) -> Vec<u8> {
         let image = ViewBuffer::from_vec_with_shape(vec![128u8; 16 * 16 * 3], vec![16, 16, 3]);
-        let mut bytes = ImageAdapter::encode_jpeg(&image, 90).unwrap();
+        let mut bytes = ImageAdapter::encode_jpeg(&image, 90, ChromaResolution::Full).unwrap();
         let sof = bytes.windows(2).position(|m| m == [0xFF, 0xC0]).unwrap();
         bytes[sof + 5..sof + 7].copy_from_slice(&height.to_be_bytes());
         bytes[sof + 7..sof + 9].copy_from_slice(&width.to_be_bytes());

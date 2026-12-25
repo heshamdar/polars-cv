@@ -444,6 +444,7 @@ def test_an_undecodable_row_says_what_is_wrong_in_words() -> None:
         ("nunpy", {}, "unknown sink format 'nunpy'"),
         ("png", {"quality": 3}, "'quality' does not apply to the 'png' sink"),
         ("jpeg", {"quality": "high"}, "'quality': expected an integer"),
+        ("jpeg", {"chroma": "4:2:0"}, "expected one of"),
     ],
 )
 def test_a_refused_sink_ends_with_its_diagnosis(

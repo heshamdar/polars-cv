@@ -60,6 +60,14 @@
     ]
   },
   {
+    "name": "ChromaResolution",
+    "doc": "The resolution a JPEG stores colour at; its brightness is always stored in full.\n\n- FULL: a colour for each pixel (4:4:4; the default).\n- HALF: one for each 2x2 pixels, their mean (4:2:0), as OpenCV, Pillow and most cameras write. Files are smaller and written faster. Photos look the same; thin coloured lines and coloured text blur.",
+    "variants": [
+      "full",
+      "half"
+    ]
+  },
+  {
     "name": "ColorSpace",
     "doc": "Supported color spaces for ``convert_color``.",
     "variants": [

@@ -154,7 +154,7 @@ class TestOutputs:
     def test_a_sink_with_settings_is_given_as_a_sink_value(self):
         pipe = Pipeline().source("image_bytes", dtype="u8")
         text = pl.col("img").cv.pipe(pipe).explain(Sink.jpeg(quality=70))
-        assert "as jpeg(quality=70)" in text
+        assert "as jpeg(chroma='full', quality=70)" in text
 
     def test_an_output_the_column_decides_says_so(self):
         # A list source takes its element type from the column, not the plan.

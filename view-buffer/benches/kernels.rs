@@ -27,9 +27,9 @@ use view_buffer::ops::reduction::{Percent, Reduction, ReductionOp};
 use view_buffer::ops::scalar::{FusedKernel, ScalarOp};
 use view_buffer::ops::{LutOp, PadMode};
 use view_buffer::{
-    apply_channel_merge, apply_channel_swap, BinaryOp, ColorConvertOp, ColorSpace, ComputeOp,
-    DType, FilterType, Footprint, ImageAdapter, ImageOp, ImageOpKind, InterpolationType,
-    NormalizeMethod, ViewBuffer, ViewDto, ViewExpr,
+    apply_channel_merge, apply_channel_swap, BinaryOp, ChromaResolution, ColorConvertOp,
+    ColorSpace, ComputeOp, DType, FilterType, Footprint, ImageAdapter, ImageOp, ImageOpKind,
+    InterpolationType, NormalizeMethod, ViewBuffer, ViewDto, ViewExpr,
 };
 
 const SIZES: [usize; 3] = [256, 512, 1024];
@@ -836,7 +836,7 @@ fn codec_kernels(c: &mut Criterion) {
         bytes
     }
     type Encode = fn(&ViewBuffer) -> Vec<u8>;
-    let jpeg: Encode = |b| ImageAdapter::encode_jpeg(b, 90).unwrap();
+    let jpeg: Encode = |b| ImageAdapter::encode_jpeg(b, 90, ChromaResolution::Full).unwrap();
     let png: Encode = |b| ImageAdapter::encode(b, image::ImageFormat::Png).unwrap();
     for (name, channels, encode) in [
         ("encode_jpeg_q90_rgb", 3, jpeg),

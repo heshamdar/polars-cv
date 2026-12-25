@@ -2598,6 +2598,11 @@
     "None"
    ],
    [
+    "chroma",
+    "KEYWORD_ONLY",
+    "None"
+   ],
+   [
     "compact",
     "KEYWORD_ONLY",
     "None"

@@ -9,7 +9,7 @@ use crate::core::dtype::{DType, PlannedDType, ViewType};
 use crate::core::layout::ExternalLayout;
 use crate::interop::jpeg::{Alone, Jpeg};
 use crate::interop::{validate_layout, ExternalView};
-use crate::kernels::jpeg_encode;
+use crate::kernels::jpeg_encode::{self, ChromaResolution};
 use image::{DynamicImage, GenericImageView, ImageBuffer, Luma, LumaA, Pixel, Rgb, Rgba};
 use std::marker::PhantomData;
 use std::path::Path;
@@ -608,7 +608,7 @@ impl ImageAdapter {
         format: image::ImageFormat,
     ) -> Result<Vec<u8>, image::ImageError> {
         if format == image::ImageFormat::Jpeg {
-            return Self::encode_jpeg(buffer, 75);
+            return Self::encode_jpeg(buffer, 75, ChromaResolution::Full);
         }
         Self::encode_in_place(
             buffer,
@@ -632,14 +632,19 @@ impl ImageAdapter {
         )
     }
 
-    /// Encodes a ViewBuffer as JPEG with specified quality (1-100).
+    /// Encodes a ViewBuffer as JPEG with specified quality (1-100) and colour
+    /// resolution.
     ///
-    /// The file is byte for byte the one `image`'s encoder writes, from a
-    /// kernel of our own (`kernels::jpeg_encode`) that reads a view's packed
-    /// rows where they lie. JPEG has neither alpha nor 16-bit samples: alpha
-    /// is dropped, and 16-bit samples are first scaled to 8 by the image
-    /// crate's conversion.
-    pub fn encode_jpeg(buffer: &ViewBuffer, quality: u8) -> Result<Vec<u8>, image::ImageError> {
+    /// With colour in full the file is byte for byte the one `image`'s encoder
+    /// writes, from a kernel of our own (`kernels::jpeg_encode`) that reads a
+    /// view's packed rows where they lie. JPEG has neither alpha nor 16-bit
+    /// samples: alpha is dropped, and 16-bit samples are first scaled to 8 by
+    /// the image crate's conversion.
+    pub fn encode_jpeg(
+        buffer: &ViewBuffer,
+        quality: u8,
+        chroma: ChromaResolution,
+    ) -> Result<Vec<u8>, image::ImageError> {
         let channels = Self::check_encodable(ImageCodec::Png, buffer)?;
         if buffer.dtype() == DType::U16 {
             let wide = Self::to_dynamic_image(buffer)?;
@@ -647,7 +652,7 @@ impl ImageAdapter {
                 1 | 2 => wide.into_luma8().into(),
                 _ => wide.into_rgb8().into(),
             };
-            return Self::encode_jpeg(&Self::from_dynamic_image(narrow), quality);
+            return Self::encode_jpeg(&Self::from_dynamic_image(narrow), quality, chroma);
         }
         let (h, w) = (buffer.shape()[0], buffer.shape()[1]);
         let (Ok(width @ 1..), Ok(height @ 1..)) = (u16::try_from(w), u16::try_from(h)) else {
@@ -668,6 +673,7 @@ impl ImageAdapter {
             (width, height),
             channels,
             quality,
+            chroma,
         ))
     }
 
@@ -1129,7 +1135,9 @@ mod tests {
                         ImageCodec::Png => {
                             ImageAdapter::encode(&buf, image::ImageFormat::Png).is_ok()
                         }
-                        ImageCodec::Jpeg => ImageAdapter::encode_jpeg(&buf, 85).is_ok(),
+                        ImageCodec::Jpeg => {
+                            ImageAdapter::encode_jpeg(&buf, 85, ChromaResolution::Full).is_ok()
+                        }
                         ImageCodec::WebP => {
                             ImageAdapter::encode(&buf, image::ImageFormat::WebP).is_ok()
                         }
@@ -1245,7 +1253,7 @@ mod tests {
         let data: Vec<u8> = vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0];
         let tb = ViewBuffer::from_vec(data).reshape(vec![2, 2, 3]);
 
-        let encoded = ImageAdapter::encode_jpeg(&tb, 85).unwrap();
+        let encoded = ImageAdapter::encode_jpeg(&tb, 85, ChromaResolution::Full).unwrap();
         assert!(!encoded.is_empty());
 
         let decoded = ImageAdapter::decode(&encoded).unwrap();
@@ -1284,7 +1292,8 @@ mod tests {
                 ];
                 for (layout, view) in views {
                     let what = format!("{layout} x{c} {:?}", view.dtype());
-                    let encoded = ImageAdapter::encode_jpeg(&view, 85).unwrap();
+                    let encoded =
+                        ImageAdapter::encode_jpeg(&view, 85, ChromaResolution::Full).unwrap();
                     assert!(encoded == image_jpeg(&view, 85).unwrap(), "{what}");
                     let default = ImageAdapter::encode(&view, image::ImageFormat::Jpeg).unwrap();
                     assert!(
@@ -1307,7 +1316,7 @@ mod tests {
         ] {
             let buf =
                 ViewBuffer::from_vec(vec![9u8; shape.iter().product()]).reshape(shape.to_vec());
-            let error = ImageAdapter::encode_jpeg(&buf, 85).unwrap_err();
+            let error = ImageAdapter::encode_jpeg(&buf, 85, ChromaResolution::Full).unwrap_err();
             assert!(matches!(error, image::ImageError::Encoding(_)), "{error:?}");
             assert_eq!(
                 error.to_string(),
@@ -1315,7 +1324,10 @@ mod tests {
             );
         }
         let buf = ViewBuffer::from_vec(vec![9u8; 65535]).reshape(vec![1, 65535, 1]);
-        assert!(ImageAdapter::encode_jpeg(&buf, 85).unwrap() == image_jpeg(&buf, 85).unwrap());
+        assert!(
+            ImageAdapter::encode_jpeg(&buf, 85, ChromaResolution::Full).unwrap()
+                == image_jpeg(&buf, 85).unwrap()
+        );
     }
 
     #[test]

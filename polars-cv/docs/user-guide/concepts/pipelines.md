@@ -74,7 +74,7 @@ If you use `sink("list")` or `sink("array")`, dtype must be known at planning ti
 |--------|------------|-------------|--------------|
 | `tensor` | `polars_cv.ndarray` | One zero-copy tensor per row: the struct `{data, dtype, shape, strides, offset}`, tagged with an [extension type](extension-types.md); `dtype="f16"` downcasts, `compact=True` packs each row | `tensor` |
 | `png` | Binary | PNG bytes; preserves bit depth (`u8` → 8-bit, `u16` → 16-bit) | `image_bytes` |
-| `jpeg` | Binary | JPEG bytes; 8-bit only, requires `u8` | `image_bytes` |
+| `jpeg` | Binary | JPEG bytes at `quality` (85); 8-bit only, requires `u8`. `chroma="half"` stores colour at half the width and height | `image_bytes` |
 | `webp` | Binary | WebP bytes; 8-bit only, requires `u8` | `image_bytes` |
 | `tiff` | Binary | TIFF bytes, losslessly compressed with Deflate (supports floating-point) | `image_bytes` |
 | `blob` | Binary | Self-describing VIEW binary protocol | `blob` |
@@ -166,6 +166,13 @@ row writes only its own elements. The default source reads the column back.
 **Images that persist.** An encoder. A decode followed by an encode is not
 the file you started with: to copy files unchanged, use
 [`.cv.read_bytes()`](sources.md#reading-bytes-without-decoding).
+
+A JPEG keeps a colour for every pixel (4:4:4). `chroma="half"` keeps one for
+each 2x2 pixels (4:2:0), as OpenCV and Pillow do unless told otherwise. Photos
+look the same, come out about 20% smaller and are written in two thirds of the
+time. Thin coloured lines and coloured text blur, so leave it at `"full"` for
+screenshots, drawings and annotated images. Brightness is stored in full either
+way.
 
 ```python
 --8<-- "examples/14_choosing_a_sink.py:encoded"
