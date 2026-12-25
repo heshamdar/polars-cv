@@ -3,13 +3,14 @@
 Source: crates.io `fdeflate` 0.3.7 (MIT OR Apache-2.0, both licence files kept),
 wired in by the workspace's `[patch.crates-io]`: it inflates the PNGs that `png`
 reads and the zlib strips and tiles of TIFFs (`view-buffer/src/interop/tiff.rs`).
-The compressor, which the TIFF encode uses too, is unchanged. Tests and
-dev-dependencies are not vendored.
+Its compressor writes the PNG and TIFF sinks' files. Tests and dev-dependencies
+are not vendored.
 
 ## Local changes
 
-All in `src/decompress.rs` and the new `src/lanes.rs`, without `unsafe`, which the
-crate forbids. None changes what a stream inflates to or whether it is refused.
+In `src/decompress.rs`, the new `src/lanes.rs` and `src/compress.rs`, without
+`unsafe`, which the crate forbids. None changes what a stream inflates to,
+whether it is refused, or a byte of what is compressed.
 
 - **A block decoded in eight places at once** (`src/lanes.rs`; where `IN_LANES`
   says so, which is on Apple silicon, the only cores it was measured on):
@@ -38,6 +39,17 @@ and now: written by Pillow 1030 and 540, by OpenCV 1120 and 510, 16-bit gray 630
 and 310. Of 1,914 streams of 78 kinds, from photos to masks and from one block to
 one every 100 bytes, all take 0.7 of the release's time or less together, 38 are
 over 5% slower, and a mask of 8 KB is the slowest at 1.3 times.
+
+- **The compressor without its two unpredictable branches** (`src/compress.rs`).
+  It wrote a word whenever 64 bits were full; it now stores 8 bytes each time it
+  has four codes, and moves on by the whole ones. And it coded a chunk of 8 bytes
+  one by one if it ended in a zero, in case a run started there; up to five
+  zeros are coded alike either way, so only a longer run is looked for. The
+  output is collected in 4 KiB and not handed on 8 bytes at a time.
+
+The residuals of a 640x480 photo take 425 us, not 780. 1.6 million random streams
+came out as from the release. Guarded by `view-buffer/tests/it/png_encode.rs`,
+which has the checksums of the release's files.
 
 When these were written, 60,000 streams of random codes, whole and in pieces of
 any size, and over two million damaged ones came out as from the release, a third

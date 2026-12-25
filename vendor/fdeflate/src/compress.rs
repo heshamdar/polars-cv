@@ -5,73 +5,93 @@ use crate::tables::{
     BITMASKS, HUFFMAN_CODES, HUFFMAN_LENGTHS, LENGTH_TO_LEN_EXTRA, LENGTH_TO_SYMBOL,
 };
 
+/// The code of each literal, and its length from bit 16 on.
+static LITERALS: [u32; 256] = {
+    let mut literals = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        literals[i] = HUFFMAN_CODES[i] as u32 | (HUFFMAN_LENGTHS[i] as u32) << 16;
+        i += 1;
+    }
+    literals
+};
+
+/// The output is written once it has this many bytes.
+const FULL: usize = 4096;
+/// The output, with room for what is added between two looks at whether it is [`FULL`].
+type Bytes = [u8; FULL + 64];
+
+/// Where the output ends.
+#[derive(Clone, Copy)]
+struct End {
+    /// The number of whole [`Bytes`].
+    len: usize,
+    /// The bits after them: `count`, fewer than 8.
+    waiting: u64,
+    count: u32,
+}
+
+impl End {
+    /// Add `count` bits, 56 at most. The 8 bytes that hold those waiting are stored each time:
+    /// whether a word is full cannot be predicted.
+    #[inline(always)]
+    fn put(&mut self, bytes: &mut Bytes, bits: u64, count: u32) {
+        debug_assert!(count <= 56);
+        self.waiting |= bits << self.count;
+        self.count += count;
+        bytes[self.len..][..8].copy_from_slice(&self.waiting.to_le_bytes());
+        self.len += self.count as usize / 8;
+        self.waiting >>= self.count & 56;
+        self.count %= 8;
+    }
+
+    /// Add the codes of up to four literals, of 12 bits at most each.
+    #[inline(always)]
+    fn put_literals<const N: usize>(&mut self, bytes: &mut Bytes, literals: [u8; N]) {
+        let mut codes = [(0, 0); 4];
+        for (code, literal) in codes.iter_mut().zip(literals) {
+            let literal = LITERALS[usize::from(literal)];
+            *code = (u64::from(literal & 0xFFFF), literal >> 16);
+        }
+        let join = |(a, a_len): (u64, u32), (b, b_len)| (a | b << a_len, a_len + b_len);
+        let [a, b, c, d] = codes;
+        let (bits, count) = join(join(a, b), join(c, d));
+        self.put(bytes, bits, count);
+    }
+}
+
+/// The zeros at the end of chunk `at`, if with those at the start of the next there are more than
+/// five. So many literal zeros are what a shorter run is coded as.
+#[inline(always)]
+fn long_run(chunks: &[[u8; 8]], at: usize) -> usize {
+    let word = |at: usize| chunks.get(at).map_or(1, |chunk| u64::from_le_bytes(*chunk));
+    let run = word(at).leading_zeros() / 8;
+    // Not a branch on whether there are any, which one chunk in seven of a photo has.
+    if (run > 0) & (run + word(at + 1).trailing_zeros() / 8 > 5) {
+        run as usize
+    } else {
+        0
+    }
+}
+
 /// Compressor that produces fdeflate compressed streams.
 pub struct Compressor<W: Write> {
     checksum: Adler32,
-    buffer: u64,
-    nbits: u8,
+    bytes: Box<Bytes>,
+    end: End,
     writer: W,
 }
 impl<W: Write> Compressor<W> {
-    fn write_bits(&mut self, bits: u64, nbits: u8) -> io::Result<()> {
-        debug_assert!(nbits <= 64);
-
-        self.buffer |= bits << self.nbits;
-        self.nbits += nbits;
-
-        if self.nbits >= 64 {
-            self.writer.write_all(&self.buffer.to_le_bytes())?;
-            self.nbits -= 64;
-            self.buffer = bits.checked_shr((nbits - self.nbits) as u32).unwrap_or(0);
-        }
-        debug_assert!(self.nbits < 64);
-        Ok(())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        if self.nbits % 8 != 0 {
-            self.write_bits(0, 8 - self.nbits % 8)?;
-        }
-        if self.nbits > 0 {
-            self.writer
-                .write_all(&self.buffer.to_le_bytes()[..self.nbits as usize / 8])
-                .unwrap();
-            self.buffer = 0;
-            self.nbits = 0;
-        }
-        Ok(())
-    }
-
-    fn write_run(&mut self, mut run: u32) -> io::Result<()> {
-        self.write_bits(HUFFMAN_CODES[0] as u64, HUFFMAN_LENGTHS[0])?;
-        run -= 1;
-
-        while run >= 258 {
-            self.write_bits(HUFFMAN_CODES[285] as u64, HUFFMAN_LENGTHS[285] + 1)?;
-            run -= 258;
-        }
-
-        if run > 4 {
-            let sym = LENGTH_TO_SYMBOL[run as usize - 3] as usize;
-            self.write_bits(HUFFMAN_CODES[sym] as u64, HUFFMAN_LENGTHS[sym])?;
-
-            let len_extra = LENGTH_TO_LEN_EXTRA[run as usize - 3];
-            let extra = ((run - 3) & BITMASKS[len_extra as usize]) as u64;
-            self.write_bits(extra, len_extra + 1)?;
-        } else {
-            debug_assert_eq!(HUFFMAN_CODES[0], 0);
-            self.write_bits(0, run as u8 * HUFFMAN_LENGTHS[0])?;
-        }
-
-        Ok(())
-    }
-
     /// Create a new Compressor.
     pub fn new(writer: W) -> io::Result<Self> {
         let mut compressor = Self {
             checksum: Adler32::new(),
-            buffer: 0,
-            nbits: 0,
+            bytes: Box::new([0; FULL + 64]),
+            end: End {
+                len: 0,
+                waiting: 0,
+                count: 0,
+            },
             writer,
         };
         compressor.write_headers()?;
@@ -85,7 +105,7 @@ impl<W: Write> Compressor<W> {
             74, 175, 158, 50, 51, 34, 238, 249, 118, 183, 106, 122, 166, 135, 59, 107, 213, 15,
         ];
         self.writer.write_all(&HEADER[..53]).unwrap();
-        self.write_bits(HEADER[53] as u64, 5)?;
+        self.end.put(&mut self.bytes, HEADER[53] as u64, 5);
 
         Ok(())
     }
@@ -94,83 +114,87 @@ impl<W: Write> Compressor<W> {
     pub fn write_data(&mut self, data: &[u8]) -> io::Result<()> {
         self.checksum.write(data);
 
-        let mut run = 0;
-        let mut chunks = data.chunks_exact(8);
-        for chunk in &mut chunks {
-            let ichunk = u64::from_le_bytes(chunk.try_into().unwrap());
+        let (chunks, remainder) = data.as_chunks::<8>();
+        let bytes = &mut *self.bytes;
+        // A copy, which stays in registers.
+        let mut end = self.end;
+        // The first `start` bytes of chunk `at` are part of the run before it.
+        let (mut at, mut start) = (0, 0);
+        while at < chunks.len() {
+            if end.len >= FULL {
+                self.writer.write_all(&bytes[..end.len])?;
+                end.len = 0;
+            }
+            let chunk = &chunks[at];
+            let mut run = long_run(chunks, at);
+            at += 1;
+            if (run == 0) & (start == 0) {
+                let [a, b, c, d, e, f, g, h] = *chunk;
+                end.put_literals(bytes, [a, b, c, d]);
+                end.put_literals(bytes, [e, f, g, h]);
+                continue;
+            }
 
-            if ichunk == 0 {
+            for &byte in &chunk[start..8 - run] {
+                end.put_literals(bytes, [byte]);
+            }
+            start = 0;
+            if run == 0 {
+                continue;
+            }
+            while chunks.get(at) == Some(&[0; 8]) {
                 run += 8;
-                continue;
-            } else if run > 0 {
-                let run_extra = ichunk.trailing_zeros() / 8;
-                self.write_run(run + run_extra)?;
-                run = 0;
-
-                if run_extra > 0 {
-                    run = ichunk.leading_zeros() / 8;
-                    for &b in &chunk[run_extra as usize..8 - run as usize] {
-                        self.write_bits(
-                            HUFFMAN_CODES[b as usize] as u64,
-                            HUFFMAN_LENGTHS[b as usize],
-                        )?;
-                    }
-                    continue;
-                }
+                at += 1;
+            }
+            if let Some(next) = chunks.get(at) {
+                start = u64::from_le_bytes(*next).trailing_zeros() as usize / 8;
+                run += start;
             }
 
-            let run_start = ichunk.leading_zeros() / 8;
-            if run_start > 0 {
-                for &b in &chunk[..8 - run_start as usize] {
-                    self.write_bits(
-                        HUFFMAN_CODES[b as usize] as u64,
-                        HUFFMAN_LENGTHS[b as usize],
-                    )?;
+            end.put_literals(bytes, [0]);
+            run -= 1;
+            while run >= 258 {
+                if end.len >= FULL {
+                    self.writer.write_all(&bytes[..end.len])?;
+                    end.len = 0;
                 }
-                run = run_start;
-                continue;
+                end.put(
+                    bytes,
+                    HUFFMAN_CODES[285] as u64,
+                    HUFFMAN_LENGTHS[285] as u32 + 1,
+                );
+                run -= 258;
             }
+            if run > 4 {
+                let sym = LENGTH_TO_SYMBOL[run - 3] as usize;
+                end.put(bytes, HUFFMAN_CODES[sym] as u64, HUFFMAN_LENGTHS[sym] as u32);
 
-            let n0 = HUFFMAN_LENGTHS[chunk[0] as usize];
-            let n1 = HUFFMAN_LENGTHS[chunk[1] as usize];
-            let n2 = HUFFMAN_LENGTHS[chunk[2] as usize];
-            let n3 = HUFFMAN_LENGTHS[chunk[3] as usize];
-            let bits = HUFFMAN_CODES[chunk[0] as usize] as u64
-                | ((HUFFMAN_CODES[chunk[1] as usize] as u64) << n0)
-                | ((HUFFMAN_CODES[chunk[2] as usize] as u64) << (n0 + n1))
-                | ((HUFFMAN_CODES[chunk[3] as usize] as u64) << (n0 + n1 + n2));
-            self.write_bits(bits, n0 + n1 + n2 + n3)?;
-
-            let n4 = HUFFMAN_LENGTHS[chunk[4] as usize];
-            let n5 = HUFFMAN_LENGTHS[chunk[5] as usize];
-            let n6 = HUFFMAN_LENGTHS[chunk[6] as usize];
-            let n7 = HUFFMAN_LENGTHS[chunk[7] as usize];
-            let bits2 = HUFFMAN_CODES[chunk[4] as usize] as u64
-                | ((HUFFMAN_CODES[chunk[5] as usize] as u64) << n4)
-                | ((HUFFMAN_CODES[chunk[6] as usize] as u64) << (n4 + n5))
-                | ((HUFFMAN_CODES[chunk[7] as usize] as u64) << (n4 + n5 + n6));
-            self.write_bits(bits2, n4 + n5 + n6 + n7)?;
+                let len_extra = LENGTH_TO_LEN_EXTRA[run - 3];
+                let extra = ((run as u32 - 3) & BITMASKS[len_extra as usize]) as u64;
+                end.put(bytes, extra, len_extra as u32 + 1);
+            } else {
+                debug_assert_eq!(HUFFMAN_CODES[0], 0);
+                end.put(bytes, 0, run as u32 * HUFFMAN_LENGTHS[0] as u32);
+            }
         }
-
-        if run > 0 {
-            self.write_run(run)?;
+        for &byte in remainder {
+            end.put_literals(bytes, [byte]);
         }
-
-        for &b in chunks.remainder() {
-            self.write_bits(
-                HUFFMAN_CODES[b as usize] as u64,
-                HUFFMAN_LENGTHS[b as usize],
-            )?;
-        }
-
+        self.end = end;
         Ok(())
     }
 
     /// Write the remainder of the stream and return the inner writer.
     pub fn finish(mut self) -> io::Result<W> {
-        // Write end of block
-        self.write_bits(HUFFMAN_CODES[256] as u64, HUFFMAN_LENGTHS[256])?;
-        self.flush()?;
+        // Write end of block, and zeros up to a whole byte
+        let (bytes, end) = (&mut *self.bytes, &mut self.end);
+        end.put(
+            bytes,
+            HUFFMAN_CODES[256] as u64,
+            HUFFMAN_LENGTHS[256] as u32,
+        );
+        end.put(bytes, 0, (8 - end.count) % 8);
+        self.writer.write_all(&bytes[..end.len])?;
 
         // Write Adler32 checksum
         let checksum: u32 = self.checksum.finish();

@@ -549,6 +549,97 @@ fn adaptive_filter(
     filter_choice
 }
 
+/// The filter with the least sum of absolute residuals, as [`adaptive_filter`] would choose it
+/// but in one pass: all four read the same four bytes. `output` is then the row by the last one,
+/// which most rows of photos take.
+fn least_sum_filter(
+    bpp: usize,
+    previous: &[u8],
+    current: &[u8],
+    output: &mut [u8],
+) -> RowFilter {
+    use RowFilter::*;
+    const CHUNK_SIZE: usize = 32;
+    /// Chunks until a lane of 16 bits could overflow.
+    const MOST_CHUNKS: usize = 255;
+
+    /// Filter some bytes and add the absolute values, by the place of the byte.
+    #[inline(always)]
+    fn add<const N: usize>(
+        lanes: &mut [[u16; 16]; 4],
+        out: &mut [u8; N],
+        (x, a, b, c): (&[u8; N], &[u8; N], &[u8; N], &[u8; N]),
+    ) {
+        let mut by_filter = [[0; N]; 4];
+        for i in 0..N {
+            let average = (a[i] & b[i]) + ((a[i] ^ b[i]) >> 1);
+            by_filter[0][i] = x[i].wrapping_sub(b[i]);
+            by_filter[1][i] = x[i].wrapping_sub(a[i]);
+            by_filter[2][i] = x[i].wrapping_sub(average);
+            by_filter[3][i] = x[i].wrapping_sub(paeth::filter_paeth_fpnge(a[i], b[i], c[i]));
+        }
+        *out = by_filter[3];
+        for (lanes, bytes) in lanes.iter_mut().zip(&by_filter) {
+            for i in 0..N {
+                lanes[i % 16] += u16::from((bytes[i] as i8).unsigned_abs());
+            }
+        }
+    }
+
+    // A row with a sum of zero ends the search, and this is the first one looked for.
+    if current == previous {
+        output.fill(0);
+        return Up;
+    }
+    let mut sums = [0; 4];
+    let mut take = |lanes: [[u16; 16]; 4]| {
+        for (sum, lanes) in sums.iter_mut().zip(lanes) {
+            *sum += lanes.into_iter().map(u64::from).sum::<u64>();
+        }
+    };
+    let (first, output_rest) = output.split_at_mut(bpp);
+    let mut lanes = [[0; 16]; 4];
+    for (i, out) in first.iter_mut().enumerate() {
+        let out = std::array::from_mut(out);
+        add::<1>(&mut lanes, out, (&[current[i]], &[0], &[previous[i]], &[0]));
+    }
+    let (out, out_rest) = output_rest.as_chunks_mut::<CHUNK_SIZE>();
+    let (x, x_rest) = current[bpp..].as_chunks::<CHUNK_SIZE>();
+    let (a, a_rest) = current[..current.len() - bpp].as_chunks::<CHUNK_SIZE>();
+    let (b, b_rest) = previous[bpp..].as_chunks::<CHUNK_SIZE>();
+    let (c, c_rest) = previous[..current.len() - bpp].as_chunks::<CHUNK_SIZE>();
+    let read = |x: &[u8], a: &[u8], b: &[u8], c: &[u8], i| ([x[i]], [a[i]], [b[i]], [c[i]]);
+    for (i, out) in out_rest.iter_mut().enumerate() {
+        let (x, a, b, c) = &read(x_rest, a_rest, b_rest, c_rest, i);
+        add::<1>(&mut lanes, std::array::from_mut(out), (x, a, b, c));
+    }
+    take(lanes);
+    let chunks = out.iter_mut().zip(x).zip(a).zip(b).zip(c);
+    let mut lanes = [[0; 16]; 4];
+    for (i, ((((out, x), a), b), c)) in chunks.enumerate() {
+        add(&mut lanes, out, (x, a, b, c));
+        if i % MOST_CHUNKS == MOST_CHUNKS - 1 {
+            take(std::mem::take(&mut lanes));
+        }
+    }
+    take(lanes);
+
+    let mut best = (u64::MAX, NoFilter);
+    for (sum, filter) in sums.into_iter().zip([Up, Sub, Avg, Paeth]) {
+        if sum <= best.0 {
+            best = (sum, filter);
+            if sum == 0 {
+                break;
+            }
+        }
+    }
+    let (_, filter) = best;
+    if filter != Paeth {
+        filter_internal(filter, bpp, current.len(), previous, current, output);
+    }
+    filter
+}
+
 pub(crate) fn filter(
     method: Filter,
     bpp: BytesPerPixel,
@@ -560,7 +651,7 @@ pub(crate) fn filter(
     let len = current.len();
 
     match method {
-        Filter::Adaptive => adaptive_filter(sum_buffer, bpp, len, previous, current, output),
+        Filter::Adaptive => least_sum_filter(bpp, previous, current, output),
         Filter::MinEntropy => adaptive_filter(entropy, bpp, len, previous, current, output),
         _ => {
             let filter = RowFilter::from_method(method).unwrap();
@@ -624,30 +715,6 @@ fn entropy(buf: &[u8]) -> u64 {
     }
 
     entropy as u64
-}
-
-// Helper function for Adaptive filter buffer summation
-fn sum_buffer(buf: &[u8]) -> u64 {
-    const CHUNK_SIZE: usize = 32;
-
-    let mut buf_chunks = buf.chunks_exact(CHUNK_SIZE);
-    let mut sum = 0_u64;
-
-    for chunk in &mut buf_chunks {
-        // At most, `acc` can be `32 * (i8::MIN as u8) = 32 * 128 = 4096`.
-        let mut acc = 0;
-        for &b in chunk {
-            acc += u64::from((b as i8).unsigned_abs());
-        }
-        sum = sum.saturating_add(acc);
-    }
-
-    let mut acc = 0;
-    for &b in buf_chunks.remainder() {
-        acc += u64::from((b as i8).unsigned_abs());
-    }
-
-    sum.saturating_add(acc)
 }
 
 #[cfg(test)]
@@ -739,17 +806,5 @@ mod test {
                 roundtrip(filter, bpp);
             }
         }
-    }
-
-    #[test]
-    // This tests that converting u8 to i8 doesn't overflow when taking the
-    // absolute value for adaptive filtering: -128_i8.abs() will panic in debug
-    // or produce garbage in release mode. The sum of 0..=255u8 should equal the
-    // sum of the absolute values of -128_i8..=127, or abs(-128..=0) + 1..=127.
-    fn sum_buffer_test() {
-        let sum = (0..=128).sum::<u64>() + (1..=127).sum::<u64>();
-        let buf: Vec<u8> = (0_u8..=255).collect();
-
-        assert_eq!(sum, crate::filter::sum_buffer(&buf));
     }
 }

@@ -39,6 +39,12 @@ core of an Apple M4 Max, 11 megapixels 2.2 to 2.8 times.
 - **Reading ahead** (`src/decoder/mod.rs`): `next_frame` inflates up to four rows
   before it undoes their filters. An error met on the way is held back until the
   row that needs the data, so that every row before it comes out as it did.
+- **The encoder's adaptive filter in one pass** (`least_sum_filter` in
+  `src/filter/mod.rs`, for `sum_buffer`): it wrote a row by each of the four
+  filters, added up each result in a pass of its own and often filtered once
+  more. All four need the same four bytes. The choice is the same, so the file
+  is too. With the compressor's change (`vendor/fdeflate/VENDORED.md`) a 640x480
+  photo encodes in 585 us, not 1,155.
 - `filter_paeth_stbi` allows itself to be unused, as it is on ARM: cargo shows the
   warnings of a path dependency.
 - `forbid(unsafe_code)` is `deny`, with four allowed blocks in `neon.rs`: a load
@@ -48,7 +54,8 @@ core of an Apple M4 Max, 11 megapixels 2.2 to 2.8 times.
 
 When these were written, 36,000 files of every colour type and depth and 65,000
 damaged ones gave the release's pixels, by `next_frame`, by `next_row` and by mixes
-of both. Guarded by `view-buffer/tests/it/png_rows.rs` and the PNG tests
-of `polars-cv/tests`.
+of both, and 800,000 random images encoded to its files. Guarded by
+`view-buffer/tests/it/png_rows.rs`, `png_encode.rs` and the PNG tests of
+`polars-cv/tests`.
 
 Drop them when a release of `png` undoes filters several rows at a time.
