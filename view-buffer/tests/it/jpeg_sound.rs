@@ -7,12 +7,17 @@
 //! photo left to `decode` only a slow one: both are tested here, on files
 //! written coefficient by coefficient, to reach every Huffman code length,
 //! coefficient and run that a file may have, and on damaged ones.
+//!
+//! The same goes for a window of an image, whose pixels are those cut out of
+//! `decode`'s. It does not see all of a file, and so gives some of damaged ones
+//! too: every file here is asked for a few ([`check`]).
 #![cfg(target_arch = "aarch64")]
 #![allow(
     clippy::disallowed_methods,
     reason = "holds the crate's two decodes to each other"
 )]
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use view_buffer::{Alone, Team};
@@ -315,7 +320,7 @@ fn decoder(
     let options = DecoderOptions::default()
         .set_strict_mode(false)
         .set_max_width(2048)
-        .set_max_height(2048)
+        .set_max_height(4096)
         .jpeg_set_out_colorspace(colour)
         .jpeg_set_scale(scale);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
@@ -326,30 +331,102 @@ fn decoder(
     Some(decoder)
 }
 
-/// Whether `bytes` were decoded without `decode`, whose pixels they then have to
-/// be. That still gives the same afterwards, asked of the same decoder.
-pub fn is_sound(bytes: &[u8], output: (ColorSpace, Option<JpegScale>), name: &str) -> bool {
+/// Rows and columns of pixels.
+type Window = [Range<usize>; 2];
+
+/// A window of an image, now and then up to an edge or of one line.
+fn random_window(random: &mut Random, (width, height): (usize, usize)) -> Window {
+    [height, width].map(|size| {
+        let (a, b) = (random.below(size), random.below(size));
+        match random.below(8) {
+            0 => 0..size,
+            1 => 0..a + 1,
+            2 => a..size,
+            3 => a..a + 1,
+            _ => a.min(b)..a.max(b) + 1,
+        }
+    })
+}
+
+/// A window cut out of an image's pixels.
+fn cut(pixels: &[u8], (width, height): (usize, usize), [rows, columns]: &Window) -> Vec<u8> {
+    let channels = pixels.len() / (width * height);
+    let lines = pixels.chunks_exact(width * channels).skip(rows.start);
+    let own = columns.start * channels..columns.end * channels;
+    lines
+        .take(rows.len())
+        .flat_map(|line| line[own.clone()].iter().copied())
+        .collect()
+}
+
+/// What came of asking for a file.
+pub struct Checked {
+    /// Whether all of it was decoded without `decode`.
+    pub sound: bool,
+    /// How many of its windows were, of [`WINDOWS`].
+    pub windows: usize,
+}
+
+pub const WINDOWS: usize = 4;
+
+/// Hold all of a file and some windows of it to the pixels of `decode`. That still
+/// gives the same afterwards, asked of the same decoder.
+pub fn check(bytes: &[u8], output: (ColorSpace, Option<JpegScale>), name: &str) -> Checked {
     let Some(mut asked) = decoder(bytes, output) else {
-        return false;
+        return Checked {
+            sound: false,
+            windows: 0,
+        };
     };
     // A small file with other tables than the last one's is taken the second time.
     let sound = asked
-        .decode_sound(&Alone)
-        .or_else(|| decoder(bytes, output)?.decode_sound(&Alone));
+        .decode_sound(None, &Alone)
+        .or_else(|| decoder(bytes, output)?.decode_sound(None, &Alone));
+    let mut random = Random(bytes.len() as u64);
+    // By a damaged header it can have no lines.
+    let size = asked.output_dimensions().unwrap_or_default();
+    let count = if size.0 * size.1 > 0 { WINDOWS } else { 0 };
+    let windows: Vec<_> = (0..count)
+        .map(|_| random_window(&mut random, size))
+        .map(|window| (asked.decode_sound(Some(window.clone()), &Alone), window))
+        .collect();
     let decoded = decoder(bytes, output).unwrap().decode().ok();
     assert!(
         asked.decode().ok() == decoded,
         "{name} {output:?}: `decode` after `decode_sound`"
     );
     // The first decode has left the stream at some scan's end.
-    assert!(asked.decode_sound(&Alone).is_none(), "{name} {output:?}");
+    assert!(
+        asked.decode_sound(None, &Alone).is_none(),
+        "{name} {output:?}"
+    );
     if let Some(sound) = &sound {
         assert!(
             decoded.as_ref() == Some(sound),
             "{name} {output:?}: other pixels"
         );
     }
-    sound.is_some()
+    for (pixels, window) in &windows {
+        let Some(pixels) = pixels else {
+            assert!(sound.is_none(), "{name} {output:?}: {window:?} is missing");
+            continue;
+        };
+        let decoded = decoded.as_ref();
+        let decoded = decoded.unwrap_or_else(|| panic!("{name}: only {window:?} decodes"));
+        assert!(
+            *pixels == cut(decoded, size, window),
+            "{name} {output:?}: other pixels in {window:?} of {size:?}"
+        );
+    }
+    Checked {
+        sound: sound.is_some(),
+        windows: windows.iter().filter(|(got, _)| got.is_some()).count(),
+    }
+}
+
+/// Whether all of a file was decoded without `decode`: see [`check`].
+pub fn is_sound(bytes: &[u8], output: (ColorSpace, Option<JpegScale>), name: &str) -> bool {
+    check(bytes, output, name).sound
 }
 
 #[test]
@@ -390,7 +467,7 @@ fn extreme_values_have_the_pixels_of_decode() {
 #[test]
 fn a_damaged_file_has_the_pixels_of_decode_or_is_left_to_it() {
     let mut random = Random(3);
-    let mut sound = 0;
+    let (mut sound, mut windows) = (0, 0);
     for _ in 0..40 {
         let whole = random_file(&mut random, &ORDINARY).write();
         let scan = whole
@@ -406,11 +483,51 @@ fn a_damaged_file_has_the_pixels_of_decode_or_is_left_to_it() {
             };
             damage(&mut random, &mut bytes, at);
             let output = outputs().nth(random.below(8)).unwrap();
-            sound += usize::from(is_sound(&bytes, output, "a damaged file"));
+            let checked = check(&bytes, output, "a damaged file");
+            match checked.sound {
+                true => sound += 1,
+                false => windows += checked.windows,
+            }
         }
     }
     // A flipped bit of a value leaves a file as sound as it was.
     assert!((100..1500).contains(&sound), "{sound}");
+    // And one below a window is not seen.
+    assert!(windows > 500, "{windows}");
+}
+
+/// A window that holds no pixel, or that reaches past the image.
+#[test]
+fn a_window_that_is_not_in_the_image_is_none() {
+    let mut random = Random(6);
+    let bytes = random_file(&mut random, &ORDINARY).write();
+    for output in outputs() {
+        let (width, height) = decoder(&bytes, output)
+            .unwrap()
+            .output_dimensions()
+            .unwrap();
+        let ask = |rows: Range<usize>, columns: Range<usize>| {
+            let mut decoder = decoder(&bytes, output).unwrap();
+            decoder.decode_sound(Some([rows, columns]), &Alone)
+        };
+        assert!(ask(0..height, 0..width).is_some());
+        assert_eq!(
+            ask(height - 1..height, width - 1..width).map(|pixels| pixels.len() % 2),
+            Some(1)
+        );
+        for (rows, columns) in [
+            (3..3, 0..width),
+            (0..height, 5..5),
+            (0..height + 1, 0..width),
+            (0..height, 0..width + 1),
+            (height..height + 1, 0..width),
+        ] {
+            assert!(
+                ask(rows.clone(), columns.clone()).is_none(),
+                "{rows:?} {columns:?}"
+            );
+        }
+    }
 }
 
 /// The files it is not for: `None`, and `decode` is as if never asked.
@@ -499,9 +616,11 @@ fn a_narrow_image_has_the_pixels_of_decode() {
     assert!(sound > 480, "{sound}");
 }
 
-/// A random file whose blocks go on, over and over, until there are just enough to
-/// share.
-fn large_file(random: &mut Random, width: usize) -> File {
+/// Blocks that are just enough to share.
+const LARGE: usize = 24_000;
+
+/// A random file whose blocks go on, over and over, until there are `count`.
+fn large_file(random: &mut Random, width: usize, count: usize) -> File {
     let mut file = random_file(random, &ORDINARY);
     let mcu = File::mcu(file.components, file.sampling).len();
     let (across, down) = if file.components == 1 {
@@ -511,7 +630,7 @@ fn large_file(random: &mut Random, width: usize) -> File {
     };
     file.width = width;
     let to_a_row = width.div_ceil(8 * across);
-    let rows = 24_000_usize.div_ceil(mcu * to_a_row);
+    let rows = count.div_ceil(mcu * to_a_row);
     file.height = 8 * down * rows - width % 8;
     let blocks = to_a_row * rows * mcu;
     file.blocks = file.blocks.iter().copied().cycle().take(blocks).collect();
@@ -526,13 +645,13 @@ fn threads_that_share_an_image_give_the_pixels_of_decode() {
     let mut random = Random(4);
     let mut kinds = std::collections::HashSet::new();
     for at in 0..12 {
-        let file = large_file(&mut random, 1000 + at);
+        let file = large_file(&mut random, 1000 + at, LARGE);
         let bytes = file.write();
         for output in [(ColorSpace::RGB, None), (ColorSpace::Luma, None)] {
             let decode = |team: &dyn Team| {
                 decoder(&bytes, output)
                     .unwrap()
-                    .decode_sound(team)
+                    .decode_sound(None, team)
                     .expect("a sound file")
             };
             let alone = decode(&Alone);
@@ -547,11 +666,54 @@ fn threads_that_share_an_image_give_the_pixels_of_decode() {
         // An output of reduced size is asked for to save memory.
         let (threads, reduced) = (Threads(16, AtomicUsize::new(0)), Some(JpegScale::Half));
         let mut asked = decoder(&bytes, (ColorSpace::RGB, reduced)).unwrap();
-        assert!(asked.decode_sound(&threads).is_some());
+        assert!(asked.decode_sound(None, &threads).is_some());
         assert_eq!(threads.1.into_inner(), 0);
         kinds.insert((file.components, file.sampling, file.interval > 0));
     }
     assert!(kinds.len() > 6, "{kinds:?}");
+}
+
+/// Windows of images that are shared: the pixels are those cut out of the image,
+/// wherever the threads' parts of it start. A photo's rows take more bytes in one
+/// place than in another, so that the guess where a window ends in the scan is too
+/// near or too far: as it is here, where the blocks of one half are nearly empty.
+#[test]
+fn threads_that_share_a_window_give_the_pixels_of_decode() {
+    let mut random = Random(8);
+    let mut shared = 0;
+    for at in 0..8 {
+        let mut file = large_file(&mut random, 1000 + at, 2 * LARGE);
+        let half = file.blocks.len() / 2;
+        let empty = match at % 3 {
+            0 => 0..0,
+            1 => 0..half,
+            _ => half..file.blocks.len(),
+        };
+        for block in &mut file.blocks[empty] {
+            block[2..].fill(0);
+        }
+        let bytes = file.write();
+        let output = (random.pick(&[ColorSpace::RGB, ColorSpace::Luma]), None);
+        let all = decoder(&bytes, output).unwrap().decode().unwrap();
+        let size = (file.width, file.height);
+        for _ in 0..6 {
+            let mut window = random_window(&mut random, size);
+            // Down to a line with enough blocks above it, most of the time.
+            window[0].end = window[0]
+                .end
+                .max(file.height * (40 + random.below(61)) / 100);
+            let threads = Threads(random.pick(&[2, 5, 16]), AtomicUsize::new(0));
+            let mut asked = decoder(&bytes, output).unwrap();
+            let pixels = asked.decode_sound(Some(window.clone()), &threads);
+            let pixels = pixels.expect("a sound file");
+            assert!(
+                pixels == cut(&all, size, &window),
+                "file {at}: {window:?} of {size:?}"
+            );
+            shared += usize::from(threads.1.into_inner() > 0);
+        }
+    }
+    assert!((30..48).contains(&shared), "{shared}");
 }
 
 /// Damage in a file that threads share: the pixels are those of `decode`, or it is
@@ -561,7 +723,7 @@ fn a_damaged_file_that_is_shared_has_the_pixels_of_decode_or_is_left_to_it() {
     let mut random = Random(21);
     let (mut sound, mut shared) = (0, 0);
     for at in 0..6 {
-        let whole = large_file(&mut random, 1000 + at).write();
+        let whole = large_file(&mut random, 1000 + at, LARGE).write();
         let scan = whole
             .windows(2)
             .position(|pair| pair == [0xFF, 0xDA])
@@ -582,12 +744,28 @@ fn a_damaged_file_that_is_shared_has_the_pixels_of_decode_or_is_left_to_it() {
                 continue;
             };
             let threads = Threads(16, AtomicUsize::new(0));
-            let pixels = asked.decode_sound(&threads);
+            let pixels = asked.decode_sound(None, &threads);
             shared += usize::from(threads.1.into_inner() > 0);
-            if let Some(pixels) = pixels {
+            // One that reaches down to the last lines, or nearly.
+            let size @ (width, height) = asked.output_dimensions().unwrap();
+            let window = [random.below(height / 2)..height - random.below(9), 7..width];
+            let threads = Threads(16, AtomicUsize::new(0));
+            let part = asked.decode_sound(Some(window.clone()), &threads);
+            let decoded = decoder(&bytes, output).unwrap().decode().ok();
+            if let Some(pixels) = &pixels {
                 sound += 1;
-                let decoded = decoder(&bytes, output).unwrap().decode().ok();
-                assert!(decoded == Some(pixels), "file {at}: other pixels");
+                assert!(decoded.as_ref() == Some(pixels), "file {at}: other pixels");
+            }
+            assert!(
+                part.is_some() || pixels.is_none(),
+                "file {at}: no {window:?}"
+            );
+            if let Some(part) = part {
+                let decoded = decoded.expect("a file that decodes");
+                assert!(
+                    part == cut(&decoded, size, &window),
+                    "file {at}: other pixels in {window:?}"
+                );
             }
         }
     }

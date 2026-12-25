@@ -740,6 +740,15 @@ fn first_ff(bytes: &[u8; 32]) -> Option<usize> {
     bytes.iter().position(|&byte| byte == 0xff)
 }
 
+/// How many blocks a scan has, how many of them are wanted, from the first on, and
+/// how many there are to a restart interval.
+#[derive(Clone, Copy)]
+pub(crate) struct Count {
+    pub(crate) total: usize,
+    pub(crate) wanted: usize,
+    pub(crate) interval: usize
+}
+
 /// A scan being decoded, a few thousand blocks at a time.
 pub(crate) struct Scan<'t> {
     data: &'t [u8],
@@ -759,6 +768,8 @@ pub(crate) struct Scan<'t> {
     left: usize,
     bit: usize,
     in_mcu: usize,
+    /// Of all blocks not decoded yet, how many are wanted.
+    wanted: usize,
     /// About how many bytes make a lane's share.
     share: usize,
     /// How often in a row half of the lanes or more were of no use, and for how many
@@ -814,12 +825,11 @@ impl Source for Scan<'_> {
 }
 
 impl<'t> Scan<'t> {
-    /// `total` blocks of a scan, `interval` of them to a restart interval. Their
-    /// data are those of [`Room::take`] from byte `start` on, the intervals'
-    /// having these `ends`.
+    /// The blocks of a scan. Their data are those of [`Room::take`] from byte
+    /// `start` on, the restart intervals' having these `ends`.
     pub(crate) fn new(
         data: &'t [u8], (start, ends): (usize, &'t [usize]), tables: &'t Tables<'t>,
-        lanes: &'t mut [Lane; LANES], total: usize, interval: usize
+        lanes: &'t mut [Lane; LANES], Count { total, wanted, interval }: Count
     ) -> Option<Scan<'t>> {
         let bytes = ends.last()?.checked_sub(start)?;
         (ends.len() == total.div_ceil(interval)).then(|| Scan {
@@ -834,6 +844,7 @@ impl<'t> Scan<'t> {
             left: 0,
             bit: 0,
             in_mcu: 0,
+            wanted,
             share: bytes * SHARE / total,
             missed: 0,
             alone: 0,
@@ -856,7 +867,9 @@ impl<'t> Scan<'t> {
     /// one lane: where they start is known. A lane that is done with one takes
     /// the next.
     fn decode_intervals(&mut self) -> Result<(), Unsound> {
-        let count = (LANES * SHARE).div_ceil(self.interval).max(LANES).min(self.ends.len());
+        let some = (LANES * SHARE).div_ceil(self.interval).max(LANES);
+        let count = some.min(self.wanted.div_ceil(self.interval)).clamp(1, self.ends.len());
+        self.wanted = self.wanted.saturating_sub(count * self.interval);
         let mut doing: [Option<(usize, usize)>; LANES] = [None; LANES];
         self.lanes.iter_mut().for_each(|lane| lane.clear(0));
         self.ready.resize(count, Ready::default());
@@ -895,7 +908,13 @@ impl<'t> Scan<'t> {
             self.next_interval().ok_or(Unsound)?;
         }
         let (data, tables, from) = (self.data, self.tables, self.bit / 8);
-        let parted = self.limit.saturating_sub(from);
+        let rest = self.limit.saturating_sub(from);
+        // Up to where the blocks that are wanted end, if the rest are like them. With
+        // fewer than those another part follows.
+        let parted = match self.wanted < self.left {
+            true => (rest * self.wanted / self.left).max(SMALLEST_PART).min(rest),
+            false => rest
+        };
         let most = if self.alone > 0 { 1 } else { LANES };
         self.alone = self.alone.saturating_sub(1);
         let count = parted.div_ceil(SMALLEST_PART).min(most);
@@ -907,6 +926,7 @@ impl<'t> Scan<'t> {
             lane.start(data, self.bit, 0);
             lane.finish(&blocks, self.end, data, tables)?;
             self.left -= blocks.len();
+            self.wanted = self.wanted.saturating_sub(blocks.len());
             self.ready.push_back(Ready { lane: 0, blocks, restart });
             return if self.left == 0 { Ok(()) } else { Err(Unsound) };
         }
@@ -940,6 +960,7 @@ impl<'t> Scan<'t> {
                 return Err(Unsound);
             }
             self.left -= blocks.len();
+            self.wanted = self.wanted.saturating_sub(blocks.len());
             (self.bit, self.in_mcu) = (lane.reader.bit(), blocks.end % tables.mcu.len());
             self.ready.push_back(Ready { lane: at, blocks, restart: restart && at == 0 });
             if self.left == 0 && self.waiting == 0 {

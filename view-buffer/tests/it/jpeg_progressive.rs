@@ -9,7 +9,7 @@
 
 use std::ops::Range;
 
-use crate::jpeg_sound::{damage, is_sound, outputs, Bits, Kind, Table, ORDINARY};
+use crate::jpeg_sound::{check, damage, is_sound, outputs, Bits, Kind, Table, ORDINARY};
 use crate::random::Random;
 
 /// What a scan is made of.
@@ -512,7 +512,7 @@ fn an_incomplete_progressive_file_is_left_to_decode() {
 #[test]
 fn a_damaged_progressive_file_has_the_pixels_of_decode_or_is_left_to_it() {
     let mut random = Random(14);
-    let mut sound = 0;
+    let (mut sound, mut windows) = (0, 0);
     for _ in 0..40 {
         let whole = random_file(&mut random, &ORDINARY).write(&mut random);
         let headers: Vec<_> = whole
@@ -530,9 +530,15 @@ fn a_damaged_progressive_file_has_the_pixels_of_decode_or_is_left_to_it() {
             let at = at.min(bytes.len() - 1);
             damage(&mut random, &mut bytes, at);
             let output = outputs().nth(random.below(8)).unwrap();
-            sound += usize::from(is_sound(&bytes, output, "a damaged file"));
+            let checked = check(&bytes, output, "a damaged file");
+            match checked.sound {
+                true => sound += 1,
+                false => windows += checked.windows,
+            }
         }
     }
     // A flipped bit of a value leaves a file as sound as it was.
     assert!((100..1500).contains(&sound), "{sound}");
+    // And one in the last scan is not seen above it.
+    assert!(windows > 20, "{windows}");
 }

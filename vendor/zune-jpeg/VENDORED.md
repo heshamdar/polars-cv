@@ -23,7 +23,9 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
   decode, damage and all. Two to three times as fast (one core of an Apple M4
   Max, us a file: COCO photos 931 to 424, 4:2:0 ones of the same size 550 to
   278, at half the size 508 to 211, progressive ones 1560 to 500, 11 megapixels
-  17,600 to 9,000). Five parts:
+  17,600 to 9,000). Asked for a window of the image, it gives the pixels in that
+  alone, in less time still (random resized crops of COCO photos, 42% of the image
+  on average: 448 to 330). Six parts:
   - *The scan* is decoded by five lanes in one loop on one core, each in its own
     part, which fill each other's waits. A lane that starts in the middle
     guesses where a block starts and is believed from where the lane before it
@@ -47,6 +49,14 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
     much memory as its pixels, or twice that where chroma is not subsampled. An
     image is not shared where they would take over 256 MB, nor for an output of
     reduced size.
+  - *A window* takes the scan down to the last row of MCUs it needs, as near as the
+    bytes of the rows so far tell where that ends, and transforms, upsamples and
+    converts only the MCUs it shows; the DC values of the others are added up. The
+    pixels are those of `decode` even if the file is damaged below the window:
+    `decode` goes from top to bottom through a baseline scan, and changes nothing
+    above the damage. Of a progressive file it leaves out all scans after a damaged
+    one, for the whole image, so there all scans but the last are read to their
+    ends, and only that one stops at the window.
 
   Left to `decode`, as they gain nothing: gray images up to 64x64 pixels, 4:2:0
   ones up to 80x80, or 112x112 if they have other tables than the last one, and
@@ -55,8 +65,9 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
 
   Guarded by `view-buffer/tests/it/jpeg_sound.rs` and `jpeg_progressive.rs`:
   random files, extreme values and damaged files held to `decode`, at every size
-  and shared or not. When they were written, a million damaged files gave no
-  other pixel either.
+  and shared or not, each as a whole and in a few windows. When they were written,
+  a million damaged files gave no other pixel either, and nor did 1.7 million when
+  windows came, 300,000 of these being of files that are not sound.
 - **AC symbols two at a time** (new module `src/ac_pairs.rs`, one table a
   baseline AC Huffman table, read by `decode_mcu_block_fast`): one lookup of
   the 10-bit lookahead gives every whole symbol in it, up to two coefficients

@@ -21,6 +21,7 @@
 use alloc::vec::Vec;
 use core::arch::aarch64::*;
 use core::hint::black_box;
+use core::ops::Range;
 
 use super::idct_reduced::{average, half, quarter, Products};
 use crate::idct::neon::idct_neon_nonzero;
@@ -134,14 +135,22 @@ pub(crate) fn is_mean(size: Size) -> bool {
     size.0.min(size.1) == 1
 }
 
-/// Where a block of each MCU of a row goes: a component, where in its samples
-/// the first MCU's starts, and how far on the next MCU's.
+/// Where the blocks go that come over and over in a [`Strip`]: a component, where in
+/// its samples the first one wanted starts, and how far on the next one does.
 #[derive(Clone, Copy)]
 pub(crate) struct Spot {
     pub(crate) component: usize,
     pub(crate) size: Size,
     pub(crate) start: usize,
     pub(crate) step: usize
+}
+
+/// Blocks that follow one another in a row of MCUs: the same few, over and over.
+pub(crate) struct Strip<T> {
+    pub(crate) blocks: Vec<T>,
+    /// How many times they come, and which of these times are wanted.
+    pub(crate) count: usize,
+    pub(crate) wanted: Range<usize>
 }
 
 /// Where a block goes: its number in the row of MCUs, the first of its samples
@@ -154,63 +163,100 @@ pub(super) struct Place {
 }
 
 /// Where all the blocks of a row of MCUs go. Rows are alike, so that this is
-/// worked out, and [checked](Layout::transform), once.
+/// worked out once.
 pub(crate) struct Layout {
     /// How many blocks there are.
     blocks: usize,
     /// What a kernel takes together: the size of the blocks and their places, in
-    /// order. A block that is not needed is in none.
+    /// order. A block that is not wanted, or not needed, is in none.
     groups: Vec<(Size, Vec<Place>)>,
+    /// All the blocks, in order.
+    parts: Vec<Part>,
     /// Samples from one line of a component to the next.
     strides: [usize; COMPONENTS],
     /// How many samples of each component the blocks reach into.
     ends: [usize; COMPONENTS]
 }
 
+/// Blocks that follow one another, up to one of a row of MCUs.
+struct Part {
+    end: usize,
+    /// Those that have no place, but whose DC values the ones after them build
+    /// on: every `every`th block from this one on, and its component.
+    passed: Vec<(usize, usize)>,
+    every: usize,
+    /// Whether others have a place.
+    has_places: bool
+}
+
 impl Layout {
-    /// `None` in `mcu` is a block of a component that is not needed.
+    /// The blocks of `strips`, one after another. `None` in them is one of a
+    /// component that is not needed. Those of component `without` are not wanted.
     ///
     /// `None` if the samples are too many to count.
     pub(crate) fn new(
-        mcu: &[Option<Spot>], mcus: usize, strides: [usize; COMPONENTS]
+        strips: &[Strip<Option<Spot>>], strides: [usize; COMPONENTS], without: Option<usize>
     ) -> Option<Layout> {
-        let blocks = mcu.len().checked_mul(mcus)?;
-        // A group is of one size, and of one component if that is a sample.
-        let alike = |a: &Spot, b: &Spot| {
-            a.size == b.size && (a.component == b.component || !is_mean(a.size))
-        };
-        let mut groups = Vec::new();
-        let mut ends = [0; COMPONENTS];
-        for (at, first) in mcu.iter().enumerate() {
-            let Some(first) = first else { continue };
-            if mcu[..at].iter().flatten().any(|before| alike(before, first)) {
-                continue;
-            }
-            let mut places = Vec::with_capacity(blocks);
-            for at in 0..mcus {
-                for (block, spot) in (at * mcu.len()..).zip(mcu) {
-                    let Some(spot) = spot.filter(|spot| alike(spot, first)) else { continue };
-                    let Spot { component, size, start, step } = spot;
-                    let start = at.checked_mul(step)?.checked_add(start)?;
+        let (mut groups, mut parts, mut ends) = (Vec::new(), Vec::<Part>::new(), [0; COMPONENTS]);
+        let mut blocks = 0_usize;
+        for Strip { blocks: spots, count, wanted } in strips {
+            let (first, every) = (blocks, spots.len());
+            let has_place = |spot: &Spot| Some(spot.component) != without;
+            // A group is of one size, and of one component if that is a sample.
+            let group = |spot: &Option<Spot>| {
+                let Spot { component, size, .. } = spot.filter(has_place)?;
+                let kind = (size, is_mean(size).then_some(component));
+                Some(groups.iter().position(|(other, _)| *other == kind).unwrap_or_else(|| {
+                    groups.push((kind, Vec::new()));
+                    groups.len() - 1
+                }))
+            };
+            let into: Vec<_> = spots.iter().map(group).collect();
+            for (turn, at) in wanted.clone().enumerate() {
+                let own = first.checked_add(at.checked_mul(every)?)?;
+                for ((block, spot), into) in (own..).zip(spots).zip(&into) {
+                    let (Some(spot), Some(into)) = (spot, *into) else { continue };
+                    let Spot { component, size, start, step } = *spot;
+                    let start = turn.checked_mul(step)?.checked_add(start)?;
                     let last_line = strides.get(component)?.checked_mul(size.1 - 1)?;
                     let end = start.checked_add(last_line)?.checked_add(size.0)?;
                     ends[component] = end.max(ends[component]);
                     let (block, start) = (u32::try_from(block).ok()?, u32::try_from(start).ok()?);
-                    places.push(Place { block, start, component: component as u32 });
+                    groups[into].1.push(Place { block, start, component: component as u32 });
                 }
             }
-            groups.push((first.size, places));
+
+            let turns = [(wanted.start, false), (wanted.end, true), (*count, false)];
+            for (turn, is_wanted) in turns {
+                let end = first.checked_add(turn.checked_mul(every)?)?;
+                if end <= blocks {
+                    continue;
+                }
+                let is_passed = |spot: &Spot| !(is_wanted && has_place(spot));
+                let passed = (first..).zip(spots).filter_map(|(block, spot)| {
+                    let spot = spot.filter(is_passed)?;
+                    Some((block % every, spot.component))
+                });
+                let passed: Vec<_> = passed.collect();
+                let has_places = is_wanted && into.iter().any(Option::is_some);
+                match parts.last_mut() {
+                    // With as many blocks as can be a kernel is at its best.
+                    Some(last) if last.passed.is_empty() && passed.is_empty() => {
+                        last.end = end;
+                        last.has_places |= has_places;
+                    }
+                    _ => parts.push(Part { end, passed, every, has_places })
+                }
+                blocks = end;
+            }
         }
-        Some(Layout { blocks, groups, strides, ends })
+        let groups = groups.into_iter().map(|((size, _), places)| (size, places)).collect();
+        Some(Layout { blocks, groups, parts, strides, ends })
     }
 
-    /// The same without the blocks of one component.
-    pub(crate) fn without(&self, component: usize) -> Layout {
-        let others = |places: &[Place]| {
-            places.iter().filter(|place| place.component as usize != component).copied().collect()
-        };
-        let groups = self.groups.iter().map(|(size, places)| (*size, others(places))).collect();
-        Layout { blocks: self.blocks, groups, strides: self.strides, ends: self.ends }
+    /// How many blocks there are to a row.
+    pub(crate) fn blocks(&self) -> usize {
+        self.blocks
     }
 
     /// Turn blocks of a row of MCUs, from its `first`th on, into samples. Their
@@ -221,6 +267,33 @@ impl Layout {
     /// depends on how the block is coded: such a file is the release's.
     #[must_use]
     pub(crate) fn transform(
+        &self, blocks: &[[i16; 64]], first: usize, planes: &mut [Plane], lists: &mut Lists
+    ) -> bool {
+        let (mut from, mut reasonable) = (first, true);
+        for &Part { end, ref passed, every, has_places } in &self.parts {
+            let to = end.min(first + blocks.len());
+            if to <= from {
+                continue;
+            }
+            let blocks = &blocks[from - first..to - first];
+            for &(block, component) in passed {
+                let next = (block + every - from % every) % every;
+                let differences = blocks.iter().skip(next).step_by(every);
+                let plane = &mut planes[component];
+                plane.prediction = differences.fold(plane.prediction, |sum, block| {
+                    sum.wrapping_add(i32::from(block[0]))
+                });
+            }
+            if has_places {
+                reasonable &= self.transform_part(blocks, from, planes, lists);
+            }
+            from = to;
+        }
+        reasonable
+    }
+
+    /// The same for blocks of one part.
+    fn transform_part(
         &self, blocks: &[[i16; 64]], first: usize, planes: &mut [Plane], lists: &mut Lists
     ) -> bool {
         for (plane, &end) in planes.iter().zip(&self.ends) {
@@ -288,7 +361,7 @@ impl<'a> Work<'a> {
                     const { assert!(REACHES[$kind] == $reach) };
                     let list = &kinds[$kind][..(counts >> (8 * $kind)) as u8 as usize];
                     let list = list.iter().map(|&at| (places[at as usize], dc[at as usize]));
-                    // SAFETY: NEON as in `Layout::transform`, which also found the
+                    // SAFETY: NEON as in `Layout::transform_part`, which also found the
                     // planes to hold what the places reach into.
                     unsafe {
                         match SIDE {

@@ -7,6 +7,8 @@
 //! libjpeg-turbo's. `image` wraps the same decoder, but copies the file first
 //! and parses its headers again for each thing asked of it.
 
+use std::ops::Range;
+
 use image::error::{DecodingError, ImageFormatHint, LimitError, LimitErrorKind};
 use image::{ImageError, ImageFormat};
 use zune_jpeg::zune_core::bytestream::ZCursor;
@@ -38,6 +40,8 @@ pub struct Jpeg<'a> {
     width: usize,
     height: usize,
     stored: ColorSpace,
+    /// Whether the faster decode has left the file to `decode`: it would again.
+    left: bool,
 }
 
 fn error(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> ImageError {
@@ -84,6 +88,7 @@ impl<'a> Jpeg<'a> {
                 width,
                 height,
                 stored,
+                left: false,
             }),
             _ => Err(error("no frame header")),
         }
@@ -157,11 +162,50 @@ impl<'a> Jpeg<'a> {
         luma: bool,
         team: &dyn Team,
     ) -> Result<ViewBuffer, ImageError> {
-        let output = match luma && self.has_plain_luma() {
+        let output = self.reduced_output(luma);
+        self.decode_as(scale, output, team)
+    }
+
+    fn reduced_output(&self, luma: bool) -> ColorSpace {
+        match luma && self.has_plain_luma() {
             true => ColorSpace::Luma,
             false => self.output(),
-        };
-        self.decode_as(scale, output, team)
+        }
+    }
+
+    fn set_output(&mut self, scale: Option<JpegScale>, output: ColorSpace) {
+        let options = self.decoder.options();
+        let options = options
+            .jpeg_set_out_colorspace(output)
+            .jpeg_set_scale(scale);
+        self.decoder.set_options(options);
+    }
+
+    /// Whether [`decode_window`](Self::decode_window) gives anything on this
+    /// machine.
+    pub const DECODES_WINDOWS: bool = cfg!(all(target_vendor = "apple", target_arch = "aarch64"));
+
+    /// The part of [`decode_reduced`](Self::decode_reduced)'s image that is in
+    /// `window`, rows and columns of it, and nothing else: `[h, w, C]`, in less
+    /// time. `None` where only a decode of the whole image gives it (a damaged
+    /// file, an unusual one, any but Apple's processors), which `self` can be
+    /// asked for next.
+    ///
+    /// The pixels are those of the whole decode, and a file that gives them is
+    /// one that does not fail: damage below the window is not seen, but it is
+    /// of the kind that decodes as far as it goes.
+    pub fn decode_window(
+        &mut self,
+        scale: Option<JpegScale>,
+        luma: bool,
+        window: [Range<usize>; 2],
+        team: &dyn Team,
+    ) -> Option<ViewBuffer> {
+        let output = self.reduced_output(luma);
+        let shape = vec![window[0].len(), window[1].len(), output.num_components()];
+        self.set_output(scale, output);
+        let pixels = self.decode_sound(Some(window), team)?;
+        Some(ViewBuffer::from_vec_with_shape(pixels, shape))
     }
 
     /// The `(width, height)` of a decode at `scale`; `None` for a file that
@@ -194,16 +238,26 @@ impl<'a> Jpeg<'a> {
 
     /// The pixels `decode` gives, in half the time or less, of an undamaged file,
     /// baseline or progressive: most photos (`vendor/zune-jpeg/src/sound.rs`).
-    /// `None` for any other. Its kernels are ARM's, and it has been measured on Apple's cores
-    /// alone, so only there is it asked.
-    fn decode_sound(&mut self, team: &dyn Team) -> Option<Vec<u8>> {
-        #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
-        return self.decoder.decode_sound(team);
-        #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
-        {
-            let _ = team;
-            None
+    /// `None` for any other. With a `window`, only the pixels in that. Its
+    /// kernels are ARM's, and it has been measured on Apple's cores alone, so
+    /// only there is it asked.
+    fn decode_sound(
+        &mut self,
+        window: Option<[Range<usize>; 2]>,
+        team: &dyn Team,
+    ) -> Option<Vec<u8>> {
+        if self.left {
+            return None;
         }
+        #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+        let pixels = self.decoder.decode_sound(window, team);
+        #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
+        let pixels = {
+            let _ = (window, team);
+            None
+        };
+        self.left = pixels.is_none();
+        pixels
     }
 
     fn decode_as(
@@ -212,13 +266,8 @@ impl<'a> Jpeg<'a> {
         output: ColorSpace,
         team: &dyn Team,
     ) -> Result<ViewBuffer, ImageError> {
-        let options = self
-            .decoder
-            .options()
-            .jpeg_set_out_colorspace(output)
-            .jpeg_set_scale(scale);
-        self.decoder.set_options(options);
-        let pixels = match self.decode_sound(team) {
+        self.set_output(scale, output);
+        let pixels = match self.decode_sound(None, team) {
             Some(pixels) => pixels,
             None => self.decoder.decode().map_err(error)?,
         };

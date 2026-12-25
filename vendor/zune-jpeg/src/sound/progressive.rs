@@ -15,7 +15,8 @@
 //! precision, one bit after another, and end where their data do, with nothing
 //! between them but Huffman tables and comments. For anything else, damage in the
 //! first place, the caller has to ask the release: it is all or nothing, as only
-//! the end of the last scan shows that there was none.
+//! the end of the last scan shows that there was none. Of the last scan alone the
+//! rows that nobody wants can be left out ([`Progressive::finish_all_but_last`]).
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -323,12 +324,20 @@ struct AcScan {
     reader: Reader
 }
 
+#[derive(Clone, Copy)]
+enum Kind {
+    Dc,
+    Ac
+}
+
 /// A progressive file being decoded.
 pub(crate) struct Progressive<'r> {
     room: &'r mut Room,
     dc_scans: Vec<DcScan>,
     /// Those that the output needs.
     ac_scans: Vec<AcScan>,
+    /// Which of these the file's last scan is in, if in any.
+    last_scan: Option<Kind>,
     components: Vec<Component>,
     /// How many of them the output needs.
     needed: usize,
@@ -461,6 +470,7 @@ impl<'r> Progressive<'r> {
             room,
             dc_scans: Vec::new(),
             ac_scans: Vec::new(),
+            last_scan: None,
             components,
             needed,
             rows: height.div_ceil(8 * most_down),
@@ -492,10 +502,12 @@ impl<'r> Progressive<'r> {
             let sums = [0; 4];
             let scan = DcScan { refines, low, codes, table, row, left, data, reader, sums };
             self.dc_scans.push(scan);
+            self.last_scan = Some(Kind::Dc);
             return Some(());
         }
         if reads_ac.get(component) != Some(&true) {
             // The release does not look into it either.
+            self.last_scan = None;
             self.room.data.truncate(data.start);
             return known.add(header, None).map(|_| ());
         }
@@ -522,6 +534,7 @@ impl<'r> Progressive<'r> {
             data,
             reader
         });
+        self.last_scan = Some(Kind::Ac);
         Some(())
     }
 
@@ -693,6 +706,34 @@ impl<'r> Progressive<'r> {
             self.row += usize::from(self.component == 0);
         }
         (self.row < self.rows || self.is_at_end()).then_some(place)
+    }
+
+    /// Decode the rows that are left, which nobody wants, for damage to show. `None`
+    /// if there is any, in those before them too.
+    ///
+    /// The release leaves out every scan after a damaged one, for the whole image. So
+    /// all of them count but the last: damage in that changes nothing above it, and
+    /// it is most often the longest.
+    pub(crate) fn finish_all_but_last(&mut self) -> Option<()> {
+        if self.row == self.rows {
+            return Some(());
+        }
+        // Where the last scan is shows if it is sound so far.
+        let last = match self.last_scan {
+            Some(Kind::Dc) => self.dc_scans.pop().map(|scan| (scan.reader, scan.data)),
+            Some(Kind::Ac) => self.ac_scans.pop().map(|scan| (scan.reader, scan.data)),
+            None => None
+        };
+        if last.is_some_and(|(reader, data)| !reader.is_at_end(data.end)) {
+            return None;
+        }
+        for Lane { work, .. } in &mut self.room.lanes {
+            _ = work.take_if(|work| work.scan == self.ac_scans.len());
+        }
+        while self.row < self.rows {
+            self.blocks(usize::MAX)?;
+        }
+        Some(())
     }
 
     /// Whether all scans end where their data do.

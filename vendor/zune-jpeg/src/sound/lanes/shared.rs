@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::{
-    with_room, BlockTables, Blocks, Lane, Room, Scan, Source, Tables, Unsound, KEPT, LANES,
+    with_room, BlockTables, Blocks, Count, Lane, Room, Scan, Source, Tables, Unsound, KEPT, LANES,
     MOST_BLOCKS, PADDING, SHARE, TAIL
 };
 use crate::team::Team;
@@ -36,7 +36,7 @@ const SMALLEST_STRETCH: usize = 48 << 10;
 /// Stretches to a thread: they differ, and so do cores.
 const TO_A_THREAD: usize = 3;
 
-/// All the blocks of a scan.
+/// The blocks of a scan, all that are wanted.
 pub(crate) struct Stored {
     runs: Vec<Run>,
     interval: usize,
@@ -68,46 +68,51 @@ impl Stored {
     /// Have `team` decode the scan in `room`: see [`Scan::new`]. `None` if it is
     /// not large enough to share.
     pub(crate) fn decode(
-        team: &dyn Team, room: &mut Room, blocks: &[BlockTables], total: usize, interval: usize
+        team: &dyn Team, room: &mut Room, blocks: &[BlockTables], count: Count
     ) -> Option<Result<Stored, Unsound>> {
+        let Count { total, wanted, interval } = count;
         let Room { data, ends, tables, lanes, .. } = room;
-        let bytes = data.len() - PADDING;
-        let count = (bytes / SMALLEST_STRETCH).min(team.size() * TO_A_THREAD);
-        if count < 2 || ends.len() != total.div_ceil(interval) {
+        let all = data.len() - PADDING;
+        let share = all * SHARE / total;
+        // Up to where the blocks that are wanted end, and some more: the rows of a photo
+        // differ, and what is missing then is decoded alone.
+        let bytes = all.min(all * wanted / total * 9 / 8);
+        let pieces = (bytes / SMALLEST_STRETCH).min(team.size() * TO_A_THREAD);
+        if pieces < 2 || ends.len() != total.div_ceil(interval) {
             return None;
         }
         let tables = &Tables::new(tables, blocks)?;
         let runs = match ends.len() {
             1 => {
-                let share = bytes * SHARE / total;
-                let size = bytes.saturating_sub(TAIL) / count;
+                let size = bytes.saturating_sub(TAIL) / pieces;
                 // The stretches of a sound scan have about as many as the image, but
                 // a block can also take no more than two bits.
-                let left = &AtomicUsize::new(total + count * MOST_BLOCKS);
-                let stretches = collect(team, count, |at| {
+                let left = &AtomicUsize::new(total + pieces * MOST_BLOCKS);
+                let stretches = collect(team, pieces, |at| {
                     let range = at * size..(at + 1) * size;
                     let decode = |own: &mut Room| {
                         decode_stretch(data, tables, &mut own.lanes, range, share, left)
                     };
                     Some(with_room(decode).unwrap_or_default())
                 })?;
-                match join(stretches, size, data, tables, lanes, total, share) {
+                match join(stretches, size, data, tables, lanes, count, share) {
                     Ok(runs) => runs,
                     Err(unsound) => return Some(Err(unsound)),
                 }
             }
-            all => {
-                let each = all.div_ceil(count);
+            _ => {
+                let all = wanted.div_ceil(interval);
+                let each = all.div_ceil(pieces);
                 collect(team, all.div_ceil(each), |at| {
                     let first = at * each;
                     let start = if at == 0 { 0 } else { ends[first - 1] };
                     let ends = &ends[first..all.min(first + each)];
                     let first = first * interval;
-                    let count = (total - first).min(each * interval);
+                    let count = (total - first).min(ends.len() * interval);
                     with_room(|own| {
                         let lanes = &mut own.lanes;
-                        let mut scan =
-                            Scan::new(data, (start, ends), tables, lanes, count, interval)?;
+                        let own = Count { total: count, wanted: count, interval };
+                        let mut scan = Scan::new(data, (start, ends), tables, lanes, own)?;
                         let mut blocks = Vec::with_capacity(count);
                         while blocks.len() < count {
                             blocks.extend_from_slice(scan.blocks(count - blocks.len())?.values);
@@ -117,7 +122,7 @@ impl Stored {
                 })?
             }
         };
-        Some(Ok(Stored { runs, interval, pieces: count }))
+        Some(Ok(Stored { runs, interval, pieces }))
     }
 
     /// Its blocks from the one numbered `at` on.
@@ -161,13 +166,14 @@ fn decode_stretch(
     decode_on(stretch, start, data, tables, lanes, bytes.end, share, left)
 }
 
-/// Add to a stretch the blocks up to byte `stop`, from a bit on where one starts
-/// that has the number `in_mcu` in its MCU.
-fn decode_on(
-    mut stretch: Stretch, (bit, in_mcu): (usize, usize), data: &[u8], tables: &Tables,
-    lanes: &mut [Lane; LANES], stop: usize, share: usize, left: &AtomicUsize
-) -> Option<Stretch> {
-    let mut scan = Scan {
+/// A scan from a bit on where a block starts that has the number `in_mcu` in its
+/// MCU, up to byte `limit`. `left` is how many blocks there are from there on, and
+/// how many of them are wanted.
+fn scan_from<'t>(
+    (bit, in_mcu): (usize, usize), data: &'t [u8], tables: &'t Tables<'t>,
+    lanes: &'t mut [Lane; LANES], limit: usize, share: usize, (left, wanted): (usize, usize)
+) -> Scan<'t> {
+    Scan {
         data,
         tables,
         bit,
@@ -177,14 +183,24 @@ fn decode_on(
         interval: usize::MAX,
         waiting: 0,
         end: data.len() - PADDING,
-        limit: stop,
-        // As far as is known.
-        left: usize::MAX,
+        limit,
+        left,
+        wanted,
         share,
         missed: 0,
         alone: 0,
         ready: Default::default()
-    };
+    }
+}
+
+/// Add to a stretch the blocks up to byte `stop`, from the start of one on.
+fn decode_on(
+    mut stretch: Stretch, start: (usize, usize), data: &[u8], tables: &Tables,
+    lanes: &mut [Lane; LANES], stop: usize, share: usize, left: &AtomicUsize
+) -> Option<Stretch> {
+    // How many blocks are left is not known.
+    let any = (usize::MAX, usize::MAX);
+    let mut scan = scan_from(start, data, tables, lanes, stop, share, any);
     while scan.bit / 8 < stop {
         scan.decode_parts().ok()?;
         let new = scan.ready.iter().map(|ready| ready.blocks.len()).sum();
@@ -198,16 +214,17 @@ fn decode_on(
     Some(stretch)
 }
 
-/// Run the end of each stretch on into the next, and the last to the scan's end.
-/// One that is not met is decoded again: where it starts is then known. They are
-/// `size` bytes apart.
+/// Run the end of each stretch on into the next, and the last to the scan's end, or
+/// until there are as many blocks as are wanted. One that is not met is decoded
+/// again: where it starts is then known. They are `size` bytes apart.
 fn join(
     stretches: Vec<Stretch>, size: usize, data: &[u8], tables: &Tables,
-    lanes: &mut [Lane; LANES], total: usize, share: usize
+    lanes: &mut [Lane; LANES], Count { total, wanted, .. }: Count, share: usize
 ) -> Result<Vec<Run>, Unsound> {
     let mut runs = Vec::with_capacity(2 * stretches.len());
     let (mut number, mut skipped) = (0, 0);
     let mut later = stretches.into_iter().zip(1..).peekable();
+    let end = data.len() - PADDING;
     while let Some((stretch, _)) = later.next() {
         if skipped < stretch.wrong {
             return Err(Unsound);
@@ -218,6 +235,18 @@ fn join(
 
         let left = total.checked_sub(number).ok_or(Unsound)?;
         let from = number % tables.mcu.len();
+        if wanted < total && (number >= wanted || later.peek().is_none()) {
+            let (start, some) = ((stretch.end, from), (left, wanted.saturating_sub(number)));
+            let limit = end.saturating_sub(TAIL);
+            let mut rest = scan_from(start, data, tables, lanes, limit, share, some);
+            while number < wanted {
+                let blocks = rest.blocks(wanted - number).ok_or(Unsound)?.values.to_vec();
+                let first = number;
+                number += blocks.len();
+                runs.push(Run { first, skipped: 0, blocks });
+            }
+            return Ok(runs);
+        }
         let lane = &mut lanes[0];
         lane.clear(from);
         lane.start(data, stretch.end, 0);
@@ -227,7 +256,7 @@ fn join(
                 met = lane.meet(next.starts.iter().copied(), data, tables);
             }
             None if left > MOST_BLOCKS => return Err(Unsound),
-            None => lane.finish(&(from..from + left), data.len() - PADDING, data, tables)?
+            None => lane.finish(&(from..from + left), end, data, tables)?
         }
         if lane.damaged > from {
             return Err(Unsound);
