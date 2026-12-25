@@ -865,23 +865,31 @@ impl StreamingDecoder {
             ImageData(type_str) => {
                 debug_assert!(type_str == IDAT || type_str == chunk::fdAT);
                 let is_new = std::mem::take(&mut self.is_new_chunk);
-                if LONG_STRETCHES && is_new && type_str == IDAT && image_data.is_some() {
+                // Not where the checksum counts: it can be in a later chunk than the image's end,
+                // where nobody would have looked at it.
+                let can_join = LONG_STRETCHES && self.inflater.ignore_adler32();
+                if can_join && is_new && type_str == IDAT && image_data.is_some() {
                     self.joined = self.join_chunks(buf);
                 }
                 if let Some(joined) = &mut self.joined {
-                    let rest = &joined.data[joined.consumed..];
-                    joined.consumed += match image_data {
-                        Some(image_data) => self.inflater.decompress(rest, image_data)?,
-                        None => rest.len(),
-                    };
+                    self.state = Some(ImageData(type_str));
                     if joined.consumed < joined.data.len() {
-                        self.state = Some(ImageData(type_str));
-                        return Ok((0, Decoded::ImageData));
+                        let rest = &joined.data[joined.consumed..];
+                        joined.consumed += match image_data {
+                            Some(image_data) => self.inflater.decompress(rest, image_data)?,
+                            None => rest.len(),
+                        };
+                        if joined.consumed < joined.data.len() {
+                            return Ok((0, Decoded::ImageData));
+                        }
                     }
-                    // On to the chunk after the last of them.
-                    let len = joined.len;
-                    self.joined = None;
-                    self.state = Some(State::new_u32(U32ValueKind::Length));
+                    // On to the chunk after the last of them, which may now come in pieces.
+                    let len = joined.len.min(buf.len());
+                    joined.len -= len;
+                    if joined.len == 0 {
+                        self.joined = None;
+                        self.state = Some(State::new_u32(U32ValueKind::Length));
+                    }
                     return Ok((len, Decoded::ImageData));
                 }
                 let len = std::cmp::min(buf.len(), self.current_chunk.remaining as usize);

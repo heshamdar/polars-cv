@@ -1006,7 +1006,7 @@ impl Decompressor {
     /// - The output is full but there are more bytes to output.
     /// - The deflate stream is complete (and `is_done` will return true).
     ///
-    /// An error is returned once the output before it has been.
+    /// An error is returned once the output before it has been, but for a wrong checksum.
     ///
     /// # Panics
     ///
@@ -1138,10 +1138,12 @@ impl Decompressor {
                         if align_bits != 0 {
                             self.consume_bits(align_bits);
                         }
-                        #[cfg(not(fuzzing))]
-                        if !self.ignore_adler32
+                        if !cfg!(fuzzing)
+                            && !self.ignore_adler32
                             && (self.peak_bits(32) as u32).swap_bytes() != self.checksum.finish()
                         {
+                            // Not held back like the others: whoever has all there is would not
+                            // come back for it.
                             return Err(DecompressionError::WrongChecksum);
                         }
                         self.state = State::Done;

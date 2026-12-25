@@ -103,8 +103,8 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  level = "warn"
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-25 05:00:38
-@@ -0,0 +1,44 @@
++++ b/VENDORED.md	2026-12-25 09:33:18
+@@ -0,0 +1,52 @@
 +# Vendored `png` 0.18.1
 +
 +Source: crates.io `png` 0.18.1 (MIT OR Apache-2.0, both licence files kept),
@@ -115,15 +115,23 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +
 +## Local changes
 +
-+None changes a pixel, or which files are refused; of a damaged file as many rows
-+come out before the error, or more. With the inflater's changes a whole photo
-+decodes 2 to 2.4 times as fast on one core of an Apple M4 Max, 11 megapixels 2.2
-+to 2.8 times.
++None changes a pixel of a sound file. Of a damaged one
++
++- what is wrong after the last pixel is not reported: the inflater gives the
++  pixels first, and the release looks no further than the chunk they end in;
++- as many rows come out before the error, or more, but for a few files in 100,000
++  that lose up to 33 KiB of them;
++- one in 100,000 that is cut short inside its last symbols, in chunks of a few
++  bytes, is refused, which the release decodes.
++
++With the inflater's changes a whole photo decodes 2 to 2.4 times as fast on one
++core of an Apple M4 Max, 11 megapixels 2.2 to 2.8 times.
 +
 +- **Chunks joined** (`src/decoder/stream.rs`): most encoders put 8 KiB of data in
 +  an `IDAT` chunk, and the inflater is the faster the more it has at once. Where the
 +  reader's buffer has several chunks whole, and their checksums are right, their
-+  data goes to it in one piece, 256 KiB at most.
++  data goes to it in one piece, 256 KiB at most. Not if it is to look at the
++  Adler-32 checksum, which `image` and polars-cv leave alone.
 +- **64 KiB inflated at a time**, not 8 (`src/decoder/unfiltering_buffer.rs`). Both
 +  on Apple silicon, for its inflater.
 +- **Four rows at a time**, 3 to 4 times as fast (new `src/filter/neon.rs`, called from
@@ -267,7 +275,7 @@ diff -ruN a/src/decoder/mod.rs b/src/decoder/mod.rs
  
 diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
 --- a/src/decoder/stream.rs	2006-07-24 10:21:28
-+++ b/src/decoder/stream.rs	2026-12-25 05:00:44
++++ b/src/decoder/stream.rs	2026-12-25 09:33:02
 @@ -6,6 +6,7 @@
  
  use crc32fast::Hasher as Crc32;
@@ -368,34 +376,42 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
      fn next_state(
          &mut self,
          buf: &[u8],
-@@ -806,6 +864,26 @@
+@@ -806,6 +864,34 @@
              }
              ImageData(type_str) => {
                  debug_assert!(type_str == IDAT || type_str == chunk::fdAT);
 +                let is_new = std::mem::take(&mut self.is_new_chunk);
-+                if LONG_STRETCHES && is_new && type_str == IDAT && image_data.is_some() {
++                // Not where the checksum counts: it can be in a later chunk than the image's end,
++                // where nobody would have looked at it.
++                let can_join = LONG_STRETCHES && self.inflater.ignore_adler32();
++                if can_join && is_new && type_str == IDAT && image_data.is_some() {
 +                    self.joined = self.join_chunks(buf);
 +                }
 +                if let Some(joined) = &mut self.joined {
-+                    let rest = &joined.data[joined.consumed..];
-+                    joined.consumed += match image_data {
-+                        Some(image_data) => self.inflater.decompress(rest, image_data)?,
-+                        None => rest.len(),
-+                    };
++                    self.state = Some(ImageData(type_str));
 +                    if joined.consumed < joined.data.len() {
-+                        self.state = Some(ImageData(type_str));
-+                        return Ok((0, Decoded::ImageData));
++                        let rest = &joined.data[joined.consumed..];
++                        joined.consumed += match image_data {
++                            Some(image_data) => self.inflater.decompress(rest, image_data)?,
++                            None => rest.len(),
++                        };
++                        if joined.consumed < joined.data.len() {
++                            return Ok((0, Decoded::ImageData));
++                        }
 +                    }
-+                    // On to the chunk after the last of them.
-+                    let len = joined.len;
-+                    self.joined = None;
-+                    self.state = Some(State::new_u32(U32ValueKind::Length));
++                    // On to the chunk after the last of them, which may now come in pieces.
++                    let len = joined.len.min(buf.len());
++                    joined.len -= len;
++                    if joined.len == 0 {
++                        self.joined = None;
++                        self.state = Some(State::new_u32(U32ValueKind::Length));
++                    }
 +                    return Ok((len, Decoded::ImageData));
 +                }
                  let len = std::cmp::min(buf.len(), self.current_chunk.remaining as usize);
                  let buf = &buf[..len];
  
-@@ -943,6 +1021,7 @@
+@@ -943,6 +1029,7 @@
                          }
                          self.have_idat = true;
                          self.current_chunk.action = ChunkAction::Process;
@@ -405,7 +421,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
                      _ => Some(self.start_chunk(type_str, length)?),
 diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.rs
 --- a/src/decoder/unfiltering_buffer.rs	2006-07-24 10:21:28
-+++ b/src/decoder/unfiltering_buffer.rs	2026-12-25 05:00:38
++++ b/src/decoder/unfiltering_buffer.rs	2026-12-25 08:10:23
 @@ -1,9 +1,13 @@
  use super::stream::{DecodingError, FormatErrorInner};
  use super::zlib::UnfilterBuf;
@@ -487,7 +503,30 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
      /// Runs `f` on the underlying buffer.
      ///
      /// Invariants of `self` depend on the assumption that the caller will only
-@@ -266,12 +301,19 @@
+@@ -183,17 +218,12 @@
+             self.shift_buffer_left(discard_size);
+         }
+ 
+-        if self.filled + Self::GROWTH_BYTES > self.data_stream.len() {
+-            self.data_stream.resize(self.filled + Self::GROWTH_BYTES, 0);
+-        }
++        // Room for the next bytes, but not past the end of the frame.
++        let len = (self.filled + Self::GROWTH_BYTES).max(self.data_stream.len());
++        let left = usize::try_from(self.remaining_bytes).unwrap_or(usize::MAX);
++        self.data_stream
++            .resize(len.min(self.filled.saturating_add(left)), 0);
+ 
+-        if self.remaining_bytes < usize::MAX as u64
+-            && self.filled.saturating_add(self.remaining_bytes as usize) < self.data_stream.len()
+-        {
+-            self.data_stream
+-                .resize(self.filled + self.remaining_bytes as usize, 0);
+-        }
+-
+         let old_filled = self.filled;
+         let ret = f(&mut UnfilterBuf {
+             buffer: &mut self.data_stream,
+@@ -266,12 +296,19 @@
          debug_assert!(self.mutable_len_of_curr_row() >= rowlen);
  
          let filter = self.curr_row_filter()?;

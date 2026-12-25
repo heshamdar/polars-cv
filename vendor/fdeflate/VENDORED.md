@@ -20,19 +20,25 @@ crate forbids. None changes what a stream inflates to or whether it is refused.
   afterwards, in order. The lanes stop before anything unusual, which is then the
   release's loops to decode, or to refuse. They are not asked for blocks with
   fixed codes, with codes nearly all of one length (noise), or with more than six
-  bytes to a bit (flat images and masks): there they are no faster.
+  bytes to a bit (flat images and masks): there they are no faster. Where most of
+  them do not fall into step, or blocks are too short to build tables for, they
+  leave the next ones alone, for longer each time.
 - **An error is returned once the output before it has been**, not in its place:
-  a caller that inflates 64 KiB at a time still gets all that is whole. `read` can
-  return before it is at the end of its input or its output.
+  a caller that inflates 64 KiB at a time still gets all that is whole, and one
+  that stops when it has enough does not hear of an error after that. A wrong
+  checksum still comes at once. `read` can return before it is at the end of its
+  input or its output.
 - **The main loop** keeps its state in locals and takes up to four table entries
   from the bits it has; runs and short matches are written by the loop itself,
   without a call to `memset` or `memcpy`.
 
 One core of an Apple M4 Max, us to inflate a 640x480 photo, with 0.3.7 as released
 and now: written by Pillow 1030 and 540, by OpenCV 1120 and 510, 16-bit gray 630
-and 310.
+and 310. Of 1,914 streams of 78 kinds, from photos to masks and from one block to
+one every 100 bytes, all take 0.7 of the release's time or less together, 38 are
+over 5% slower, and a mask of 8 KB is the slowest at 1.3 times.
 
-When these were written, 28,000 streams of random codes, whole and in pieces of
-any size, and 168,000 damaged ones came out as from the release, with overflow
-checks on for a third. Guarded by `view-buffer/tests/it/inflate.rs` and the PNG
+When these were written, 60,000 streams of random codes, whole and in pieces of
+any size, and over two million damaged ones came out as from the release, a third
+with overflow checks on. Guarded by `view-buffer/tests/it/inflate.rs` and the PNG
 tests of `view-buffer` and `polars-cv`.

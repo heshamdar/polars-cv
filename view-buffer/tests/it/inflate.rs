@@ -128,6 +128,29 @@ impl Stream {
         }
     }
 
+    /// A match by the symbols of its length and distance, both as far on as it happens.
+    fn a_match(
+        &mut self,
+        random: &mut Random,
+        codes: [&[(usize, u32)]; 2],
+        symbol: usize,
+        far: usize,
+    ) {
+        let ((length, extra), distance) = (LENGTHS[symbol - 257], distance(far));
+        self.symbol(codes[0], symbol);
+        let more = random.below(1 << extra);
+        self.put(more, extra);
+        self.symbol(codes[1], far);
+        let most = (self.output.len() - distance.0).min((1 << distance.1) - 1);
+        let further = random.below(most + 1);
+        self.put(further, distance.1);
+        for _ in 0..length + more {
+            self.output
+                .push(self.output[self.output.len() - distance.0 - further]);
+        }
+        self.end_symbol();
+    }
+
     /// A block with codes of its own and about `count` symbols.
     fn block(&mut self, random: &mut Random, count: usize, last: bool) {
         let mut lengths = [0; 288 + 32];
@@ -167,13 +190,8 @@ impl Stream {
                 }
             }
             let far = random.below(used);
-            let (length, distance) = match symbol.checked_sub(257) {
-                Some(length) if distance(far).0 <= self.output.len() => {
-                    (LENGTHS[length], distance(far))
-                }
-                _ => ((0, 0), (0, 0)),
-            };
-            if length.0 == 0 || random.below(100) >= share {
+            let is_match = symbol > 256 && distance(far).0 <= self.output.len();
+            if !is_match || random.below(100) >= share {
                 if symbol < 256 {
                     self.symbol(&literal_codes, symbol);
                     self.output.push(symbol as u8);
@@ -181,21 +199,16 @@ impl Stream {
                 }
                 continue;
             }
-            self.symbol(&literal_codes, symbol);
-            let more = random.below(1 << length.1);
-            self.put(more, length.1);
-            self.symbol(&distance_codes, far);
-            let most = (self.output.len() - distance.0).min((1 << distance.1) - 1);
-            let further = random.below(most + 1);
-            self.put(further, distance.1);
-            for _ in 0..length.0 + more {
-                self.output
-                    .push(self.output[self.output.len() - distance.0 - further]);
-            }
-            self.end_symbol();
+            self.a_match(random, [&literal_codes, &distance_codes], symbol, far);
         }
         self.symbol(&literal_codes, 256);
         self.end_symbol();
+    }
+
+    /// The end of the stream after its last block. The checksum is not looked at.
+    fn end(&mut self) {
+        self.put(0, 7);
+        self.bytes.extend([0; 4]);
     }
 
     fn random(random: &mut Random) -> Stream {
@@ -208,9 +221,7 @@ impl Stream {
             let count = random.pick(&[count, count, count / 3]);
             stream.block(random, count, block + 1 == blocks);
         }
-        // The checksum, which is not looked at.
-        stream.put(0, 7);
-        stream.bytes.extend([0; 4]);
+        stream.end();
         stream
     }
 }
@@ -224,8 +235,10 @@ fn inflate(bytes: &[u8], random: &mut Random) -> (Vec<u8>, Option<DecompressionE
     let (mut piece, mut room, often) = (0, 0, random.pick(&[1, 30]));
     while !decompressor.is_done() {
         if piece == 0 || random.below(often) == 0 {
-            piece = random.pick(&[usize::MAX / 2, 1 << 16, 8192, 2500]);
-            room = random.pick(&[1 << 21, 1 << 16, 8192, 300]);
+            // Less than the last time now and then.
+            let some = random.below(bytes.len());
+            piece = random.pick(&[usize::MAX / 2, 1 << 16, 8192, 2500, some]);
+            room = random.pick(&[1 << 21, 1 << 16, 8192, 300, 40]);
         }
         output.resize(written + room, 0);
         let end = bytes.len().min(read + piece);
@@ -255,6 +268,88 @@ fn a_stream_inflates_to_its_bytes() {
             assert_eq!(error, None, "stream {at}");
             assert!(output == stream.output, "stream {at}");
         }
+    }
+}
+
+/// Three lookups take in 64 bits here, and most guesses come to the block's end at
+/// once, as its code is one bit. Once the first lane took in more bits than it can
+/// count with the last of these seeds.
+#[test]
+fn symbols_of_many_bits_inflate_to_their_bytes() {
+    for seed in (0..40).chain([1548, 1946, 3452, 4425, 4767, 7401]) {
+        let mut random = Random(seed);
+        let mut lengths = [0; 320];
+        let (literals, distances) = lengths.split_at_mut(288);
+        let symbols = [256, 0, 257, 1, 2, 3, 4, 258, 259, 260, 281, 282];
+        for (symbol, length) in symbols.into_iter().zip((1..=11).chain([11])) {
+            literals[symbol] = length;
+        }
+        for (symbol, length) in (0..10).chain([28, 29]).zip((1..=11).chain([11])) {
+            distances[symbol] = length;
+        }
+        let mut stream = Stream::default();
+        stream.put(0x78, 8);
+        stream.put(0x9c, 8);
+        stream.header(&lengths, true);
+        let (literals, distances) = (codes(&lengths[..288]), codes(&lengths[288..]));
+        let codes = [&literals[..], &distances[..]];
+        stream.symbol(codes[0], 0);
+        stream.output.push(0);
+        while stream.output.len() < 34_000 {
+            stream.a_match(&mut random, codes, 281, 0);
+        }
+        for _ in 0..8 + random.below(60) {
+            let share = random.pick(&[0, 20, 50, 80, 100, 100]);
+            for _ in 0..random.below(600) {
+                match random.below(100) < share {
+                    true => stream.a_match(&mut random, codes, 281, 29),
+                    false => stream.a_match(&mut random, codes, 257, 0),
+                }
+            }
+        }
+        stream.symbol(codes[0], 256);
+        stream.end();
+        let (output, error) = inflate(&stream.bytes, &mut Random(seed));
+        assert_eq!(error, None, "seed {seed}");
+        assert!(output == stream.output, "seed {seed}");
+    }
+}
+
+/// What had no room is kept for the next call, which may have less input: not all
+/// of the code that ends the block.
+#[test]
+fn input_may_be_shorter_than_before() {
+    let mut random = Random(16);
+    for at in 0..300 {
+        let mut stream = Stream::default();
+        stream.put(0x78, 8);
+        stream.put(0x9c, 8);
+        stream.block(&mut random, 12_000, false);
+        let [.., (before, written), (after, _)] = stream.ends[..] else {
+            continue;
+        };
+        stream.block(&mut random, 300, true);
+        stream.end();
+        let mut decompressor = Decompressor::new();
+        decompressor.ignore_adler32();
+        let mut output = vec![0; stream.output.len() + 1];
+        // All of it with too little room, then up to somewhere in that code.
+        let cut = before / 8 + random.below(after / 8 - before / 8 + 1);
+        let mut calls = [(stream.bytes.len(), written * 9 / 10), (cut, output.len())].into_iter();
+        let (mut read, mut written) = (0, 0);
+        while !decompressor.is_done() {
+            let (end, room) = calls.next().unwrap_or((stream.bytes.len(), output.len()));
+            let (more_read, more_written) = decompressor
+                .read(
+                    &stream.bytes[read..end.max(read)],
+                    &mut output[..room],
+                    written,
+                    false,
+                )
+                .unwrap_or_else(|error| panic!("stream {at}: {error:?}"));
+            (read, written) = (read + more_read, written + more_written);
+        }
+        assert!(output[..written] == stream.output, "stream {at}");
     }
 }
 

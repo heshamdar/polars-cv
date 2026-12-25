@@ -8,15 +8,23 @@ vendored.
 
 ## Local changes
 
-None changes a pixel, or which files are refused; of a damaged file as many rows
-come out before the error, or more. With the inflater's changes a whole photo
-decodes 2 to 2.4 times as fast on one core of an Apple M4 Max, 11 megapixels 2.2
-to 2.8 times.
+None changes a pixel of a sound file. Of a damaged one
+
+- what is wrong after the last pixel is not reported: the inflater gives the
+  pixels first, and the release looks no further than the chunk they end in;
+- as many rows come out before the error, or more, but for a few files in 100,000
+  that lose up to 33 KiB of them;
+- one in 100,000 that is cut short inside its last symbols, in chunks of a few
+  bytes, is refused, which the release decodes.
+
+With the inflater's changes a whole photo decodes 2 to 2.4 times as fast on one
+core of an Apple M4 Max, 11 megapixels 2.2 to 2.8 times.
 
 - **Chunks joined** (`src/decoder/stream.rs`): most encoders put 8 KiB of data in
   an `IDAT` chunk, and the inflater is the faster the more it has at once. Where the
   reader's buffer has several chunks whole, and their checksums are right, their
-  data goes to it in one piece, 256 KiB at most.
+  data goes to it in one piece, 256 KiB at most. Not if it is to look at the
+  Adler-32 checksum, which `image` and polars-cv leave alone.
 - **64 KiB inflated at a time**, not 8 (`src/decoder/unfiltering_buffer.rs`). Both
   on Apple silicon, for its inflater.
 - **Four rows at a time**, 3 to 4 times as fast (new `src/filter/neon.rs`, called from

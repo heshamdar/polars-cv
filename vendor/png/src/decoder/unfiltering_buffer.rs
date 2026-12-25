@@ -218,16 +218,11 @@ impl UnfilteringBuffer {
             self.shift_buffer_left(discard_size);
         }
 
-        if self.filled + Self::GROWTH_BYTES > self.data_stream.len() {
-            self.data_stream.resize(self.filled + Self::GROWTH_BYTES, 0);
-        }
-
-        if self.remaining_bytes < usize::MAX as u64
-            && self.filled.saturating_add(self.remaining_bytes as usize) < self.data_stream.len()
-        {
-            self.data_stream
-                .resize(self.filled + self.remaining_bytes as usize, 0);
-        }
+        // Room for the next bytes, but not past the end of the frame.
+        let len = (self.filled + Self::GROWTH_BYTES).max(self.data_stream.len());
+        let left = usize::try_from(self.remaining_bytes).unwrap_or(usize::MAX);
+        self.data_stream
+            .resize(len.min(self.filled.saturating_add(left)), 0);
 
         let old_filled = self.filled;
         let ret = f(&mut UnfilterBuf {

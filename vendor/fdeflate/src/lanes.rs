@@ -45,6 +45,14 @@ const LEAST_BITS: usize = 1_200;
 const ROUND: usize = 28 + 20 + 28;
 /// Rounds in which a lane has to meet the next one. Most do in about ten.
 const MOST_TO_MEET: usize = 256;
+/// Lookups in which most lanes have met, whether or not they pair the literals alike.
+const PAIRED: usize = 64;
+/// Bits that lanes start at multiples of: 2, 3, 4, 5, 6, 10 and 12 divide it.
+const STRIDE: usize = 60;
+/// Symbols of a block with fewer of which building the tables takes longer than they save.
+const FEWEST_SYMBOLS: usize = 700;
+/// Blocks that are left alone at most after ones that the lanes were of no use for.
+const LONGEST_PAUSE: usize = 64;
 /// Rounds the lanes run at least between two looks at how far they are.
 const LEAST_ROUNDS: usize = 5;
 
@@ -134,7 +142,9 @@ impl Lane {
     fn rounds_left(&self, number: usize) -> usize {
         let literals = (number + 1) * LITERALS_EACH - literals(self.sum);
         let words = (number + 1) * WORDS_EACH - words(self.sum);
-        (literals.saturating_sub(2) / 6).min(words.saturating_sub(2) / 3)
+        // As many bits as its sum can still count.
+        let bits = TABLE as usize - 1 - taken(self.sum);
+        (literals.saturating_sub(2) / 6).min(words.saturating_sub(2) / 3).min(bits / ROUND)
     }
 }
 
@@ -164,6 +174,7 @@ impl OnDemand {
         self.0.get_or_insert_with(|| {
             let mut lanes = LAST.take().unwrap_or_else(|| Box::new(Lanes::new()));
             (lanes.last_symbols, lanes.correction) = (0, 256);
+            (lanes.trust, lanes.pause, lanes.wait) = (0, 0, 0);
             lanes
         })
     }
@@ -219,6 +230,15 @@ pub(crate) struct Lanes {
     last_symbols: usize,
     /// Bits of the block so far.
     bits: usize,
+    /// Literals and words of the block so far.
+    used: (usize, usize),
+    /// Bits a lane is given at most: twice as many each time that most lanes of a stretch have met
+    /// the next one, half as many when they have not. Under [`LEAST_BITS`] they are of no use.
+    trust: usize,
+    /// How many blocks are left alone after one that they are of no use for, twice as many each
+    /// time, and how many more are to be now.
+    pause: usize,
+    wait: usize,
     /// Bits to 256 symbols: what the lengths of the block's codes say, and what it is so far.
     expected: usize,
     bits_to_symbols: usize,
@@ -268,6 +288,10 @@ impl Lanes {
             symbols: 0,
             last_symbols: 0,
             bits: 0,
+            used: (0, 0),
+            trust: 0,
+            pause: 0,
+            wait: 0,
             expected: 1,
             bits_to_symbols: 0,
             correction: 256,
@@ -284,6 +308,12 @@ impl Lanes {
     /// faster.
     pub(crate) fn start(&mut self, lengths: &[u8; 320]) -> bool {
         (self.symbols, self.bits, self.decoded) = (0, 0, Decoded::default());
+        self.used = (0, 0);
+        if self.wait > 0 {
+            self.wait -= 1;
+            return false;
+        }
+        self.trust = self.trust.max(2 * LEAST_BITS);
         let (literals, distances) = lengths.split_at(288);
 
         // What a symbol takes in on average, and what comes of it, both in 2^15ths.
@@ -426,12 +456,16 @@ impl Lanes {
         mut index: usize,
     ) -> (usize, usize, Stop) {
         let mut position = 0;
-        if self.decoded.len() > held + input.len() * 8 {
+        let end = if self.decoded.stop == Some(Stop::End) { self.end.1 as usize } else { 0 };
+        if self.decoded.len() + end > held + input.len() * 8 {
             self.decoded = Decoded::default();
         }
         loop {
             // As much of the input as this stretch needs, in the window.
             if self.decoded.lanes.is_empty() {
+                if self.trust < LEAST_BITS {
+                    return (position, index, Stop::Symbol);
+                }
                 let (start, bytes) = match position < held {
                     true => {
                         self.window[..8].copy_from_slice(&(bits << (64 - held)).to_le_bytes());
@@ -452,6 +486,8 @@ impl Lanes {
                 position += bit - self.decoded.bit;
                 self.bits += bit - self.decoded.bit;
                 self.symbols += literals(done) - literals(from) + (words(done) - words(from)) / 2;
+                self.used.0 += literals(done) - literals(from);
+                self.used.1 += words(done) - words(from);
                 (self.decoded.bit, index) = (bit, new_index);
                 if done & COUNTS != lane.sum & COUNTS {
                     self.decoded.lanes.push((lane, done & COUNTS));
@@ -465,6 +501,10 @@ impl Lanes {
                 Some(Stop::End) => {
                     self.correction = (self.bits_to_symbols * 256 / self.expected).clamp(128, 512);
                     self.last_symbols = self.symbols;
+                    match self.symbols < FEWEST_SYMBOLS {
+                        true => self.rest(),
+                        false => self.pause = 0,
+                    }
                     return (position + self.end.1 as usize, index, Stop::End);
                 }
                 Some(Stop::Input) if !self.decoded.is_all => {}
@@ -472,6 +512,12 @@ impl Lanes {
                 None => {}
             }
         }
+    }
+
+    /// Leave the next blocks alone.
+    fn rest(&mut self) {
+        self.pause = (2 * self.pause).clamp(1, LONGEST_PAUSE);
+        self.wait = self.pause;
     }
 
     /// How many bits to decode at once: as many as the lanes have room for, but not more than are
@@ -486,7 +532,13 @@ impl Lanes {
                 (more * self.bits_to_symbols / 256).max(LANES * LEAST_BITS)
             }
         };
-        left.clamp(LEAST_BITS, LANES * MOST_BITS)
+        // Nor more than a lane has room for, by what the block has been like so far.
+        let room = |each: usize, used: usize| match used {
+            0 => MOST_BITS,
+            _ => each * 7 / 8 * self.bits / used,
+        };
+        let most = room(LITERALS_EACH, self.used.0).min(room(WORDS_EACH, self.used.1));
+        left.clamp(LEAST_BITS, LANES * most.clamp(LEAST_BITS, self.trust))
     }
 
     /// Decode about as many bits as `stretch`, from bit `start` of the window on, whose input ends
@@ -495,7 +547,9 @@ impl Lanes {
         // The lanes look where they are only now and then, so they stay away from the end.
         let stretch = stretch.min(end.saturating_sub(start + TAIL));
         let count = (stretch / LEAST_BITS).clamp(1, LANES);
-        let part = stretch / count;
+        // Where a number divides the lengths of all codes, a lane that does not start at a multiple
+        // of it never falls into step.
+        let part = (stretch / count + STRIDE / 2) / STRIDE * STRIDE;
         let guesses: [Lane; LANES] = std::array::from_fn(|lane| Lane::new(lane, start + lane * part));
         let mut lanes = guesses;
         if stretch > 0 {
@@ -533,6 +587,15 @@ impl Lanes {
             None if left < 48 => Some(Stop::Input),
             None => Some(Stop::Symbol),
         };
+        if stop != Some(Stop::End) && count > 1 {
+            self.trust = match 2 * decoded.len() > count {
+                true => (2 * self.trust).min(MOST_BITS),
+                false => self.trust / 2,
+            };
+            if self.trust < LEAST_BITS {
+                self.rest();
+            }
+        }
         // The next one comes last.
         decoded.reverse();
         Decoded { lanes: decoded, bit: start, stop, is_all: true }
@@ -564,13 +627,18 @@ impl Lanes {
             for (number, lane) in lanes.iter_mut().enumerate() {
                 if going[number] {
                     let moved = all[number].bit() - lane.bit();
-                    (bits, count) = (bits + moved, count + rounds);
+                    // One that came to no code says nothing about the others.
+                    if moved > 2 * rounds {
+                        (bits, count) = (bits + moved, count + rounds);
+                    }
                     *lane = all[number];
                     let has_room = lane.rounds_left(number) >= LEAST_ROUNDS;
                     going[number] = moved > 0 && has_room && lane.bit() < own_end(number);
                 }
             }
-            self.bits_to_rounds = (bits * 16 / count.max(1)).max(16);
+            if count > 0 {
+                self.bits_to_rounds = bits * 16 / count;
+            }
         }
     }
 
@@ -599,6 +667,19 @@ impl Lanes {
         look_up(&self.entries, &mut self.literals, &mut self.words, &mut lane.sum, &mut bits)
     }
 
+    /// The same, but of two literals only the first: lanes that pair them differently would not meet.
+    fn step_one(&mut self, lane: &mut Lane) -> bool {
+        let before = lane.sum;
+        if !self.step(lane) {
+            return false;
+        }
+        if literals(lane.sum) == literals(before) + 2 {
+            let length = self.lengths[usize::from(self.literals[literals(before)])];
+            lane.sum = (before & COUNTS) + Entry::from(length) + LITERAL;
+        }
+        true
+    }
+
     /// Where a lane between two symbols is after the next one, or after two literals.
     fn symbol(&mut self, mut lane: Lane, number: usize) -> Option<Lane> {
         while lane.rounds_left(number) > 0 && self.step(&mut lane) {
@@ -617,7 +698,7 @@ impl Lanes {
         let mut again = start;
         // Both have room for as many steps.
         let most = lane.rounds_left(number).min(MOST_TO_MEET);
-        for _ in 0..3 * most {
+        for lookup in 0..3 * most {
             let (bit, next_bit) = (lane.bit(), again.bit());
             if next_bit > to.bit() {
                 return None;
@@ -625,7 +706,12 @@ impl Lanes {
             if bit == next_bit && lane.is_between() && again.is_between() {
                 return Some(next.sum + (again.sum & COUNTS) - start.sum);
             }
-            if !self.step(if bit < next_bit { lane } else { &mut again }) {
+            let behind = if bit < next_bit { &mut *lane } else { &mut again };
+            let has_code = match lookup < PAIRED {
+                true => self.step(behind),
+                false => self.step_one(behind),
+            };
+            if !has_code {
                 return None;
             }
         }
