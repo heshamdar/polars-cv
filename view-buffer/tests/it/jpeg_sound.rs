@@ -528,8 +528,7 @@ fn threads_that_share_an_image_give_the_pixels_of_decode() {
     for at in 0..12 {
         let file = large_file(&mut random, 1000 + at);
         let bytes = file.write();
-        let other = outputs().nth(1 + at % 7).unwrap();
-        for output in [(ColorSpace::RGB, None), other] {
+        for output in [(ColorSpace::RGB, None), (ColorSpace::Luma, None)] {
             let decode = |team: &dyn Team| {
                 decoder(&bytes, output)
                     .unwrap()
@@ -545,6 +544,11 @@ fn threads_that_share_an_image_give_the_pixels_of_decode() {
                 assert!(pieces >= 6, "file {at} was not shared: {pieces} pieces");
             }
         }
+        // An output of reduced size is asked for to save memory.
+        let (threads, reduced) = (Threads(16, AtomicUsize::new(0)), Some(JpegScale::Half));
+        let mut asked = decoder(&bytes, (ColorSpace::RGB, reduced)).unwrap();
+        assert!(asked.decode_sound(&threads).is_some());
+        assert_eq!(threads.1.into_inner(), 0);
         kinds.insert((file.components, file.sampling, file.interval > 0));
     }
     assert!(kinds.len() > 6, "{kinds:?}");
@@ -573,7 +577,7 @@ fn a_damaged_file_that_is_shared_has_the_pixels_of_decode_or_is_left_to_it() {
                 _ => (random.below(length / part) * part + random.below(2000)).min(length - 1),
             };
             damage(&mut random, &mut bytes, scan + place);
-            let output = (ColorSpace::RGB, Some(JpegScale::Eighth));
+            let output = (random.pick(&[ColorSpace::RGB, ColorSpace::Luma]), None);
             let Some(mut asked) = decoder(&bytes, output) else {
                 continue;
             };

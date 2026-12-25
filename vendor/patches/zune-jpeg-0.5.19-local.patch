@@ -43,7 +43,7 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  level = "warn"
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-25 10:06:35
++++ b/VENDORED.md	2026-12-25 11:04:35
 @@ -0,0 +1,102 @@
 +# Vendored `zune-jpeg` 0.5.19
 +
@@ -92,8 +92,8 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +    from a guess, the stretches are joined, and bands of rows are rendered. 11
 +    megapixels take 2.1 ms on 14 cores. That holds the image's coefficients: as
 +    much memory as its pixels, or twice that where chroma is not subsampled. An
-+    image is not shared where they would take over 256 MB, or 64 MB for an output
-+    of reduced size.
++    image is not shared where they would take over 256 MB, nor for an output of
++    reduced size.
 +
 +  Left to `decode`, as they gain nothing: gray images up to 64x64 pixels, 4:2:0
 +  ones up to 80x80, or 112x112 if they have other tables than the last one, and
@@ -5918,8 +5918,8 @@ diff -ruN a/src/sound/scans.rs b/src/sound/scans.rs
 +}
 diff -ruN a/src/sound.rs b/src/sound.rs
 --- a/src/sound.rs	1970-01-01 09:00:00
-+++ b/src/sound.rs	2026-12-25 10:05:25
-@@ -0,0 +1,527 @@
++++ b/src/sound.rs	2026-12-25 11:04:35
+@@ -0,0 +1,524 @@
 +//! A sound file, from its scans to its pixels (polars-cv vendoring).
 +//!
 +//! [`JpegDecoder::decode_sound`] gives the pixels [`JpegDecoder::decode`] does in
@@ -5977,9 +5977,6 @@ diff -ruN a/src/sound.rs b/src/sound.rs
 +/// megapixel's, a decode is over in a millisecond. With more the coefficients,
 +/// which are then held all at once, would take over 256 MB.
 +const LARGE: Range<usize> = 24_000..2 << 20;
-+/// The same where the output is smaller than the image, and so are the pixels
-+/// beside which the coefficients are held.
-+const LARGE_REDUCED: Range<usize> = 24_000..2 << 18;
 +
 +/// A file [`JpegDecoder::decode_sound`] is for, as its headers have it, and what
 +/// is asked of it.
@@ -6192,9 +6189,9 @@ diff -ruN a/src/sound.rs b/src/sound.rs
 +        if room.data.len() * 8 < total * FEWEST_BITS {
 +            return None;
 +        }
++        // Not for an output of reduced size, which is asked for to save memory.
 +        let is_whole = frame.components[0].size == (8, 8);
-+        let large = if is_whole { LARGE } else { LARGE_REDUCED };
-+        if large.contains(&total) && team.size() > 1 {
++        if is_whole && LARGE.contains(&total) && team.size() > 1 {
 +            if let Some(stored) = Stored::decode(team, room, &blocks, total, interval) {
 +                return frame.decode_stored(team, &stored.ok()?);
 +            }

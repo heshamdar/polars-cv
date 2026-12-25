@@ -45,8 +45,8 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
     from a guess, the stretches are joined, and bands of rows are rendered. 11
     megapixels take 2.1 ms on 14 cores. That holds the image's coefficients: as
     much memory as its pixels, or twice that where chroma is not subsampled. An
-    image is not shared where they would take over 256 MB, or 64 MB for an output
-    of reduced size.
+    image is not shared where they would take over 256 MB, nor for an output of
+    reduced size.
 
   Left to `decode`, as they gain nothing: gray images up to 64x64 pixels, 4:2:0
   ones up to 80x80, or 112x112 if they have other tables than the last one, and

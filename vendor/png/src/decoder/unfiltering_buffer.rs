@@ -179,11 +179,15 @@ impl UnfilteringBuffer {
     }
 
     /// Whether `unfilter_curr_row_in_place` could take several rows at once if more of the
-    /// `rows_left` rows of the frame were mutable.
+    /// `rows_left` rows of the frame were mutable. Not if one that has begun has a bad filter.
     pub fn wants_more_rows(&self, rowlen: usize, rows_left: usize) -> bool {
         self.starts_batch()
             && rows_left >= self.batch
             && self.mutable_len_of_curr_row() / rowlen < self.batch
+            && self.data_stream[self.current_start..self.filled]
+                .chunks(rowlen)
+                .take(self.batch)
+                .all(|row| RowFilter::from_u8(row[0]).is_some())
     }
 
     /// Runs `f` on the underlying buffer.

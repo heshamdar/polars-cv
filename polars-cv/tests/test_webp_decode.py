@@ -62,31 +62,38 @@ def test_lossy_webp_is_libwebps(size: tuple[int, int], kind: str, quality: int) 
 
 
 @plugin_required
-@pytest.mark.parametrize(
-    ("filtering", "axes"),
-    [("none", None), ("horizontal", [1]), ("vertical", [0]), ("gradient", [0, 1])],
-)
-def test_lossy_webp_with_alpha_is_libwebps(
-    filtering: str, axes: list[int] | None
-) -> None:
-    """The alpha plane with each of its filters. libwebp takes the one that suits
-    the content: none for noise, else the one that undoes the sums along ``axes``."""
-    rng = np.random.default_rng(2)
-    alpha = (
-        rng.integers(0, 256, (38, 53))
-        if axes is None
-        else rng.integers(-3, 4, (38, 53))
-    )
-    for axis in axes or []:
-        alpha = alpha.cumsum(axis)
-    alpha = (alpha % 256).astype(np.uint8)[..., None]
+def test_lossy_webp_with_alpha_is_libwebps() -> None:
+    color, alpha = _content("smooth", 53, 38), _content("noise", 53, 38)[..., :1]
     buf = io.BytesIO()
-    Image.fromarray(np.concatenate([_content("smooth", 53, 38), alpha], axis=-1)).save(
+    Image.fromarray(np.concatenate([color, alpha], axis=-1)).save(
         buf, "WEBP", quality=60
     )
-    data = buf.getvalue()
-    chosen = data[data.index(b"ALPH") + 8] >> 2 & 3
-    assert ["none", "horizontal", "vertical", "gradient"][chosen] == filtering
+    _assert_decodes_like_libwebp(buf.getvalue())
+
+
+def _chunk(name: bytes, data: bytes) -> bytes:
+    return name + struct.pack("<I", len(data)) + data + b"\0" * (len(data) % 2)
+
+
+@plugin_required
+@pytest.mark.parametrize("filtering", [0, 1, 2, 3])
+@pytest.mark.parametrize("size", [(1, 1), (1, 9), (9, 1), (53, 38)])
+def test_every_alpha_filter_is_undone_as_by_libwebp(
+    size: tuple[int, int], filtering: int
+) -> None:
+    """None, horizontal, vertical and gradient, over any bytes: the plane is stored
+    as it is, which encoders do not, so that none of it hangs on what they choose."""
+    (width, height), buf = size, io.BytesIO()
+    Image.fromarray(_content("smooth", *size)).save(buf, "WEBP", quality=60)
+    residues = np.random.default_rng(filtering).integers(0, 256, width * height)
+    flags = struct.pack("<I", 0x10) + (width - 1).to_bytes(3, "little")
+    chunks = (
+        _chunk(b"VP8X", flags + (height - 1).to_bytes(3, "little"))
+        + _chunk(b"ALPH", bytes([filtering << 2]) + residues.astype(np.uint8).tobytes())
+        + buf.getvalue()[12:]
+    )
+    data = _chunk(b"RIFF", b"WEBP" + chunks)
+    assert Image.open(io.BytesIO(data)).mode == "RGBA"
     _assert_decodes_like_libwebp(data)
 
 

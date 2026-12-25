@@ -55,9 +55,6 @@ const MOST_BYTES_A_BLOCK: usize = 256;
 /// megapixel's, a decode is over in a millisecond. With more the coefficients,
 /// which are then held all at once, would take over 256 MB.
 const LARGE: Range<usize> = 24_000..2 << 20;
-/// The same where the output is smaller than the image, and so are the pixels
-/// beside which the coefficients are held.
-const LARGE_REDUCED: Range<usize> = 24_000..2 << 18;
 
 /// A file [`JpegDecoder::decode_sound`] is for, as its headers have it, and what
 /// is asked of it.
@@ -270,9 +267,9 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         if room.data.len() * 8 < total * FEWEST_BITS {
             return None;
         }
+        // Not for an output of reduced size, which is asked for to save memory.
         let is_whole = frame.components[0].size == (8, 8);
-        let large = if is_whole { LARGE } else { LARGE_REDUCED };
-        if large.contains(&total) && team.size() > 1 {
+        if is_whole && LARGE.contains(&total) && team.size() > 1 {
             if let Some(stored) = Stored::decode(team, room, &blocks, total, interval) {
                 return frame.decode_stored(team, &stored.ok()?);
             }
