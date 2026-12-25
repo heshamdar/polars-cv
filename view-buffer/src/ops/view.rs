@@ -311,7 +311,7 @@ impl ViewOp {
         // Within a padded window's own extent, a `u32`.
         let pad = fill
             .map(|value| (pt as u32, pb as u32, pl as u32, pr as u32, value))
-            .filter(|&(t, b, l, r, _)| t + b + l + r > 0);
+            .filter(|&(t, b, l, r, _)| [t, b, l, r] != [0; 4]);
         Some(Placement { start, end, pad })
     }
 }

@@ -6103,8 +6103,8 @@ diff -ruN a/src/sound/scans.rs b/src/sound/scans.rs
 +}
 diff -ruN a/src/sound.rs b/src/sound.rs
 --- a/src/sound.rs	1970-01-01 09:00:00
-+++ b/src/sound.rs	2026-12-25 17:57:30
-@@ -0,0 +1,641 @@
++++ b/src/sound.rs	2026-12-25 22:20:50
+@@ -0,0 +1,644 @@
 +//! A sound file, from its scans to its pixels (polars-cv vendoring).
 +//!
 +//! [`JpegDecoder::decode_sound`] gives the pixels [`JpegDecoder::decode`] does in
@@ -6165,9 +6165,11 @@ diff -ruN a/src/sound.rs b/src/sound.rs
 +const FEWEST_BLOCKS: usize = 4;
 +/// Bytes a block can take: 64 codes of 16 bits, and as many bits of its values.
 +const MOST_BYTES_A_BLOCK: usize = 256;
-+/// The blocks of an image that is shared between threads. With fewer, about a
-+/// megapixel's, a decode is over in a millisecond. With more the coefficients,
-+/// which are then held all at once, would take over 256 MB.
++/// How many blocks are worth sharing between threads, and how many an image may have
++/// for it. A decode of fewer, about a megapixel's, is over in a millisecond. The
++/// coefficients of more, which are then held all at once, would take over 256 MB, and
++/// those held for a window can be most of the image's: where it ends in the scan is a
++/// guess, and rows of plain sky take few bytes.
 +const LARGE: Range<usize> = 24_000..2 << 20;
 +
 +/// A file [`JpegDecoder::decode_sound`] is for, as its headers have it, and what
@@ -6425,7 +6427,8 @@ diff -ruN a/src/sound.rs b/src/sound.rs
 +        let count = Count { total, wanted: frame.last_row() * to_a_row, interval };
 +        // Not for an output of reduced size, which is asked for to save memory.
 +        let is_whole = frame.components[0].size == (8, 8);
-+        if is_whole && LARGE.contains(&count.wanted) && team.size() > 1 {
++        let is_large = count.wanted >= LARGE.start && total < LARGE.end;
++        if is_whole && is_large && team.size() > 1 {
 +            if let Some(stored) = Stored::decode(team, room, &blocks, count) {
 +                return frame.decode_stored(team, &stored.ok()?);
 +            }

@@ -814,6 +814,44 @@ fn a_shared_window_ends_inside_a_restart_interval() {
     }
 }
 
+/// A window of an image that is too large to share is decoded by one thread, as the
+/// image is, though its own blocks are few enough: where the first rows take few
+/// bytes, as a plain sky does, the threads would hold many times as many.
+#[test]
+fn a_window_of_an_image_too_large_to_share_is_decoded_alone() {
+    // A row of MCUs over and over, with a restart marker after each.
+    let mut file = large_file(&mut Random(12), 16_000, 1);
+    let to_a_row = file.blocks.len();
+    file.interval = to_a_row / File::mcu(file.components, file.sampling).len();
+    let row = file.write();
+    let segment = |marker: u8| row.windows(2).position(|pair| pair == [0xFF, marker]);
+    let height = segment(0xC0).unwrap() + 5;
+    let scan = segment(0xDA).unwrap() + 8 + 2 * file.components;
+    let window = [0..(2 * LARGE).div_ceil(to_a_row) * file.height, 0..100];
+    let ask = |rows: usize| {
+        let mut bytes = row[..scan].to_vec();
+        bytes[height..height + 2].copy_from_slice(&((rows * file.height) as u16).to_be_bytes());
+        for at in 0..rows {
+            bytes.extend(&row[scan..row.len() - 2]);
+            bytes.extend([0xFF, 0xD0 + at as u8 % 8]);
+        }
+        *bytes.last_mut().unwrap() = 0xD9;
+        let mut asked = JpegDecoder::new(ZCursor::new(&bytes[..]));
+        asked.decode_headers().unwrap();
+        let team = Noted(Mutex::new(Vec::new()));
+        let pixels = asked.decode_sound(Some(window.clone()), &team);
+        (
+            pixels.expect("a sound file"),
+            team.0.into_inner().unwrap().len(),
+        )
+    };
+    // Coefficients of 256 MB.
+    let most = (2 << 20) / to_a_row;
+    let (pixels, times) = ask(most / 2);
+    assert_eq!(times, 3);
+    assert!(ask(most + 1) == (pixels, 0));
+}
+
 /// Damage in a file that threads share: the pixels are those of `decode`, or it is
 /// left to that.
 #[test]

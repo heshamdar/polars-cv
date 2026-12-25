@@ -58,9 +58,11 @@ const FEWEST_BITS: usize = 8;
 const FEWEST_BLOCKS: usize = 4;
 /// Bytes a block can take: 64 codes of 16 bits, and as many bits of its values.
 const MOST_BYTES_A_BLOCK: usize = 256;
-/// The blocks of an image that is shared between threads. With fewer, about a
-/// megapixel's, a decode is over in a millisecond. With more the coefficients,
-/// which are then held all at once, would take over 256 MB.
+/// How many blocks are worth sharing between threads, and how many an image may have
+/// for it. A decode of fewer, about a megapixel's, is over in a millisecond. The
+/// coefficients of more, which are then held all at once, would take over 256 MB, and
+/// those held for a window can be most of the image's: where it ends in the scan is a
+/// guess, and rows of plain sky take few bytes.
 const LARGE: Range<usize> = 24_000..2 << 20;
 
 /// A file [`JpegDecoder::decode_sound`] is for, as its headers have it, and what
@@ -318,7 +320,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         let count = Count { total, wanted: frame.last_row() * to_a_row, interval };
         // Not for an output of reduced size, which is asked for to save memory.
         let is_whole = frame.components[0].size == (8, 8);
-        if is_whole && LARGE.contains(&count.wanted) && team.size() > 1 {
+        let is_large = count.wanted >= LARGE.start && total < LARGE.end;
+        if is_whole && is_large && team.size() > 1 {
             if let Some(stored) = Stored::decode(team, room, &blocks, count) {
                 return frame.decode_stored(team, &stored.ok()?);
             }

@@ -176,6 +176,21 @@ fn a_crop_says_no_more_than_it_reads() {
     assert!(seen > 1000, "{seen}");
 }
 
+/// A crop that is refused for its size reads nothing, however large it is.
+#[test]
+fn a_crop_too_large_to_make_reads_nothing() {
+    for (height, width) in [(u32::MAX, 200), (200, u32::MAX), (u32::MAX, u32::MAX)] {
+        let op = ViewOp::CropPad {
+            top: -5,
+            left: -5,
+            height,
+            width,
+            value: 0.0,
+        };
+        assert_eq!(op.reads(&[50, 60, 3]), None, "{height}x{width}");
+    }
+}
+
 #[test]
 fn no_other_view_op_is_a_crop() {
     let others = [
