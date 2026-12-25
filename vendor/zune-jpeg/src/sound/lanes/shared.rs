@@ -3,7 +3,8 @@
 //! What lanes do on one core, a level up: each thread has a stretch of the scan
 //! to itself, which it decodes from a guess with lanes of its own. Afterwards
 //! the end of each stretch is run on until it meets the next one's blocks.
-//! Restart intervals are shared out whole, with nothing to guess.
+//! Restart intervals are shared out whole, with nothing to guess: to each thread
+//! those that start in its stretch.
 
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -101,21 +102,29 @@ impl Stored {
                 }
             }
             _ => {
-                let all = wanted.div_ceil(interval);
-                let each = all.div_ceil(pieces);
-                collect(team, all.div_ceil(each), |at| {
-                    let first = at * each;
-                    let start = if at == 0 { 0 } else { ends[first - 1] };
-                    let ends = &ends[first..all.min(first + each)];
-                    let first = first * interval;
-                    let count = (total - first).min(ends.len() * interval);
+                // How many intervals start before a stretch, and so which start in it:
+                // none, if a long one reaches past it.
+                let intervals = wanted.div_ceil(interval);
+                let size = ends[intervals - 1] / pieces + 1;
+                let before = |at: usize| match at {
+                    0 => 0,
+                    _ => 1 + ends[..intervals - 1].partition_point(|&end| end < at * size)
+                };
+                let groups = (0..pieces).map(|at| before(at)..before(at + 1));
+                let groups: Vec<_> = groups.filter(|group| !group.is_empty()).collect();
+                collect(team, groups.len(), |at| {
+                    let Range { start, end } = groups[at];
+                    let from = if start == 0 { 0 } else { ends[start - 1] };
+                    let (ends, first) = (&ends[start..end], start * interval);
+                    let total = (total - first).min(ends.len() * interval);
+                    let wanted = total.min(wanted - first);
                     with_room(|own| {
                         let lanes = &mut own.lanes;
-                        let own = Count { total: count, wanted: count, interval };
-                        let mut scan = Scan::new(data, (start, ends), tables, lanes, own)?;
-                        let mut blocks = Vec::with_capacity(count);
-                        while blocks.len() < count {
-                            blocks.extend_from_slice(scan.blocks(count - blocks.len())?.values);
+                        let own = Count { total, wanted, interval };
+                        let mut scan = Scan::new(data, (from, ends), tables, lanes, own)?;
+                        let mut blocks = Vec::with_capacity(wanted);
+                        while blocks.len() < wanted {
+                            blocks.extend_from_slice(scan.blocks(wanted - blocks.len())?.values);
                         }
                         Some(Run { first, skipped: 0, blocks })
                     })

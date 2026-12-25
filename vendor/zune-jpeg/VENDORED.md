@@ -45,10 +45,11 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
   - *A baseline file of a megapixel or more* is shared between the caller's
     threads (`Team`), if it has any idle: each decodes a stretch of the scan
     from a guess, the stretches are joined, and bands of rows are rendered. 11
-    megapixels take 2.1 ms on 14 cores. That holds the image's coefficients: as
-    much memory as its pixels, or twice that where chroma is not subsampled. An
-    image is not shared where they would take over 256 MB, nor for an output of
-    reduced size.
+    megapixels take 2.1 ms on 14 cores. A scan with restart markers is cut by its
+    bytes too, and a stretch has the intervals that start in it. That holds the
+    image's coefficients: as much memory as its pixels, or twice that where chroma
+    is not subsampled. An image is not shared where they would take over 256 MB,
+    nor for an output of reduced size.
   - *A window* takes the scan down to the last row of MCUs it needs, as near as the
     bytes of the rows so far tell where that ends, and transforms, upsamples and
     converts only the MCUs it shows; the DC values of the others are added up. The

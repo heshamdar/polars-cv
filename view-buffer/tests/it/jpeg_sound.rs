@@ -19,6 +19,7 @@
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use view_buffer::{Alone, Team};
 use zune_jpeg::zune_core::bytestream::ZCursor;
@@ -714,6 +715,103 @@ fn threads_that_share_a_window_give_the_pixels_of_decode() {
         }
     }
     assert!((30..48).contains(&shared), "{shared}");
+}
+
+/// Sixteen [`Threads`] that note how many pieces they had each time.
+struct Noted(Mutex<Vec<usize>>);
+
+impl Team for Noted {
+    fn size(&self) -> usize {
+        16
+    }
+
+    fn run(&self, pieces: usize, work: &(dyn Fn(usize) + Sync)) {
+        self.0.lock().unwrap().push(pieces);
+        Threads(16, AtomicUsize::new(0)).run(pieces, work);
+    }
+}
+
+/// A scan of a few long restart intervals, fewer than the stretches it is cut into:
+/// threads share it all the same, for the image and for windows of it. The cut goes
+/// by the bytes, so that intervals with few of them go to one thread together. The
+/// last interval, of a byte or two, is not lost.
+#[test]
+fn threads_share_a_scan_of_a_few_restart_intervals() {
+    let mut random = Random(10);
+    let (mut together, mut windows) = (0, 0);
+    for at in 0..8 {
+        let mut file = large_file(&mut random, 1000 + at, 2 * LARGE);
+        let mcu = File::mcu(file.components, file.sampling).len();
+        let intervals = 3 + at % 4;
+        file.interval = (file.blocks.len() / mcu - 1) / (intervals - 1);
+        let last = (intervals - 1) * file.interval * mcu;
+        file.blocks[last..].fill([0; 64]);
+        if at % 2 == 1 {
+            for block in &mut file.blocks[..last / 2] {
+                block[2..].fill(0);
+            }
+        }
+        let (bytes, output) = (file.write(), (ColorSpace::RGB, None));
+        let decode = |window: Option<Window>| {
+            let team = Noted(Mutex::new(Vec::new()));
+            let mut asked = decoder(&bytes, output).unwrap();
+            let pixels = asked.decode_sound(window, &team).expect("a sound file");
+            (pixels, team.0.into_inner().unwrap())
+        };
+        let (all, pieces) = decode(None);
+        assert!(all == decoder(&bytes, output).unwrap().decode().unwrap());
+        // To decode, to add up the DC values and to render: it was not given up after
+        // the first.
+        let [groups, stretches, _] = pieces[..] else {
+            panic!("file {at}: {pieces:?}")
+        };
+        assert!(
+            groups <= intervals && intervals < stretches,
+            "file {at}: {intervals} intervals, {pieces:?}"
+        );
+        together += usize::from(groups < intervals);
+        let size = (file.width, file.height);
+        for _ in 0..4 {
+            let window = random_window(&mut random, size);
+            let (pixels, pieces) = decode(Some(window.clone()));
+            let what = format!("file {at}: {window:?} of {size:?}, {pieces:?}");
+            assert!(pixels == cut(&all, size, &window), "{what}");
+            assert!(matches!(pieces.len(), 0 | 3), "{what}");
+            windows += usize::from(pieces.len() == 3);
+        }
+    }
+    assert!(together > 1, "{together}");
+    assert!((8..32).contains(&windows), "{windows}");
+}
+
+/// Of the last restart interval a window needs, the threads decode no more than it
+/// takes: they do not come to the damage below it, and their work is of use.
+#[test]
+fn a_shared_window_ends_inside_a_restart_interval() {
+    let mut random = Random(11);
+    for at in 0..4 {
+        let mut file = large_file(&mut random, 1000 + at, 2 * LARGE);
+        let mcu = File::mcu(file.components, file.sampling).len();
+        file.interval = (file.blocks.len() / mcu).div_ceil(2);
+        let mut bytes = file.write();
+        // Cut short, though not after half a marker.
+        let end = bytes.len() - 2;
+        let last = bytes[..end - 1000].iter().rposition(|&byte| byte != 0xFF);
+        bytes.drain(last.unwrap() + 1..end);
+        let output = (ColorSpace::RGB, None);
+        let size @ (width, height) = (file.width, file.height);
+        let window = [height / 3..height * 7 / 10, 100..width - 100];
+        let ask = |window: Option<Window>| {
+            let team = Noted(Mutex::new(Vec::new()));
+            let pixels = decoder(&bytes, output).unwrap().decode_sound(window, &team);
+            (pixels, team.0.into_inner().unwrap().len())
+        };
+        assert_eq!(ask(None), (None, 1), "file {at}");
+        let decoded = decoder(&bytes, output).unwrap().decode().unwrap();
+        let (pixels, times) = ask(Some(window.clone()));
+        assert!(pixels == Some(cut(&decoded, size, &window)), "file {at}");
+        assert_eq!(times, 3, "file {at}");
+    }
 }
 
 /// Damage in a file that threads share: the pixels are those of `decode`, or it is

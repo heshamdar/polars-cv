@@ -43,8 +43,8 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  level = "warn"
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-25 17:15:01
-@@ -0,0 +1,113 @@
++++ b/VENDORED.md	2026-12-25 18:17:23
+@@ -0,0 +1,114 @@
 +# Vendored `zune-jpeg` 0.5.19
 +
 +Source: crates.io `zune-jpeg` 0.5.19 (MIT OR Apache-2.0 OR Zlib, all three
@@ -92,10 +92,11 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +  - *A baseline file of a megapixel or more* is shared between the caller's
 +    threads (`Team`), if it has any idle: each decodes a stretch of the scan
 +    from a guess, the stretches are joined, and bands of rows are rendered. 11
-+    megapixels take 2.1 ms on 14 cores. That holds the image's coefficients: as
-+    much memory as its pixels, or twice that where chroma is not subsampled. An
-+    image is not shared where they would take over 256 MB, nor for an output of
-+    reduced size.
++    megapixels take 2.1 ms on 14 cores. A scan with restart markers is cut by its
++    bytes too, and a stretch has the intervals that start in it. That holds the
++    image's coefficients: as much memory as its pixels, or twice that where chroma
++    is not subsampled. An image is not shared where they would take over 256 MB,
++    nor for an output of reduced size.
 +  - *A window* takes the scan down to the last row of MCUs it needs, as near as the
 +    bytes of the rows so far tell where that ends, and transforms, upsamples and
 +    converts only the MCUs it shows; the DC values of the others are added up. The
@@ -2057,7 +2058,7 @@ diff -ruN a/src/scaled.rs b/src/scaled.rs
          coefficient_count: u16
 diff -ruN a/src/sound/idct.rs b/src/sound/idct.rs
 --- a/src/sound/idct.rs	1970-01-01 09:00:00
-+++ b/src/sound/idct.rs	2026-12-25 17:04:56
++++ b/src/sound/idct.rs	2026-12-25 17:57:30
 @@ -0,0 +1,760 @@
 +//! The inverse DCT of the blocks of a row of MCUs (polars-cv vendoring).
 +//!
@@ -3114,14 +3115,15 @@ diff -ruN a/src/sound/idct_reduced.rs b/src/sound/idct_reduced.rs
 +}
 diff -ruN a/src/sound/lanes/shared.rs b/src/sound/lanes/shared.rs
 --- a/src/sound/lanes/shared.rs	1970-01-01 09:00:00
-+++ b/src/sound/lanes/shared.rs	2026-12-25 17:04:56
-@@ -0,0 +1,298 @@
++++ b/src/sound/lanes/shared.rs	2026-12-25 18:22:58
+@@ -0,0 +1,307 @@
 +//! A scan shared out between threads.
 +//!
 +//! What lanes do on one core, a level up: each thread has a stretch of the scan
 +//! to itself, which it decodes from a guess with lanes of its own. Afterwards
 +//! the end of each stretch is run on until it meets the next one's blocks.
-+//! Restart intervals are shared out whole, with nothing to guess.
++//! Restart intervals are shared out whole, with nothing to guess: to each thread
++//! those that start in its stretch.
 +
 +use alloc::vec::Vec;
 +use core::ops::Range;
@@ -3219,21 +3221,29 @@ diff -ruN a/src/sound/lanes/shared.rs b/src/sound/lanes/shared.rs
 +                }
 +            }
 +            _ => {
-+                let all = wanted.div_ceil(interval);
-+                let each = all.div_ceil(pieces);
-+                collect(team, all.div_ceil(each), |at| {
-+                    let first = at * each;
-+                    let start = if at == 0 { 0 } else { ends[first - 1] };
-+                    let ends = &ends[first..all.min(first + each)];
-+                    let first = first * interval;
-+                    let count = (total - first).min(ends.len() * interval);
++                // How many intervals start before a stretch, and so which start in it:
++                // none, if a long one reaches past it.
++                let intervals = wanted.div_ceil(interval);
++                let size = ends[intervals - 1] / pieces + 1;
++                let before = |at: usize| match at {
++                    0 => 0,
++                    _ => 1 + ends[..intervals - 1].partition_point(|&end| end < at * size)
++                };
++                let groups = (0..pieces).map(|at| before(at)..before(at + 1));
++                let groups: Vec<_> = groups.filter(|group| !group.is_empty()).collect();
++                collect(team, groups.len(), |at| {
++                    let Range { start, end } = groups[at];
++                    let from = if start == 0 { 0 } else { ends[start - 1] };
++                    let (ends, first) = (&ends[start..end], start * interval);
++                    let total = (total - first).min(ends.len() * interval);
++                    let wanted = total.min(wanted - first);
 +                    with_room(|own| {
 +                        let lanes = &mut own.lanes;
-+                        let own = Count { total: count, wanted: count, interval };
-+                        let mut scan = Scan::new(data, (start, ends), tables, lanes, own)?;
-+                        let mut blocks = Vec::with_capacity(count);
-+                        while blocks.len() < count {
-+                            blocks.extend_from_slice(scan.blocks(count - blocks.len())?.values);
++                        let own = Count { total, wanted, interval };
++                        let mut scan = Scan::new(data, (from, ends), tables, lanes, own)?;
++                        let mut blocks = Vec::with_capacity(wanted);
++                        while blocks.len() < wanted {
++                            blocks.extend_from_slice(scan.blocks(wanted - blocks.len())?.values);
 +                        }
 +                        Some(Run { first, skipped: 0, blocks })
 +                    })
@@ -3416,7 +3426,7 @@ diff -ruN a/src/sound/lanes/shared.rs b/src/sound/lanes/shared.rs
 +}
 diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 --- a/src/sound/lanes.rs	1970-01-01 09:00:00
-+++ b/src/sound/lanes.rs	2026-12-25 17:04:56
++++ b/src/sound/lanes.rs	2026-12-25 17:57:30
 @@ -0,0 +1,980 @@
 +//! A baseline scan decoded by several lanes on one core (polars-cv vendoring).
 +//!
@@ -4400,7 +4410,7 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +}
 diff -ruN a/src/sound/progressive.rs b/src/sound/progressive.rs
 --- a/src/sound/progressive.rs	1970-01-01 09:00:00
-+++ b/src/sound/progressive.rs	2026-12-25 17:04:57
++++ b/src/sound/progressive.rs	2026-12-25 17:57:30
 @@ -0,0 +1,755 @@
 +//! The blocks of a sound progressive file (polars-cv vendoring).
 +//!
@@ -6093,7 +6103,7 @@ diff -ruN a/src/sound/scans.rs b/src/sound/scans.rs
 +}
 diff -ruN a/src/sound.rs b/src/sound.rs
 --- a/src/sound.rs	1970-01-01 09:00:00
-+++ b/src/sound.rs	2026-12-25 17:04:58
++++ b/src/sound.rs	2026-12-25 17:57:30
 @@ -0,0 +1,641 @@
 +//! A sound file, from its scans to its pixels (polars-cv vendoring).
 +//!
