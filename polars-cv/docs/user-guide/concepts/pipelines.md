@@ -177,9 +177,8 @@ subsampling). Brightness is stored in full either way.
 
 At the default quality, photos at `"half"` look the same, are 20% smaller and
 are written in two thirds of the time. Thin coloured lines and coloured text
-blur, so keep `"full"` for screenshots, drawings and annotated images, and for
-any quality above 90: a lower quality with full colour is then both smaller and
-closer to the original.
+blur, so keep `"full"` for screenshots, drawings and annotated images. Keep it
+from a quality of 90 up too: most of a photo's error is then the lost colour.
 
 ```python
 --8<-- "examples/14_choosing_a_sink.py:encoded"

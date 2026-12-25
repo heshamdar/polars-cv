@@ -2212,7 +2212,7 @@ class Sink:
                 the default, or ``"half"``, a colour for each 2x2 pixels (4:2:0). Half
                 is what OpenCV and Pillow write by default: smaller files, written
                 faster, that look the same for photos but blur thin coloured lines and
-                text. Not worth it above a quality of about 90.
+                text. From a quality of 90 up keep ``"full"``.
         """
         return cls("jpeg", {"quality": quality, "chroma": chroma})
 
@@ -4173,7 +4173,7 @@ class _LazyOpsMixin:
                 ``"full"``, the default, or ``"half"``, a colour for each 2x2 pixels
                 (4:2:0). Half is what OpenCV and Pillow write by default: smaller files,
                 written faster, that look the same for photos but blur thin coloured
-                lines and text. Not worth it above a quality of about 90.
+                lines and text. From a quality of 90 up keep ``"full"``.
             compact: ``tensor``: Make each row's ``data`` exactly its elements, row-
                 major, at offset zero, instead of the storage the row is a view into
                 (whole, with the strides and offset that read the view out of it).

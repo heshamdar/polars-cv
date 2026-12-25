@@ -809,7 +809,9 @@ pub(crate) fn encode(
         (3, ChromaResolution::Half) => dispatch(Scan::<3, 3, 2>(image)),
         (4, ChromaResolution::Full) => dispatch(Scan::<4, 3, 1>(image)),
         (4, ChromaResolution::Half) => dispatch(Scan::<4, 3, 2>(image)),
-        _ => unreachable!("an image to encode has 1 to 4 channels, not {channels}"),
+        (0 | 5.., _) => {
+            unreachable!("an image to encode has 1 to 4 channels, not {channels}")
+        }
     };
     out.extend_from_slice(&[0xFF, 0xD9]); // end of image
     out

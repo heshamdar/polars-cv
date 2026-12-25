@@ -717,7 +717,7 @@
         },
         {
           "name": "chroma",
-          "doc": "The resolution colour is stored at (chroma subsampling):\n``\"full\"``, the default, or ``\"half\"``, a colour for each 2x2 pixels\n(4:2:0). Half is what OpenCV and Pillow write by default: smaller\nfiles, written faster, that look the same for photos but blur thin\ncoloured lines and text. Not worth it above a quality of about 90.",
+          "doc": "The resolution colour is stored at (chroma subsampling):\n``\"full\"``, the default, or ``\"half\"``, a colour for each 2x2 pixels\n(4:2:0). Half is what OpenCV and Pillow write by default: smaller\nfiles, written faster, that look the same for photos but blur thin\ncoloured lines and text. From a quality of 90 up keep ``\"full\"``.",
           "default": "full",
           "type": {
             "kind": "scalar",
