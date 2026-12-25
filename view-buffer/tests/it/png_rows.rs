@@ -279,3 +279,37 @@ fn rows_of_every_filter_have_their_pixels() {
         );
     }
 }
+
+/// The chunks are whole, so that they are inflated together, but what they have is
+/// broken at some place.
+#[test]
+fn a_broken_stream_in_whole_chunks_is_refused() {
+    let mut random = Random(7);
+    let (width, height) = (60, 50);
+    let filtered: Vec<u8> = (0..height * (1 + width))
+        .map(|at| {
+            if at % (1 + width) == 0 {
+                0
+            } else {
+                random.below(9) as u8
+            }
+        })
+        .collect();
+    let whole = fdeflate::compress_to_vec(&filtered);
+    let mut refused = 0;
+    for at in 2..whole.len() - 4 {
+        let mut data = whole.clone();
+        data[at] ^= 1 << random.below(8);
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, width as u32, height as u32);
+        encoder.set_color(png::ColorType::Grayscale);
+        let mut writer = encoder.write_header().unwrap();
+        for chunk in data.chunks(100) {
+            writer.write_chunk(png::chunk::IDAT, chunk).unwrap();
+        }
+        drop(writer);
+        refused += usize::from(ImageAdapter::decode(&bytes).is_err());
+    }
+    // Most often some code is none, or the stream ends elsewhere.
+    assert!(refused > whole.len() / 4, "{refused} of {}", whole.len());
+}

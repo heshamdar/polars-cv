@@ -872,7 +872,6 @@ impl StreamingDecoder {
                     self.joined = self.join_chunks(buf);
                 }
                 if let Some(joined) = &mut self.joined {
-                    self.state = Some(ImageData(type_str));
                     if joined.consumed < joined.data.len() {
                         let rest = &joined.data[joined.consumed..];
                         joined.consumed += match image_data {
@@ -880,6 +879,7 @@ impl StreamingDecoder {
                             None => rest.len(),
                         };
                         if joined.consumed < joined.data.len() {
+                            self.state = Some(ImageData(type_str));
                             return Ok((0, Decoded::ImageData));
                         }
                     }
@@ -889,6 +889,8 @@ impl StreamingDecoder {
                     if joined.len == 0 {
                         self.joined = None;
                         self.state = Some(State::new_u32(U32ValueKind::Length));
+                    } else {
+                        self.state = Some(ImageData(type_str));
                     }
                     return Ok((len, Decoded::ImageData));
                 }

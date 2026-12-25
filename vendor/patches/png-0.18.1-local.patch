@@ -283,7 +283,7 @@ diff -ruN a/src/decoder/mod.rs b/src/decoder/mod.rs
  
 diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
 --- a/src/decoder/stream.rs	2006-07-24 10:21:28
-+++ b/src/decoder/stream.rs	2026-12-25 09:38:21
++++ b/src/decoder/stream.rs	2026-12-25 10:22:03
 @@ -6,6 +6,7 @@
  
  use crc32fast::Hasher as Crc32;
@@ -384,7 +384,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
      fn next_state(
          &mut self,
          buf: &[u8],
-@@ -806,6 +864,34 @@
+@@ -806,6 +864,36 @@
              }
              ImageData(type_str) => {
                  debug_assert!(type_str == IDAT || type_str == chunk::fdAT);
@@ -396,7 +396,6 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
 +                    self.joined = self.join_chunks(buf);
 +                }
 +                if let Some(joined) = &mut self.joined {
-+                    self.state = Some(ImageData(type_str));
 +                    if joined.consumed < joined.data.len() {
 +                        let rest = &joined.data[joined.consumed..];
 +                        joined.consumed += match image_data {
@@ -404,6 +403,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
 +                            None => rest.len(),
 +                        };
 +                        if joined.consumed < joined.data.len() {
++                            self.state = Some(ImageData(type_str));
 +                            return Ok((0, Decoded::ImageData));
 +                        }
 +                    }
@@ -413,13 +413,15 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
 +                    if joined.len == 0 {
 +                        self.joined = None;
 +                        self.state = Some(State::new_u32(U32ValueKind::Length));
++                    } else {
++                        self.state = Some(ImageData(type_str));
 +                    }
 +                    return Ok((len, Decoded::ImageData));
 +                }
                  let len = std::cmp::min(buf.len(), self.current_chunk.remaining as usize);
                  let buf = &buf[..len];
  
-@@ -943,6 +1029,7 @@
+@@ -943,6 +1031,7 @@
                          }
                          self.have_idat = true;
                          self.current_chunk.action = ChunkAction::Process;
