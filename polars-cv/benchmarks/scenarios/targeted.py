@@ -201,6 +201,15 @@ def _scaled_decode(divisor: int) -> Callable[[_Inputs], Callable[[], Any]]:
     return build
 
 
+def _cropped_decode(i: _Inputs) -> Callable[[], Any]:
+    """Decode the JPEG frame for a window of half of each side at its centre, to
+    set beside ``codec_jpeg_decode``, which makes the whole image."""
+    height, width = max(1, i.height // 2), max(1, i.width // 2)
+    pipe = _src().crop(top=height // 2, left=width // 2, height=height, width=width)
+    expr = pl.col("img").cv.pipe(pipe).sink("tensor")
+    return lambda: i.jpeg.select(expr)
+
+
 def _window_after(
     filtered: Callable[[Pipeline], Pipeline],
 ) -> Callable[[_Inputs], Callable[[], Any]]:
@@ -320,6 +329,7 @@ CASES: tuple[Case, ...] = (
     Case("codec_jpeg_decode_half", "image", _scaled_decode(2)),
     Case("codec_jpeg_decode_quarter", "image", _scaled_decode(4)),
     Case("codec_jpeg_decode_eighth", "image", _scaled_decode(8)),
+    Case("codec_jpeg_decode_crop", "image", _cropped_decode),
     Case("codec_webp_decode", "image", _pipe("webp", _src, "tensor")),
     Case("codec_png_roundtrip", "image", _pipe("png", _src, "png")),
     Case("codec_jpeg_roundtrip", "image", _pipe("jpeg", _src, "jpeg")),
