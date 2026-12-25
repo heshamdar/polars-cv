@@ -117,7 +117,7 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  level = "warn"
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-25 16:46:54
++++ b/VENDORED.md	2026-12-25 18:48:05
 @@ -0,0 +1,61 @@
 +# Vendored `png` 0.18.1
 +
@@ -175,7 +175,7 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +
 +When these were written, 36,000 files of every colour type and depth and 65,000
 +damaged ones gave the release's pixels, by `next_frame`, by `next_row` and by mixes
-+of both, and 800,000 random images encoded to its files. Guarded by
++of both, and 1.2 million random images encoded to its files. Guarded by
 +`view-buffer/tests/it/png_rows.rs`, `png_encode.rs` and the PNG tests of
 +`polars-cv/tests`.
 +

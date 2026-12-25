@@ -45,7 +45,7 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  level = "allow"
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-25 16:46:54
++++ b/VENDORED.md	2026-12-25 18:48:05
 @@ -0,0 +1,57 @@
 +# Vendored `fdeflate` 0.3.7
 +
@@ -96,8 +96,8 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +  zeros are coded alike either way, so only a longer run is looked for. The
 +  output is collected in 4 KiB and not handed on 8 bytes at a time.
 +
-+The residuals of a 640x480 photo take 425 us, not 780. 1.6 million random streams
-+came out as from the release. Guarded by `view-buffer/tests/it/png_encode.rs`,
++The residuals of a 640x480 photo take 425 us, not 780. 2.4 million random streams,
++in calls of any length, came out as from the release. Guarded by `view-buffer/tests/it/png_encode.rs`,
 +which has the checksums of the release's files.
 +
 +When these were written, 60,000 streams of random codes, whole and in pieces of

@@ -47,8 +47,8 @@ over 5% slower, and a mask of 8 KB is the slowest at 1.3 times.
   zeros are coded alike either way, so only a longer run is looked for. The
   output is collected in 4 KiB and not handed on 8 bytes at a time.
 
-The residuals of a 640x480 photo take 425 us, not 780. 1.6 million random streams
-came out as from the release. Guarded by `view-buffer/tests/it/png_encode.rs`,
+The residuals of a 640x480 photo take 425 us, not 780. 2.4 million random streams,
+in calls of any length, came out as from the release. Guarded by `view-buffer/tests/it/png_encode.rs`,
 which has the checksums of the release's files.
 
 When these were written, 60,000 streams of random codes, whole and in pieces of

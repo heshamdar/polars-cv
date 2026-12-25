@@ -54,7 +54,7 @@ core of an Apple M4 Max, 11 megapixels 2.2 to 2.8 times.
 
 When these were written, 36,000 files of every colour type and depth and 65,000
 damaged ones gave the release's pixels, by `next_frame`, by `next_row` and by mixes
-of both, and 800,000 random images encoded to its files. Guarded by
+of both, and 1.2 million random images encoded to its files. Guarded by
 `view-buffer/tests/it/png_rows.rs`, `png_encode.rs` and the PNG tests of
 `polars-cv/tests`.
 
