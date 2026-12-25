@@ -9,6 +9,10 @@ and which rows the null policies null.
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+
 import numpy as np
 import polars as pl
 import pytest
@@ -149,3 +153,28 @@ class TestRowParallelismSwitch:
         with pytest.raises(TypeError):
             polars_cv.set_row_parallelism(0)  # type: ignore[arg-type]
         assert polars_cv.row_parallelism() is True
+
+
+_FORK = """
+import os, warnings
+warnings.filterwarnings("ignore")
+import numpy as np, polars as pl
+from polars_cv import Pipeline
+noise = np.random.default_rng(0).integers(0, 256, (20, 600, 600), np.uint8)
+df = pl.DataFrame({"a": pl.Series("a", noise)})
+means = pl.col("a").cv.pipe(Pipeline().source("array").blur(sigma=3.0).reduce("mean")).sink()
+want = df.select(means)
+child = os.fork()
+if child == 0:
+    os._exit(0 if df.select(means).equals(want) else 3)
+os._exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
+"""
+
+
+@plugin_required
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_forked_child_runs_its_rows_alone() -> None:
+    """It has the plugin's pool, but none of its threads: a call of slow rows
+    waited for them for ever."""
+    done = subprocess.run([sys.executable, "-c", _FORK], timeout=60, check=False)
+    assert done.returncode == 0

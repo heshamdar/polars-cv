@@ -28,17 +28,27 @@ use crate::misc::SOFMarkers;
 use crate::team::Team;
 use crate::{JpegDecoder, JpegScale};
 
-/// Pixels up to which building the lanes' tables takes as long as they save, if
-/// the last file had the same. With tables of its own a file has to have thrice
-/// as many to gain.
-const WORTHWHILE_PIXELS: usize = 64 * 64;
+/// Blocks with fewer of which the lanes take longer to start than they save: of a
+/// gray image, of a colour one, and of one whose two pairs of tables are not those
+/// of the last file, and so are to be built first.
+const FEWEST_OF_GRAY: usize = 65;
+const FEWEST_OF_COLOUR: usize = 180;
+const FEWEST_WITH_NEW_TABLES: usize = 300;
 /// Bits to a block, on average, with which an image is too flat for the lanes:
 /// where the same few bits come over and over, a guess never falls into step.
 const FEWEST_BITS: usize = 8;
+/// Blocks to a restart interval with fewer of which its start costs more than the
+/// lanes save.
+const FEWEST_BLOCKS: usize = 4;
+/// Bytes a block can take: 64 codes of 16 bits, and as many bits of its values.
+const MOST_BYTES_A_BLOCK: usize = 256;
 /// The blocks of an image that is shared between threads. With fewer, about a
 /// megapixel's, a decode is over in a millisecond. With more the coefficients,
 /// which are then held all at once, would take over 256 MB.
 const LARGE: Range<usize> = 24_000..2 << 20;
+/// The same where the output is smaller than the image, and so are the pixels
+/// beside which the coefficients are held.
+const LARGE_REDUCED: Range<usize> = 24_000..2 << 18;
 
 /// A file [`JpegDecoder::decode_sound`] is for, as its headers have it, and what
 /// is asked of it.
@@ -117,8 +127,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         let sof = &self.info.sof;
         let baseline =
             matches!(sof, SOFMarkers::BaselineDct | SOFMarkers::ExtendedSequentialHuffman)
-                && usize::from(self.num_scans) == self.components.len()
-                && width * height > WORTHWHILE_PIXELS;
+                && usize::from(self.num_scans) == self.components.len();
         let progressive =
             matches!(sof, SOFMarkers::ProgressiveDctHuffman) && self.restart_interval == 0;
         let huffman = (baseline || progressive)
@@ -229,8 +238,6 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     fn decode_frame(
         &mut self, frame: &Frame, room: &mut Room, team: &dyn Team
     ) -> Option<Vec<u8>> {
-        let stream = &mut self.stream;
-        room.take(|buffer| stream.read_bytes(buffer).unwrap_or(0))?;
         let mut blocks = Vec::with_capacity(frame.mcu.len());
         for block in &frame.mcu {
             let component = &self.components[block.component];
@@ -240,15 +247,28 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         }
         let to_blocks = |mcus: usize| mcus * frame.mcu.len();
         let (total, interval) = (to_blocks(frame.rows * frame.mcus), to_blocks(frame.interval));
+        let is_gray = self.components.len() == 1;
+        let fewest = if is_gray { FEWEST_OF_GRAY } else { FEWEST_OF_COLOUR };
+        if total < fewest || interval < FEWEST_BLOCKS {
+            return None;
+        }
+        if !is_gray && total < FEWEST_WITH_NEW_TABLES && !room.expects(&blocks) {
+            return None;
+        }
+        let stream = &mut self.stream;
+        let most = (total * MOST_BYTES_A_BLOCK, total.div_ceil(interval));
+        room.take(most, |buffer| stream.read_bytes(buffer).unwrap_or(0))?;
         if room.data.len() * 8 < total * FEWEST_BITS {
             return None;
         }
-        if LARGE.contains(&total) && team.size() > 1 {
+        let is_whole = frame.components[0].size == (8, 8);
+        let large = if is_whole { LARGE } else { LARGE_REDUCED };
+        if large.contains(&total) && team.size() > 1 {
             if let Some(stored) = Stored::decode(team, room, &blocks, total, interval) {
-                return frame.decode_stored(team, &stored);
+                return frame.decode_stored(team, &stored.ok()?);
             }
         }
-        let Room { data, ends, tables, lanes } = room;
+        let Room { data, ends, tables, lanes, .. } = room;
         let tables = Tables::new(tables, &blocks)?;
         frame.decode(&mut Scan::new(data, (0, ends), &tables, lanes, total, interval)?)
     }

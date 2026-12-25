@@ -483,7 +483,8 @@ impl Lane {
         }
         let over = (end * 8).checked_sub(self.reader.bit());
         let sound = self.damaged <= blocks.start && self.place == blocks.end * 64;
-        if sound && over.is_some_and(|over| over < 8) { Ok(()) } else { Err(Unsound) }
+        let last = end + PADDING == data.len();
+        if sound && over.is_some_and(|over| last || over < 8) { Ok(()) } else { Err(Unsound) }
     }
 
     /// The bits its first `count` blocks start at, `first` being the first one's.
@@ -631,6 +632,8 @@ pub(crate) struct Room {
     /// The tables of the last scan. Many files have the same, a table then being
     /// the same `Arc` (`HuffmanTable::shared`).
     pub(crate) tables: Vec<Pair>,
+    /// The tables of the last small file that was left alone for having others.
+    seen: Vec<[Arc<HuffmanTable>; 2]>,
     pub(crate) lanes: [Lane; LANES]
 }
 
@@ -640,12 +643,32 @@ const PADDING: usize = 64;
 impl Room {
     fn new() -> Room {
         let lanes = core::array::from_fn(|_| Lane::new());
-        Room { data: Vec::new(), ends: Vec::new(), tables: Vec::new(), lanes }
+        Room { data: Vec::new(), ends: Vec::new(), tables: Vec::new(), seen: Vec::new(), lanes }
+    }
+
+    /// Whether the last file had the tables of these blocks too, so that it pays to
+    /// have them ready.
+    pub(crate) fn expects(&mut self, blocks: &[BlockTables]) -> bool {
+        let is_ready = |(dc, ac): &BlockTables| self.tables.iter().any(|pair| pair.is_of(dc, ac));
+        let is_seen = |(dc, ac): &BlockTables| {
+            self.seen.iter().any(|[seen_dc, seen_ac]| {
+                Arc::ptr_eq(seen_dc, dc) && Arc::ptr_eq(seen_ac, ac)
+            })
+        };
+        if blocks.iter().all(is_ready) || blocks.iter().all(is_seen) {
+            return true;
+        }
+        self.seen.clear();
+        self.seen.extend(blocks.iter().map(|&(dc, ac)| [dc.clone(), ac.clone()]));
+        false
     }
 
     /// Take in the scan that `read` fills buffers with. `None` if a marker in it
-    /// is neither the next restart marker nor the end of the image.
-    pub(crate) fn take(&mut self, mut read: impl FnMut(&mut [u8]) -> usize) -> Option<()> {
+    /// is neither the next restart marker nor the end of the image, or if there is
+    /// more than so many bytes and restart intervals.
+    pub(crate) fn take(
+        &mut self, most: (usize, usize), mut read: impl FnMut(&mut [u8]) -> usize
+    ) -> Option<()> {
         self.data.clear();
         self.ends.clear();
         let mut buffer = [0; 1 << 13];
@@ -653,27 +676,34 @@ impl Room {
         loop {
             let new = read(&mut buffer[kept..]);
             let mut bytes = &buffer[..kept + new];
+            // Room for all of them at once: there may be a marker after each few.
+            let mut to = self.data.len();
+            self.data.resize(to + bytes.len(), 0);
             kept = loop {
-                bytes = &bytes[unstuff(bytes, &mut self.data)..];
+                let (used, written) = unstuff_into(bytes, &mut self.data[to..]);
+                (bytes, to) = (&bytes[used..], to + written);
                 match *bytes {
                     [] => break 0,
                     // The byte after it says what this one is.
                     [_] => break 1,
                     [_, 0xd9, ..] => {
-                        self.ends.push(self.data.len());
+                        self.data.truncate(to);
+                        self.ends.push(to);
                         self.data.extend([0; PADDING]);
-                        return (self.data.len() <= MOST_BYTES).then_some(());
+                        return Some(());
                     }
                     [_, marker, ref rest @ ..] => {
-                        if usize::from(marker) != 0xd0 + self.ends.len() % 8 {
+                        let before = self.ends.len();
+                        if usize::from(marker) != 0xd0 + before % 8 || before + 1 >= most.1 {
                             return None;
                         }
-                        self.ends.push(self.data.len());
+                        self.ends.push(to);
                         bytes = rest;
                     }
                 }
             };
-            if new == 0 {
+            self.data.truncate(to);
+            if new == 0 || to > most.0.min(MOST_BYTES) {
                 return None;
             }
             buffer[0] = 0xff;
@@ -689,7 +719,13 @@ const MOST_BYTES: usize = 1 << 29;
 pub(crate) fn unstuff(bytes: &[u8], data: &mut Vec<u8>) -> usize {
     let start = data.len();
     data.resize(start + bytes.len(), 0);
-    let out = &mut data[start..];
+    let (used, written) = unstuff_into(bytes, &mut data[start..]);
+    data.truncate(start + written);
+    used
+}
+
+/// The same into as many bytes: how many it takes in, and how many it writes.
+fn unstuff_into(bytes: &[u8], out: &mut [u8]) -> (usize, usize) {
     let (mut at, mut to) = (0, 0);
     while let Some(step) = bytes[at..].first_chunk() {
         out[to..to + step.len()].copy_from_slice(step);
@@ -699,8 +735,7 @@ pub(crate) fn unstuff(bytes: &[u8], data: &mut Vec<u8>) -> usize {
         };
         (at, to) = (at + place, to + place);
         if bytes.get(at + 1) != Some(&0) {
-            data.truncate(start + to);
-            return at;
+            return (at, to);
         }
         (at, to) = (at + 2, to + 1);
     }
@@ -714,8 +749,7 @@ pub(crate) fn unstuff(bytes: &[u8], data: &mut Vec<u8>) -> usize {
         out[to] = byte;
         (at, to) = (at + 1, to + 1);
     }
-    data.truncate(start + to);
-    at
+    (at, to)
 }
 
 /// Where the first 0xFF is.
@@ -748,6 +782,10 @@ pub(crate) struct Scan<'t> {
     in_mcu: usize,
     /// About how many bytes make a lane's share.
     share: usize,
+    /// How often in a row half of the lanes or more were of no use, and for how many
+    /// more parts the first one goes on alone for that.
+    missed: u32,
+    alone: u32,
     /// The blocks that are decoded and not handed out, in order.
     ready: VecDeque<Ready>
 }
@@ -818,6 +856,8 @@ impl<'t> Scan<'t> {
             bit: 0,
             in_mcu: 0,
             share: bytes * SHARE / total,
+            missed: 0,
+            alone: 0,
             ready: VecDeque::new()
         })
     }
@@ -877,7 +917,9 @@ impl<'t> Scan<'t> {
         }
         let (data, tables, from) = (self.data, self.tables, self.bit / 8);
         let parted = self.limit.saturating_sub(from);
-        let count = parted.div_ceil(SMALLEST_PART).min(LANES);
+        let most = if self.alone > 0 { 1 } else { LANES };
+        self.alone = self.alone.saturating_sub(1);
+        let count = parted.div_ceil(SMALLEST_PART).min(most);
         if count == 0 {
             // The last blocks, which are counted.
             let blocks = self.in_mcu..self.in_mcu + self.left.min(MOST_BLOCKS);
@@ -910,15 +952,26 @@ impl<'t> Scan<'t> {
             let met = later
                 .first()
                 .and_then(|later| lane.meet(later.starts(guess, KEPT), data, tables));
-            let blocks = first..lane.block();
+            let mut blocks = first..lane.block();
+            // What comes after the last block of all is nobody's.
+            if self.waiting == 0 {
+                blocks.end = blocks.end.min(first.saturating_add(self.left));
+            }
             if lane.damaged > first || blocks.len() > self.left {
                 return Err(Unsound);
             }
             self.left -= blocks.len();
             (self.bit, self.in_mcu) = (lane.reader.bit(), blocks.end % tables.mcu.len());
             self.ready.push_back(Ready { lane: at, blocks, restart: restart && at == 0 });
+            if self.left == 0 && self.waiting == 0 {
+                return Ok(());
+            }
             let Some(block) = met else { break };
             first = block;
+        }
+        if count > 1 {
+            self.missed = if 2 * self.ready.len() > count { 0 } else { (self.missed + 1).min(6) };
+            self.alone = (1 << self.missed.max(1)) - 2;
         }
         let over = (self.end * 8).checked_sub(self.bit);
         let sound = over.is_some_and(|over| self.left > 0 || over < 8);

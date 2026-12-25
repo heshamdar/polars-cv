@@ -7,6 +7,7 @@
 
 use alloc::vec::Vec;
 use core::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::{
@@ -65,11 +66,11 @@ struct Stretch {
 
 impl Stored {
     /// Have `team` decode the scan in `room`: see [`Scan::new`]. `None` if it is
-    /// not sound, or not large enough to share.
+    /// not large enough to share.
     pub(crate) fn decode(
         team: &dyn Team, room: &mut Room, blocks: &[BlockTables], total: usize, interval: usize
-    ) -> Option<Stored> {
-        let Room { data, ends, tables, lanes } = room;
+    ) -> Option<Result<Stored, Unsound>> {
+        let Room { data, ends, tables, lanes, .. } = room;
         let bytes = data.len() - PADDING;
         let count = (bytes / SMALLEST_STRETCH).min(team.size() * TO_A_THREAD);
         if count < 2 || ends.len() != total.div_ceil(interval) {
@@ -80,13 +81,20 @@ impl Stored {
             1 => {
                 let share = bytes * SHARE / total;
                 let size = bytes.saturating_sub(TAIL) / count;
+                // The stretches of a sound scan have about as many as the image, but
+                // a block can also take no more than two bits.
+                let left = &AtomicUsize::new(total + count * MOST_BLOCKS);
                 let stretches = collect(team, count, |at| {
                     let range = at * size..(at + 1) * size;
-                    let decode =
-                        |own: &mut Room| decode_stretch(data, tables, &mut own.lanes, range, share);
+                    let decode = |own: &mut Room| {
+                        decode_stretch(data, tables, &mut own.lanes, range, share, left)
+                    };
                     Some(with_room(decode).unwrap_or_default())
                 })?;
-                join(stretches, size, data, tables, lanes, total, share).ok()?
+                match join(stretches, size, data, tables, lanes, total, share) {
+                    Ok(runs) => runs,
+                    Err(unsound) => return Some(Err(unsound)),
+                }
             }
             all => {
                 let each = all.div_ceil(count);
@@ -109,7 +117,7 @@ impl Stored {
                 })?
             }
         };
-        Some(Stored { runs, interval, pieces: count })
+        Some(Ok(Stored { runs, interval, pieces: count }))
     }
 
     /// Its blocks from the one numbered `at` on.
@@ -118,9 +126,21 @@ impl Stored {
     }
 }
 
-/// Decode the blocks that start in some bytes of a scan.
+/// Add blocks, and if that takes new memory have a quarter more: a `Vec` left to
+/// itself doubles, and these are most of what a decode holds.
+fn extend(blocks: &mut Vec<[i16; 64]>, new: &[[i16; 64]]) -> Option<()> {
+    if blocks.capacity() - blocks.len() < new.len() {
+        blocks.try_reserve_exact(new.len().max(blocks.len() / 4)).ok()?;
+    }
+    blocks.extend_from_slice(new);
+    Some(())
+}
+
+/// Decode the blocks that start in some bytes of a scan. `None` if they would be
+/// more than are `left` of those that the stretches may have.
 fn decode_stretch(
-    data: &[u8], tables: &Tables, lanes: &mut [Lane; LANES], bytes: Range<usize>, share: usize
+    data: &[u8], tables: &Tables, lanes: &mut [Lane; LANES], bytes: Range<usize>, share: usize,
+    left: &AtomicUsize
 ) -> Option<Stretch> {
     let mut stretch = Stretch::default();
     // The guess is run past the point where it most often falls into step, with
@@ -128,7 +148,7 @@ fn decode_stretch(
     let lane = &mut lanes[0];
     lane.clear(0);
     lane.start(data, bytes.start * 8, 0);
-    while lane.block() < 4 * KEPT {
+    while lane.block() < 4 * KEPT && lane.reader.bit() / 8 < bytes.end {
         lane.step(data, tables);
     }
     lane.finish_block(data, tables);
@@ -138,14 +158,14 @@ fn decode_stretch(
     stretch.blocks.try_reserve(bytes.len() * SHARE / share.max(1) * 9 / 8).ok()?;
     stretch.blocks.extend_from_slice(&lane.values.as_chunks().0[blocks.clone()]);
     let start = (lane.reader.bit(), blocks.end % tables.mcu.len());
-    decode_on(stretch, start, data, tables, lanes, bytes.end, share)
+    decode_on(stretch, start, data, tables, lanes, bytes.end, share, left)
 }
 
 /// Add to a stretch the blocks up to byte `stop`, from a bit on where one starts
 /// that has the number `in_mcu` in its MCU.
 fn decode_on(
     mut stretch: Stretch, (bit, in_mcu): (usize, usize), data: &[u8], tables: &Tables,
-    lanes: &mut [Lane; LANES], stop: usize, share: usize
+    lanes: &mut [Lane; LANES], stop: usize, share: usize, left: &AtomicUsize
 ) -> Option<Stretch> {
     let mut scan = Scan {
         data,
@@ -161,13 +181,17 @@ fn decode_on(
         // As far as is known.
         left: usize::MAX,
         share,
+        missed: 0,
+        alone: 0,
         ready: Default::default()
     };
     while scan.bit / 8 < stop {
         scan.decode_parts().ok()?;
+        let new = scan.ready.iter().map(|ready| ready.blocks.len()).sum();
+        left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(new)).ok()?;
         for ready in scan.ready.drain(..) {
             let values = scan.lanes[ready.lane].values.as_chunks().0;
-            stretch.blocks.extend_from_slice(&values[ready.blocks]);
+            extend(&mut stretch.blocks, &values[ready.blocks])?;
         }
     }
     stretch.end = scan.bit;
@@ -217,8 +241,9 @@ fn join(
         skipped = met.unwrap_or(0);
         if let (None, Some((next, at))) = (met, later.peek_mut()) {
             let start = (lane.reader.bit(), number % tables.mcu.len());
-            let again =
-                decode_on(Stretch::default(), start, data, tables, lanes, *at * size, share);
+            let left = &AtomicUsize::new(total.checked_sub(number).ok_or(Unsound)?);
+            let stretch = Stretch::default();
+            let again = decode_on(stretch, start, data, tables, lanes, *at * size, share, left);
             *next = again.ok_or(Unsound)?;
         }
     }

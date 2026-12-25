@@ -174,7 +174,7 @@ impl<'a> Jpeg<'a> {
     /// the channel planes that is put together from, and for a file whose
     /// coefficients are kept until its last scan (a progressive one, or one
     /// with its channels in separate scans) those, at full size whatever the
-    /// scale.
+    /// scale. Threads that share a decode hold them too, but 64 MB at most.
     pub fn scaled_bytes(&self, scale: JpegScale) -> Option<u64> {
         let (width, height) = self.scaled_size(scale)?;
         let components = self.stored.num_components() as u64;

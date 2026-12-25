@@ -301,7 +301,7 @@ impl Reader {
 
     /// Whether less than a byte is left before byte `end` of the data.
     pub(crate) fn is_at_end(&self, end: usize) -> bool {
-        (end * 8).checked_sub(self.at).is_some_and(|left| left < 8)
+        self.at <= end * 8
     }
 }
 

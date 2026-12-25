@@ -46,7 +46,14 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
     threads (`Team`), if it has any idle: each decodes a stretch of the scan
     from a guess, the stretches are joined, and bands of rows are rendered. 11
     megapixels take 2.1 ms on 14 cores. That holds the image's coefficients: as
-    much memory as its pixels, or twice that where chroma is not subsampled.
+    much memory as its pixels, or twice that where chroma is not subsampled. An
+    image is not shared where they would take over 256 MB, or 64 MB for an output
+    of reduced size.
+
+  Left to `decode`, as they gain nothing: gray images up to 64x64 pixels, 4:2:0
+  ones up to 80x80, or 112x112 if they have other tables than the last one, and
+  restart intervals of under four blocks. Where most lanes do not fall into step, as in a repeating pattern, the
+  first goes on alone for a while.
 
   Guarded by `view-buffer/tests/it/jpeg_sound.rs` and `jpeg_progressive.rs`:
   random files, extreme values and damaged files held to `decode`, at every size

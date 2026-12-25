@@ -46,7 +46,9 @@
 //! **Within a row**, only the decode of a large JPEG is split ([`Idle`]): a call
 //! of a few huge images has cores idle that its rows cannot use. Its helpers
 //! count against the same budget, so a call that has the pool busy with rows
-//! decodes each on one thread.
+//! decodes each on one thread. What the budget does not see is other work on the
+//! cores, such as a data loader's other processes. So a decode that had to wait
+//! for its helpers has those after it go without for a while ([`ALONE_UNTIL`]).
 //!
 //! **The one row splitter of the plugin**: the pipeline executor
 //! (`graph::compiled`) and the geometry accessors (`namespaces::params`) both run
@@ -54,10 +56,11 @@
 //! than one phase (running the rows, then filling the output column).
 //! A test that asserts thread counts takes `exclusive_pool()` first.
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use pyo3_polars::export::polars_core::runtime::THREAD_POOL;
 use view_buffer::Team;
@@ -82,6 +85,17 @@ pub(crate) fn set_enabled(enabled: bool) -> bool {
 /// See [`ENABLED`].
 pub(crate) fn enabled() -> bool {
     ENABLED.load(Ordering::SeqCst)
+}
+
+/// The process that made the first call, which has the pool's threads, and when
+/// that was.
+static FIRST_CALL: LazyLock<(u32, Instant)> =
+    LazyLock::new(|| (std::process::id(), Instant::now()));
+
+/// Whether there are threads to help. A forked child has the pool, but none of
+/// its threads: a job for them would be waited for for ever.
+fn has_helpers() -> bool {
+    enabled() && FIRST_CALL.0 == std::process::id()
 }
 
 /// Exclusive use of the plugin's split budget, for a test whose assertion
@@ -242,6 +256,7 @@ pub(crate) fn run_split<R: Send>(
 pub(crate) fn split() -> Split {
     #[cfg(test)]
     exclusive::gate();
+    LazyLock::force(&FIRST_CALL);
     BUSY.fetch_add(1, Ordering::SeqCst);
     Split { _caller: Slot }
 }
@@ -296,7 +311,7 @@ impl Split {
         run: impl Fn(usize, Range<usize>) -> R + Sync,
     ) -> Vec<R> {
         MAX_SPLIT_ROWS.fetch_max(len, Ordering::SeqCst);
-        let threads = if enabled() {
+        let threads = if has_helpers() {
             THREAD_POOL.current_num_threads()
         } else {
             1
@@ -358,15 +373,50 @@ impl Split {
 /// The pool's idle threads and this one, to share the work of one row between.
 pub(crate) struct Idle;
 
+/// Until when, in milliseconds since the [`FIRST_CALL`], each row is decoded on its
+/// own thread alone: [`LATE_MS`] after one whose helpers came late.
+static ALONE_UNTIL: AtomicU64 = AtomicU64::new(0);
+const LATE_MS: u64 = 100;
+/// How much longer a row takes than twice its own thread's part if they do.
+const LATE: Duration = Duration::from_micros(500);
+
+thread_local! {
+    /// Whether this thread shares the work of a row. While it waits for its helpers
+    /// the pool has it do other work, and another call's rows would hold this one
+    /// up until that call is over.
+    static SHARES_A_ROW: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Sets [`SHARES_A_ROW`] until it is dropped (a panic included).
+struct SharedRow {
+    before: bool,
+}
+
+impl SharedRow {
+    fn start() -> SharedRow {
+        SharedRow {
+            before: SHARES_A_ROW.replace(true),
+        }
+    }
+}
+
+impl Drop for SharedRow {
+    fn drop(&mut self) {
+        SHARES_A_ROW.set(self.before);
+    }
+}
+
+fn since_first_call_ms() -> u64 {
+    FIRST_CALL.1.elapsed().as_millis() as u64
+}
+
 impl Team for Idle {
     fn size(&self) -> usize {
-        match enabled() {
-            // This thread is one of the busy ones.
-            true => {
-                1 + (THREAD_POOL.current_num_threads()).saturating_sub(BUSY.load(Ordering::SeqCst))
-            }
-            false => 1,
+        if !has_helpers() || since_first_call_ms() < ALONE_UNTIL.load(Ordering::Relaxed) {
+            return 1;
         }
+        // This thread is one of the busy ones.
+        1 + (THREAD_POOL.current_num_threads()).saturating_sub(BUSY.load(Ordering::SeqCst))
     }
 
     fn run(&self, pieces: usize, work: &(dyn Fn(usize) + Sync)) {
@@ -378,7 +428,9 @@ impl Team for Idle {
             }
             piece < pieces
         };
-        THREAD_POOL.in_place_scope(|scope| {
+        let _row = SharedRow::start();
+        let began = Instant::now();
+        let own = THREAD_POOL.in_place_scope(|scope| {
             for _ in 1..pieces {
                 let Some(slot) = Slot::claim() else { break };
                 scope.spawn(|_| {
@@ -387,7 +439,12 @@ impl Team for Idle {
                 });
             }
             while take() {}
+            began.elapsed()
         });
+        // Helpers that come late, or lose their core, are not idle ones.
+        if began.elapsed() > 2 * own + LATE {
+            ALONE_UNTIL.store(since_first_call_ms() + LATE_MS, Ordering::Relaxed);
+        }
     }
 }
 
@@ -509,13 +566,16 @@ impl<'a, R: Send, F: Fn(usize, Range<usize>) -> R + Sync> Call<'a, R, F> {
             self.helpers.fetch_add(1, Ordering::SeqCst);
             scope.spawn(move |scope| {
                 let _slot = slot;
-                self.invite(scope);
-                if self.take() {
-                    self.workers.fetch_add(1, Ordering::SeqCst);
-                    while !Slot::over_budget() {
-                        self.invite(scope);
-                        if !self.take() {
-                            break;
+                // A thread that waits for the helpers of a row is not idle.
+                if !SHARES_A_ROW.get() {
+                    self.invite(scope);
+                    if self.take() {
+                        self.workers.fetch_add(1, Ordering::SeqCst);
+                        while !Slot::over_budget() {
+                            self.invite(scope);
+                            if !self.take() {
+                                break;
+                            }
                         }
                     }
                 }
@@ -601,8 +661,8 @@ mod tests {
     use view_buffer::Team;
 
     use super::{
-        exclusive_pool, helpers_worth, row_ranges, split, Idle, Probe, Slot, FIRST_ROW_DECIDES_NS,
-        HELPER_MIN_NS, PROBE_NS, THREAD_POOL,
+        exclusive_pool, helpers_worth, row_ranges, split, Idle, Probe, Slot, ALONE_UNTIL,
+        FIRST_ROW_DECIDES_NS, HELPER_MIN_NS, PROBE_NS, THREAD_POOL,
     };
 
     /// A row's work goes to the pool's idle threads, each piece once, and stays
@@ -611,6 +671,8 @@ mod tests {
     fn the_work_of_a_row_is_shared_with_idle_threads_alone() {
         let _pool = exclusive_pool();
         let _call = split();
+        // Another test's helpers may have come late.
+        ALONE_UNTIL.store(0, Ordering::Relaxed);
         let threads = THREAD_POOL.current_num_threads();
         assert_eq!(Idle.size(), threads);
         let runs: Vec<_> = (0..50).map(|_| AtomicUsize::new(0)).collect();
