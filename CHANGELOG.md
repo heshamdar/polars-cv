@@ -101,7 +101,7 @@ is in the git history of this file.
   silicon it is 2.3x to 2.7x, 4x to 5x and 15x, and 4x for a progressive JPEG at
   full size.
 - On Apple silicon idle threads share the decode of a JPEG of over about a
-  megapixel: one of 11 megapixels takes 4 ms on 14 cores, not 25.
+  megapixel: one of 11 megapixels takes 7 ms on 14 cores, not 26.
 - PNG decoding is 1.8x to 2.4x as fast on Apple silicon, less on other ARM
   processors.
 - Lossy WebP decoding is 1.8x as fast.
