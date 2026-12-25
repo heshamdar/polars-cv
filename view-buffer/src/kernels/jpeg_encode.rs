@@ -243,8 +243,9 @@ impl Quantizer {
     #[cfg(not(target_arch = "aarch64"))]
     #[inline(always)]
     fn apply(&self, dct: &[[i16; N]; N], out: &mut Coefficients) {
-        // `2 * a` is a separate step so that the shift is SSE2's multiply-high.
-        let doubled_high = |a: i16, b: i16| ((i32::from(2 * a as u16) * i32::from(b)) >> 16) as i16;
+        // `2 * a` is a separate step, and both are unsigned, so that this is SSE2's multiply-high.
+        let doubled_high =
+            |a: i16, b: i16| ((u32::from(2 * a as u16) * u32::from(b as u16)) >> 16) as i16;
         for (i, &d) in dct.as_flattened().iter().enumerate() {
             let high = doubled_high(d.abs() + self.bias[i], self.reciprocal[i]);
             let magnitude = doubled_high(high, self.scale[i]);
@@ -262,7 +263,8 @@ impl Quantizer {
         use std::arch::aarch64::*;
         // SAFETY: NEON is part of every aarch64 target's baseline, and each
         // load and store is within an array of 64 elements: `at` is at most 56,
-        // and `16 * k` at most 48 in the table of 64 bytes.
+        // and `16 * k` at most 48 in the table of 64 bytes. The two types of
+        // the `transmute` are 128 bytes that may have any value.
         unsafe {
             let [mut magnitudes, mut nonzero] = [[vdupq_n_u16(0); N]; 2];
             for (row, d) in dct.iter().enumerate() {
@@ -577,10 +579,30 @@ impl<const S: usize, const C: usize, const M: usize> Scan<'_, S, C, M> {
     /// Blocks in an MCU: the unit the scan repeats, luma first.
     const IN_MCU: usize = M * M + C - 1;
 
-    /// The component of a block, by its number in its MCU.
+    /// Of a block of a tile: its component, and its place in that.
     #[inline(always)]
-    fn component(block: usize) -> usize {
-        (block + 1).saturating_sub(M * M)
+    fn place(at: usize) -> (usize, usize, usize) {
+        let (mcu, b) = (at / Self::IN_MCU, at % Self::IN_MCU);
+        // Chroma has one block to an MCU, luma `M` rows of `M`.
+        match (b + 1).saturating_sub(M * M) {
+            0 => (0, b / M, mcu * M + b % M),
+            c => (c, 0, mcu),
+        }
+    }
+
+    /// Transform and quantise the block at a [`place`](Self::place) of a tile.
+    /// Not a closure, which would not have AVX2 (`core::dispatch`).
+    #[inline(always)]
+    fn transform(
+        planes: &Planes<C>,
+        quantizers: &[Quantizer; 2],
+        (c, row, column): (usize, usize, usize),
+        out: &mut Coefficients,
+    ) {
+        let samples = std::array::from_fn(|y| {
+            std::array::from_fn(|x| planes[c][row * N + y][column * N + x])
+        });
+        quantizers[usize::from(c > 0)].apply(&fdct(samples), out);
     }
 }
 
@@ -627,22 +649,6 @@ impl<const S: usize, const C: usize, const M: usize> SimdKernel for Scan<'_, S, 
                 }
                 let mcus = (width - x0).min(TILE).div_ceil(N * M);
                 let blocks = &mut coefficients[..mcus * Self::IN_MCU];
-                // Of a block of the tile: its component, and its place in that.
-                let place = |at: usize| {
-                    let (mcu, b) = (at / Self::IN_MCU, at % Self::IN_MCU);
-                    // Chroma has one block to an MCU, luma `M` rows of `M`.
-                    match Self::component(b) {
-                        0 => (0, b / M, mcu * M + b % M),
-                        c => (c, 0, mcu),
-                    }
-                };
-                let transform = |at: usize, out: &mut Coefficients| {
-                    let (c, row, column) = place(at);
-                    let samples = std::array::from_fn(|y| {
-                        std::array::from_fn(|x| planes[c][row * N + y][column * N + x])
-                    });
-                    quantizers[usize::from(c > 0)].apply(&fdct(samples), out);
-                };
                 // An MCU of several luma blocks may have some past the edge. They
                 // are not shown, and get the fewest bits: the DC of the block
                 // before and no AC.
@@ -650,20 +656,21 @@ impl<const S: usize, const C: usize, const M: usize> SimdKernel for Scan<'_, S, 
                 let some_hidden =
                     M > 1 && (right.min(TILE).div_ceil(N) < mcus * M || below <= N * (M - 1));
                 codes.len = 0;
-                transform(0, &mut blocks[0]);
-                for at in 0..blocks.len() {
-                    if let Some(next) = blocks.get_mut(at + 1) {
-                        transform(at + 1, next);
+                let mut place = Self::place(0);
+                for next in 0..=blocks.len() {
+                    let (c, row, column) = place;
+                    if let Some(block) = blocks.get_mut(next) {
+                        place = Self::place(next);
+                        Self::transform(&planes, quantizers, place, block);
                     }
-                    let c = Self::component(at % Self::IN_MCU);
+                    let Some(at) = next.checked_sub(1) else {
+                        continue;
+                    };
                     let tables = [&LUMA_CODES, &CHROMA_CODES][usize::from(c > 0)];
-                    if some_hidden && c == 0 {
-                        let (_, row, column) = place(at);
-                        if column * N >= right || row * N >= below {
-                            codes.push(tables.dc[0]);
-                            codes.push(tables.ac[END_OF_BLOCK]);
-                            continue;
-                        }
+                    if some_hidden && c == 0 && (column * N >= right || row * N >= below) {
+                        codes.push(tables.dc[0]);
+                        codes.push(tables.ac[END_OF_BLOCK]);
+                        continue;
                     }
                     codes.push_block(tables, &blocks[at], &mut previous_dc[c]);
                 }

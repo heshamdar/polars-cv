@@ -106,8 +106,8 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +tests of `view-buffer` and `polars-cv`.
 diff -ruN a/src/compress.rs b/src/compress.rs
 --- a/src/compress.rs	2006-07-24 10:21:28
-+++ b/src/compress.rs	2026-12-25 16:39:25
-@@ -5,73 +5,93 @@
++++ b/src/compress.rs	2026-12-25 18:28:53
+@@ -5,73 +5,103 @@
      BITMASKS, HUFFMAN_CODES, HUFFMAN_LENGTHS, LENGTH_TO_LEN_EXTRA, LENGTH_TO_SYMBOL,
  };
  
@@ -117,10 +117,6 @@ diff -ruN a/src/compress.rs b/src/compress.rs
 -    buffer: u64,
 -    nbits: u8,
 -    writer: W,
--}
--impl<W: Write> Compressor<W> {
--    fn write_bits(&mut self, bits: u64, nbits: u8) -> io::Result<()> {
--        debug_assert!(nbits <= 64);
 +/// The code of each literal, and its length from bit 16 on.
 +static LITERALS: [u32; 256] = {
 +    let mut literals = [0; 256];
@@ -131,21 +127,12 @@ diff -ruN a/src/compress.rs b/src/compress.rs
 +    }
 +    literals
 +};
- 
--        self.buffer |= bits << self.nbits;
--        self.nbits += nbits;
++
 +/// The output is written once it has this many bytes.
 +const FULL: usize = 4096;
 +/// The output, with room for what is added between two looks at whether it is [`FULL`].
 +type Bytes = [u8; FULL + 64];
- 
--        if self.nbits >= 64 {
--            self.writer.write_all(&self.buffer.to_le_bytes())?;
--            self.nbits -= 64;
--            self.buffer = bits.checked_shr((nbits - self.nbits) as u32).unwrap_or(0);
--        }
--        debug_assert!(self.nbits < 64);
--        Ok(())
++
 +/// Where the output ends.
 +#[derive(Clone, Copy)]
 +struct End {
@@ -154,8 +141,13 @@ diff -ruN a/src/compress.rs b/src/compress.rs
 +    /// The bits after them: `count`, fewer than 8.
 +    waiting: u64,
 +    count: u32,
-+}
-+
+ }
+-impl<W: Write> Compressor<W> {
+-    fn write_bits(&mut self, bits: u64, nbits: u8) -> io::Result<()> {
+-        debug_assert!(nbits <= 64);
+ 
+-        self.buffer |= bits << self.nbits;
+-        self.nbits += nbits;
 +impl End {
 +    /// Add `count` bits, 56 at most. The 8 bytes that hold those waiting are stored each time:
 +    /// whether a word is full cannot be predicted.
@@ -168,6 +160,21 @@ diff -ruN a/src/compress.rs b/src/compress.rs
 +        self.len += self.count as usize / 8;
 +        self.waiting >>= self.count & 56;
 +        self.count %= 8;
++    }
+ 
+-        if self.nbits >= 64 {
+-            self.writer.write_all(&self.buffer.to_le_bytes())?;
+-            self.nbits -= 64;
+-            self.buffer = bits.checked_shr((nbits - self.nbits) as u32).unwrap_or(0);
++    /// Write the output out if it is [`FULL`].
++    #[inline(always)]
++    fn make_room(&mut self, bytes: &Bytes, writer: &mut impl Write) -> io::Result<()> {
++        if self.len >= FULL {
++            writer.write_all(&bytes[..self.len])?;
++            self.len = 0;
+         }
+-        debug_assert!(self.nbits < 64);
+         Ok(())
      }
  
 -    fn flush(&mut self) -> io::Result<()> {
@@ -255,7 +262,7 @@ diff -ruN a/src/compress.rs b/src/compress.rs
              writer,
          };
          compressor.write_headers()?;
-@@ -85,7 +105,7 @@
+@@ -85,7 +115,7 @@
              74, 175, 158, 50, 51, 34, 238, 249, 118, 183, 106, 122, 166, 135, 59, 107, 213, 15,
          ];
          self.writer.write_all(&HEADER[..53]).unwrap();
@@ -264,7 +271,7 @@ diff -ruN a/src/compress.rs b/src/compress.rs
  
          Ok(())
      }
-@@ -94,83 +114,87 @@
+@@ -94,83 +124,83 @@
      pub fn write_data(&mut self, data: &[u8]) -> io::Result<()> {
          self.checksum.write(data);
  
@@ -282,10 +289,7 @@ diff -ruN a/src/compress.rs b/src/compress.rs
 +        // The first `start` bytes of chunk `at` are part of the run before it.
 +        let (mut at, mut start) = (0, 0);
 +        while at < chunks.len() {
-+            if end.len >= FULL {
-+                self.writer.write_all(&bytes[..end.len])?;
-+                end.len = 0;
-+            }
++            end.make_room(bytes, &mut self.writer)?;
 +            let chunk = &chunks[at];
 +            let mut run = long_run(chunks, at);
 +            at += 1;
@@ -298,8 +302,7 @@ diff -ruN a/src/compress.rs b/src/compress.rs
 -                let run_extra = ichunk.trailing_zeros() / 8;
 -                self.write_run(run + run_extra)?;
 -                run = 0;
-+            }
- 
+-
 -                if run_extra > 0 {
 -                    run = ichunk.leading_zeros() / 8;
 -                    for &b in &chunk[run_extra as usize..8 - run as usize] {
@@ -310,21 +313,7 @@ diff -ruN a/src/compress.rs b/src/compress.rs
 -                    }
 -                    continue;
 -                }
-+            for &byte in &chunk[start..8 - run] {
-+                end.put_literals(bytes, [byte]);
              }
-+            start = 0;
-+            if run == 0 {
-+                continue;
-+            }
-+            while chunks.get(at) == Some(&[0; 8]) {
-+                run += 8;
-+                at += 1;
-+            }
-+            if let Some(next) = chunks.get(at) {
-+                start = u64::from_le_bytes(*next).trailing_zeros() as usize / 8;
-+                run += start;
-+            }
  
 -            let run_start = ichunk.leading_zeros() / 8;
 -            if run_start > 0 {
@@ -333,25 +322,23 @@ diff -ruN a/src/compress.rs b/src/compress.rs
 -                        HUFFMAN_CODES[b as usize] as u64,
 -                        HUFFMAN_LENGTHS[b as usize],
 -                    )?;
-+            end.put_literals(bytes, [0]);
-+            run -= 1;
-+            while run >= 258 {
-+                if end.len >= FULL {
-+                    self.writer.write_all(&bytes[..end.len])?;
-+                    end.len = 0;
-                 }
+-                }
 -                run = run_start;
--                continue;
-+                end.put(
-+                    bytes,
-+                    HUFFMAN_CODES[285] as u64,
-+                    HUFFMAN_LENGTHS[285] as u32 + 1,
-+                );
-+                run -= 258;
++            for &byte in &chunk[start..8 - run] {
++                end.put_literals(bytes, [byte]);
++            }
++            start = 0;
++            if run == 0 {
+                 continue;
              }
-+            if run > 4 {
-+                let sym = LENGTH_TO_SYMBOL[run - 3] as usize;
-+                end.put(bytes, HUFFMAN_CODES[sym] as u64, HUFFMAN_LENGTHS[sym] as u32);
++            while chunks.get(at) == Some(&[0; 8]) {
++                run += 8;
++                at += 1;
++            }
++            if let Some(next) = chunks.get(at) {
++                start = u64::from_le_bytes(*next).trailing_zeros() as usize / 8;
++                run += start;
++            }
  
 -            let n0 = HUFFMAN_LENGTHS[chunk[0] as usize];
 -            let n1 = HUFFMAN_LENGTHS[chunk[1] as usize];
@@ -362,7 +349,21 @@ diff -ruN a/src/compress.rs b/src/compress.rs
 -                | ((HUFFMAN_CODES[chunk[2] as usize] as u64) << (n0 + n1))
 -                | ((HUFFMAN_CODES[chunk[3] as usize] as u64) << (n0 + n1 + n2));
 -            self.write_bits(bits, n0 + n1 + n2 + n3)?;
--
++            end.put_literals(bytes, [0]);
++            run -= 1;
++            while run >= 258 {
++                end.make_room(bytes, &mut self.writer)?;
++                end.put(
++                    bytes,
++                    HUFFMAN_CODES[285] as u64,
++                    HUFFMAN_LENGTHS[285] as u32 + 1,
++                );
++                run -= 258;
++            }
++            if run > 4 {
++                let sym = LENGTH_TO_SYMBOL[run - 3] as usize;
++                end.put(bytes, HUFFMAN_CODES[sym] as u64, HUFFMAN_LENGTHS[sym] as u32);
+ 
 -            let n4 = HUFFMAN_LENGTHS[chunk[4] as usize];
 -            let n5 = HUFFMAN_LENGTHS[chunk[5] as usize];
 -            let n6 = HUFFMAN_LENGTHS[chunk[6] as usize];
@@ -394,6 +395,8 @@ diff -ruN a/src/compress.rs b/src/compress.rs
 -            )?;
 -        }
 -
++        // For calls of less than a chunk, which never come past the one above.
++        end.make_room(bytes, &mut self.writer)?;
 +        self.end = end;
          Ok(())
      }

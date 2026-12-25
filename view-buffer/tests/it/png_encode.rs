@@ -63,8 +63,14 @@ fn a_png_is_the_released_encoders_file() {
         for (bytes, expected) in [(1, eight), (2, sixteen)] {
             let mut hash = 0xCBF2_9CE4_8422_2325;
             for i in 0..300 {
-                let most = if i % 30 == 0 { 3000 } else { 70 };
-                let (width, height) = (1 + random.below(most), 1 + random.below(9));
+                // One in 30 is wide, and one so narrow that its rows reach the
+                // compressor in calls shorter than what it codes at a time.
+                let (widest, tallest) = match i % 30 {
+                    0 => (3000, 9),
+                    1 => (3, 3000),
+                    _ => (70, 9),
+                };
+                let (width, height) = (1 + random.below(widest), 1 + random.below(tallest));
                 let data = samples(&mut random, width * channels * bytes, height);
                 let shape = vec![height, width, channels];
                 let image = if bytes == 1 {
@@ -91,20 +97,24 @@ fn a_png_is_the_released_encoders_file() {
     }
 }
 
-/// A run of zeros that takes more than the compressor keeps before it writes.
+/// A run of zeros that takes more than the compressor keeps before it writes,
+/// and residuals that would soon overflow the sums the filter is chosen by.
 #[test]
-fn a_row_of_five_million_zeros_comes_back() {
-    let mut row = vec![0_u8; 5_000_000];
-    row[4_999_990] = 1;
-    let image = ViewBuffer::from_vec_with_shape(row, vec![1, 5_000_000, 1]);
-    let file = ImageAdapter::encode(&image, image::ImageFormat::Png).unwrap();
-    assert!(ImageAdapter::decode(&file).unwrap().to_blob() == image.to_blob());
+fn a_long_row_comes_back() {
+    let mut zeros = vec![0_u8; 5_000_000];
+    zeros[4_999_990] = 1;
+    for row in [zeros, vec![128; 20_000]] {
+        let shape = vec![1, row.len(), 1];
+        let image = ViewBuffer::from_vec_with_shape(row, shape);
+        let file = ImageAdapter::encode(&image, image::ImageFormat::Png).unwrap();
+        assert!(ImageAdapter::decode(&file).unwrap().to_blob() == image.to_blob());
+    }
 }
 
 /// By channels, for samples of 8 and of 16 bits.
 const RELEASED: [(usize, u64, u64); 4] = [
-    (1, 0x598E_C3F0_CF65_6105, 0x142E_577A_78E2_8C98),
-    (2, 0x8AA5_6ED6_2815_050B, 0x6823_FB7F_0CAB_4D1C),
-    (3, 0x30C0_0691_6EA2_22E9, 0xCE5E_2951_985D_CEE5),
-    (4, 0x4A17_5967_F722_A5EA, 0xFB61_38AB_D93B_14AD),
+    (1, 0xFF40_BDA0_41AF_31E5, 0x30F5_1D22_8B31_154D),
+    (2, 0x6AF6_1C72_87B6_6DF7, 0xF40E_AF56_7319_F595),
+    (3, 0x06D4_3455_94FC_6B70, 0x84FC_A3E4_CECB_5664),
+    (4, 0xECBF_178E_0FCF_4735, 0xC971_7D58_7A6F_8BFE),
 ];

@@ -580,8 +580,11 @@ fn least_sum_filter(
         }
         *out = by_filter[3];
         for (lanes, bytes) in lanes.iter_mut().zip(&by_filter) {
-            for i in 0..N {
-                lanes[i % 16] += u16::from((bytes[i] as i8).unsigned_abs());
+            // Not by index, which is not vectorised on x86-64.
+            for bytes in bytes.chunks(16) {
+                for (lane, &byte) in lanes.iter_mut().zip(bytes) {
+                    *lane += u16::from((byte as i8).unsigned_abs());
+                }
             }
         }
     }

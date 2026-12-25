@@ -45,6 +45,16 @@ impl End {
         self.count %= 8;
     }
 
+    /// Write the output out if it is [`FULL`].
+    #[inline(always)]
+    fn make_room(&mut self, bytes: &Bytes, writer: &mut impl Write) -> io::Result<()> {
+        if self.len >= FULL {
+            writer.write_all(&bytes[..self.len])?;
+            self.len = 0;
+        }
+        Ok(())
+    }
+
     /// Add the codes of up to four literals, of 12 bits at most each.
     #[inline(always)]
     fn put_literals<const N: usize>(&mut self, bytes: &mut Bytes, literals: [u8; N]) {
@@ -121,10 +131,7 @@ impl<W: Write> Compressor<W> {
         // The first `start` bytes of chunk `at` are part of the run before it.
         let (mut at, mut start) = (0, 0);
         while at < chunks.len() {
-            if end.len >= FULL {
-                self.writer.write_all(&bytes[..end.len])?;
-                end.len = 0;
-            }
+            end.make_room(bytes, &mut self.writer)?;
             let chunk = &chunks[at];
             let mut run = long_run(chunks, at);
             at += 1;
@@ -154,10 +161,7 @@ impl<W: Write> Compressor<W> {
             end.put_literals(bytes, [0]);
             run -= 1;
             while run >= 258 {
-                if end.len >= FULL {
-                    self.writer.write_all(&bytes[..end.len])?;
-                    end.len = 0;
-                }
+                end.make_room(bytes, &mut self.writer)?;
                 end.put(
                     bytes,
                     HUFFMAN_CODES[285] as u64,
@@ -180,6 +184,8 @@ impl<W: Write> Compressor<W> {
         for &byte in remainder {
             end.put_literals(bytes, [byte]);
         }
+        // For calls of less than a chunk, which never come past the one above.
+        end.make_room(bytes, &mut self.writer)?;
         self.end = end;
         Ok(())
     }
