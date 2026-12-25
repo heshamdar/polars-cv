@@ -54,11 +54,13 @@ use crate::formats::Format as _;
 /// colour JPEG's luma, with an undeclared or u8 ``dtype`` (usually within a
 /// level of the grayscale of the full decode; saturated colours, which the
 /// full decode clips to RGB, can differ by ten or more). Before a leading
-/// literal ``crop`` with a ``height``, a PNG decodes only down to its last
+/// ``crop``, ``crop_clip`` or ``crop_pad``, a PNG decodes only down to its last
 /// row: exact pixels, but damage or truncation below is never read. Other
 /// encodings, and an image with nothing to skip, decode exactly as with
 /// ``"off"`` (the default). It is refused beside ``decode_max_size``, which answers the same
-/// question.
+/// question. A JPEG needs no option before a crop: where a decode can leave out
+/// what the crop does (on Apple silicon), it gives the same pixels and fails the
+/// same rows.
 ///
 /// ``orientation`` says which way up a decoded image is. A camera stores the
 /// sensor's pixels and tags how to turn them for display (EXIF
@@ -148,7 +150,7 @@ pub enum DecodeFromPlan {
     Approximate,
 }
 
-view_buffer::naming::named_variants!(DecodeFromPlan: "Whether an image source's decode may be shaped by the steps that follow it.\n\n- OFF: the full decode, exactly (the default).\n- APPROXIMATE: a JPEG decodes at a reduced IDCT scale before a leading ``resize``, or as luma only before a leading ``grayscale`` (close to, not identical with, the full decode); a PNG decodes only down to the last row a leading ``crop`` or ``crop_clip`` reads, or the lowest of them when several branches share the decode (exact, but damage below it is never read). Which step leads a decode can depend on the logical passes (a no-op removed, a window moved), so with this setting a JPEG's pixels may differ between ``OptFlags`` settings." {
+view_buffer::naming::named_variants!(DecodeFromPlan: "Whether an image source's decode may be shaped by the steps that follow it.\n\n- OFF: the full decode, exactly (the default).\n- APPROXIMATE: a JPEG decodes at a reduced IDCT scale before a leading ``resize``, or as luma only before a leading ``grayscale`` (close to, not identical with, the full decode); a PNG decodes only down to the last row a leading ``crop``, ``crop_clip`` or ``crop_pad`` reads, or the lowest of them when several branches share the decode (exact, but damage below it is never read). Which step leads a decode can depend on the logical passes (a no-op removed, a window moved), so with this setting a JPEG's pixels may differ between ``OptFlags`` settings." {
     "off" => Off,
     "approximate" => Approximate,
 });

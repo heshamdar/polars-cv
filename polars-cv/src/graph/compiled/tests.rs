@@ -1535,163 +1535,15 @@ fn a_null_operand_nulls_the_node_for_every_reading_op() {
     }
 }
 
-// --- Decode hints: what a node's leading steps let its decode skip ---
+// --- What a node's leading steps let its decode approximate, or leave out ---
 
-/// The hint compiled for a single-node graph whose source is `source` and
-/// whose steps are `ops` (both JSON).
-fn hint_for(source: &str, ops: &str) -> crate::execute::DecodeHint {
-    let graph = format!(
-        r#"{{
-            "version": 2,
-            "nodes": {{"n0": {{"input": {{"decode": {{"column": 0, "source": {source}}}}},
-                              "ops": {ops}}}}},
-            "outputs": {{"_output": {{"node": "n0", "sink": {{"format": "blob"}}}}}}
-        }}"#
-    );
-    let compiled = CompiledGraph::compile_json(&graph).expect("graph must compile");
-    compiled.plan[0].input.decode().expect("a root").hint
-}
+const APPROX: &str = r#"{"format": "image_bytes", "decode_from_plan": "approximate"}"#;
+const OFF: &str = r#"{"format": "image_bytes"}"#;
 
-#[test]
-fn decode_hints_follow_the_leading_static_steps() {
-    use crate::execute::DecodeHint;
-    const APPROX: &str = r#"{"format": "image_bytes", "decode_from_plan": "approximate"}"#;
-    const OFF: &str = r#"{"format": "image_bytes"}"#;
-    const RESIZE: &str = r#"{"op": "resize", "height": 224, "width": 300}"#;
-    const GRAY: &str = r#"{"op": "grayscale", "keepdims": false}"#;
-    let hint = |rows_needed, scale_to, luma| DecodeHint {
-        rows_needed,
-        scale_to,
-        luma,
-        ..Default::default()
-    };
-    let cases = [
-        // Approximate: a leading resize, a leading grayscale, and both.
-        (
-            APPROX,
-            format!("[{RESIZE}]"),
-            hint(None, Some((300, 224)), false),
-        ),
-        (APPROX, format!("[{GRAY}]"), hint(None, None, true)),
-        (
-            APPROX,
-            format!("[{GRAY}, {RESIZE}]"),
-            hint(None, Some((300, 224)), true),
-        ),
-        // A resize after anything but a leading grayscale is not the decode's.
-        (
-            APPROX,
-            format!(r#"[{{"op": "blur", "sigma": 1.0}}, {RESIZE}]"#),
-            hint(None, None, false),
-        ),
-        (
-            APPROX,
-            format!("[{RESIZE}, {GRAY}]"),
-            hint(None, Some((300, 224)), false),
-        ),
-        // A per-row resize is not known before its row decodes.
-        (
-            APPROX,
-            r#"[{"op": "resize", "height": {"$slot": 1}, "width": 300}]"#.to_string(),
-            hint(None, None, false),
-        ),
-        // A cast before grayscale: no luma (its luma would be fractional).
-        (
-            r#"{"format": "image_bytes", "decode_from_plan": "approximate", "dtype": "f32"}"#,
-            format!("[{GRAY}, {RESIZE}]"),
-            hint(None, Some((300, 224)), false),
-        ),
-        // Off: no approximate hint, whatever the steps.
-        (OFF, format!("[{GRAY}, {RESIZE}]"), hint(None, None, false)),
-        // The crop pushdown leaves damage below the crop unread: opt-in too.
-        (
-            OFF,
-            r#"[{"op": "crop", "top": 2, "left": 0, "height": 5}]"#.to_string(),
-            hint(None, None, false),
-        ),
-        (
-            APPROX,
-            r#"[{"op": "crop", "top": 2, "left": 0, "height": 5}]"#.to_string(),
-            hint(Some(7), None, false),
-        ),
-        // A crop's right edge travels with its rows.
-        (
-            APPROX,
-            r#"[{"op": "crop", "top": 0, "left": 3, "height": 5, "width": 4}]"#.to_string(),
-            DecodeHint {
-                rows_needed: Some(5),
-                cols_needed: 7,
-                ..Default::default()
-            },
-        ),
-        // A clipped window: its last row, and one column past its left edge
-        // (an image narrower than that has nothing inside the window).
-        (
-            APPROX,
-            r#"[{"op": "crop_clip", "top": -2, "left": 3, "height": 6, "width": 4}]"#.to_string(),
-            DecodeHint {
-                rows_needed: Some(4),
-                cols_needed: 4,
-                ..Default::default()
-            },
-        ),
-        (
-            APPROX,
-            r#"[{"op": "crop_clip", "top": 1, "left": -3, "height": 6, "width": 9}]"#.to_string(),
-            hint(Some(7), None, false),
-        ),
-        // Wholly above or left of the origin, or empty: refused whatever the
-        // image, so the refusal is the full decode's.
-        (
-            APPROX,
-            r#"[{"op": "crop_clip", "top": -6, "left": 0, "height": 6, "width": 4}]"#.to_string(),
-            hint(None, None, false),
-        ),
-        (
-            APPROX,
-            r#"[{"op": "crop_clip", "top": 0, "left": -4, "height": 6, "width": 4}]"#.to_string(),
-            hint(None, None, false),
-        ),
-        (
-            APPROX,
-            r#"[{"op": "crop_clip", "top": 0, "left": 0, "height": 6, "width": 0}]"#.to_string(),
-            hint(None, None, false),
-        ),
-        // A halo reads its own rows past the window's; refused as the window
-        // is, by a `crop`'s right edge or a `crop_clip`'s left.
-        (
-            APPROX,
-            r#"[{"op": "crop_halo", "top": 1, "left": 3, "height": 6, "width": 4, "clip": false, "halo": 5}]"#.to_string(),
-            DecodeHint {
-                rows_needed: Some(12),
-                cols_needed: 7,
-                ..Default::default()
-            },
-        ),
-        (
-            APPROX,
-            r#"[{"op": "crop_halo", "top": 1, "left": 3, "height": 6, "width": 4, "clip": true, "halo": 5}]"#.to_string(),
-            DecodeHint {
-                rows_needed: Some(12),
-                cols_needed: 4,
-                ..Default::default()
-            },
-        ),
-        // No height: to the last row.
-        (
-            APPROX,
-            r#"[{"op": "crop_clip", "top": 1, "left": 0, "width": 4}]"#.to_string(),
-            hint(None, None, false),
-        ),
-    ];
-    for (source, ops, want) in cases {
-        assert_eq!(hint_for(source, &ops), want, "{source} {ops}");
-    }
-}
-
-/// A root with no step of its own, read by `readers` (each a node's ops,
-/// JSON) and, with `output`, by a sink too: the hint compiled for it.
-fn shared_hint(readers: &[&str], output: bool) -> crate::execute::DecodeHint {
+/// A graph of one root decoding through `source`, whose own steps are `ops`,
+/// with a node for each of `readers` that reads it (their ops; all JSON).
+/// Each reader is an output, or the root if there are none or `output`.
+fn decoding_graph(source: &str, ops: &str, readers: &[&str], output: bool) -> CompiledGraph {
     let nodes: String = readers
         .iter()
         .enumerate()
@@ -1700,43 +1552,234 @@ fn shared_hint(readers: &[&str], output: bool) -> crate::execute::DecodeHint {
     let mut outputs: Vec<String> = (0..readers.len())
         .map(|i| format!(r#""o{i}": {{"node": "r{i}", "sink": {{"format": "blob"}}}}"#))
         .collect();
-    if output {
+    if output || readers.is_empty() {
         outputs.push(r#""whole": {"node": "n0", "sink": {"format": "blob"}}"#.to_string());
     }
     let graph = format!(
         r#"{{
             "version": 2,
-            "nodes": {{"n0": {{"input": {{"decode": {{"column": 0, "source":
-                {{"format": "image_bytes", "decode_from_plan": "approximate"}}}}}}, "ops": []}}{nodes}}},
+            "nodes": {{"n0": {{"input": {{"decode": {{"column": 0, "source": {source}}}}},
+                              "ops": {ops}}}{nodes}}},
             "outputs": {{{}}}
         }}"#,
         outputs.join(", ")
     );
-    let compiled = CompiledGraph::compile_json(&graph).expect("graph must compile");
+    CompiledGraph::compile_json(&graph).expect("graph must compile")
+}
+
+/// The decode of a [`decoding_graph`]'s root.
+fn root(compiled: &CompiledGraph) -> &super::compile::PlannedDecode {
     let root = compiled.node_index["n0"];
-    compiled.plan[root].input.decode().expect("a root").hint
+    compiled.plan[root].input.decode().expect("a root")
 }
 
 #[test]
-fn a_shared_decode_takes_the_widest_window_of_its_readers() {
+fn decode_hints_follow_the_leading_static_steps() {
     use crate::execute::DecodeHint;
+    const RESIZE: &str = r#"{"op": "resize", "height": 224, "width": 300}"#;
+    const GRAY: &str = r#"{"op": "grayscale", "keepdims": false}"#;
+    let hint = |scale_to, luma| DecodeHint { scale_to, luma };
+    let cases = [
+        // Approximate: a leading resize, a leading grayscale, and both.
+        (APPROX, format!("[{RESIZE}]"), hint(Some((300, 224)), false)),
+        (APPROX, format!("[{GRAY}]"), hint(None, true)),
+        (
+            APPROX,
+            format!("[{GRAY}, {RESIZE}]"),
+            hint(Some((300, 224)), true),
+        ),
+        // A resize after anything but a leading grayscale is not the decode's.
+        (
+            APPROX,
+            format!(r#"[{{"op": "blur", "sigma": 1.0}}, {RESIZE}]"#),
+            hint(None, false),
+        ),
+        (
+            APPROX,
+            format!("[{RESIZE}, {GRAY}]"),
+            hint(Some((300, 224)), false),
+        ),
+        // A per-row resize is not known before its row decodes.
+        (
+            APPROX,
+            r#"[{"op": "resize", "height": {"$slot": 1}, "width": 300}]"#.to_string(),
+            hint(None, false),
+        ),
+        // A cast before grayscale: no luma (its luma would be fractional).
+        (
+            r#"{"format": "image_bytes", "decode_from_plan": "approximate", "dtype": "f32"}"#,
+            format!("[{GRAY}, {RESIZE}]"),
+            hint(Some((300, 224)), false),
+        ),
+        // Off: no approximate hint, whatever the steps.
+        (OFF, format!("[{GRAY}, {RESIZE}]"), hint(None, false)),
+    ];
+    for (source, ops, want) in cases {
+        let compiled = decoding_graph(source, &ops, &[], false);
+        assert_eq!(root(&compiled).hint, want, "{source} {ops}");
+    }
+}
+
+/// What a row's crops read of a 20 x 30 image, as rows and columns.
+#[test]
+fn a_leading_crop_says_what_it_reads() {
+    type Read = Option<[std::ops::Range<usize>; 2]>;
+    let read = |rows, columns| -> Read { Some([rows, columns]) };
+    let cases: [(&str, Read); 22] = [
+        (
+            r#"{"op": "crop", "top": 2, "left": 0, "height": 5}"#,
+            read(2..7, 0..30),
+        ),
+        (
+            r#"{"op": "crop", "top": 0, "left": 3, "height": 5, "width": 4}"#,
+            read(0..5, 3..7),
+        ),
+        (r#"{"op": "crop", "top": 6}"#, read(6..20, 0..30)),
+        (
+            r#"{"op": "crop_clip", "top": -2, "left": 3, "height": 6, "width": 4}"#,
+            read(0..4, 3..7),
+        ),
+        (
+            r#"{"op": "crop_clip", "top": 1, "left": -3, "height": 6, "width": 9}"#,
+            read(1..7, 0..6),
+        ),
+        (
+            r#"{"op": "crop_clip", "top": 1, "left": 0, "width": 4}"#,
+            read(1..20, 0..4),
+        ),
+        (
+            r#"{"op": "crop_clip", "top": 17, "left": 28, "height": 9, "width": 9}"#,
+            read(17..20, 28..30),
+        ),
+        // A padded one reads what of it is inside.
+        (
+            r#"{"op": "crop_pad", "top": -4, "left": 25, "height": 8, "width": 8}"#,
+            read(0..4, 25..30),
+        ),
+        // A halo reads its own rows and columns past the window's.
+        (
+            r#"{"op": "crop_halo", "top": 1, "left": 9, "height": 6, "width": 4, "clip": false, "halo": 5}"#,
+            read(0..12, 4..18),
+        ),
+        (
+            r#"{"op": "crop_halo", "top": 1, "left": 9, "height": 6, "width": 4, "clip": true, "halo": 5}"#,
+            read(0..12, 4..18),
+        ),
+        // Per row, from a column or the image's own shape.
+        (
+            r#"{"op": "crop", "top": {"$slot": 1}, "left": {"$slot": 2}, "height": 5, "width": 4}"#,
+            read(3..8, 7..11),
+        ),
+        (
+            r#"{"op": "crop", "top": {"$this": ["//", "height", 2]}}"#,
+            read(10..20, 0..30),
+        ),
+        // What is refused is decoded whole, for the refusal to name the image:
+        // past an edge, or wholly outside,
+        (r#"{"op": "crop", "top": 16, "height": 5}"#, None),
+        (r#"{"op": "crop", "left": 27, "width": 4}"#, None),
+        (r#"{"op": "crop_clip", "top": -6, "height": 6}"#, None),
+        (r#"{"op": "crop_clip", "left": -4, "width": 4}"#, None),
+        (
+            r#"{"op": "crop_halo", "top": 1, "left": 28, "height": 6, "width": 4, "clip": false, "halo": 5}"#,
+            None,
+        ),
+        // or empty, or without a value for this row.
+        (r#"{"op": "crop_clip", "height": 6, "width": 0}"#, None),
+        (
+            r#"{"op": "crop_pad", "top": 40, "left": 0, "height": 8, "width": 8}"#,
+            None,
+        ),
+        (r#"{"op": "crop", "top": {"$slot": 3}, "height": 5}"#, None),
+        // Any other step reads all of the image.
+        (r#"{"op": "blur", "sigma": 1.0}"#, None),
+        (r#"{"op": "flip", "axes": [0]}"#, None),
+    ];
+    let column = |name: &str, value: Option<i64>| Series::new(name.into(), [value]);
+    let inputs = [
+        column("img", None),
+        column("top", Some(3)),
+        column("left", Some(7)),
+        column("null", None),
+    ];
+    let ctx = crate::params::ParamCtx::with_null_policy(&inputs, Default::default());
+    for (op, want) in cases {
+        for (ops, want) in [
+            (format!("[{op}]"), &want),
+            // Whatever comes after it.
+            (format!(r#"[{op}, {{"op": "grayscale"}}]"#), &want),
+            // It reads the output of a step before it, not the image.
+            (format!(r#"[{{"op": "flip", "axes": [1]}}, {op}]"#), &None),
+        ] {
+            // Whether the source says "approximate" makes no difference.
+            for source in [APPROX, OFF] {
+                let compiled = decoding_graph(source, &ops, &[], false);
+                let crops = &root(&compiled).crops;
+                assert_eq!(compiled.reads(crops, &ctx, 0, &[20, 30, 3]), *want, "{ops}");
+            }
+        }
+    }
+}
+
+/// A JPEG's decode makes what the leading crops read and nothing else, on
+/// Apple silicon: it never holds an image's worth of pixels.
+#[test]
+fn a_leading_crop_of_a_jpeg_is_decoded_alone() {
+    let (height, width) = (1000, 1200);
+    let pixels = (0..height * width * 3).map(|i| (i / 7 % 251) as u8);
+    let image = ViewBuffer::from_vec_with_shape(pixels.collect(), vec![height, width, 3]);
+    let jpeg = view_buffer::ImageAdapter::encode(&image, image::ImageFormat::Jpeg).unwrap();
+    let inputs = [
+        Series::new("img".into(), [jpeg.as_slice()]),
+        Series::new("top".into(), [700_i64]),
+    ];
+    let whole_images = |ops: &str, readers: &[&str]| {
+        let compiled = decoding_graph(OFF, ops, readers, false);
+        let (out, count) = crate::test_alloc::large_allocations(height * width * 3, || {
+            compiled.execute_without_credentials(&inputs).unwrap()
+        });
+        assert_eq!(out.null_count(), 0);
+        count
+    };
+    let makes_parts = view_buffer::Jpeg::DECODES_WINDOWS;
+    let literal = r#"[{"op": "crop", "top": 90, "left": 40, "height": 300, "width": 500}]"#;
+    let per_row = r#"[{"op": "crop_clip", "top": {"$slot": 1}, "left": 900}, {"op": "invert"}]"#;
+    let padded = r#"[{"op": "crop_pad", "top": -5, "left": 1100, "height": 224, "width": 224}]"#;
+    for ops in [literal, per_row, padded] {
+        assert_eq!(whole_images(ops, &[]) == 0, makes_parts, "{ops}");
+    }
+    assert_eq!(whole_images("[]", &[literal, padded]) == 0, makes_parts);
+    // Behind a step that reads all of it.
+    let mirrored = literal.replacen('[', r#"[{"op": "flip", "axes": [1]}, "#, 1);
+    assert!(whole_images(&mirrored, &[]) > 0);
+    assert!(whole_images("[]", &[literal, &mirrored]) > 0);
+}
+
+#[test]
+fn a_shared_decode_reads_what_all_its_readers_do() {
     const TOP: &str = r#"[{"op": "crop", "top": 2, "left": 0, "height": 5, "width": 4}]"#;
     const LOWER: &str = r#"[{"op": "crop_clip", "top": 6, "left": 8, "height": 3, "width": 2}]"#;
+    const PER_ROW: &str = r#"[{"op": "crop", "top": {"$slot": 1}, "height": 1, "width": 1}]"#;
     const BLUR: &str = r#"[{"op": "blur", "sigma": 1.0}]"#;
-    let need = |rows, cols_needed| DecodeHint {
-        rows_needed: Some(rows),
-        cols_needed,
-        ..Default::default()
+    let inputs = [Some(0), Some(15)].map(|value: Option<i64>| Series::new("c".into(), [value]));
+    let ctx = crate::params::ParamCtx::with_null_policy(&inputs, Default::default());
+    let read = |readers: &[&str], output: bool| {
+        let compiled = decoding_graph(OFF, "[]", readers, output);
+        compiled.reads(&root(&compiled).crops, &ctx, 0, &[20, 30, 3])
     };
-    assert_eq!(shared_hint(&[TOP, LOWER], false), need(9, 9));
-    assert_eq!(shared_hint(&[LOWER, TOP, TOP], false), need(9, 9));
-    // A reader of the whole image, as a node or as an output.
-    assert_eq!(shared_hint(&[TOP, BLUR], false), DecodeHint::default());
-    assert_eq!(shared_hint(&[TOP, LOWER], true), DecodeHint::default());
-    // Read as an operand as well: `maximum` reads all of it.
+    assert_eq!(read(&[TOP, LOWER], false), Some([2..9, 0..10]));
+    assert_eq!(read(&[LOWER, TOP, TOP], false), Some([2..9, 0..10]));
+    assert_eq!(read(&[PER_ROW, LOWER], false), Some([6..16, 0..10]));
+    // One that is refused, and a reader of the whole image, as a node or as an
+    // output.
+    let refused = r#"[{"op": "crop", "top": 2, "height": 50}]"#;
+    assert_eq!(read(&[TOP, refused], false), None);
+    assert_eq!(read(&[TOP, BLUR], false), None);
+    assert_eq!(read(&[TOP, LOWER], true), None);
+    // Read as an operand as well: `resize_like` reads its size.
     let operand = r#"[{"op": "crop", "top": 0, "left": 0, "height": 5, "width": 4},
                       {"op": "resize_like", "like": "n0", "filter": "nearest"}]"#;
-    assert_eq!(shared_hint(&[TOP, operand], false), DecodeHint::default());
+    assert_eq!(read(&[TOP, operand], false), None);
 }
 
 /// A scalar's dtype is held to the plan, as a buffer's is: its column would

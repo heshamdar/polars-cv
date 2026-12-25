@@ -2,43 +2,57 @@
 //!
 //! [`decode_image_bytes`] turns encoded image bytes into a `ViewBuffer`
 //! (with the reduced JPEG/PNG decodes a node's [`DecodeHint`] and the
-//! source's `decode_max_size` allow), and [`encode_sink`] encodes a buffer
-//! for the byte sinks (`png`/`jpeg`/`webp`/`tiff`/`blob`).
+//! source's `decode_max_size` allow, or the part of the image that the row's
+//! crops read), and [`encode_sink`] encodes a buffer for the byte sinks
+//! (`png`/`jpeg`/`webp`/`tiff`/`blob`).
 //!
 //! Every reduced decode checks `ImageAdapter::within_decode_budget` before it
 //! allocates, and declines to the full decoder, which refuses what is over
 //! the budget.
+
+use std::ops::Range;
 
 use polars::prelude::*;
 
 use view_buffer::{ImageAdapter, Jpeg, JpegScale, PlannedDType, ViewBuffer};
 
 use crate::formats::sink::Sink;
-use crate::formats::source::{ChannelLayout, Source};
+use crate::formats::source::{ChannelLayout, DecodeFromPlan, Source};
 use crate::formats::Format as _;
 use crate::row_split::Idle;
 
-/// What a node's leading steps let its image decode skip, settled once when
-/// the graph compiles (`graph::compiled::compile`) and passed to every row's
+/// What a node's leading steps let its image decode approximate
+/// (`decode_from_plan="approximate"`), settled once when the graph compiles
+/// (`graph::compiled::compile`) and passed to every row's
 /// [`decode_image_bytes`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DecodeHint {
-    /// The rows a leading literal `crop` reads (its last row). A PNG decodes
-    /// only those, bit-identical to their full decode on a sound file;
-    /// damage below them is never read (`decode_from_plan="approximate"`).
-    pub rows_needed: Option<u32>,
-    /// With `rows_needed`: the columns that crop reads (its right edge). A
-    /// PNG narrower than this decodes in full, so the crop's error names
-    /// the image's own shape.
-    pub cols_needed: u32,
-    /// Approximate (`decode_from_plan="approximate"`): a leading literal
-    /// `resize`'s `(width, height)`, as displayed. A JPEG decodes at the
-    /// smallest IDCT scale whose output still covers both.
+    /// A leading literal `resize`'s `(width, height)`, as displayed. A JPEG
+    /// decodes at the smallest IDCT scale whose output still covers both.
     pub scale_to: Option<(u32, u32)>,
-    /// Approximate: the node starts with `grayscale` and the decode stays u8.
-    /// A YCbCr JPEG decodes its luma (Y) channel alone, as `[H, W, 1]`, and
-    /// at `scale_to`'s scale too when there is one.
+    /// The node starts with `grayscale` and the decode stays u8. A YCbCr JPEG
+    /// decodes its luma (Y) channel alone, as `[H, W, 1]`, and at
+    /// `scale_to`'s scale too when there is one.
     pub luma: bool,
+}
+
+/// Which rows and columns of an image a row's steps read, given the shape it
+/// decodes to (`[H, W, C]`, as displayed); `None` for all of it.
+pub type Reads<'a> = &'a dyn Fn(&[usize]) -> Option<[Range<usize>; 2]>;
+
+/// Where a part of an image lies: its first row and column, and the image's
+/// shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub origin: [usize; 2],
+    pub shape: [usize; 3],
+}
+
+/// A decoded image, or a part of it that holds what the row's steps read.
+pub struct Decoded {
+    pub pixels: ViewBuffer,
+    /// Where they lie in the image; `None` when they are all of it.
+    pub place: Option<Place>,
 }
 
 /// How far a JPEG may be scaled down.
@@ -72,24 +86,18 @@ impl ScaleRule {
     }
 }
 
-/// The decode a JPEG's `rule` and `luma` (its Y channel alone, for a leading
-/// `grayscale`) allow in place of the full one, or `None` for the full
-/// decode: when that leaves nothing to skip, when it would exceed the decode
-/// budget, and on any decode error, which the full decode then reports.
+/// The scale a JPEG's `rule` gives, and whether it and `luma` (its Y channel
+/// alone, for a leading `grayscale`) allow a decode that is not the full one.
+/// `None` where they do not: when that leaves nothing to skip, and when it
+/// would exceed the decode budget.
 ///
 /// `decode_max_size` asks for the reduced image, so what is held to the
 /// budget is the reduced decode, unless the full one is within it: that holds
 /// more of everything (the same coefficients, a larger output).
 /// `decode_from_plan` is a shortcut to the result of the full decode, so that
 /// is: an image too large for it is refused with and without the shortcut.
-///
-/// A luma decode lands as `[H, W, 1]`: the shape a gray JPEG decodes to,
-/// which `grayscale` maps exactly as it maps the full decode's `[H, W, 3]`
-/// under either `keepdims` (`[H, W, 1]` packed, or reshaped to `[H, W]`), so
-/// the node's output shape is the full decode's.
-fn decode_jpeg_reduced(jpeg: Jpeg, rule: Option<ScaleRule>, luma: bool) -> Option<ViewBuffer> {
-    let (width, height) = jpeg.size();
-    let scale = rule.and_then(|rule| rule.scale((width, height)));
+fn reduced_scale(jpeg: &Jpeg, rule: Option<ScaleRule>, luma: bool) -> Option<Option<JpegScale>> {
+    let scale = rule.and_then(|rule| rule.scale(jpeg.size()));
     if scale.is_none() && !(luma && jpeg.has_plain_luma()) {
         return None;
     }
@@ -100,9 +108,20 @@ fn decode_jpeg_reduced(jpeg: Jpeg, rule: Option<ScaleRule>, luma: bool) -> Optio
             }
             _ => false,
         };
-    if !within_budget {
-        return None;
-    }
+    within_budget.then_some(scale)
+}
+
+/// The decode [`reduced_scale`] allows in place of the full one, or `None` for
+/// the full decode: where it allows none, and on any decode error, which the
+/// full decode then reports.
+///
+/// A luma decode lands as `[H, W, 1]`: the shape a gray JPEG decodes to,
+/// which `grayscale` maps exactly as it maps the full decode's `[H, W, 3]`
+/// under either `keepdims` (`[H, W, 1]` packed, or reshaped to `[H, W]`), so
+/// the node's output shape is the full decode's.
+fn decode_jpeg_reduced(jpeg: Jpeg, rule: Option<ScaleRule>, luma: bool) -> Option<ViewBuffer> {
+    let (width, height) = jpeg.size();
+    let scale = reduced_scale(&jpeg, rule, luma)?;
     let buf = jpeg.decode_reduced(scale, luma, &Idle).ok()?;
     let (Some(ScaleRule::Cover { .. }), Some(scale)) = (rule, scale) else {
         return Some(buf);
@@ -120,14 +139,64 @@ fn decode_jpeg_reduced(jpeg: Jpeg, rule: Option<ScaleRule>, luma: bool) -> Optio
     )
 }
 
-/// A JPEG's decode, reduced as its source and leading steps allow, and its
-/// orientation tag when the source applies one.
+/// The part of a JPEG that the row's steps read, of the image its `rule` (a
+/// `decode_max_size`) gives. `None` for a whole decode: where they read all
+/// of it or are refused, or it is over the decode budget, and for a file only
+/// that does for ([`Jpeg::decode_window`]).
+fn decode_jpeg_part(
+    jpeg: &mut Jpeg,
+    source: &Source,
+    rule: Option<ScaleRule>,
+    tag: Option<u8>,
+    reads: Reads<'_>,
+) -> Option<(ViewBuffer, Place)> {
+    if !Jpeg::DECODES_WINDOWS {
+        return None;
+    }
+    let scale = match rule {
+        // A leading resize reads the whole image.
+        Some(ScaleRule::Cover { .. }) => return None,
+        Some(ScaleRule::LongSide(_)) => reduced_scale(jpeg, rule, false).flatten(),
+        None => None,
+    };
+    if scale.is_none() && !jpeg.full_size_within_budget() {
+        return None;
+    }
+    let (width, height) = match scale {
+        Some(scale) => jpeg.scaled_size(scale)?,
+        None => jpeg.size(),
+    };
+    let (stored, tag) = ([height, width], tag.unwrap_or(1));
+    let [height, width] = ImageAdapter::oriented_size(stored, tag);
+    let shape = [height, width, channels_of(source, jpeg.channels())];
+    let read = reads(&shape).filter(|read| *read != [0..height, 0..width])?;
+    let origin = [read[0].start, read[1].start];
+    let window = ImageAdapter::stored_window(read, stored, tag);
+    let pixels = jpeg.decode_window(scale, false, window, &Idle)?;
+    Some((pixels, Place { origin, shape }))
+}
+
+/// The channels of an image that stores `stored` once `source` has laid them
+/// out.
+fn channels_of(source: &Source, stored: usize) -> usize {
+    match source.channel_layout() {
+        Some(ChannelLayout::Rgb) => 3,
+        Some(ChannelLayout::Stored) | None => stored,
+    }
+}
+
+/// An image's pixels as the file stores them, where they lie if they are a
+/// part of it, and the orientation tag when the source applies one.
+type StoredImage = (ViewBuffer, Option<Place>, Option<u8>);
+
+/// A JPEG's decode, reduced as its source and leading steps allow.
 fn decode_jpeg(
     bytes: &[u8],
     source: &Source,
     hint: &DecodeHint,
-) -> Result<(ViewBuffer, Option<u8>), image::ImageError> {
-    let jpeg = Jpeg::open(bytes)?;
+    reads: Reads<'_>,
+) -> Result<StoredImage, image::ImageError> {
+    let mut jpeg = Jpeg::open(bytes)?;
     let tag = match source.applies_orientation() {
         true => jpeg.orientation(),
         false => None,
@@ -144,40 +213,53 @@ fn decode_jpeg(
         (None, Some((width, height)), _) => Some(ScaleRule::Cover { width, height }),
         (None, None, _) => None,
     };
+    if let Some((part, place)) = decode_jpeg_part(&mut jpeg, source, rule, tag, reads) {
+        return Ok((part, Some(place), tag));
+    }
     if rule.is_none() && !hint.luma {
-        return Ok((jpeg.decode(&Idle)?, tag));
+        return Ok((jpeg.decode(&Idle)?, None, tag));
     }
     let buf = match decode_jpeg_reduced(jpeg, rule, hint.luma) {
         Some(buf) => buf,
         None => Jpeg::open(bytes)?.decode(&Idle)?,
     };
-    Ok((buf, tag))
+    Ok((buf, None, tag))
 }
 
-/// Any other encoding's decode, down to the rows a leading crop reads for a
-/// PNG, and its orientation tag when the source applies one.
+/// Any other encoding's decode. A PNG's stops after the last row that the
+/// row's steps read, under `decode_from_plan="approximate"`: the pixels are
+/// the full decode's, but damage below them, which would fail the row, is
+/// never read.
 fn decode_other(
     bytes: &[u8],
     source: &Source,
-    hint: &DecodeHint,
-) -> Result<(ViewBuffer, Option<u8>), image::ImageError> {
+    reads: Reads<'_>,
+) -> Result<StoredImage, image::ImageError> {
     if source.applies_orientation() {
         // Stored rows are not displayed rows, so none can be left out.
         let tag = ImageAdapter::orientation(bytes);
-        return Ok((ImageAdapter::decode(bytes)?, tag));
+        return Ok((ImageAdapter::decode(bytes)?, None, tag));
     }
-    let partial = hint.rows_needed.and_then(|rows| {
-        ImageAdapter::decode_png_rows(bytes, rows as usize, hint.cols_needed as usize)
-    });
-    let buf = match partial {
-        Some(buf) => buf,
-        None => ImageAdapter::decode(bytes)?,
-    };
-    Ok((buf, None))
+    if source.decode_from_plan() == DecodeFromPlan::Approximate {
+        let mut place = None;
+        let rows = ImageAdapter::decode_png_rows(bytes, |[height, width, channels]| {
+            let shape = [height, width, channels_of(source, channels)];
+            let read = reads(&shape)?;
+            place = Some(Place {
+                origin: [0, 0],
+                shape,
+            });
+            Some(read[0].end)
+        });
+        if let Some(rows) = rows {
+            return Ok((rows, place, None));
+        }
+    }
+    Ok((ImageAdapter::decode(bytes)?, None, None))
 }
 
-/// Decode encoded image bytes (PNG/JPEG/TIFF/…) into a ViewBuffer, honouring
-/// the source's decode-scale and dtype settings.
+/// Decode encoded image bytes (PNG/JPEG/TIFF/…), honouring the source's
+/// decode-scale and dtype settings.
 ///
 /// Reached for `image_bytes` sources, `file_path` sources once their bytes are
 /// read, and `auto` sources routed to image bytes. The executor dispatches on
@@ -186,21 +268,21 @@ fn decode_other(
 /// sources never reach it: they decode zero-copy via
 /// `graph::decode::decode_binary_row`.
 ///
-/// `hint` is what the node's leading steps let the decode skip
-/// ([`DecodeHint`]): a PNG decodes only the rows a leading crop reads (not
-/// with an orientation applied, where stored rows are not displayed rows),
-/// and under `decode_from_plan="approximate"` a JPEG decodes scaled or as
-/// luma.
+/// `hint` is what the node's leading steps let the decode approximate
+/// ([`DecodeHint`]), and `reads` what they read of the image, once its shape is
+/// known: a decode that gives just the pixels it would give there anyway, or
+/// fails just as it would, may then leave out the rest.
 pub fn decode_image_bytes(
     bytes: &[u8],
     source: &Source,
     hint: &DecodeHint,
-) -> PolarsResult<ViewBuffer> {
+    reads: Reads<'_>,
+) -> PolarsResult<Decoded> {
     let decoded = match Jpeg::is_jpeg(bytes) {
-        true => decode_jpeg(bytes, source, hint),
-        false => decode_other(bytes, source, hint),
+        true => decode_jpeg(bytes, source, hint, reads),
+        false => decode_other(bytes, source, reads),
     };
-    let (buf, tag) =
+    let (buf, place, tag) =
         decoded.map_err(|e| polars_err!(ComputeError: "Failed to decode image: {}", e))?;
     // The file's orientation tag, when the source asks for the displayed
     // image: one step after either decoder, so a scaled decode (whose scale
@@ -218,12 +300,11 @@ pub fn decode_image_bytes(
     };
     // If source spec declares an expected dtype, cast to it.
     // This is a no-op when the decoded dtype already matches.
-    if let Some(target) = source.dtype() {
-        if buf.dtype() != target {
-            return Ok(buf.cast(target));
-        }
-    }
-    Ok(buf)
+    let pixels = match source.dtype() {
+        Some(target) if buf.dtype() != target => buf.cast(target),
+        _ => buf,
+    };
+    Ok(Decoded { pixels, place })
 }
 
 /// Encode the result buffer to a binary sink format.

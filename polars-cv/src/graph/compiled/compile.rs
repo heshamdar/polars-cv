@@ -91,50 +91,33 @@ pub(super) struct PlannedDecode {
     /// column holds them, and the refusal is made where a path column is
     /// about to be read ([`CompiledGraph::fetchers`]).
     pub(super) path_policy: Result<crate::fetch::PathPolicy, String>,
-    /// What the node's leading static steps let its image decode skip
+    /// What the node's leading static steps let its image decode approximate
     /// ([`decode_hint`]). Every step still runs, so the hint never changes
     /// the output's shape or dtype.
     pub(super) hint: crate::execute::DecodeHint,
+    /// The nodes that read the decoded image, if each starts with a crop
+    /// ([`crop_readers`]): what those read is all of it that a row needs
+    /// ([`CompiledGraph::reads`]).
+    pub(super) crops: Vec<usize>,
 }
 
-/// What a node's leading steps let its image decode skip: the one place a
-/// decode is shaped by the plan.
+/// What a node's leading steps let its image decode approximate, under the
+/// source's `decode_from_plan="approximate"`: a leading `grayscale` sets `luma`
+/// when the decode stays u8 (a cast first would make the grayscale's luma
+/// fractional, which a u8 Y channel cannot match), and a literal `resize`
+/// first, or right after that `grayscale`, sets `scale_to`.
 ///
-/// All of it only under the source's `decode_from_plan="approximate"`:
-///
-/// - `rows_needed`: a leading literal window ([`window_need`]) reads rows up
-///   to its last, and columns up to `cols_needed`. Exact on a sound PNG, but
-///   the rows below are never read, so damage or truncation there no longer
-///   fails the row: why it is opt-in. A root with no step of its own takes
-///   the widest need of the nodes that read it ([`shared_window_need`]).
-/// - `scale_to` and `luma` (approximate): a leading `grayscale` sets `luma`
-///   when the decode stays u8 (a cast first would make the grayscale's luma
-///   fractional, which a u8 Y channel cannot match), and a literal `resize`
-///   first, or right after that `grayscale`, sets `scale_to`.
-///
-/// Only static (all-literal) steps count: a per-row step is not known before
-/// its row decodes, and a step after a per-row one may see any size.
+/// Only static (all-literal) steps count: a step after a per-row one may see
+/// any size.
 pub(super) fn decode_hint(steps: &[CompiledStep], source: &Source) -> crate::execute::DecodeHint {
     use view_buffer::ops::image::ImageOpKind;
     use view_buffer::ViewDto;
-    let leading = |i: usize| match steps.get(i).map(|s| &s.resolver) {
-        Some(OpResolver::Static(GraphStep::Buffer(dto))) => Some(dto),
-        _ => None,
-    };
-    let (rows_needed, cols_needed) = match window_need(steps) {
-        Some((rows, cols)) => (Some(rows), cols),
-        None => (None, 0),
-    };
+    let mut hint = crate::execute::DecodeHint::default();
     if source.decode_from_plan() != DecodeFromPlan::Approximate {
-        return crate::execute::DecodeHint::default();
+        return hint;
     }
-    let mut hint = crate::execute::DecodeHint {
-        rows_needed,
-        cols_needed,
-        ..Default::default()
-    };
-    let image = |i: usize| match leading(i) {
-        Some(ViewDto::Image(op)) => Some(&op.kind),
+    let image = |i: usize| match steps.get(i).map(|s| &s.resolver) {
+        Some(OpResolver::Static(GraphStep::Buffer(ViewDto::Image(op)))) => Some(&op.kind),
         _ => None,
     };
     let grayscale = matches!(image(0), Some(ImageOpKind::Grayscale { .. }));
@@ -145,78 +128,29 @@ pub(super) fn decode_hint(steps: &[CompiledStep], source: &Source) -> crate::exe
     hint
 }
 
-/// The rows and columns a node's leading static window reads of its input,
-/// as `(rows_needed, cols_needed)` ([`DecodeHint`]); `None` when the node
-/// does not start with one, or the window may be refused.
-///
-/// A decode shortened to `rows_needed` must leave the window's result and
-/// any refusal as the full decode gives them. `crop` is refused past an
-/// edge, naming the input's shape: the decoder declines (decodes in full)
-/// when `rows_needed` reaches the image's last row or `cols_needed` passes
-/// its width. `crop_clip` is refused only with nothing inside the input, so
-/// a window that is empty or wholly above or left of the origin gives no
-/// need, and `cols_needed` is one past its left edge. `crop_halo` is refused
-/// as the window inside its halo is, and reads the halo's rows as well.
-fn window_need(steps: &[CompiledStep]) -> Option<(u32, u32)> {
-    use view_buffer::ViewDto;
-    match steps.first().map(|s| &s.resolver) {
-        Some(OpResolver::Static(GraphStep::Buffer(ViewDto::View(op)))) => need_of(op),
-        _ => None,
-    }
-}
-
-/// [`window_need`] of one view op.
-fn need_of(op: &view_buffer::ops::view::ViewOp) -> Option<(u32, u32)> {
-    use view_buffer::ops::view::ViewOp;
-    match op {
-        ViewOp::Crop {
-            top,
-            left,
-            height: Some(height),
-            width,
-        } => Some((
-            top.checked_add(*height)?,
-            left.checked_add(width.unwrap_or(0)).unwrap_or(u32::MAX),
-        )),
-        ViewOp::CropClip {
-            top,
-            left,
-            height: Some(height),
-            width,
-        } => {
-            let bottom = top.checked_add(i64::from(*height))?;
-            let right = width.map(|w| left.saturating_add(i64::from(w)));
-            if *height == 0 || bottom <= 0 || *width == Some(0) || right.is_some_and(|r| r <= 0) {
-                return None;
-            }
-            let cols = u32::try_from(left.saturating_add(1).max(0)).unwrap_or(u32::MAX);
-            Some((u32::try_from(bottom).ok()?, cols))
+/// The nodes that read the image root `root` decodes: the root itself, or, if it
+/// has no step of its own, every node whose input it is. None unless each
+/// starts with a crop: an output or an operand reads the whole image
+/// (`readers` counts those too, [`node_readers`]).
+fn crop_readers(plan: &[NodePlan], root: usize, readers: usize) -> Vec<usize> {
+    let starts_with_a_crop = |&node: &usize| match plan[node].steps.first().map(|s| &s.resolver) {
+        Some(OpResolver::Static(step)) => step.crop().is_some(),
+        Some(OpResolver::Dynamic(op)) => op.crop().is_some(),
+        None => false,
+    };
+    let reads_the_root =
+        |np: &NodePlan| matches!(np.input, PlannedInput::Node { upstream, .. } if upstream == root);
+    let (nodes, readers) = match plan[root].steps.is_empty() {
+        false => (vec![root], 1),
+        true => {
+            let nodes = (0..plan.len()).filter(|&node| reads_the_root(&plan[node]));
+            (nodes.collect(), readers)
         }
-        ViewOp::CropHalo { halo, .. } => {
-            let (rows, cols) = need_of(&op.asked()?)?;
-            Some((rows.checked_add(*halo)?, cols))
-        }
-        _ => None,
+    };
+    match nodes.len() == readers && nodes.iter().all(starts_with_a_crop) {
+        true => nodes,
+        false => Vec::new(),
     }
-}
-
-/// The widest [`window_need`] of the nodes that read root `root`, for a root
-/// with no step of its own: sharing one decode among several windows leaves
-/// the root nothing to read a need from. `None` unless every reader is a
-/// node starting with such a window: an output or an operand reads the whole
-/// image (`readers` counts those too, [`node_readers`]).
-fn shared_window_need(plan: &[NodePlan], root: usize, readers: usize) -> Option<(u32, u32)> {
-    let needs: Vec<(u32, u32)> = plan
-        .iter()
-        .filter(|np| matches!(np.input, PlannedInput::Node { upstream, .. } if upstream == root))
-        .map(|np| window_need(&np.steps))
-        .collect::<Option<_>>()?;
-    if needs.len() != readers {
-        return None;
-    }
-    needs
-        .into_iter()
-        .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
 }
 
 impl PlannedInput {
@@ -333,6 +267,7 @@ impl CompiledGraph {
                         source_null: source.nulls_on_error(),
                         path_policy: crate::fetch::PathPolicy::resolve(source.path_settings().1),
                         hint: decode_hint(&steps, source),
+                        crops: Vec::new(),
                     }))
                 }
                 NodeInput::Node(up) => {
@@ -367,25 +302,10 @@ impl CompiledGraph {
             });
         }
 
-        // A root shared by several windows: the widest of them.
-        for root in 0..plan.len() {
-            let shared = match &plan[root] {
-                NodePlan {
-                    input: PlannedInput::Decode(decode),
-                    steps,
-                    ..
-                } if steps.is_empty()
-                    && decode.source.decode_from_plan() == DecodeFromPlan::Approximate =>
-                {
-                    shared_window_need(&plan, root, readers[root])
-                }
-                _ => None,
-            };
-            if let (Some((rows, cols)), PlannedInput::Decode(decode)) =
-                (shared, &mut plan[root].input)
-            {
-                decode.hint.rows_needed = Some(rows);
-                decode.hint.cols_needed = cols;
+        for (root, &readers) in readers.iter().enumerate() {
+            let crops = crop_readers(&plan, root, readers);
+            if let PlannedInput::Decode(decode) = &mut plan[root].input {
+                decode.crops = crops;
             }
         }
 

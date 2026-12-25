@@ -16,6 +16,7 @@ use polars_cv_macros::Resolve;
 use view_buffer::core::dtype::OutputDTypeRule;
 use view_buffer::mode::{Exec, Mode, NodeRef};
 use view_buffer::ops::phash::PerceptualHashOp;
+use view_buffer::ops::view::ViewOp;
 use view_buffer::ops::{Dim, Domain, OpShape, SpatialDependency};
 use view_buffer::ops::{HistogramOp, LutOp, ReductionOp};
 use view_buffer::{GeometryOp, IdentityRule, Op, PlannedDType, ViewDto};
@@ -80,6 +81,14 @@ impl<M: Mode> GraphStep<M> {
             GraphStep::Lut(op) => Rules::Engine(op),
             GraphStep::PerceptualHash(op) => Rules::Engine(op),
             GraphStep::Graph(op) => Rules::Graph(op),
+        }
+    }
+
+    /// The crop this step is, if it is one.
+    pub(crate) fn crop(&self) -> Option<&ViewOp<M>> {
+        match self {
+            GraphStep::Buffer(ViewDto::View(op)) if op.is_crop() => Some(op),
+            _ => None,
         }
     }
 
@@ -314,6 +323,15 @@ impl<M: Mode> GraphStep<M> {
             // A graph-level op is never an H/W crop over a single buffer.
             Rules::Graph(_) => false,
         }
+    }
+}
+
+impl GraphStep {
+    /// A crop for a part of its input ([`ViewOp::moved_to`]); `None` for any
+    /// other step.
+    pub(crate) fn moved_to(&self, origin: [usize; 2]) -> Option<GraphStep> {
+        let moved = self.crop()?.moved_to(origin)?;
+        Some(GraphStep::Buffer(ViewDto::View(moved)))
     }
 }
 

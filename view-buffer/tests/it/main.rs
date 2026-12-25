@@ -20,6 +20,7 @@ mod brightness_dtype_range;
 mod clamp_fusion;
 mod convolve_ref;
 mod copy_counts;
+mod crop_parts;
 mod dense_rows_ops;
 mod dtype_single_authority;
 mod exact_data_movement;

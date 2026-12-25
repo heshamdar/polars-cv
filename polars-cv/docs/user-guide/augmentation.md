@@ -49,8 +49,9 @@ augmentation uses: `crop`'s window, `flip_h(when=)`/`flip_v(when=)`,
 The crop comes first, on the full image, and the resize brings every row to
 one size, so the batch leaves through the `array` sink as a single array
 (see [Choosing a sink](concepts/pipelines.md#choosing-a-sink)). The order
-matters for cost as well as for the result: `rotate` and `adjust_contrast`
-then work on 64x64 pixels, not on the full image.
+matters for cost as well as for the result: a JPEG is decoded only as far as
+the crop needs it (on Apple silicon, see [Crops](concepts/sources.md#crops)), and
+`rotate` and `adjust_contrast` then work on 64x64 pixels, not on the full image.
 
 Geometric augmentations can be one resample. `rotate`, a scale and a
 translation compose into one 2x3 matrix; write its six coefficients as

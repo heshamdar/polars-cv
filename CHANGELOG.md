@@ -49,6 +49,9 @@ is in the git history of this file.
   not read as a local file.
 - `decode_from_plan="approximate"` before a crop reads a PNG that is cut off
   below the crop. It read damaged ones already, but refused these.
+- `decode_from_plan="approximate"` stops a PNG's decode at the last row of a
+  per-row crop and of `crop_pad` too, not of literal `crop` and `crop_clip`
+  windows alone.
 
 ### Fixed
 
@@ -105,6 +108,9 @@ is in the git history of this file.
   full size.
 - On Apple silicon idle threads share the decode of a JPEG of over about a
   megapixel: one of 11 megapixels takes 7 ms on 14 cores, not 26.
+- On Apple silicon a pipeline that starts with a crop, literal or per row,
+  decodes only the part of a JPEG that the crop reads: random resized crops of
+  photos are 1.3x to 1.4x as fast again, a 128-pixel crop of 11 megapixels 30x.
 - PNG decoding is 1.8x to 2.4x as fast on Apple silicon, less on other ARM
   processors.
 - Lossy WebP decoding is 1.8x as fast.

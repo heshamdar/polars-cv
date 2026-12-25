@@ -1,9 +1,13 @@
 //! View operations that perform zero-copy transformations.
 
+use std::ops::Range;
+
+use smallvec::SmallVec;
+
 use crate::core::buffer::ViewBuffer;
-use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule};
+use crate::core::dtype::{DType, DTypeCategory, OutputDTypeRule, PlannedDType};
 use crate::mode::{known, size, Exec, Literal, Literals, Mode, Param, Resolve as _, Wire};
-use crate::ops::shape_rule::{place_axis, resolve_axis, OpShape, Sym};
+use crate::ops::shape_rule::{place_axis, resolve_axis, Dim, OpShape, Sym};
 use crate::ops::spatial_rule::{Refusal, SpatialDependency};
 use crate::ops::traits::{IdentityRule, MemoryEffect, Op};
 use polars_cv_macros::{Ops, Resolve};
@@ -309,6 +313,92 @@ impl ViewOp {
             .map(|value| (pt as u32, pb as u32, pl as u32, pr as u32, value))
             .filter(|&(t, b, l, r, _)| t + b + l + r > 0);
         Some(Placement { start, end, pad })
+    }
+}
+
+impl<M: Mode> ViewOp<M> {
+    /// Whether this is a crop: it reads a window of its input and no other
+    /// pixel ([`ViewOp::reads`]).
+    pub fn is_crop(&self) -> bool {
+        match self {
+            ViewOp::Crop { .. }
+            | ViewOp::CropClip { .. }
+            | ViewOp::CropHalo { .. }
+            | ViewOp::CropPad { .. } => true,
+            ViewOp::Transpose { .. }
+            | ViewOp::Reshape { .. }
+            | ViewOp::Flip { .. }
+            | ViewOp::ChannelSelect { .. }
+            | ViewOp::Squeeze { .. }
+            | ViewOp::ExpandDims { .. }
+            | ViewOp::Slice { .. }
+            | ViewOp::Rotate90
+            | ViewOp::Rotate180
+            | ViewOp::Rotate270 => false,
+        }
+    }
+}
+
+impl ViewOp {
+    /// The rows and columns this crop reads of an input of `shape`: what makes
+    /// that input may leave out all others, and give the crop
+    /// [`moved_to`](Self::moved_to) the part it did make. `None` for any other
+    /// op, for an input the crop refuses, and where it reads no pixel.
+    pub fn reads(&self, shape: &[usize]) -> Option<[Range<usize>; 2]> {
+        if !self.is_crop() || shape.len() < 2 {
+            return None;
+        }
+        // Asked for every row: no more is allocated than a window takes.
+        let dims: SmallVec<[Dim; 4]> = shape.iter().map(|&n| Dim::Known(n)).collect();
+        let dtype = PlannedDType::Known(DType::U8);
+        self.validate(&[&dims], &[dtype]).ok()?;
+        let (start, end) = match self.place(shape) {
+            Some(placed) => (placed.start, placed.end),
+            None => self.window()?,
+        };
+        let [rows, columns] = [0, 1].map(|axis| start[axis]..end[axis].min(shape[axis]));
+        if rows.is_empty() || columns.is_empty() {
+            return None;
+        }
+        if let ViewOp::CropPad { .. } = self {
+            // Refused for its size too, but only where it is larger than its
+            // input, which a part is smaller than. Of the widest dtype.
+            let mut part = shape.to_vec();
+            (part[0], part[1]) = (rows.len(), columns.len());
+            let moved = self.moved_to([rows.start, columns.start])?;
+            crate::ops::validation::validate_concrete(&moved, &[&part], &[DType::F64]).ok()?;
+        }
+        Some([rows, columns])
+    }
+
+    /// This crop for a part of its input, from a row and a column of it on,
+    /// which holds all it [`reads`](Self::reads): it gives the same there.
+    /// `None` for any other op.
+    pub fn moved_to(&self, [row, column]: [usize; 2]) -> Option<ViewOp> {
+        let mut moved = self.clone();
+        match &mut moved {
+            ViewOp::Crop { top, left, .. } => {
+                *top -= row as u32;
+                *left -= column as u32;
+            }
+            ViewOp::CropClip { top, left, .. }
+            | ViewOp::CropPad { top, left, .. }
+            | ViewOp::CropHalo { top, left, .. } => {
+                *top -= row as i64;
+                *left -= column as i64;
+            }
+            ViewOp::Transpose { .. }
+            | ViewOp::Reshape { .. }
+            | ViewOp::Flip { .. }
+            | ViewOp::ChannelSelect { .. }
+            | ViewOp::Squeeze { .. }
+            | ViewOp::ExpandDims { .. }
+            | ViewOp::Slice { .. }
+            | ViewOp::Rotate90
+            | ViewOp::Rotate180
+            | ViewOp::Rotate270 => return None,
+        }
+        Some(moved)
     }
 }
 

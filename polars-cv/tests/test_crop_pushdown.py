@@ -1,14 +1,14 @@
 """Under ``decode_from_plan="approximate"``, a pipeline that starts with ``crop``
-decodes a PNG only down to the crop's last row (the compiled graph's
-``rows_needed``). The crop still runs, so the
+decodes a PNG only down to the crop's last row. The crop still runs, so the
 result must equal slicing the full decode, for every PNG mode: those the
 partial decoder takes (8/16-bit gray, gray+alpha, RGB, RGBA) and those it
 declines (palette, transparency key), which decode in full.
 
-A leading ``crop_clip`` gives its rows too, a window behind a filter gives
-the rows the filter reaches (``neighborhood_window_pushdown`` puts a
-``crop_halo`` first), and several windows sharing one decode give the lowest
-of theirs.
+A leading ``crop_clip`` or ``crop_pad`` gives its rows too, a per-row window each
+row's own, a window behind a filter gives the rows the filter reaches
+(``neighborhood_window_pushdown`` puts a ``crop_halo`` first), and several
+windows sharing one decode give the lowest of theirs. (A JPEG needs no option:
+``test_jpeg_crop.py``.)
 """
 
 from __future__ import annotations
@@ -79,7 +79,7 @@ def test_a_crop_to_the_last_row_and_without_a_height() -> None:
     np.testing.assert_array_equal(_cropped(data, top=5), full[5:])
 
 
-def test_a_per_row_crop_decodes_each_row_in_full() -> None:
+def test_a_per_row_crop_decodes_down_to_each_rows_window() -> None:
     data, full = _png("RGB", 40, 30)
     pipe = APPROX.crop(top=pl.col("t"), height=6)
     out = pl.DataFrame({"img": [data] * 3, "t": [0, 10, 34]}).select(
@@ -87,6 +87,13 @@ def test_a_per_row_crop_decodes_each_row_in_full() -> None:
     )
     for row, t in zip(out.to_series(), [0, 10, 34]):
         np.testing.assert_array_equal(numpy_from_struct(row), full[t : t + 6])
+    # Of a file cut off halfway, only the windows that need the rest fail.
+    cut, whole = _cut()
+    rows = pl.DataFrame({"img": [cut] * 3, "t": [90, 380, 0]}).select(
+        o=pl.col("img").cv.pipe(pipe.on_error("null")).sink("tensor")
+    )["o"]
+    assert rows.is_null().to_list() == [False, True, False]
+    np.testing.assert_array_equal(numpy_from_struct(rows[0]), whole[90:96])
 
 
 def test_a_crop_after_another_op_is_not_pushed_down() -> None:
@@ -181,9 +188,10 @@ def _same(got: list[np.ndarray] | str, want: list[np.ndarray] | str) -> None:
 
 
 def _window(h: int, w: int) -> tuple[str, dict[str, int]]:
-    """A random ``crop`` or ``crop_clip`` window, some reaching past an edge
-    or lying wholly outside a ``h`` x ``w`` image."""
-    if RNG.integers(0, 2):
+    """A random ``crop``, ``crop_clip`` or ``crop_pad`` window, some reaching
+    past an edge or lying wholly outside a ``h`` x ``w`` image."""
+    kind = RNG.integers(0, 3)
+    if kind == 0:
         top, left = int(RNG.integers(0, h)), int(RNG.integers(0, w))
         size = {
             "height": int(RNG.integers(1, h + 3)),
@@ -192,7 +200,7 @@ def _window(h: int, w: int) -> tuple[str, dict[str, int]]:
         return "crop", {"top": top, "left": left, **size}
     top, left = int(RNG.integers(-h, h + 3)), int(RNG.integers(-w, w + 3))
     size = {"height": int(RNG.integers(0, h + 3)), "width": int(RNG.integers(0, w + 3))}
-    return "crop_clip", {"top": top, "left": left, **size}
+    return ("crop_clip", "crop_pad")[kind - 1], {"top": top, "left": left, **size}
 
 
 def _windowed(source: Pipeline, op: str, window: dict[str, int]) -> Pipeline:

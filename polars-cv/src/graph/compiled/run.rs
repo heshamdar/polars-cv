@@ -473,6 +473,7 @@ impl CompiledGraph {
                     source,
                     source_null,
                     hint,
+                    crops,
                     ..
                 } = decode.as_ref();
                 // An `"auto"` source reads as the concrete source it was
@@ -493,6 +494,7 @@ impl CompiledGraph {
                             fetcher: state.fetchers[idx].as_ref(),
                         },
                         hint,
+                        &|shape| self.reads(crops, ctx, row_idx, shape),
                     )
                 });
                 match decode_result {
@@ -506,7 +508,14 @@ impl CompiledGraph {
         let Some(input) = node_input else {
             return Ok(());
         };
-        let mut current_output = input;
+        // Of an image that was decoded in part, the first step is a crop that
+        // reads no more than that: it is placed where the part lies.
+        let (mut current_output, place) = match input {
+            NodeOutput::Part(pixels, place) if !np.steps.is_empty() => {
+                (NodeOutput::Buffer(pixels), Some(place))
+            }
+            input => (input, None),
+        };
         // Engine-tier optimization toggles for this graph (Tier-2).
         // `OptConfig` is `Copy`, so the closure captures a value and does
         // not borrow `self`.
@@ -547,7 +556,8 @@ impl CompiledGraph {
             let mut ends: Option<Option<String>> = None;
             while next < np.steps.len() {
                 let step = &np.steps[next];
-                let resolved = match &step.resolver {
+                let place = place.as_deref().filter(|_| next == 0);
+                let mut resolved = match &step.resolver {
                     OpResolver::Static(resolved) => Cow::Borrowed(resolved),
                     OpResolver::Dynamic(spec) => {
                         // `this` is the shape of what the step is given,
@@ -555,7 +565,10 @@ impl CompiledGraph {
                         if step.reads_shape && next > first {
                             break;
                         }
-                        let shape = current_output.as_buffer().map(|b| b.shape());
+                        let shape = match place {
+                            Some(place) => Some(&place.shape[..]),
+                            None => current_output.as_buffer().map(|b| b.shape()),
+                        };
                         ctx.clear_null();
                         match spec.resolve_on(row_idx, ctx, shape) {
                             Ok(resolved) => Cow::Owned(resolved),
@@ -574,6 +587,12 @@ impl CompiledGraph {
                         }
                     }
                 };
+                if let Some(place) = place.filter(|place| place.origin != [0, 0]) {
+                    let moved = resolved.moved_to(place.origin);
+                    resolved = Cow::Owned(moved.ok_or_else(|| {
+                        format!("internal: {} reads a part of an image", step.name)
+                    })?);
+                }
                 let fuses = matches!(resolved.as_ref(), GraphStep::Buffer(_));
                 dto_scratch.push(resolved);
                 next += 1;
@@ -634,6 +653,37 @@ impl CompiledGraph {
             node_outputs.release(read);
         }
         Ok(())
+    }
+
+    /// The rows and columns of a decoded image of `shape` that the row reads:
+    /// the least that hold what each of the `crops` that read it does. `None`,
+    /// for the whole image, if there are none, and where one has a null
+    /// parameter, does not resolve or is refused: the row then ends at that
+    /// step, once the image has been decoded, or has failed to.
+    pub(super) fn reads(
+        &self,
+        crops: &[usize],
+        ctx: &ParamCtx<'_>,
+        row_idx: usize,
+        shape: &[usize],
+    ) -> Option<[Range<usize>; 2]> {
+        let read = |&node: &usize| {
+            let resolved = match &self.plan[node].steps.first()?.resolver {
+                OpResolver::Static(resolved) => Cow::Borrowed(resolved),
+                OpResolver::Dynamic(spec) => {
+                    Cow::Owned(spec.resolve_on(row_idx, ctx, Some(shape)).ok()?)
+                }
+            };
+            resolved.crop()?.reads(shape)
+        };
+        let (first, others) = crops.split_first()?;
+        let mut all = read(first)?;
+        for node in others {
+            for (all, own) in all.iter_mut().zip(read(node)?) {
+                *all = all.start.min(own.start)..all.end.max(own.end);
+            }
+        }
+        Some(all)
     }
 
     /// Route each `"auto"` source node to its concrete source once per batch

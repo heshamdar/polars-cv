@@ -12,6 +12,7 @@ use crate::interop::{validate_layout, ExternalView};
 use crate::kernels::jpeg_encode;
 use image::{DynamicImage, GenericImageView, ImageBuffer, Luma, LumaA, Pixel, Rgb, Rgba};
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::path::Path;
 
 // --- Image codec support ---
@@ -413,17 +414,60 @@ impl ImageAdapter {
     /// is flips and a transpose, which are views here: no pixel is copied.
     /// A tag outside 1..=8 changes nothing.
     pub fn oriented(buf: ViewBuffer, tag: u8) -> ViewBuffer {
-        const TRANSPOSE: [usize; 3] = [1, 0, 2];
-        match tag {
-            2 => buf.flip(&[1]),
-            3 => buf.flip(&[0, 1]),
-            4 => buf.flip(&[0]),
-            5 => buf.permute(&TRANSPOSE),
-            6 => buf.permute(&TRANSPOSE).flip(&[1]),
-            7 => buf.permute(&TRANSPOSE).flip(&[0, 1]),
-            8 => buf.permute(&TRANSPOSE).flip(&[0]),
-            _ => buf,
+        let (transposed, flipped) = Self::turn(tag);
+        let buf = match transposed {
+            true => buf.permute(&[1, 0, 2]),
+            false => buf,
+        };
+        match flipped {
+            [] => buf,
+            axes => buf.flip(axes),
         }
+    }
+
+    /// What an orientation tag does to the stored image: whether it swaps rows
+    /// and columns, then the axes it flips.
+    fn turn(tag: u8) -> (bool, &'static [usize]) {
+        match tag {
+            2 => (false, &[1]),
+            3 => (false, &[0, 1]),
+            4 => (false, &[0]),
+            5 => (true, &[]),
+            6 => (true, &[1]),
+            7 => (true, &[0, 1]),
+            8 => (true, &[0]),
+            _ => (false, &[]),
+        }
+    }
+
+    /// The height and width of a stored `[height, width]` image once it is
+    /// [`oriented`](Self::oriented).
+    pub fn oriented_size(size: [usize; 2], tag: u8) -> [usize; 2] {
+        let [height, width] = size;
+        match Self::turn(tag).0 {
+            true => [width, height],
+            false => size,
+        }
+    }
+
+    /// The rows and columns of a stored `[height, width]` image that are
+    /// `window`, rows and columns too, once it is [`oriented`](Self::oriented).
+    pub fn stored_window(
+        window: [Range<usize>; 2],
+        size: [usize; 2],
+        tag: u8,
+    ) -> [Range<usize>; 2] {
+        let (transposed, flipped) = Self::turn(tag);
+        let oriented = Self::oriented_size(size, tag);
+        let mut stored = window;
+        for &axis in flipped {
+            let Range { start, end } = stored[axis];
+            stored[axis] = oriented[axis] - end..oriented[axis] - start;
+        }
+        if transposed {
+            stored.swap(0, 1);
+        }
+        stored
     }
 
     /// A decoded `[H, W, C]` image as `[H, W, 3]` RGB in its own dtype, as
@@ -492,19 +536,22 @@ impl ImageAdapter {
         image::Limits::default().max_alloc
     }
 
-    /// The first `rows` rows of a PNG, as [`decode`](Self::decode) would
-    /// produce them, without inflating the rest of the image: what a pipeline
-    /// whose first step is a `crop` ending at row `rows` needs.
+    /// The first rows of a PNG, as [`decode`](Self::decode) would produce
+    /// them, without inflating the rest of the image: what a pipeline needs
+    /// whose first step is a crop. `rows` says how many, given the image's
+    /// `[height, width, channels]`, or `None` for all.
     ///
     /// `None` when this is not a PNG this path reproduces exactly (interlaced,
     /// animated, palette, transparency key, or not a PNG at all), when `rows`
-    /// is not inside the image or `cols` past its width (the crop's error
-    /// then names the image's own shape), when the full image is over
+    /// says none, 0 or no fewer than the image has, when the full image is over
     /// [`within_decode_budget`](Self::within_decode_budget), or on any decode
     /// error: the caller then decodes in full, so it reports the error the
-    /// full decode does. Rows past `rows` are never read, so damage there no
-    /// longer fails the decode.
-    pub fn decode_png_rows(encoded_bytes: &[u8], rows: usize, cols: usize) -> Option<ViewBuffer> {
+    /// full decode does. The rows after the last one asked for are never read,
+    /// so damage there no longer fails the decode.
+    pub fn decode_png_rows(
+        encoded_bytes: &[u8],
+        rows: impl FnOnce([usize; 3]) -> Option<usize>,
+    ) -> Option<ViewBuffer> {
         const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
         if !encoded_bytes.starts_with(&SIGNATURE) {
             return None;
@@ -521,13 +568,7 @@ impl ImageAdapter {
         let mut reader = decoder.read_info().ok()?;
         let info = reader.info();
         let (width, height) = (info.width as usize, info.height as usize);
-        if info.interlaced
-            || info.animation_control.is_some()
-            || info.trns.is_some()
-            || rows == 0
-            || rows >= height
-            || cols > width
-        {
+        if info.interlaced || info.animation_control.is_some() || info.trns.is_some() {
             return None;
         }
         let channels = match info.color_type {
@@ -537,6 +578,7 @@ impl ImageAdapter {
             png::ColorType::Rgba => 4,
             png::ColorType::Indexed => return None,
         };
+        let rows = rows([height, width, channels]).filter(|rows| (1..height).contains(rows))?;
         let line = reader.output_line_size(info.width)?;
         if !Self::within_decode_budget((height as u64).saturating_mul(line as u64)) {
             return None;

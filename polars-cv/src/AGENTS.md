@@ -109,7 +109,7 @@ compile time (`OpResolver::Static`); the rest resolve per row.
 | Source Format | Decoding |
 |---------------|----------|
 | `auto` (the Python default) | Routed to the concrete source below, carrying the auto settings it reads, by `Source::route` (`formats/source.rs`) from the column dtype: String → `file_path`, List/Array → `list`/`array`, Binary → `blob` if the bytes start with `protocol::MAGIC_BYTES` else `image_bytes`. Routed once per batch (dtype is row-invariant), not per row; an unroutable dtype errors |
-| `image_bytes` | Decode PNG/JPEG/TIFF via `ImageAdapter` → `ViewBuffer` (alpha channels preserved unless `channels="rgb"`) |
+| `image_bytes` | Decode PNG/JPEG/TIFF via `ImageAdapter` → `ViewBuffer` (alpha channels preserved unless `channels="rgb"`). Where every reader of the image starts with a crop, a JPEG or PNG decode may make only the part they read (`NodeOutput::Part`; root `AGENTS.md`, "What of a decoded image a row reads") |
 | `blob` | VIEW protocol binary (header + data) → `ViewBuffer` |
 | `raw` | Raw bytes with explicit dtype → `ViewBuffer` |
 | `file_path` | Two stages: `fetch.rs` reads the bytes from local/cloud/HTTP, then they decode as `image_bytes` (alpha channels preserved unless `channels="rgb"`). The fetch stage is also exposed on its own as `.cv.read_bytes()` (`read_bytes.rs`) — same code, decode omitted |

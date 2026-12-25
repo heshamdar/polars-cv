@@ -95,6 +95,17 @@ pipe = Pipeline().source(
 Because a scaled decode + resize is not bit-identical to a full decode + the same
 resize, this is an opt-in (see [Scaled decode](../operations/image-ops.md#scaled-decode)).
 
+### Crops
+
+Put a crop first, right after the source. On Apple silicon a JPEG is then decoded
+only as far as the crop reads: the rows below it are left out, and the pixels
+beside and above it are never made. Random resized crops of photos decode in about
+three quarters of the time, smaller crops in less, and only the crop is held in
+memory. This needs no option: `crop`, `crop_box`, `crop_clip` and `crop_pad` give the
+pixels they give after a full decode, whether their windows are literals, expressions
+or placed by `this`, and the same rows fail. Several branches that each start with
+a crop share one decode of what they read together.
+
 ### Decoding From the Plan: `decode_from_plan`
 
 `decode_from_plan="approximate"` lets a decode skip what the node's own first
@@ -108,11 +119,10 @@ steps discard, instead of you stating a size:
   is usually within a level of the grayscale of the full decode; strongly
   saturated colours, which the full decode clips to RGB, can differ by ten or
   more;
-- before a leading literal `crop` with a `height`, a PNG decodes only down to
-  the crop's last row. Its pixels are exactly those of the full decode, but the
-  rows below are never read, so a file damaged or cut short there decodes
-  instead of failing (interlaced, palette and transparency-key PNGs decode in
-  full).
+- before a leading [crop](#crops), a PNG decodes only down to the crop's last
+  row. Its pixels are exactly those of the full decode, but the rows below are
+  never read, so a file damaged or cut short there decodes instead of failing
+  (interlaced, palette and transparency-key PNGs decode in full).
 
 ```python
 pipe = (
@@ -124,7 +134,8 @@ pipe = (
 
 The output's shape and dtype are those of `"off"` (the default), and a JPEG's
 pixels are close to, not identical with, them. Other encodings, an image with
-nothing to skip, and per-row (expression) sizes decode exactly as with `"off"`.
+nothing to skip, and a `resize` to per-row (expression) sizes decode exactly as
+with `"off"`.
 Setting it together with `decode_max_size` raises: both decide how much of the
 JPEG to decode.
 

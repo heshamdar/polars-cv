@@ -6,6 +6,8 @@ use view_buffer::geometry::contour::Outline;
 use view_buffer::ops::Domain;
 use view_buffer::ViewBuffer;
 
+use crate::execute::{Decoded, Place};
+
 /// A graph node's output for one row, in any of the four domains.
 ///
 /// Uses `Arc` for cheap cloning and efficient graph caching
@@ -14,6 +16,10 @@ use view_buffer::ViewBuffer;
 pub(crate) enum NodeOutput {
     /// Array/image data (reference-counted for cheap cloning).
     Buffer(Arc<ViewBuffer>),
+    /// The part of a decoded image that the row reads. Only a node that starts
+    /// with a crop reads it (`CompiledGraph::reads`), and places that crop
+    /// where the part lies; to anything else it is no buffer.
+    Part(Arc<ViewBuffer>, Arc<Place>),
     /// Extracted contours (geometry domain).
     /// `dropped_nulls` counts the null members a contour source left out
     /// ([`Self::from_contour_source`]): a set-wise step (a union, a
@@ -35,7 +41,7 @@ impl NodeOutput {
     /// Get the domain of this output.
     pub(crate) fn domain(&self) -> Domain {
         match self {
-            NodeOutput::Buffer(_) => Domain::Buffer,
+            NodeOutput::Buffer(_) | NodeOutput::Part(..) => Domain::Buffer,
             NodeOutput::Contours { .. } => Domain::Contour,
             NodeOutput::Scalar(_) => Domain::Scalar,
             NodeOutput::Vector(_) => Domain::Vector,
@@ -61,6 +67,15 @@ impl NodeOutput {
     /// Create a Buffer output from a ViewBuffer (takes ownership).
     pub(crate) fn from_buffer(buf: ViewBuffer) -> Self {
         NodeOutput::Buffer(Arc::new(buf))
+    }
+
+    /// A decoded image, or the part of it that was decoded.
+    pub(crate) fn from_decoded(decoded: Decoded) -> Self {
+        let pixels = Arc::new(decoded.pixels);
+        match decoded.place {
+            Some(place) => NodeOutput::Part(pixels, Arc::new(place)),
+            None => NodeOutput::Buffer(pixels),
+        }
     }
 
     /// Create a Contours output from a Vec of contours.

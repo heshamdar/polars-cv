@@ -5,7 +5,7 @@
 use polars::prelude::*;
 use view_buffer::ViewBuffer;
 
-use crate::execute::{decode_image_bytes, DecodeHint};
+use crate::execute::{decode_image_bytes, DecodeHint, Reads};
 use crate::formats::source::Source;
 use crate::graph::node_output::NodeOutput;
 
@@ -18,7 +18,8 @@ pub(crate) struct RowFetch<'a> {
 }
 
 /// Decode row `row` of a root node's column through its concrete `source`
-/// (an `auto` source is routed per batch before it gets here).
+/// (an `auto` source is routed per batch before it gets here). `hint` and
+/// `reads` are for an image source ([`decode_image_bytes`]).
 pub(crate) fn decode_source_row(
     node_id: &str,
     source: &Source,
@@ -26,6 +27,7 @@ pub(crate) fn decode_source_row(
     row: usize,
     fetch: RowFetch<'_>,
     hint: &DecodeHint,
+    reads: Reads<'_>,
 ) -> Result<Option<NodeOutput>, String> {
     if series.dtype() == &DataType::Null {
         return Ok(None);
@@ -72,8 +74,8 @@ pub(crate) fn decode_source_row(
                 return Ok(None);
             };
             // Stage 2: the contents decode like image bytes.
-            decode_image_bytes(&bytes, source, hint)
-                .map(buffer)
+            decode_image_bytes(&bytes, source, hint, reads)
+                .map(|image| Some(NodeOutput::from_decoded(image)))
                 .map_err(|e| format!("Decode error for file '{path}': {e}"))
         }
         Source::List { .. } | Source::Array { .. } => {
@@ -124,8 +126,8 @@ pub(crate) fn decode_source_row(
             }
         }
         Source::ImageBytes { .. } => match binary()?.get(row) {
-            Some(bytes) => decode_image_bytes(bytes, source, hint)
-                .map(buffer)
+            Some(bytes) => decode_image_bytes(bytes, source, hint, reads)
+                .map(|image| Some(NodeOutput::from_decoded(image)))
                 .map_err(|e| format!("Decode error: {e}")),
             None => Ok(None),
         },
