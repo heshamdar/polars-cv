@@ -88,7 +88,24 @@ unsafe fn horiz_convolution_four_rows<const PRECISION: i32>(
             x += 4;
         }
 
-        if !coeffs.is_empty() {
+        let width = src_rows[0].len();
+        if !coeffs.is_empty() && width >= 4 {
+            // Four pixels of the row itself: those past the window weigh 0, or
+            // at the end of the row those before it.
+            let start = x.min(width - 4);
+            let four_coeffs: [i16; 4] = std::array::from_fn(|i| {
+                let i = i.wrapping_sub(x - start);
+                if i < coeffs.len() {
+                    coeffs[i]
+                } else {
+                    0
+                }
+            });
+            let coeffs_i16x4 = neon_utils::load_i16x4(&four_coeffs, 0);
+            for i in 0..4 {
+                sss_a[i] = conv_4_pixels(sss_a[i], coeffs_i16x4, src_rows[i], start, zero_u8x8);
+            }
+        } else if !coeffs.is_empty() {
             let mut four_coeffs = [0i16; 4];
             four_coeffs
                 .iter_mut()

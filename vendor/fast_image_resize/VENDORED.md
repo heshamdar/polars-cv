@@ -26,6 +26,11 @@ it in `cfg`s).
   the same bytes: a 640x480 to 224x224 Lanczos3 resize takes 0.21 ms instead of
   0.59 (RGB, M4 Max). Guarded by `view-buffer/tests/it/resize_simd.rs`, which
   holds every CPU extension to the portable kernels.
+- `src/convolution/u8x3/neon.rs`: the last one to three weights of a window are
+  applied to four pixels read from the rows themselves, where they were copied
+  out first with a call to `memcpy` for each. A bilinear resize of an RGB image
+  by less than half, whose windows are all that short, takes under half the
+  time. Guarded by the same test.
 - The manifest declares an empty `[workspace]`, so the crate is its own
   workspace root wherever the checkout sits (see the comment there).
 

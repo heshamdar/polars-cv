@@ -1,6 +1,6 @@
-diff --color -ruN a/Cargo.toml b/Cargo.toml
+diff -ruN a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml	2006-07-24 10:21:28
-+++ b/Cargo.toml	2026-12-24 13:21:04
++++ b/Cargo.toml	2026-12-25 00:34:27
 @@ -1,3 +1,7 @@
 +# Vendored from crates.io fast_image_resize 6.2.0 (MIT OR Apache-2.0) with two
 +# changes: `Resizer` caches convolution coefficients, and u8 convolutions use
@@ -236,10 +236,10 @@ diff --color -ruN a/Cargo.toml b/Cargo.toml
 -[profile.test]
 -opt-level = 1
 -incremental = true
-diff --color -ruN a/VENDORED.md b/VENDORED.md
+diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-24 18:30:40
-@@ -0,0 +1,32 @@
++++ b/VENDORED.md	2026-12-25 11:34:49
+@@ -0,0 +1,37 @@
 +# Vendored `fast_image_resize` 6.2.0
 +
 +Source: crates.io `fast_image_resize` 6.2.0 (MIT OR Apache-2.0, licence files
@@ -268,13 +268,18 @@ diff --color -ruN a/VENDORED.md b/VENDORED.md
 +  the same bytes: a 640x480 to 224x224 Lanczos3 resize takes 0.21 ms instead of
 +  0.59 (RGB, M4 Max). Guarded by `view-buffer/tests/it/resize_simd.rs`, which
 +  holds every CPU extension to the portable kernels.
++- `src/convolution/u8x3/neon.rs`: the last one to three weights of a window are
++  applied to four pixels read from the rows themselves, where they were copied
++  out first with a call to `memcpy` for each. A bilinear resize of an RGB image
++  by less than half, whose windows are all that short, takes under half the
++  time. Guarded by the same test.
 +- The manifest declares an empty `[workspace]`, so the crate is its own
 +  workspace root wherever the checkout sits (see the comment there).
 +
 +Drop this directory and the path dependency once upstream ships an equivalent.
-diff --color -ruN a/src/convolution/mod.rs b/src/convolution/mod.rs
+diff -ruN a/src/convolution/mod.rs b/src/convolution/mod.rs
 --- a/src/convolution/mod.rs	2006-07-24 10:21:28
-+++ b/src/convolution/mod.rs	2026-12-24 13:21:04
++++ b/src/convolution/mod.rs	2026-12-25 00:34:27
 @@ -12,6 +12,8 @@
  mod optimisations;
  mod u8x4;
@@ -284,9 +289,9 @@ diff --color -ruN a/src/convolution/mod.rs b/src/convolution/mod.rs
  cfg_if::cfg_if! {
      if #[cfg(not(feature = "only_u8x4"))] {
          mod u8x1;
-diff --color -ruN a/src/convolution/neon_dot.rs b/src/convolution/neon_dot.rs
+diff -ruN a/src/convolution/neon_dot.rs b/src/convolution/neon_dot.rs
 --- a/src/convolution/neon_dot.rs	1970-01-01 09:00:00
-+++ b/src/convolution/neon_dot.rs	2026-12-24 18:30:56
++++ b/src/convolution/neon_dot.rs	2026-12-25 00:34:27
 @@ -0,0 +1,390 @@
 +//! u8 convolution with ARM's dot product instructions (`sdot`, ARMv8.2), the
 +//! same sums as `neon.rs` in a third of the time. (Local change: see the
@@ -678,9 +683,9 @@ diff --color -ruN a/src/convolution/neon_dot.rs b/src/convolution/neon_dot.rs
 +        }
 +    }
 +}
-diff --color -ruN a/src/convolution/u8x1/mod.rs b/src/convolution/u8x1/mod.rs
+diff -ruN a/src/convolution/u8x1/mod.rs b/src/convolution/u8x1/mod.rs
 --- a/src/convolution/u8x1/mod.rs	2006-07-24 10:21:28
-+++ b/src/convolution/u8x1/mod.rs	2026-12-24 18:27:41
++++ b/src/convolution/u8x1/mod.rs	2026-12-25 00:34:27
 @@ -1,4 +1,6 @@
  use super::{Coefficients, Convolution};
 +#[cfg(target_arch = "aarch64")]
@@ -706,9 +711,9 @@ diff --color -ruN a/src/convolution/u8x1/mod.rs b/src/convolution/u8x1/mod.rs
          #[cfg(target_arch = "wasm32")]
          CpuExtensions::Simd128 => wasm32::horiz_convolution(src_view, dst_view, offset, normalizer),
          _ => native::horiz_convolution(src_view, dst_view, offset, normalizer),
-diff --color -ruN a/src/convolution/u8x2/mod.rs b/src/convolution/u8x2/mod.rs
+diff -ruN a/src/convolution/u8x2/mod.rs b/src/convolution/u8x2/mod.rs
 --- a/src/convolution/u8x2/mod.rs	2006-07-24 10:21:28
-+++ b/src/convolution/u8x2/mod.rs	2026-12-24 18:27:41
++++ b/src/convolution/u8x2/mod.rs	2026-12-25 00:34:27
 @@ -1,4 +1,6 @@
  use super::{Coefficients, Convolution};
 +#[cfg(target_arch = "aarch64")]
@@ -734,9 +739,9 @@ diff --color -ruN a/src/convolution/u8x2/mod.rs b/src/convolution/u8x2/mod.rs
          #[cfg(target_arch = "wasm32")]
          CpuExtensions::Simd128 => wasm32::horiz_convolution(src_view, dst_view, offset, normalizer),
          _ => native::horiz_convolution(src_view, dst_view, offset, normalizer),
-diff --color -ruN a/src/convolution/u8x3/mod.rs b/src/convolution/u8x3/mod.rs
+diff -ruN a/src/convolution/u8x3/mod.rs b/src/convolution/u8x3/mod.rs
 --- a/src/convolution/u8x3/mod.rs	2006-07-24 10:21:28
-+++ b/src/convolution/u8x3/mod.rs	2026-12-24 18:27:41
++++ b/src/convolution/u8x3/mod.rs	2026-12-25 00:34:27
 @@ -1,4 +1,6 @@
  use super::{Coefficients, Convolution};
 +#[cfg(target_arch = "aarch64")]
@@ -762,9 +767,38 @@ diff --color -ruN a/src/convolution/u8x3/mod.rs b/src/convolution/u8x3/mod.rs
          #[cfg(target_arch = "wasm32")]
          CpuExtensions::Simd128 => wasm32::horiz_convolution(src_view, dst_view, offset, normalizer),
          _ => native::horiz_convolution(src_view, dst_view, offset, normalizer),
-diff --color -ruN a/src/convolution/u8x4/mod.rs b/src/convolution/u8x4/mod.rs
+diff -ruN a/src/convolution/u8x3/neon.rs b/src/convolution/u8x3/neon.rs
+--- a/src/convolution/u8x3/neon.rs	2006-07-24 10:21:28
++++ b/src/convolution/u8x3/neon.rs	2026-12-25 11:32:04
+@@ -88,7 +88,24 @@
+             x += 4;
+         }
+ 
+-        if !coeffs.is_empty() {
++        let width = src_rows[0].len();
++        if !coeffs.is_empty() && width >= 4 {
++            // Four pixels of the row itself: those past the window weigh 0, or
++            // at the end of the row those before it.
++            let start = x.min(width - 4);
++            let four_coeffs: [i16; 4] = std::array::from_fn(|i| {
++                let i = i.wrapping_sub(x - start);
++                if i < coeffs.len() {
++                    coeffs[i]
++                } else {
++                    0
++                }
++            });
++            let coeffs_i16x4 = neon_utils::load_i16x4(&four_coeffs, 0);
++            for i in 0..4 {
++                sss_a[i] = conv_4_pixels(sss_a[i], coeffs_i16x4, src_rows[i], start, zero_u8x8);
++            }
++        } else if !coeffs.is_empty() {
+             let mut four_coeffs = [0i16; 4];
+             four_coeffs
+                 .iter_mut()
+diff -ruN a/src/convolution/u8x4/mod.rs b/src/convolution/u8x4/mod.rs
 --- a/src/convolution/u8x4/mod.rs	2006-07-24 10:21:28
-+++ b/src/convolution/u8x4/mod.rs	2026-12-24 18:27:41
++++ b/src/convolution/u8x4/mod.rs	2026-12-25 00:34:27
 @@ -1,4 +1,6 @@
  use super::{Coefficients, Convolution};
 +#[cfg(target_arch = "aarch64")]
@@ -790,9 +824,9 @@ diff --color -ruN a/src/convolution/u8x4/mod.rs b/src/convolution/u8x4/mod.rs
          #[cfg(target_arch = "wasm32")]
          CpuExtensions::Simd128 => wasm32::horiz_convolution(src_view, dst_view, offset, normalizer),
          _ => native::horiz_convolution(src_view, dst_view, offset, normalizer),
-diff --color -ruN a/src/convolution/vertical_u8/mod.rs b/src/convolution/vertical_u8/mod.rs
+diff -ruN a/src/convolution/vertical_u8/mod.rs b/src/convolution/vertical_u8/mod.rs
 --- a/src/convolution/vertical_u8/mod.rs	2006-07-24 10:21:28
-+++ b/src/convolution/vertical_u8/mod.rs	2026-12-24 18:27:41
++++ b/src/convolution/vertical_u8/mod.rs	2026-12-25 00:34:27
 @@ -1,3 +1,5 @@
 +#[cfg(target_arch = "aarch64")]
 +use crate::convolution::neon_dot;
@@ -815,9 +849,9 @@ diff --color -ruN a/src/convolution/vertical_u8/mod.rs b/src/convolution/vertica
          #[cfg(target_arch = "wasm32")]
          CpuExtensions::Simd128 => wasm32::vert_convolution(src_view, dst_view, offset, normalizer),
          _ => native::vert_convolution(src_view, dst_view, offset, normalizer),
-diff --color -ruN a/src/resizer.rs b/src/resizer.rs
+diff -ruN a/src/resizer.rs b/src/resizer.rs
 --- a/src/resizer.rs	2006-07-24 10:21:28
-+++ b/src/resizer.rs	2026-12-24 13:21:04
++++ b/src/resizer.rs	2026-12-25 00:34:27
 @@ -140,8 +140,58 @@
      alpha_buffer: Vec<u8>,
      convolution_buffer: Vec<u8>,
