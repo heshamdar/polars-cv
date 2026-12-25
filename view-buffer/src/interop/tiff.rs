@@ -205,16 +205,9 @@ fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingR
         let value = decoder.find_tag_unsigned(tag).ok()?;
         Some(value.unwrap_or(default))
     };
-    let mut unpack: Box<Unpack> = match CompressionMethod::from_u16(tag(Tag::Compression, 1)?)? {
-        CompressionMethod::LZW => {
-            let mut lzw = Lzw::default();
-            Box::new(move |packed, out| lzw.unpack(packed, out))
-        }
-        CompressionMethod::Deflate | CompressionMethod::OldDeflate => Box::new(inflate),
-        _ => return None,
-    };
+    let method = CompressionMethod::from_u16(tag(Tag::Compression, 1)?)?;
     let predictor = Predictor::from_u16(tag(Tag::Predictor, 1)?)?;
-    let samples = tag(Tag::SamplesPerPixel, 1)?;
+    let samples = usize::from(tag(Tag::SamplesPerPixel, 1)?);
     let planar = tag(Tag::PlanarConfiguration, 1)?;
     let photometric = tag(Tag::PhotometricInterpretation, 0)?;
     let is_inverted = photometric == PhotometricInterpretation::WhiteIsZero.to_u16();
@@ -235,13 +228,25 @@ fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingR
         64 => Type::LONG8,
         _ => return None,
     };
-    // The crate leaves out samples that are no colour.
-    if samples != channels
-        || planar != PlanarConfiguration::Chunky.to_u16()
-        || predictor == Predictor::FloatingPoint
-    {
+    if planar != PlanarConfiguration::Chunky.to_u16() || predictor == Predictor::FloatingPoint {
         return None;
     }
+    // Bands beyond the colours are left out. The crate (0.11.3) does so too, but
+    // gives wrong pixels for tiles, and for the horizontal predictor
+    // (image-rs/image-tiff#400 and #425).
+    let has_more = samples > channels;
+    let mut unpack: Box<Unpack> = match method {
+        CompressionMethod::LZW => {
+            let mut lzw = Lzw::default();
+            Box::new(move |packed, out| lzw.unpack(packed, out))
+        }
+        CompressionMethod::Deflate | CompressionMethod::OldDeflate => Box::new(inflate),
+        CompressionMethod::None if has_more => Box::new(|packed, out| {
+            out.copy_from_slice(packed.get(..out.len())?);
+            Some(())
+        }),
+        _ => return None,
+    };
 
     let limits = Limits::default();
     let mut image = DecodingResult::U8(Vec::new());
@@ -262,7 +267,7 @@ fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingR
     let (width, height) = (width as usize, height as usize);
     // The crate reads no more than the image takes. Tiles that go on far below it,
     // or that all have the same bytes, are unpacked whole here, and are left to it.
-    let is_far = is_tiled && height / 128 > decoder.dimensions().ok()?.1 as usize;
+    let is_far = is_tiled && height / 64 > decoder.dimensions().ok()?.1 as usize;
     let all = sizes
         .iter()
         .try_fold(0, |all: u64, &size| all.checked_add(size))?;
@@ -271,9 +276,11 @@ fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingR
         return None;
     }
 
-    let tile_row = width * usize::from(channels) * usize::from(bits / 8);
-    let row = layout.row_stride?.get();
-    let across = row.div_ceil(tile_row);
+    // Bytes of a pixel, and of a row, of a tile and of the image.
+    let size = usize::from(bits / 8);
+    let (packed_pixel, pixel) = (samples * size, channels * size);
+    let (tile_row, row) = (width * packed_pixel, layout.row_stride?.get());
+    let across = row.div_ceil(width * pixel);
     let mut buffer = image.as_buffer(0);
     let bytes = buffer.as_bytes_mut();
     let mut tile = Vec::new();
@@ -284,33 +291,46 @@ fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingR
         let out = &mut bytes[index / across * height * row..][..rows * row];
         // Tiles go on past the edges of the image, strips do not.
         let tile_rows = if is_tiled { height } else { rows };
-        if (tile_row, tile_rows) == (row, rows) {
-            unpack(packed, out)?;
-            continue;
-        }
-        if tile.is_empty() {
+        let is_part = (tile_row, tile_rows) == (row, rows) && !has_more;
+        if !is_part && tile.is_empty() {
             let size = tile_rows.checked_mul(tile_row)?;
             if size > limits.intermediate_buffer_size {
                 return None;
             }
             tile = vec![0; size];
         }
-        unpack(packed, &mut tile)?;
-        let from = index % across * tile_row;
-        let to = row.min(from + tile_row);
-        for (out, line) in out.chunks_exact_mut(row).zip(tile.chunks_exact(tile_row)) {
-            out[from..to].copy_from_slice(&line[..to - from]);
+        let unpacked = match is_part {
+            true => &mut *out,
+            false => &mut tile[..tile_rows * tile_row],
+        };
+        unpack(packed, unpacked)?;
+        decoder
+            .byte_order()
+            .convert(kind, unpacked, ByteOrder::native());
+        if predictor == Predictor::Horizontal {
+            match bits {
+                8 => add_up::<u8, 1>(unpacked, samples, tile_row),
+                16 => add_up::<u16, 2>(unpacked, samples, tile_row),
+                32 => add_up::<u32, 4>(unpacked, samples, tile_row),
+                _ => add_up::<u64, 8>(unpacked, samples, tile_row),
+            }
         }
-    }
-
-    let order = decoder.byte_order();
-    order.convert(kind, bytes, ByteOrder::native());
-    if predictor == Predictor::Horizontal {
-        match bits {
-            8 => add_up::<u8, 1>(bytes, channels, row, tile_row),
-            16 => add_up::<u16, 2>(bytes, channels, row, tile_row),
-            32 => add_up::<u32, 4>(bytes, channels, row, tile_row),
-            _ => add_up::<u64, 8>(bytes, channels, row, tile_row),
+        if is_part {
+            continue;
+        }
+        let from = index % across * width * pixel;
+        let lines = tile.chunks_exact(tile_row);
+        for (out, line) in out.chunks_exact_mut(row).zip(lines) {
+            let out = &mut out[from..];
+            if !has_more {
+                let used = out.len().min(tile_row);
+                out[..used].copy_from_slice(&line[..used]);
+                continue;
+            }
+            let pixels = line.chunks_exact(packed_pixel);
+            for (out, packed) in out.chunks_exact_mut(pixel).zip(pixels) {
+                out.copy_from_slice(&packed[..pixel]);
+            }
         }
     }
     if is_inverted {
@@ -337,35 +357,35 @@ fn inflate(packed: &[u8], out: &mut [u8]) -> Option<()> {
     (written == out.len()).then_some(())
 }
 
-/// Undoes [`Predictor::Horizontal`] in every tile's part of every row, so many
-/// bytes long. The samples have `SIZE` bytes; those of floats are added up as if
-/// they were integers.
-fn add_up<T, const SIZE: usize>(image: &mut [u8], channels: u16, row: usize, tile_row: usize)
+/// Undoes [`Predictor::Horizontal`] in rows of so many bytes, whose samples have
+/// `SIZE` bytes. Floats are added up as if they were integers.
+fn add_up<T, const SIZE: usize>(rows: &mut [u8], samples: usize, row: usize)
 where
     T: Copy + WrappingAdd + Zero + FromBytes<Bytes = [u8; SIZE]> + ToBytes<Bytes = [u8; SIZE]>,
 {
-    fn add_up<T, const SIZE: usize, const CHANNELS: usize>(line: &mut [u8])
+    // Inlined, so that there is one for each of the usual numbers of samples.
+    #[inline(always)]
+    fn add_up<T, const SIZE: usize>(row: &mut [u8], sums: &mut [T])
     where
         T: Copy + WrappingAdd + Zero + FromBytes<Bytes = [u8; SIZE]> + ToBytes<Bytes = [u8; SIZE]>,
     {
-        let mut sums = [T::zero(); CHANNELS];
-        let (samples, _) = line.as_chunks_mut::<SIZE>();
-        for pixel in samples.chunks_exact_mut(CHANNELS) {
+        let (samples, _) = row.as_chunks_mut::<SIZE>();
+        for pixel in samples.chunks_exact_mut(sums.len()) {
             for (sum, sample) in sums.iter_mut().zip(pixel) {
                 *sum = sum.wrapping_add(&T::from_ne_bytes(sample));
                 *sample = sum.to_ne_bytes();
             }
         }
     }
-    let lines = image
-        .chunks_mut(row)
-        .flat_map(|row| row.chunks_mut(tile_row));
-    lines.for_each(match channels {
-        1 => add_up::<T, SIZE, 1>,
-        2 => add_up::<T, SIZE, 2>,
-        3 => add_up::<T, SIZE, 3>,
-        _ => add_up::<T, SIZE, 4>,
-    });
+    for row in rows.chunks_exact_mut(row) {
+        match samples {
+            1 => add_up(row, &mut [T::zero(); 1]),
+            2 => add_up(row, &mut [T::zero(); 2]),
+            3 => add_up(row, &mut [T::zero(); 3]),
+            4 => add_up(row, &mut [T::zero(); 4]),
+            _ => add_up(row, &mut vec![T::zero(); samples]),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -452,7 +472,7 @@ mod tests {
         sample: usize,
         format: SampleFormat,
         photometric: PhotometricInterpretation,
-        extra: Option<ExtraSamples>,
+        extra: Vec<ExtraSamples>,
         /// Width and height of a tile, or the rows of a strip.
         tile: (Option<usize>, usize),
         /// Whether all have the bytes of the first.
@@ -497,7 +517,7 @@ mod tests {
         }
 
         fn write(&self, image: &[u8]) -> Vec<u8> {
-            use tiff::encoder::compression::{CompressionAlgorithm, Deflate, Lzw, Packbits};
+            use tiff::encoder::compression::{CompressionAlgorithm, Deflate, Lzw, Uncompressed};
             let short = |value: u16| match self.order {
                 ByteOrder::LittleEndian => value.to_le_bytes(),
                 ByteOrder::BigEndian => value.to_be_bytes(),
@@ -525,7 +545,7 @@ mod tests {
                     offsets.push(file.len());
                     match self.method {
                         CompressionMethod::LZW => Lzw.write_to(&mut file, &tile),
-                        CompressionMethod::PackBits => Packbits.write_to(&mut file, &tile),
+                        CompressionMethod::None => Uncompressed.write_to(&mut file, &tile),
                         _ => Deflate::default().write_to(&mut file, &tile),
                     }
                     .unwrap();
@@ -547,10 +567,10 @@ mod tests {
                 (Tag::Predictor, vec![self.predictor.to_u16().into()]),
                 (Tag::SampleFormat, formats),
             ];
-            tags.extend(
-                self.extra
-                    .map(|extra| (Tag::ExtraSamples, vec![extra.to_u16().into()])),
-            );
+            if !self.extra.is_empty() {
+                let extra = self.extra.iter().map(|extra| extra.to_u16().into());
+                tags.push((Tag::ExtraSamples, extra.collect()));
+            }
             match self.tile {
                 (Some(width), rows) => tags.extend([
                     (Tag::TileWidth, vec![width]),
@@ -612,22 +632,15 @@ mod tests {
             (4, SampleFormat::IEEEFP),
             (8, SampleFormat::IEEEFP),
         ][random(4)];
-        let (photometric, extra, channels) = [
-            (PhotometricInterpretation::BlackIsZero, None, 1),
-            (
-                PhotometricInterpretation::BlackIsZero,
-                Some(ExtraSamples::UnassociatedAlpha),
-                2,
-            ),
-            (PhotometricInterpretation::RGB, None, 3),
-            (
-                PhotometricInterpretation::RGB,
-                Some(ExtraSamples::AssociatedAlpha),
-                4,
-            ),
+        use PhotometricInterpretation::{BlackIsZero, WhiteIsZero, RGB};
+        let (photometric, extra, channels) = match random(if sample > 2 { 4 } else { 5 }) {
+            0 => (BlackIsZero, vec![], 1),
+            1 => (BlackIsZero, vec![ExtraSamples::UnassociatedAlpha], 2),
+            2 => (RGB, vec![], 3),
+            3 => (RGB, vec![ExtraSamples::AssociatedAlpha], 4),
             // Of integers alone.
-            (PhotometricInterpretation::WhiteIsZero, None, 1),
-        ][random(if sample > 2 { 4 } else { 5 })];
+            _ => (WhiteIsZero, vec![], 1),
+        };
         let tile = [None, Some(16 * (1 + random(5)))][random(2)];
         File {
             order: [ByteOrder::LittleEndian, ByteOrder::BigEndian][random(2)],
@@ -649,8 +662,21 @@ mod tests {
         }
     }
 
+    /// Whether a file, an RGB one, has bands that are left out: the crate has those
+    /// wrong.
+    fn has_more_bands(file: &[u8]) -> bool {
+        let mut decoder = Decoder::new(Cursor::new(file)).unwrap();
+        let samples: u16 = decoder.get_tag_unsigned(Tag::SamplesPerPixel).unwrap();
+        match decoder.colortype().unwrap() {
+            ColorType::RGB(_) => samples > 3,
+            ColorType::RGBA(_) => samples > 4,
+            _ => false,
+        }
+    }
+
     /// Strips and tiles of every kind that is unpacked here, sound and damaged, are
-    /// what the crate reads. It refuses some sound tiles of LZW.
+    /// what the crate reads. It refuses some sound tiles of LZW
+    /// (image-rs/image-tiff#395).
     #[test]
     fn compressed_files_are_as_the_crate_reads_them() {
         let mut random = random();
@@ -676,8 +702,29 @@ mod tests {
                     _ => damaged[at] = random(256) as u8,
                 }
                 let [ours, theirs] = both(&damaged);
-                assert!(ours.is_none() || ours == theirs || theirs.is_none() && is_refused);
+                let is_right = ours == theirs || theirs.is_none() && is_refused;
+                assert!(ours.is_none() || is_right || has_more_bands(&damaged));
             }
+        }
+    }
+
+    /// RGB files can have more bands, such as the near infrared of aerial images.
+    #[test]
+    fn bands_beyond_the_colours_are_left_out() {
+        let mut random = random();
+        for _ in 0..200 {
+            let mut file = usual_file(&mut random);
+            file.photometric = PhotometricInterpretation::RGB;
+            file.channels = 4 + random(4);
+            file.extra = vec![ExtraSamples::Unspecified; file.channels - 3];
+            if random(3) == 0 {
+                (file.method, file.predictor) = (CompressionMethod::None, Predictor::None);
+            }
+            let count = file.width * file.height * file.channels * file.sample;
+            let image: Vec<u8> = (0..count).map(|_| random(256) as u8).collect();
+            let pixels = image.chunks(file.channels * file.sample);
+            let colours: Vec<u8> = pixels.flat_map(|p| p[..3 * file.sample].to_vec()).collect();
+            assert_eq!(both(&file.write(&image))[0].as_ref().unwrap().1, colours);
         }
     }
 
@@ -692,7 +739,7 @@ mod tests {
         assert!(both(&file.write(&image))[0].is_some());
         file.shared = true;
         assert!(both(&file.write(&image))[0].is_none());
-        (file.shared, file.tile) = (false, (Some(16), 128 * 4));
+        (file.shared, file.tile) = (false, (Some(16), 64 * 4));
         assert!(both(&file.write(&image))[0].is_none());
     }
 }
