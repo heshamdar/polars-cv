@@ -136,7 +136,7 @@ class ChromaResolution(str, Enum):
     """The resolution a JPEG stores colour at; its brightness is always stored in full.
 
     - FULL: a colour for each pixel (4:4:4; the default).
-    - HALF: one for each 2x2 pixels, their mean (4:2:0), as OpenCV, Pillow and most cameras write. Files are smaller and written faster. Photos look the same; thin coloured lines and coloured text blur.
+    - HALF: one for each 2x2 pixels, their mean (4:2:0), as OpenCV and Pillow write by default. Files are smaller and written faster. Photos look the same; thin coloured lines and coloured text blur.
     """
 
     FULL = "full"
@@ -2208,10 +2208,11 @@ class Sink:
 
         Args:
             quality: JPEG quality, 1-100. Only the JPEG encoder takes one.
-            chroma: The resolution colour is stored at: ``"full"``, the default, or
-                ``"half"``, a colour for each 2x2 pixels (4:2:0). Half is what OpenCV
-                and Pillow write by default: smaller files, written faster, that look
-                the same for photos but blur thin coloured lines and text.
+            chroma: The resolution colour is stored at (chroma subsampling): ``"full"``,
+                the default, or ``"half"``, a colour for each 2x2 pixels (4:2:0). Half
+                is what OpenCV and Pillow write by default: smaller files, written
+                faster, that look the same for photos but blur thin coloured lines and
+                text. Not worth it above a quality of about 90.
         """
         return cls("jpeg", {"quality": quality, "chroma": chroma})
 
@@ -4168,10 +4169,11 @@ class _LazyOpsMixin:
                 :class:`polars_cv.OptFlags` selects passes individually. Every pass is
                 output-preserving, so this only changes the physical graph
                 (:mod:`polars_cv._optimize`).
-            chroma: ``jpeg``: The resolution colour is stored at: ``"full"``, the
-                default, or ``"half"``, a colour for each 2x2 pixels (4:2:0). Half is
-                what OpenCV and Pillow write by default: smaller files, written faster,
-                that look the same for photos but blur thin coloured lines and text.
+            chroma: ``jpeg``: The resolution colour is stored at (chroma subsampling):
+                ``"full"``, the default, or ``"half"``, a colour for each 2x2 pixels
+                (4:2:0). Half is what OpenCV and Pillow write by default: smaller files,
+                written faster, that look the same for photos but blur thin coloured
+                lines and text. Not worth it above a quality of about 90.
             compact: ``tensor``: Make each row's ``data`` exactly its elements, row-
                 major, at offset zero, instead of the storage the row is a view into
                 (whole, with the strides and offset that read the view out of it).

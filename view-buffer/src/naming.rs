@@ -175,7 +175,7 @@ registry!(
     crate::mode::ThisOp,
     crate::geometry::label::LabelRegionMode,
     crate::ops::NormalizeMethod,
-    crate::kernels::jpeg_encode::ChromaResolution,
+    crate::interop::image::ChromaResolution,
 );
 
 /// Look up the enum value for `name` in a `NAMED`-style table.

@@ -150,7 +150,7 @@ polars-cv makes the pixel work part of the query.
 
 | If you use | It is built for | What polars-cv changes |
 |---|---|---|
-| PIL or OpenCV in a loop or a pool | Any operation on one image; OpenCV's thread pool is the fastest per operation | The pool and the bookkeeping between arrays and rows go: the pipeline is an expression over a column. A JPEG encode or a pHash stays faster in OpenCV; a resize done OpenCV's way, and a job over a table, are faster here ([benchmarks](#benchmarks)). |
+| PIL or OpenCV in a loop or a pool | Any operation on one image; OpenCV's thread pool is the fastest per operation | The pool and the bookkeeping between arrays and rows go: the pipeline is an expression over a column. A pHash stays faster in OpenCV; a resize done OpenCV's way, and a job over a table, are faster here ([benchmarks](#benchmarks)). |
 | torchvision `Dataset` + `DataLoader` | Feeding a training loop, sample by sample | Dataset-level jobs (curation, feature tables, crops from annotations, precomputed tensors) are one query, not a loop over a `Dataset`. |
 | Daft or Ray Data | Multimodal data across a cluster | Beyond a few native image functions, a step there is a Python function in a worker; every polars-cv op is native and takes per-row parameters, on one machine. |
 | Hugging Face `datasets` | Publishing and loading datasets | `map` runs Python per image in worker processes; polars-cv reads the same Parquet and does the pixel work in Rust. |

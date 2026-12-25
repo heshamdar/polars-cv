@@ -24,10 +24,11 @@ pub enum Sink {
         /// JPEG quality, 1-100. Only the JPEG encoder takes one.
         #[param(default = 85)]
         quality: Literal<u8>,
-        /// The resolution colour is stored at: ``"full"``, the default, or
-        /// ``"half"``, a colour for each 2x2 pixels (4:2:0). Half is what
-        /// OpenCV and Pillow write by default: smaller files, written faster,
-        /// that look the same for photos but blur thin coloured lines and text.
+        /// The resolution colour is stored at (chroma subsampling):
+        /// ``"full"``, the default, or ``"half"``, a colour for each 2x2 pixels
+        /// (4:2:0). Half is what OpenCV and Pillow write by default: smaller
+        /// files, written faster, that look the same for photos but blur thin
+        /// coloured lines and text. Not worth it above a quality of about 90.
         #[param(default = "full")]
         chroma: Literal<ChromaResolution>,
     },

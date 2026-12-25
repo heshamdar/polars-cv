@@ -1,4 +1,4 @@
-//! Baseline JPEG encoding of 8-bit images, byte for byte the file `image` writes.
+//! Baseline JPEG encoding of 8-bit images: byte for byte the file `image` writes, or that with 4:2:0 chroma.
 //!
 //! The format choices are `image` 0.25's `JpegEncoder`'s: 4:4:4, one
 //! interleaved scan, the Annex K quantisation tables scaled by libjpeg's
@@ -7,9 +7,9 @@
 //! conversion's rounding, the 13-bit forward DCT's, the quantiser's), so the
 //! output does not change; `tests` holds it to the encoder itself.
 //!
-//! [`ChromaResolution::Half`] is the one choice `image` does not offer: 4:2:0,
-//! the same file but for the chroma, which is that of the mean colour of each
-//! 2x2 pixels. `tests` holds it to a plain encoder of one block at a time.
+//! [`ChromaResolution::Half`] (4:2:0) is the one choice `image` does not offer:
+//! the same but for the chroma, which is that of the mean colour of each 2x2
+//! pixels. `tests` holds it to a plain encoder of one block at a time.
 //!
 //! What differs is the shape of the work. A tile (one row of MCUs, [`TILE`]
 //! pixels wide) is converted, transformed and coded on the stack: colour
@@ -23,22 +23,7 @@
 
 use crate::core::dispatch::{dispatch, SimdKernel};
 use crate::core::units::transpose_8x8;
-
-/// The resolution a JPEG stores colour at. Its brightness is always stored in
-/// full, and a gray image has no colour to store.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ChromaResolution {
-    /// One sample for each pixel (4:4:4).
-    #[default]
-    Full,
-    /// One for each 2x2 pixels (4:2:0).
-    Half,
-}
-
-crate::naming::named_variants!(ChromaResolution: "The resolution a JPEG stores colour at; its brightness is always stored in full.\n\n- FULL: a colour for each pixel (4:4:4; the default).\n- HALF: one for each 2x2 pixels, their mean (4:2:0), as OpenCV, Pillow and most cameras write. Files are smaller and written faster. Photos look the same; thin coloured lines and coloured text blur." {
-    "full" => Full,
-    "half" => Half,
-});
+use crate::interop::image::ChromaResolution;
 
 /// Pixels per side of a block.
 const N: usize = 8;
@@ -546,9 +531,18 @@ fn convert_rows<const S: usize, const C: usize, const M: usize>(
         }
         return;
     }
+    let rgb = |px: &[u8; S]| [px[0], px[1], px[2]].map(i32::from);
+    if M == 1 {
+        // The general case, but each pixel is read once.
+        for (x, px) in rows[0].iter().enumerate() {
+            planes[0][y][x] = luma(rgb(px));
+            [planes[1][y][x], planes[2][y][x]] = chroma::<M>(rgb(px));
+        }
+        return;
+    }
     for (row, pixels) in rows.iter().enumerate() {
         for (x, px) in pixels.iter().enumerate() {
-            planes[0][y + row][x] = luma([px[0], px[1], px[2]].map(i32::from));
+            planes[0][y + row][x] = luma(rgb(px));
         }
     }
     // Rows are added before columns: in one step this loop is not vectorised.
@@ -632,19 +626,28 @@ impl<const S: usize, const C: usize, const M: usize> SimdKernel for Scan<'_, S, 
                 }
                 let mcus = (width - x0).min(TILE).div_ceil(N * M);
                 let blocks = &mut coefficients[..mcus * Self::IN_MCU];
-                let transform = |at: usize, out: &mut Coefficients| {
+                // Of a block of the tile: its component, and its place in that.
+                let place = |at: usize| {
                     let (mcu, b) = (at / Self::IN_MCU, at % Self::IN_MCU);
-                    let c = Self::component(b);
                     // Chroma has one block to an MCU, luma `M` rows of `M`.
-                    let (row, column) = match c {
-                        0 => (b / M, mcu * M + b % M),
-                        _ => (0, mcu),
-                    };
+                    match Self::component(b) {
+                        0 => (0, b / M, mcu * M + b % M),
+                        c => (c, 0, mcu),
+                    }
+                };
+                let transform = |at: usize, out: &mut Coefficients| {
+                    let (c, row, column) = place(at);
                     let samples = std::array::from_fn(|y| {
                         std::array::from_fn(|x| planes[c][row * N + y][column * N + x])
                     });
                     quantizers[usize::from(c > 0)].apply(&fdct(samples), out);
                 };
+                // An MCU of several luma blocks may have some past the edge. They
+                // are not shown, and get the fewest bits: the DC of the block
+                // before and no AC.
+                let (right, below) = (width - x0, rows.len() - y0);
+                let some_hidden =
+                    M > 1 && (right.min(TILE).div_ceil(N) < mcus * M || below <= N * (M - 1));
                 codes.len = 0;
                 transform(0, &mut blocks[0]);
                 for at in 0..blocks.len() {
@@ -653,6 +656,14 @@ impl<const S: usize, const C: usize, const M: usize> SimdKernel for Scan<'_, S, 
                     }
                     let c = Self::component(at % Self::IN_MCU);
                     let tables = [&LUMA_CODES, &CHROMA_CODES][usize::from(c > 0)];
+                    if some_hidden && c == 0 {
+                        let (_, row, column) = place(at);
+                        if column * N >= right || row * N >= below {
+                            codes.push(tables.dc[0]);
+                            codes.push(tables.ac[END_OF_BLOCK]);
+                            continue;
+                        }
+                    }
                     codes.push_block(tables, &blocks[at], &mut previous_dc[c]);
                 }
                 bits.write(&codes.codes[..codes.len]);
@@ -776,15 +787,14 @@ pub(crate) fn encode(
     let tables = [&LUMA_QUANT, &CHROMA_QUANT].map(|table| scaled_table(table, quality));
     let quantizers = &tables.each_ref().map(Quantizer::new);
     let width = usize::from(size.0);
-    let (components, sampling) = match (channels, chroma) {
-        (..3, _) => (1, 1),
-        (_, ChromaResolution::Full) => (3, 1),
-        (_, ChromaResolution::Half) => (3, 2),
+    let components = if channels < 3 { 1 } else { 3 };
+    // Photographs take less than an eighth of their samples at quality 85.
+    let mut header = Vec::with_capacity(1024 + rows.len() * width * usize::from(components) / 8);
+    // A gray image has no chroma for which there could be more luma.
+    let sampling = match chroma {
+        ChromaResolution::Half if components > 1 => 2,
+        ChromaResolution::Half | ChromaResolution::Full => 1,
     };
-    let luma = rows.len() * width;
-    let samples = luma + luma * usize::from(components - 1) / usize::from(sampling * sampling);
-    // Photographs take about an eighth of their samples at quality 85.
-    let mut header = Vec::with_capacity(1024 + samples / 8);
     write_header(&mut header, size, components, sampling, &tables);
     let image = Image {
         rows,
@@ -792,13 +802,13 @@ pub(crate) fn encode(
         quantizers,
         header,
     };
-    let mut out = match (channels, sampling) {
+    let mut out = match (channels, chroma) {
         (1, _) => dispatch(Scan::<1, 1, 1>(image)),
         (2, _) => dispatch(Scan::<2, 1, 1>(image)),
-        (3, 1) => dispatch(Scan::<3, 3, 1>(image)),
-        (3, _) => dispatch(Scan::<3, 3, 2>(image)),
-        (4, 1) => dispatch(Scan::<4, 3, 1>(image)),
-        (4, _) => dispatch(Scan::<4, 3, 2>(image)),
+        (3, ChromaResolution::Full) => dispatch(Scan::<3, 3, 1>(image)),
+        (3, ChromaResolution::Half) => dispatch(Scan::<3, 3, 2>(image)),
+        (4, ChromaResolution::Full) => dispatch(Scan::<4, 3, 1>(image)),
+        (4, ChromaResolution::Half) => dispatch(Scan::<4, 3, 2>(image)),
         _ => unreachable!("an image to encode has 1 to 4 channels, not {channels}"),
     };
     out.extend_from_slice(&[0xFF, 0xD9]); // end of image
@@ -1019,6 +1029,12 @@ mod tests {
                         ((i32::from(dct[i / 8][i % 8]) / 8) as f32 / q).round() as i32
                     });
                     let codes = [&LUMA_CODES, &CHROMA_CODES][c.min(1)];
+                    // A block past the edge is not shown: no difference, no AC.
+                    if c == 0 && (x0 >= w || y0 >= h) {
+                        put(codes.dc[0], 0);
+                        put(codes.ac[END_OF_BLOCK], 0);
+                        continue;
+                    }
                     let size = |v: i32| (32 - v.unsigned_abs().leading_zeros()) as usize;
                     let difference = zigzag[0] - previous[c];
                     previous[c] = zigzag[0];
@@ -1036,13 +1052,13 @@ mod tests {
                         for _ in 0..zeros / 16 {
                             put(codes.ac[ZERO_RUN_16], 0);
                         }
-                        put(codes.ac[zeros % 16 << 4 | size(zigzag[k])], zigzag[k]);
+                        put(codes.ac[(zeros % 16) << 4 | size(zigzag[k])], zigzag[k]);
                         zeros = 0;
                     }
                 }
             }
         }
-        while bits.len() % 8 != 0 {
+        while !bits.len().is_multiple_of(8) {
             bits.push(true);
         }
         for byte in bits.as_chunks::<8>().0 {

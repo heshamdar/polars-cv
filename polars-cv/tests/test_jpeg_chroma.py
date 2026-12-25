@@ -19,7 +19,7 @@ from polars_cv import Pipeline
 from .conftest import plugin_required
 
 #: On, beside and below the 16x16 pixels that share a block of half chroma.
-SIZES = [(1, 1), (3, 2), (16, 16), (17, 31), (90, 67), (200, 131)]
+SIZES = [(1, 1), (3, 2), (16, 16), (24, 24), (17, 31), (90, 67), (200, 131), (400, 8)]
 
 
 def _photo(width: int, height: int, channels: int = 3) -> np.ndarray:

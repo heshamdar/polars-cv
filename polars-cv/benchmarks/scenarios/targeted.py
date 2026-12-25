@@ -174,13 +174,13 @@ def _geometry(rows: int) -> pl.DataFrame:
 
 
 def _pipe(
-    frame: str, pipe: Callable[[], Pipeline], sink: str
+    frame: str, pipe: Callable[[], Pipeline], sink: str, **params: Any
 ) -> Callable[[_Inputs], Callable[[], Any]]:
     """Run ``pipe`` over one of the image frames into ``sink``."""
 
     def build(i: _Inputs) -> Callable[[], Any]:
         df = getattr(i, frame)
-        expr = pl.col("img").cv.pipe(pipe()).sink(sink)
+        expr = pl.col("img").cv.pipe(pipe()).sink(sink, **params)
         return lambda: df.select(expr)
 
     return build
@@ -323,6 +323,11 @@ CASES: tuple[Case, ...] = (
     Case("codec_webp_decode", "image", _pipe("webp", _src, "tensor")),
     Case("codec_png_roundtrip", "image", _pipe("png", _src, "png")),
     Case("codec_jpeg_roundtrip", "image", _pipe("jpeg", _src, "jpeg")),
+    Case(
+        "codec_jpeg_roundtrip_half_chroma",
+        "image",
+        _pipe("jpeg", _src, "jpeg", chroma="half"),
+    ),
     Case("sink_array_u8", "image", _array(_u8, lambda i: [i.height, i.width, 3])),
     Case("sink_list_u8", "image", _pipe("png", _u8, "list")),
     Case(

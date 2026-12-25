@@ -9,7 +9,7 @@ use crate::core::dtype::{DType, PlannedDType, ViewType};
 use crate::core::layout::ExternalLayout;
 use crate::interop::jpeg::{Alone, Jpeg};
 use crate::interop::{validate_layout, ExternalView};
-use crate::kernels::jpeg_encode::{self, ChromaResolution};
+use crate::kernels::jpeg_encode;
 use image::{DynamicImage, GenericImageView, ImageBuffer, Luma, LumaA, Pixel, Rgb, Rgba};
 use std::marker::PhantomData;
 use std::path::Path;
@@ -31,6 +31,21 @@ pub enum ImageCodec {
     WebP,
     Tiff,
 }
+
+/// The resolution a JPEG stores colour at. Its brightness is always stored in
+/// full, and a gray image has no colour to store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChromaResolution {
+    /// One sample for each pixel (4:4:4).
+    Full,
+    /// One for each 2x2 pixels (4:2:0).
+    Half,
+}
+
+crate::naming::named_variants!(ChromaResolution: "The resolution a JPEG stores colour at; its brightness is always stored in full.\n\n- FULL: a colour for each pixel (4:4:4; the default).\n- HALF: one for each 2x2 pixels, their mean (4:2:0), as OpenCV and Pillow write by default. Files are smaller and written faster. Photos look the same; thin coloured lines and coloured text blur." {
+    "full" => Full,
+    "half" => Half,
+});
 
 impl ImageCodec {
     /// The codec's name, for error messages.
@@ -1300,6 +1315,20 @@ mod tests {
                         default == image_jpeg(&view, 75).unwrap(),
                         "{what}, default quality"
                     );
+                    // Half chroma: of 16-bit samples by way of the same conversion,
+                    // and another file if there is any colour.
+                    let half = |view| ImageAdapter::encode_jpeg(view, 85, ChromaResolution::Half);
+                    let is_gray = view.shape().get(2).is_none_or(|&c| c < 3);
+                    let narrow = ImageAdapter::to_dynamic_image(&view).unwrap();
+                    let narrow = if is_gray {
+                        narrow.into_luma8().into()
+                    } else {
+                        narrow.into_rgb8().into()
+                    };
+                    let narrow = ImageAdapter::from_dynamic_image(narrow);
+                    let file = half(&view).unwrap();
+                    assert!(file == half(&narrow).unwrap(), "{what}, half");
+                    assert_eq!(file == encoded, is_gray, "{what}, half");
                 }
             }
         }

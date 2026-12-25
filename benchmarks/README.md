@@ -586,7 +586,7 @@ in the page cache, so `path` measures the read path's CPU cost, not disk speed.
 | | Work | Output |
 |---|---|---|
 | **w1** ML preprocessing | decode → bilinear resize to 224×224 → grayscale (BT.601) | one `(N, 224, 224)` uint8 array |
-| **w2** thumbnails | decode → fit in 256×256, keep aspect, never upscale (bilinear) → JPEG quality 85 | N JPEG byte strings |
+| **w2** thumbnails | decode → fit in 256×256, keep aspect, never upscale (bilinear) → JPEG quality 85, colour at half the resolution (4:2:0; polars-cv 0.44.0 and earlier: in full) | N JPEG byte strings |
 | **w3** dataset QA | width, height, channels and a 64-bit pHash per image → group equal hashes | a per-image table and the duplicate groups |
 | **w4** per-row crop | crop a box and resize to a size, both read per row from columns (bilinear) | N arrays of varying shape |
 
@@ -661,7 +661,7 @@ mean by tens of levels, far above any bound. The measured differences are in
 
 | Library | Measured against PIL (w1/w4: pixel levels, w2: decoded JPEG levels) | Why |
 |---|---|---|
-| polars-cv (eager, streaming, nopool) | w1 mean 0.15 (max 2); w2 mean 2.0, same sizes; w4 mean 0.15 (max 2); w3 within 0.15 bits of imagehash (max 2), same duplicate groups | Another JPEG decoder and encoder; the same area-weighted bilinear and BT.601 gray; the engine's own grayscale and Lanczos resize before the DCT |
+| polars-cv (eager, streaming, nopool) | w1 mean 0.15 (max 2); w2 mean 2.0, same sizes; w4 mean 0.15 (max 2); w3 within 0.15 bits of imagehash (max 2), same duplicate groups | Another JPEG decoder and encoder, with colour in full resolution in w2, where the others halve it; the same area-weighted bilinear and BT.601 gray; the engine's own grayscale and Lanczos resize before the DCT |
 | polars-cv, linear resize | w1 mean 4.2 (max 127); w2 mean 6.1; w4 mean 4.8 (max 136) | `filter="linear"` does not antialias when downscaling, as OpenCV's `INTER_LINEAR` |
 | torchvision | w1 mean 0.66 (max 2); w2 mean 0.03; w4 mean 0.00 (max 1) | Antialiased bilinear with other rounding; libjpeg-turbo on both sides |
 | OpenCV | w1 mean 4.2 (max 127); w2 mean 5.7; w4 mean 4.8 (max 136); w3 same sizes, same groups | `INTER_LINEAR` does not antialias when downscaling |

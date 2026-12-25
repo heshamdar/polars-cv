@@ -51,7 +51,8 @@ Where the differences come from (from `benchmarks/bench/parity.py`):
 - **Resize.** PIL, torchvision, polars-cv and Daft widen the bilinear filter
   when downscaling. OpenCV's `INTER_LINEAR` doesn't, so it aliases on a 640 to
   224 downscale.
-- **Thumbnails** are re-encoded JPEGs, so both sides are lossy.
+- **Thumbnails** are re-encoded JPEGs, so both sides are lossy. polars-cv's
+  0.43.0 stores colour in full resolution, the others at half (now `chroma="half"`).
 - **pHash.** polars-cv follows imagehash's algorithm; its grayscale and
   Lanczos resize round differently from Pillow's, so a few bits move. OpenCV's
   `img_hash` is another variant, so its bits are not comparable, but every

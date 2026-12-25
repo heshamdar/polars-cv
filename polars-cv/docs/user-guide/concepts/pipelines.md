@@ -167,12 +167,19 @@ row writes only its own elements. The default source reads the column back.
 the file you started with: to copy files unchanged, use
 [`.cv.read_bytes()`](sources.md#reading-bytes-without-decoding).
 
-A JPEG keeps a colour for every pixel (4:4:4). `chroma="half"` keeps one for
-each 2x2 pixels (4:2:0), as OpenCV and Pillow do unless told otherwise. Photos
-look the same, come out about 20% smaller and are written in two thirds of the
-time. Thin coloured lines and coloured text blur, so leave it at `"full"` for
-screenshots, drawings and annotated images. Brightness is stored in full either
-way.
+The `jpeg` sink's `chroma` sets the resolution colour is stored at (chroma
+subsampling). Brightness is stored in full either way.
+
+| `chroma` | Stores | Like |
+|---|---|---|
+| `"full"` (default) | A colour for each pixel (4:4:4) | Pillow's `subsampling="4:4:4"` |
+| `"half"` | One for each 2x2 pixels (4:2:0) | The default of OpenCV and Pillow |
+
+At the default quality, photos at `"half"` look the same, are 20% smaller and
+are written in two thirds of the time. Thin coloured lines and coloured text
+blur, so keep `"full"` for screenshots, drawings and annotated images, and for
+any quality above 90: a lower quality with full colour is then both smaller and
+closer to the original.
 
 ```python
 --8<-- "examples/14_choosing_a_sink.py:encoded"

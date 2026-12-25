@@ -20,8 +20,8 @@ is in the git history of this file.
   of the memory. Pass it as `engine=` to `collect`, `collect_batches` and
   the sinks, in place of `pl.Config.set_streaming_chunk_size`.
 - `sink("jpeg", chroma="half")` stores colour at half the width and height
-  (4:2:0), as OpenCV and Pillow do by default. Photos come out 20% smaller and
-  encode in two thirds of the time. The default stays `"full"`.
+  (4:2:0 chroma subsampling), as OpenCV and Pillow do by default. Photos come out
+  20% smaller and encode in two thirds of the time; the default stays `"full"`.
 
 ### Changed
 

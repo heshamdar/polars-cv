@@ -837,10 +837,12 @@ fn codec_kernels(c: &mut Criterion) {
     }
     type Encode = fn(&ViewBuffer) -> Vec<u8>;
     let jpeg: Encode = |b| ImageAdapter::encode_jpeg(b, 90, ChromaResolution::Full).unwrap();
+    let half: Encode = |b| ImageAdapter::encode_jpeg(b, 90, ChromaResolution::Half).unwrap();
     let png: Encode = |b| ImageAdapter::encode(b, image::ImageFormat::Png).unwrap();
     for (name, channels, encode) in [
         ("encode_jpeg_q90_rgb", 3, jpeg),
         ("image_jpeg_q90_rgb", 3, image_jpeg),
+        ("encode_jpeg_q90_rgb_half_chroma", 3, half),
         ("encode_jpeg_q90_gray", 1, jpeg),
         ("image_jpeg_q90_gray", 1, image_jpeg),
         ("encode_png_rgb", 3, png),

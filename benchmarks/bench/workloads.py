@@ -141,6 +141,18 @@ def _pcv_has_linear_resize() -> bool:
     return True
 
 
+def _pcv_jpeg_params() -> dict:
+    """The JPEG sink's parameters: quality, and colour at half the resolution, as
+    every other library here writes by default. polars-cv 0.44.0 and earlier
+    always store it in full."""
+    import inspect
+
+    from polars_cv import Sink
+
+    has_chroma = "chroma" in inspect.signature(Sink.jpeg).parameters
+    return {"quality": QUALITY, **({"chroma": "half"} if has_chroma else {})}
+
+
 PCV_HAS_LINEAR_RESIZE = _pcv_has_linear_resize()
 for _w in WORKLOADS:
     if not PCV_HAS_LINEAR_RESIZE:
@@ -249,7 +261,7 @@ def _polars_cv(workload: str, source: str, m: pl.DataFrame, library: str) -> Job
             .source(fmt, **paths)
             .resize_max(pl.min_horizontal(THUMB, long_side), filter=resize_filter)
         )
-        expr = src.cv.pipe(pipe).sink("jpeg", quality=QUALITY)
+        expr = src.cv.pipe(pipe).sink("jpeg", **_pcv_jpeg_params())
         return lambda: run(lambda lf: lf.select(thumb=expr))["thumb"]
 
     if workload == "w3":

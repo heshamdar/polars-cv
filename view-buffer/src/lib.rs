@@ -41,7 +41,6 @@ pub use core::layout::{ExternalLayout, LayoutFacts};
 // Re-exports - Execution
 pub use execution::{execute_plan, ExecutionPlan, PlanStep};
 pub use kernels::channel::{apply_channel_merge, apply_channel_swap};
-pub use kernels::jpeg_encode::ChromaResolution;
 
 // Re-exports - Expression
 pub use expr::{OptConfig, ViewExpr, ENGINE_PASSES};
@@ -66,7 +65,9 @@ pub use ops::affine::{AffineParams, InterpolationType};
 // Re-exports - Geometry
 pub use geometry::{BoundingBox, Contour, GeometryOp, Point, Winding};
 
-pub use interop::image::{AsImageView, ImageAdapter, ImageCodec, ImageView, ImageViewAdapter};
+pub use interop::image::{
+    AsImageView, ChromaResolution, ImageAdapter, ImageCodec, ImageView, ImageViewAdapter,
+};
 pub use interop::jpeg::{Alone, Jpeg, JpegScale, Team};
 
 #[cfg(feature = "ndarray_interop")]
