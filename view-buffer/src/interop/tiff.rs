@@ -8,7 +8,7 @@
 
 use std::io::{Cursor, Write};
 
-use num_traits::{ToBytes, WrappingAdd, WrappingSub, Zero};
+use num_traits::{FromBytes, ToBytes, WrappingAdd, WrappingSub, Zero};
 use tiff::decoder::{ChunkType, Decoder, DecodingResult, Limits};
 use tiff::encoder::{Rational, TiffEncoder};
 use tiff::tags::{
@@ -217,12 +217,13 @@ fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingR
     let samples = tag(Tag::SamplesPerPixel, 1)?;
     let planar = tag(Tag::PlanarConfiguration, 1)?;
     let photometric = tag(Tag::PhotometricInterpretation, 0)?;
+    let is_inverted = photometric == PhotometricInterpretation::WhiteIsZero.to_u16();
     let (bits, channels) = match decoder.colortype().ok()? {
         ColorType::Gray(bits) => (bits, 1),
         ColorType::Multiband {
             bit_depth,
             num_samples: 2,
-        } => (bit_depth, 2),
+        } if !is_inverted => (bit_depth, 2),
         ColorType::RGB(bits) => (bits, 3),
         ColorType::RGBA(bits) => (bits, 4),
         _ => return None,
@@ -234,11 +235,19 @@ fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingR
         64 => Type::LONG8,
         _ => return None,
     };
-    // The crate leaves out samples that are no colour, and inverts the last kind.
+    // The crate leaves out samples that are no colour.
     if samples != channels
         || planar != PlanarConfiguration::Chunky.to_u16()
-        || photometric == PhotometricInterpretation::WhiteIsZero.to_u16()
+        || predictor == Predictor::FloatingPoint
     {
+        return None;
+    }
+
+    let limits = Limits::default();
+    let mut image = DecodingResult::U8(Vec::new());
+    let layout = decoder.image_buffer_layout().ok()?;
+    image.resize_to(&layout, &limits).ok()?;
+    if is_inverted && !matches!(image, DecodingResult::U8(_) | DecodingResult::U16(_)) {
         return None;
     }
 
@@ -251,12 +260,18 @@ fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingR
     let sizes = decoder.get_tag_u64_vec(sizes).ok()?;
     let (width, height) = decoder.chunk_dimensions();
     let (width, height) = (width as usize, height as usize);
-    let tile_row = width * usize::from(channels) * usize::from(bits / 8);
+    // The crate reads no more than the image takes. Tiles that go on far below it,
+    // or that all have the same bytes, are unpacked whole here, and are left to it.
+    let is_far = is_tiled && height / 128 > decoder.dimensions().ok()?.1 as usize;
+    let all = sizes
+        .iter()
+        .try_fold(0, |all: u64, &size| all.checked_add(size))?;
+    let most = sizes.iter().max().map_or(0, |&size| size as usize);
+    if is_far || all > file.len() as u64 || most > limits.intermediate_buffer_size {
+        return None;
+    }
 
-    let limits = Limits::default();
-    let mut image = DecodingResult::U8(Vec::new());
-    let layout = decoder.image_buffer_layout().ok()?;
-    image.resize_to(&layout, &limits).ok()?;
+    let tile_row = width * usize::from(channels) * usize::from(bits / 8);
     let row = layout.row_stride?.get();
     let across = row.div_ceil(tile_row);
     let mut buffer = image.as_buffer(0);
@@ -273,11 +288,13 @@ fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingR
             unpack(packed, out)?;
             continue;
         }
-        let size = tile_rows.checked_mul(tile_row)?;
-        if size > limits.intermediate_buffer_size {
-            return None;
+        if tile.is_empty() {
+            let size = tile_rows.checked_mul(tile_row)?;
+            if size > limits.intermediate_buffer_size {
+                return None;
+            }
+            tile = vec![0; size];
         }
-        tile.resize(size, 0);
         unpack(packed, &mut tile)?;
         let from = index % across * tile_row;
         let to = row.min(from + tile_row);
@@ -288,15 +305,16 @@ fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingR
 
     let order = decoder.byte_order();
     order.convert(kind, bytes, ByteOrder::native());
-    match (predictor, &mut image) {
-        (Predictor::None, _) => {}
-        (Predictor::Horizontal, DecodingResult::U8(image)) => {
-            add_up(image, channels, row, tile_row);
+    if predictor == Predictor::Horizontal {
+        match bits {
+            8 => add_up::<u8, 1>(bytes, channels, row, tile_row),
+            16 => add_up::<u16, 2>(bytes, channels, row, tile_row),
+            32 => add_up::<u32, 4>(bytes, channels, row, tile_row),
+            _ => add_up::<u64, 8>(bytes, channels, row, tile_row),
         }
-        (Predictor::Horizontal, DecodingResult::U16(image)) => {
-            add_up(image, channels, row, tile_row);
-        }
-        _ => return None,
+    }
+    if is_inverted {
+        bytes.iter_mut().for_each(|byte| *byte = !*byte);
     }
     Some(image)
 }
@@ -320,29 +338,33 @@ fn inflate(packed: &[u8], out: &mut [u8]) -> Option<()> {
 }
 
 /// Undoes [`Predictor::Horizontal`] in every tile's part of every row, so many
-/// bytes long.
-fn add_up<T>(image: &mut [T], channels: u16, row: usize, tile_row: usize)
+/// bytes long. The samples have `SIZE` bytes; those of floats are added up as if
+/// they were integers.
+fn add_up<T, const SIZE: usize>(image: &mut [u8], channels: u16, row: usize, tile_row: usize)
 where
-    T: Copy + WrappingAdd + Zero,
+    T: Copy + WrappingAdd + Zero + FromBytes<Bytes = [u8; SIZE]> + ToBytes<Bytes = [u8; SIZE]>,
 {
-    fn add_up<T: Copy + WrappingAdd + Zero, const CHANNELS: usize>(line: &mut [T]) {
+    fn add_up<T, const SIZE: usize, const CHANNELS: usize>(line: &mut [u8])
+    where
+        T: Copy + WrappingAdd + Zero + FromBytes<Bytes = [u8; SIZE]> + ToBytes<Bytes = [u8; SIZE]>,
+    {
         let mut sums = [T::zero(); CHANNELS];
-        for pixel in line.chunks_exact_mut(CHANNELS) {
+        let (samples, _) = line.as_chunks_mut::<SIZE>();
+        for pixel in samples.chunks_exact_mut(CHANNELS) {
             for (sum, sample) in sums.iter_mut().zip(pixel) {
-                *sum = sum.wrapping_add(sample);
-                *sample = *sum;
+                *sum = sum.wrapping_add(&T::from_ne_bytes(sample));
+                *sample = sum.to_ne_bytes();
             }
         }
     }
-    let (row, tile_row) = (row / size_of::<T>(), tile_row / size_of::<T>());
     let lines = image
         .chunks_mut(row)
         .flat_map(|row| row.chunks_mut(tile_row));
     lines.for_each(match channels {
-        1 => add_up::<T, 1>,
-        2 => add_up::<T, 2>,
-        3 => add_up::<T, 3>,
-        _ => add_up::<T, 4>,
+        1 => add_up::<T, SIZE, 1>,
+        2 => add_up::<T, SIZE, 2>,
+        3 => add_up::<T, SIZE, 3>,
+        _ => add_up::<T, SIZE, 4>,
     });
 }
 
@@ -433,6 +455,8 @@ mod tests {
         extra: Option<ExtraSamples>,
         /// Width and height of a tile, or the rows of a strip.
         tile: (Option<usize>, usize),
+        /// Whether all have the bytes of the first.
+        shared: bool,
     }
 
     impl File {
@@ -492,6 +516,11 @@ mod tests {
             let (width, rows) = (self.tile.0.unwrap_or(self.width), self.tile.1);
             for top in (0..self.height).step_by(rows) {
                 for left in (0..self.width).step_by(width) {
+                    if self.shared && !offsets.is_empty() {
+                        offsets.push(offsets[0]);
+                        sizes.push(sizes[0]);
+                        continue;
+                    }
                     let tile = self.tile(image, left, top);
                     offsets.push(file.len());
                     match self.method {
@@ -575,58 +604,66 @@ mod tests {
         [ours.map(bytes), theirs.map(bytes)]
     }
 
+    /// A file of a kind that is unpacked here.
+    fn usual_file(random: &mut impl FnMut(usize) -> usize) -> File {
+        let (sample, format) = [
+            (1, SampleFormat::Uint),
+            (2, SampleFormat::Uint),
+            (4, SampleFormat::IEEEFP),
+            (8, SampleFormat::IEEEFP),
+        ][random(4)];
+        let (photometric, extra, channels) = [
+            (PhotometricInterpretation::BlackIsZero, None, 1),
+            (
+                PhotometricInterpretation::BlackIsZero,
+                Some(ExtraSamples::UnassociatedAlpha),
+                2,
+            ),
+            (PhotometricInterpretation::RGB, None, 3),
+            (
+                PhotometricInterpretation::RGB,
+                Some(ExtraSamples::AssociatedAlpha),
+                4,
+            ),
+            // Of integers alone.
+            (PhotometricInterpretation::WhiteIsZero, None, 1),
+        ][random(if sample > 2 { 4 } else { 5 })];
+        let tile = [None, Some(16 * (1 + random(5)))][random(2)];
+        File {
+            order: [ByteOrder::LittleEndian, ByteOrder::BigEndian][random(2)],
+            method: [
+                CompressionMethod::LZW,
+                CompressionMethod::Deflate,
+                CompressionMethod::OldDeflate,
+            ][random(3)],
+            predictor: [Predictor::None, Predictor::Horizontal][random(2)],
+            width: 1 + random(120),
+            height: 1 + random(120),
+            channels,
+            sample,
+            format,
+            photometric,
+            extra,
+            tile: (tile, tile.map_or(1 + random(130), |_| 16 * (1 + random(5)))),
+            shared: false,
+        }
+    }
+
     /// Strips and tiles of every kind that is unpacked here, sound and damaged, are
     /// what the crate reads. It refuses some sound tiles of LZW.
     #[test]
     fn compressed_files_are_as_the_crate_reads_them() {
         let mut random = random();
         for _ in 0..300 {
-            let (sample, format) = [
-                (1, SampleFormat::Uint),
-                (2, SampleFormat::Uint),
-                (4, SampleFormat::IEEEFP),
-                (8, SampleFormat::IEEEFP),
-            ][random(4)];
-            let (photometric, extra, channels) = [
-                (PhotometricInterpretation::BlackIsZero, None, 1),
-                (
-                    PhotometricInterpretation::BlackIsZero,
-                    Some(ExtraSamples::UnassociatedAlpha),
-                    2,
-                ),
-                (PhotometricInterpretation::RGB, None, 3),
-                (
-                    PhotometricInterpretation::RGB,
-                    Some(ExtraSamples::AssociatedAlpha),
-                    4,
-                ),
-            ][random(4)];
-            let tile = [None, Some(16 * (1 + random(5)))][random(2)];
-            let file = File {
-                order: [ByteOrder::LittleEndian, ByteOrder::BigEndian][random(2)],
-                method: [
-                    CompressionMethod::LZW,
-                    CompressionMethod::Deflate,
-                    CompressionMethod::OldDeflate,
-                ][random(3)],
-                predictor: match format {
-                    SampleFormat::Uint => [Predictor::None, Predictor::Horizontal][random(2)],
-                    _ => Predictor::None,
-                },
-                width: 1 + random(120),
-                height: 1 + random(120),
-                channels,
-                sample,
-                format,
-                photometric,
-                extra,
-                tile: (tile, tile.map_or(1 + random(130), |_| 16 * (1 + random(5)))),
-            };
-            let count = file.width * file.height * channels * sample;
+            let file = usual_file(&mut random);
+            let count = file.width * file.height * file.channels * file.sample;
             let most = [1, 3, 30, 256][random(4)];
-            let image: Vec<u8> = (0..count).map(|_| random(most) as u8).collect();
+            let mut image: Vec<u8> = (0..count).map(|_| random(most) as u8).collect();
             let written = file.write(&image);
-            let is_refused = tile.is_some() && file.method == CompressionMethod::LZW;
+            if file.photometric == PhotometricInterpretation::WhiteIsZero {
+                image.iter_mut().for_each(|byte| *byte = !*byte);
+            }
+            let is_refused = file.tile.0.is_some() && file.method == CompressionMethod::LZW;
             let [ours, theirs] = both(&written);
             assert_eq!(ours.as_ref().expect("a usual file").1, image);
             assert!(ours == theirs || theirs.is_none() && is_refused);
@@ -642,5 +679,20 @@ mod tests {
                 assert!(ours.is_none() || ours == theirs || theirs.is_none() && is_refused);
             }
         }
+    }
+
+    /// Tiles that all have the same bytes, or that go on far below the image, would
+    /// be unpacked over and over, or for nothing.
+    #[test]
+    fn a_file_that_asks_for_far_more_than_its_image_is_left_to_the_crate() {
+        let mut random = random();
+        let mut file = usual_file(&mut random);
+        (file.width, file.height, file.tile) = (400, 3, (Some(16), 16));
+        let image = vec![7; file.width * file.height * file.channels * file.sample];
+        assert!(both(&file.write(&image))[0].is_some());
+        file.shared = true;
+        assert!(both(&file.write(&image))[0].is_none());
+        (file.shared, file.tile) = (false, (Some(16), 128 * 4));
+        assert!(both(&file.write(&image))[0].is_none());
     }
 }

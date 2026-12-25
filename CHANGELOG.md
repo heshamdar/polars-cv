@@ -83,6 +83,8 @@ is in the git history of this file.
   process for lack of memory.
 - Tiled TIFF files with LZW compression decode; some failed with "no lzw end
   code found".
+- A query in a forked process no longer hangs if the parent has run one before.
+- A PNG whose data are broken after its last pixel decodes.
 - An out-of-bounds crop after a filter is refused with the crop as written, not
   with the optimizer's grown window.
 - A 4:4:0 JPEG decoded as luma (`decode_from_plan="approximate"` before a
@@ -97,11 +99,11 @@ is in the git history of this file.
   full size.
 - On Apple silicon idle threads share the decode of a JPEG of over about a
   megapixel: one of 11 megapixels takes 4 ms on 14 cores, not 25.
-- PNG decoding is 1.8x to 2.4x as fast on Apple silicon, and about 1.4x on other
-  ARM processors.
+- PNG decoding is 1.8x to 2.4x as fast on Apple silicon, less on other ARM
+  processors.
 - Lossy WebP decoding is 1.8x as fast.
 - TIFF files with LZW compression decode 4x to 5x as fast, with Deflate 2.5x on
-  Apple silicon.
+  Apple silicon (but not float ones with the floating-point predictor).
 - `median_filter` and `rank_filter` are 8x to 270x as fast on images, 2x to 8x
   on thumbnails of 28 pixels a side or fewer.
 - `canny` is 4x to 10x as fast on `u8` images, 1.6x to 6x on others.
