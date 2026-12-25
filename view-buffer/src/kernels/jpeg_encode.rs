@@ -11,14 +11,15 @@
 //! the same file but for the chroma, which is that of the mean colour of each
 //! 2x2 pixels. `tests` holds it to a plain encoder of one block at a time.
 //!
-//! What differs is the shape of the work. A tile (eight rows of [`TILE`]
-//! pixels) goes through each stage whole, on the stack: colour conversion;
-//! DCT and quantisation, eight 16-bit lanes at once, multiplying by a
-//! reciprocal instead of dividing; Huffman coding, which visits only the
-//! non-zero coefficients; and packing the codes, eight bytes at a time.
-//! Coding a block right after its DCT was 4% slower, probably because how
-//! many coefficients a block has is a badly predicted branch, which then
-//! waits for that block's DCT to resolve.
+//! What differs is the shape of the work. A tile (one row of MCUs, [`TILE`]
+//! pixels wide) is converted, transformed and coded on the stack: colour
+//! conversion of the whole tile; DCT and quantisation, eight 16-bit lanes at
+//! once, multiplying by a reciprocal instead of dividing; Huffman coding, which
+//! visits only the non-zero coefficients; and packing the tile's codes, eight
+//! bytes at a time. Each block is transformed while the one before it is coded.
+//! How many coefficients a block has is a badly predicted branch, and while the
+//! core waits for it, it has the next block's DCT to do. (Coding a block right
+//! after its own DCT is slower: the branch then waits for that DCT.)
 
 use crate::core::dispatch::{dispatch, SimdKernel};
 use crate::core::units::transpose_8x8;
@@ -230,15 +231,17 @@ fn scaled_table(base: &[u8; 64], quality: u8) -> [u8; 64] {
 /// `n = |dct| + 8 * (q / 2)` that is `n / (8 * q)`, rounded down, with the
 /// sign of `dct`: the f32 quotient of two integers this small rounds to the
 /// nearest integer, halves away from zero, as the exact one does. And
-/// `n / (8 * q)` is `(n * ceil(2^(15+s) / q)) >> (18+s)` for the `s` with
-/// `2^(s-1) < q <= 2^s` and any `n < 2^15`. The shift is split into 16 and
-/// `2 + s`, the second as a multiplication by `2^(14-s)`, because SSE2 has a
-/// multiply-high but no shift per lane.
+/// `n / (8 * q)` is `(n * ceil(2^(14+s) / q)) >> (17+s)` for the `s` with
+/// `2^(s-1) < q <= 2^s` and any `n < 2^14` (it is under 9,300). The shift is
+/// split into 15 and `2 + s`, the second as a multiplication by `2^(13-s)` and
+/// another shift of 15, because SSE2 has no shift per lane. Of 15, because NEON
+/// has one multiply-high of 16 bits, which doubles the product of signed
+/// numbers; all factors are under `2^15`.
 #[derive(Clone)]
 struct Quantizer {
-    bias: [u16; 64],
-    reciprocal: [u16; 64],
-    scale: [u16; 64],
+    bias: [i16; 64],
+    reciprocal: [i16; 64],
+    scale: [i16; 64],
 }
 
 impl Quantizer {
@@ -246,22 +249,66 @@ impl Quantizer {
         let q = table.map(u32::from);
         let s = q.map(|q| q.next_power_of_two().trailing_zeros());
         Self {
-            bias: q.map(|q| (8 * (q / 2)) as u16),
-            reciprocal: std::array::from_fn(|i| (1u32 << (15 + s[i])).div_ceil(q[i]) as u16),
-            scale: s.map(|s| 1 << (14 - s)),
+            bias: q.map(|q| (8 * (q / 2)) as i16),
+            reciprocal: std::array::from_fn(|i| (1u32 << (14 + s[i])).div_ceil(q[i]) as i16),
+            scale: s.map(|s| 1 << (13 - s)),
         }
     }
 
+    #[cfg(not(target_arch = "aarch64"))]
     #[inline(always)]
     fn apply(&self, dct: &[[i16; N]; N], out: &mut Coefficients) {
+        // `2 * a` is a separate step so that the shift is SSE2's multiply-high.
+        let doubled_high = |a: i16, b: i16| ((i32::from(2 * a as u16) * i32::from(b)) >> 16) as i16;
         for (i, &d) in dct.as_flattened().iter().enumerate() {
-            let n = u32::from(d.unsigned_abs() + self.bias[i]);
-            let high = (n * u32::from(self.reciprocal[i])) >> 16;
-            let magnitude = ((high * u32::from(self.scale[i])) >> 16) as u16;
-            out.magnitude[i] = magnitude;
-            out.value[i] = magnitude ^ (d >> 15) as u16;
+            let high = doubled_high(d.abs() + self.bias[i], self.reciprocal[i]);
+            let magnitude = doubled_high(high, self.scale[i]);
+            out.magnitude[i] = magnitude as u16;
+            out.value[i] = (magnitude ^ (d >> 15)) as u16;
         }
         out.nonzero = nonzero_in_zigzag_order(&out.magnitude);
+    }
+
+    /// Intrinsics, because LLVM does not find SQDMULH for the multiplications
+    /// nor TBL for the zigzag order: with them the whole encode is 10% faster.
+    #[cfg(target_arch = "aarch64")]
+    #[inline(always)]
+    fn apply(&self, dct: &[[i16; N]; N], out: &mut Coefficients) {
+        use std::arch::aarch64::*;
+        // SAFETY: NEON is part of every aarch64 target's baseline, and each
+        // load and store is within an array of 64 elements: `at` is at most 56,
+        // and `16 * k` at most 48 in the table of 64 bytes.
+        unsafe {
+            let [mut magnitudes, mut nonzero] = [[vdupq_n_u16(0); N]; 2];
+            for (row, d) in dct.iter().enumerate() {
+                let at = row * N;
+                let d = vld1q_s16(d.as_ptr());
+                let n = vaddq_s16(vabsq_s16(d), vld1q_s16(self.bias.as_ptr().add(at)));
+                let high = vqdmulhq_s16(n, vld1q_s16(self.reciprocal.as_ptr().add(at)));
+                let magnitude = vqdmulhq_s16(high, vld1q_s16(self.scale.as_ptr().add(at)));
+                let value = veorq_s16(magnitude, vshrq_n_s16::<15>(d));
+                vst1q_u16(out.value.as_mut_ptr().add(at), vreinterpretq_u16_s16(value));
+                magnitudes[row] = vreinterpretq_u16_s16(magnitude);
+                nonzero[row] = vtstq_u16(magnitudes[row], magnitudes[row]);
+            }
+            out.magnitude = std::mem::transmute::<[uint16x8_t; N], [u16; 64]>(magnitudes);
+            // A byte for each coefficient, those bytes in zigzag order, and of
+            // each the bit that says which of eight neighbours it is.
+            let nonzero = nonzero.map(|v| vreinterpretq_u8_u16(v));
+            let flags = uint8x16x4_t(
+                vuzp1q_u8(nonzero[0], nonzero[1]),
+                vuzp1q_u8(nonzero[2], nonzero[3]),
+                vuzp1q_u8(nonzero[4], nonzero[5]),
+                vuzp1q_u8(nonzero[6], nonzero[7]),
+            );
+            let bit = vreinterpretq_u8_u64(vdupq_n_u64(0x8040_2010_0804_0201));
+            let [a, b, c, d] = [0, 1, 2, 3].map(|k| {
+                let order = vld1q_u8(ZIGZAG.as_ptr().add(16 * k));
+                vandq_u8(vqtbl4q_u8(flags, order), bit)
+            });
+            let sums = vpaddq_u8(vpaddq_u8(a, b), vpaddq_u8(c, d));
+            out.nonzero = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(vpaddq_u8(sums, sums)));
+        }
     }
 }
 
@@ -296,6 +343,7 @@ impl Coefficients {
 
 /// The zigzag positions of a row's coefficients: by row, half of the row, and
 /// which of the half's four columns are set.
+#[cfg(any(test, not(target_arch = "aarch64")))]
 static ROW_TO_ZIGZAG: [[[u64; 16]; 2]; N] = {
     let mut table = [[[0; 16]; 2]; N];
     let mut k = 0;
@@ -313,6 +361,7 @@ static ROW_TO_ZIGZAG: [[[u64; 16]; 2]; N] = {
     table
 };
 
+#[cfg(any(test, not(target_arch = "aarch64")))]
 #[inline(always)]
 fn nonzero_in_zigzag_order(magnitude: &[u16; 64]) -> u64 {
     let mut flags = [0u8; 64];
@@ -583,27 +632,28 @@ impl<const S: usize, const C: usize, const M: usize> SimdKernel for Scan<'_, S, 
                 }
                 let mcus = (width - x0).min(TILE).div_ceil(N * M);
                 let blocks = &mut coefficients[..mcus * Self::IN_MCU];
-                for (mcu, blocks) in blocks.chunks_exact_mut(Self::IN_MCU).enumerate() {
-                    for (b, out) in blocks.iter_mut().enumerate() {
-                        let c = Self::component(b);
-                        // Chroma has one block to an MCU, luma `M` rows of `M`.
-                        let (row, column) = match c {
-                            0 => (b / M, mcu * M + b % M),
-                            _ => (0, mcu),
-                        };
-                        let samples = std::array::from_fn(|y| {
-                            std::array::from_fn(|x| planes[c][row * N + y][column * N + x])
-                        });
-                        quantizers[usize::from(c > 0)].apply(&fdct(samples), out);
-                    }
-                }
+                let transform = |at: usize, out: &mut Coefficients| {
+                    let (mcu, b) = (at / Self::IN_MCU, at % Self::IN_MCU);
+                    let c = Self::component(b);
+                    // Chroma has one block to an MCU, luma `M` rows of `M`.
+                    let (row, column) = match c {
+                        0 => (b / M, mcu * M + b % M),
+                        _ => (0, mcu),
+                    };
+                    let samples = std::array::from_fn(|y| {
+                        std::array::from_fn(|x| planes[c][row * N + y][column * N + x])
+                    });
+                    quantizers[usize::from(c > 0)].apply(&fdct(samples), out);
+                };
                 codes.len = 0;
-                for blocks in blocks.chunks_exact(Self::IN_MCU) {
-                    for (b, block) in blocks.iter().enumerate() {
-                        let c = Self::component(b);
-                        let tables = [&LUMA_CODES, &CHROMA_CODES][usize::from(c > 0)];
-                        codes.push_block(tables, block, &mut previous_dc[c]);
+                transform(0, &mut blocks[0]);
+                for at in 0..blocks.len() {
+                    if let Some(next) = blocks.get_mut(at + 1) {
+                        transform(at + 1, next);
                     }
+                    let c = Self::component(at % Self::IN_MCU);
+                    let tables = [&LUMA_CODES, &CHROMA_CODES][usize::from(c > 0)];
+                    codes.push_block(tables, &blocks[at], &mut previous_dc[c]);
                 }
                 bits.write(&codes.codes[..codes.len]);
             }
@@ -1063,11 +1113,12 @@ mod tests {
     fn the_quantiser_rounds_as_image_does() {
         for q in 1..=255u8 {
             let quantizer = Quantizer::new(&[q; 64]);
-            let dcts: Vec<i16> = (-16_384..16_384).collect();
+            let dcts: Vec<i16> = (-15_360..15_360).collect();
             for dct in dcts.as_chunks::<64>().0 {
                 let block = std::array::from_fn(|r| std::array::from_fn(|c| dct[r * N + c]));
                 let mut out = Coefficients::ZERO;
                 quantizer.apply(&block, &mut out);
+                assert_eq!(out.nonzero, nonzero_in_zigzag_order(&out.magnitude));
                 for (i, &d) in dct.iter().enumerate() {
                     let expected = ((i32::from(d) / 8) as f32 / f32::from(q)).round() as i32;
                     let magnitude = i32::from(out.magnitude[i]);
