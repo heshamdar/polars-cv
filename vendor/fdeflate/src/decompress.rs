@@ -1,6 +1,5 @@
 use simd_adler32::Adler32;
 
-#[cfg(target_arch = "aarch64")]
 use crate::lanes::{self, OnDemand, Stop};
 use crate::{
     huffman::{self, build_table},
@@ -89,6 +88,11 @@ enum State {
     Done,
 }
 
+/// Whether blocks are decoded in several places at once, which gains the more the longer the
+/// stretches of input and output are that a call has (polars-cv vendoring). It has been measured
+/// on Apple's cores alone, so only there.
+pub const IN_LANES: bool = cfg!(all(target_arch = "aarch64", target_vendor = "apple"));
+
 /// A position in the input, with a bit buffer that is full, and in the output.
 #[derive(Clone, Copy)]
 struct Cursor {
@@ -136,9 +140,7 @@ pub struct Decompressor {
     fixed_table: bool,
 
     /// What decodes the block if `in_lanes`; `compression` has no tables of it then.
-    #[cfg(target_arch = "aarch64")]
     lanes: OnDemand,
-    #[cfg(target_arch = "aarch64")]
     in_lanes: bool,
 
     state: State,
@@ -186,9 +188,7 @@ impl Decompressor {
             last_block: false,
             ignore_adler32: false,
             fixed_table: false,
-            #[cfg(target_arch = "aarch64")]
             lanes: OnDemand::default(),
-            #[cfg(target_arch = "aarch64")]
             in_lanes: false,
         }
     }
@@ -278,10 +278,7 @@ impl Decompressor {
                 }
 
                 // With these codes it takes a lane too long to fall into step.
-                #[cfg(target_arch = "aarch64")]
-                {
-                    self.in_lanes = false;
-                }
+                self.in_lanes = false;
                 // Build decoding tables if the previous block wasn't also a fixed block.
                 if !self.fixed_table {
                     self.fixed_table = true;
@@ -438,26 +435,14 @@ impl Decompressor {
             self.header.code_lengths[i] = 0;
         }
 
-        #[cfg(target_arch = "aarch64")]
-        {
-            self.start_lanes(remaining_input);
-            if self.in_lanes {
-                self.state = State::CompressedData;
-                return Ok(());
-            }
-        }
-        self.build_block_tables()?;
-        self.state = State::CompressedData;
-        Ok(())
-    }
-
-    /// Have the lanes decode the block that the header is of, if it is one for them. They have been
-    /// measured on Apple's cores alone, so only there are they asked.
-    #[cfg(target_arch = "aarch64")]
-    fn start_lanes(&mut self, remaining_input: &[u8]) {
-        self.in_lanes = cfg!(target_vendor = "apple")
+        self.in_lanes = IN_LANES
             && remaining_input.len() >= lanes::WORTHWHILE
             && self.lanes.get().start(&self.header.code_lengths);
+        if !self.in_lanes {
+            self.build_block_tables()?;
+        }
+        self.state = State::CompressedData;
+        Ok(())
     }
 
     /// Build the tables for the block that the header is of.
@@ -522,7 +507,6 @@ impl Decompressor {
 
     /// Decodes the block, or its next part, in several places at once: the output's end. `None` if
     /// what comes next is not for the lanes: something is wrong with it, or it does not fit.
-    #[cfg(target_arch = "aarch64")]
     fn read_in_lanes(
         &mut self,
         remaining_input: &mut &[u8],
@@ -534,11 +518,10 @@ impl Decompressor {
             return None;
         }
         let held = usize::from(self.nbits);
-        let bits = self.buffer & !u64::MAX.checked_shl(held as u32).unwrap_or(0);
         let (taken, output_index, stop) =
             self.lanes
                 .get()
-                .decode((bits, held), remaining_input, output, output_index);
+                .decode((self.buffer, held), remaining_input, output, output_index);
 
         // The rest of the byte that the next symbol starts in goes to the bit buffer.
         match taken.checked_sub(held) {
@@ -574,8 +557,7 @@ impl Decompressor {
         output: &mut [u8],
         mut output_index: usize,
     ) -> Result<usize, (DecompressionError, usize)> {
-        #[cfg(target_arch = "aarch64")]
-        if self.in_lanes {
+        if IN_LANES && self.in_lanes {
             if let Some(index) = self.read_in_lanes(remaining_input, output, output_index) {
                 return Ok(index);
             }
@@ -1345,44 +1327,6 @@ mod tests {
         roundtrip_miniz_oxide(&vec![5; 2048]);
         roundtrip_miniz_oxide(&vec![128; 2048]);
         roundtrip_miniz_oxide(&vec![254; 2048]);
-    }
-
-    #[test]
-    fn literals_and_runs() {
-        // Long enough for `read_ahead`, and `compress_to_vec` makes no distances but 1.
-        let mut rng = rand::thread_rng();
-        let mut data = Vec::new();
-        while data.len() < 300_000 {
-            let byte = (rng.gen::<u8>() % 16) * (rng.gen::<u8>() % 16);
-            let run = if rng.gen::<u8>() < 8 {
-                rng.gen::<u8>()
-            } else {
-                1
-            };
-            data.extend(std::iter::repeat(byte).take(run.into()));
-            data.extend(std::iter::repeat(0).take((run / 2).into()));
-        }
-        let compressed = crate::compress_to_vec(&data);
-        for window in [300, 8192, 40_000, data.len()] {
-            let mut decompressor = Decompressor::new();
-            let mut output = vec![0; data.len()];
-            let (mut read, mut written) = (0, 0);
-            while !decompressor.is_done() {
-                let input_end = (read + window).min(compressed.len());
-                let output_end = (written + window).min(data.len());
-                let (r, w) = decompressor
-                    .read(
-                        &compressed[read..input_end],
-                        &mut output[..output_end],
-                        written,
-                        false,
-                    )
-                    .unwrap();
-                read += r;
-                written += w;
-            }
-            assert!(output == data);
-        }
     }
 
     #[test]

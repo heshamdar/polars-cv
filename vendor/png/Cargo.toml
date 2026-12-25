@@ -25,6 +25,7 @@ version = "0.18.1"
 authors = ["The image-rs Developers"]
 build = false
 include = [
+    "/VENDORED.md",
     "/LICENSE-MIT",
     "/LICENSE-APACHE",
     "/README.md",

@@ -37,9 +37,12 @@ on what is running at that moment:
   one) picks up the threads the small calls free as they finish.
 - **A call of a few huge images** has threads its rows cannot use. They share
   the decode of each JPEG of a megapixel or more, on Apple silicon: 11
-  megapixels take 2 ms on 14 cores, not 9 on one. That holds one to two times
-  the memory of its pixels meanwhile, 256 MB at most. If the helpers come late,
-  as other processes have the cores, the next images are decoded on one thread.
+  megapixels take 2 ms on 14 cores, not 9 on one. That holds all of the
+  image's coefficients meanwhile, however small the decode: some 40 MB for 11
+  megapixels, or 80 where chroma is at full size. An image whose coefficients
+  take over 256 MB is not shared, nor one of over 64 MB for a decode of reduced
+  size. If the helpers come late, as other processes have the cores, the next
+  images are decoded on one thread.
   Every other step of a row runs on one thread, as does the decode of a
   progressive JPEG.
 

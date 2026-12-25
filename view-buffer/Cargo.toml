@@ -55,8 +55,8 @@ zune-jpeg = { version = "0.5.19", path = "../vendor/zune-jpeg" }
 image-webp = { version = "0.2.5", path = "../vendor/image-webp" }
 tiff = { version = "0.11" }
 # The compressors of the TIFF encode (`interop::tiff`): the ones `png` and
-# `tiff` themselves use. fdeflate, which inflates PNGs, is vendored with a faster
-# decompressor (vendor/fdeflate/VENDORED.md).
+# `tiff` themselves use. fdeflate, which inflates PNGs and TIFFs, is vendored with
+# a faster decompressor (vendor/fdeflate/VENDORED.md).
 fdeflate = { version = "0.3.7", path = "../vendor/fdeflate" }
 flate2 = "1.1"
 # Vendored with a convolution-coefficient cache (vendor/fast_image_resize/VENDORED.md).

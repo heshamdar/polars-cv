@@ -24,14 +24,13 @@
 mod compress;
 mod decompress;
 mod huffman;
-#[cfg(target_arch = "aarch64")]
 mod lanes;
 mod tables;
 
 pub use compress::{compress_to_vec, Compressor, StoredOnlyCompressor};
 pub use decompress::{
     decompress_to_vec, decompress_to_vec_bounded, BoundedDecompressionError, DecompressionError,
-    Decompressor,
+    Decompressor, IN_LANES,
 };
 
 /// Build a length limited huffman tree.

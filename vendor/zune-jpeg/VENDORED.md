@@ -15,10 +15,8 @@ None changes a pixel of a valid file: the release's output is
 libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
 `view-buffer/tests/it/jpeg_scaled.rs`.
 
-- **`JpegDecoder::decode_sound`** (new modules `src/baseline.rs`, `src/lanes.rs`
-  with `src/lanes/shared.rs`, `src/idct/neon_rows.rs`,
-  `src/idct/neon_reduced.rs`, `src/progressive.rs`, `src/scans.rs`,
-  `src/team.rs`; 64-bit ARM only): a second decode beside the release's, for
+- **`JpegDecoder::decode_sound`** (new module `src/sound.rs` with all in
+  `src/sound/`, 64-bit ARM only, and the trait in `src/team.rs`): a second decode beside the release's, for
   undamaged files, baseline in one scan or progressive, with 4:4:4, 4:2:2, 4:4:0
   or 4:2:0 chroma or none: most photos. It gives `decode`'s pixels, or `None`
   and leaves the decoder as it was, so a file it gives up on is the release's to

@@ -197,9 +197,6 @@ pub(super) fn read_image(
     }
 }
 
-/// Unpacks a strip or tile into what it is to fill.
-type Unpack = dyn FnMut(&[u8], &mut [u8]) -> Option<()>;
-
 fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingResult> {
     let mut tag = |tag, default: u16| -> Option<u16> {
         let value = decoder.find_tag_unsigned(tag).ok()?;
@@ -235,17 +232,20 @@ fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingR
     // gives wrong pixels for tiles, and for the horizontal predictor
     // (image-rs/image-tiff#400 and #425).
     let has_more = samples > channels;
-    let mut unpack: Box<Unpack> = match method {
-        CompressionMethod::LZW => {
-            let mut lzw = Lzw::default();
-            Box::new(move |packed, out| lzw.unpack(packed, out))
-        }
-        CompressionMethod::Deflate | CompressionMethod::OldDeflate => Box::new(inflate),
-        CompressionMethod::None if has_more => Box::new(|packed, out| {
+    let (mut lzw, is_packed) = match method {
+        CompressionMethod::LZW => (Some(Lzw::default()), true),
+        CompressionMethod::Deflate | CompressionMethod::OldDeflate => (None, true),
+        CompressionMethod::None if has_more => (None, false),
+        _ => return None,
+    };
+    // A strip or tile into what it is to fill.
+    let mut unpack = |packed: &[u8], out: &mut [u8]| match &mut lzw {
+        Some(lzw) => lzw.unpack(packed, out),
+        None if is_packed => inflate(packed, out),
+        None => {
             out.copy_from_slice(packed.get(..out.len())?);
             Some(())
-        }),
-        _ => return None,
+        }
     };
 
     let limits = Limits::default();
@@ -517,7 +517,9 @@ mod tests {
         }
 
         fn write(&self, image: &[u8]) -> Vec<u8> {
-            use tiff::encoder::compression::{CompressionAlgorithm, Deflate, Lzw, Uncompressed};
+            use tiff::encoder::compression::{
+                CompressionAlgorithm, Deflate, Lzw, Packbits, Uncompressed,
+            };
             let short = |value: u16| match self.order {
                 ByteOrder::LittleEndian => value.to_le_bytes(),
                 ByteOrder::BigEndian => value.to_be_bytes(),
@@ -546,6 +548,7 @@ mod tests {
                     match self.method {
                         CompressionMethod::LZW => Lzw.write_to(&mut file, &tile),
                         CompressionMethod::None => Uncompressed.write_to(&mut file, &tile),
+                        CompressionMethod::PackBits => Packbits.write_to(&mut file, &tile),
                         _ => Deflate::default().write_to(&mut file, &tile),
                     }
                     .unwrap();
@@ -706,6 +709,35 @@ mod tests {
                 assert!(ours.is_none() || is_right || has_more_bands(&damaged));
             }
         }
+    }
+
+    #[test]
+    fn unusual_files_are_left_to_the_crate() {
+        let mut random = random();
+        let usual = |random: &mut _| {
+            let mut file = usual_file(random);
+            (file.width, file.height, file.tile) = (30, 20, (None, 7));
+            (file.photometric, file.channels, file.extra) =
+                (PhotometricInterpretation::BlackIsZero, 1, vec![]);
+            (file.sample, file.format) = (4, SampleFormat::IEEEFP);
+            (file.method, file.predictor) = (CompressionMethod::LZW, Predictor::None);
+            file
+        };
+        let mut check = |change: fn(&mut File), is_ours: bool| {
+            let mut file = usual(&mut random);
+            change(&mut file);
+            let [ours, theirs] = both(&file.write(&vec![7; 30 * 20 * 4]));
+            assert!(theirs.is_some() && ours.is_some() == is_ours);
+        };
+        check(|_| {}, true);
+        check(|file| file.method = CompressionMethod::None, false);
+        check(|file| file.method = CompressionMethod::PackBits, false);
+        check(|file| file.predictor = Predictor::FloatingPoint, false);
+        // Integers are inverted here, floats are one less themselves.
+        check(
+            |file| file.photometric = PhotometricInterpretation::WhiteIsZero,
+            false,
+        );
     }
 
     /// RGB files can have more bands, such as the near infrared of aerial images.

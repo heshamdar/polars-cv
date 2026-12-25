@@ -129,7 +129,7 @@ pub(crate) fn composite_frame(
 }
 
 /// Undoes the filter of `alpha`, of which `rgba` has the size, and writes it
-/// there: what [`get_alpha_predictor`] predicts, a row at a time.
+/// there, a row at a time.
 pub(crate) fn fill_alpha(rgba: &mut [u8], width: usize, mut alpha: AlphaChunk) {
     let mut above: &[u8] = &[];
     let rows = alpha.data.chunks_exact_mut(width);
@@ -154,68 +154,6 @@ pub(crate) fn fill_alpha(rgba: &mut [u8], width: usize, mut alpha: AlphaChunk) {
             pixel[3] = value;
         }
         above = row;
-    }
-}
-
-pub(crate) fn get_alpha_predictor(
-    x: usize,
-    y: usize,
-    width: usize,
-    filtering_method: FilteringMethod,
-    image_slice: &[u8],
-) -> u8 {
-    match filtering_method {
-        FilteringMethod::None => 0,
-        FilteringMethod::Horizontal => {
-            if x == 0 && y == 0 {
-                0
-            } else if x == 0 {
-                let index = (y - 1) * width + x;
-                image_slice[index * 4 + 3]
-            } else {
-                let index = y * width + x - 1;
-                image_slice[index * 4 + 3]
-            }
-        }
-        FilteringMethod::Vertical => {
-            if x == 0 && y == 0 {
-                0
-            } else if y == 0 {
-                let index = y * width + x - 1;
-                image_slice[index * 4 + 3]
-            } else {
-                let index = (y - 1) * width + x;
-                image_slice[index * 4 + 3]
-            }
-        }
-        FilteringMethod::Gradient => {
-            let (left, top, top_left) = match (x, y) {
-                (0, 0) => (0, 0, 0),
-                (0, y) => {
-                    let above_index = (y - 1) * width + x;
-                    let val = image_slice[above_index * 4 + 3];
-                    (val, val, val)
-                }
-                (x, 0) => {
-                    let before_index = y * width + x - 1;
-                    let val = image_slice[before_index * 4 + 3];
-                    (val, val, val)
-                }
-                (x, y) => {
-                    let left_index = y * width + x - 1;
-                    let left = image_slice[left_index * 4 + 3];
-                    let top_index = (y - 1) * width + x;
-                    let top = image_slice[top_index * 4 + 3];
-                    let top_left_index = (y - 1) * width + x - 1;
-                    let top_left = image_slice[top_left_index * 4 + 3];
-
-                    (left, top, top_left)
-                }
-            };
-
-            let combination = i16::from(left) + i16::from(top) - i16::from(top_left);
-            i16::clamp(combination, 0, 255).try_into().unwrap()
-        }
     }
 }
 

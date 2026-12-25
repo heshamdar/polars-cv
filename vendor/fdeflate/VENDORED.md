@@ -2,7 +2,8 @@
 
 Source: crates.io `fdeflate` 0.3.7 (MIT OR Apache-2.0, both licence files kept),
 wired in by the workspace's `[patch.crates-io]`: it inflates the PNGs that `png`
-reads. The compressor, which the TIFF encode uses too, is unchanged. Tests and
+reads and the zlib strips and tiles of TIFFs (`view-buffer/src/interop/tiff.rs`).
+The compressor, which the TIFF encode uses too, is unchanged. Tests and
 dev-dependencies are not vendored.
 
 ## Local changes
@@ -10,8 +11,8 @@ dev-dependencies are not vendored.
 All in `src/decompress.rs` and the new `src/lanes.rs`, without `unsafe`, which the
 crate forbids. None changes what a stream inflates to or whether it is refused.
 
-- **A block decoded in eight places at once** (`src/lanes.rs`; used on Apple
-  silicon, the only ARM it was measured on):
+- **A block decoded in eight places at once** (`src/lanes.rs`; where `IN_LANES`
+  says so, which is on Apple silicon, the only cores it was measured on):
   decoding a photo's block is one chain of table lookups, and a core spends most
   of the time waiting for the next. Eight lanes run in one loop, all but the first
   started at a guess: a decoder of a Huffman code falls into step with the right

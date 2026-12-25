@@ -6,7 +6,7 @@
 //! together: each decodes a [`PIECE`] of its component at a time, as soon as those
 //! that it refines are through with it. So no more than a few pieces of each
 //! component are in memory, or rather in the cache, and there are several scans
-//! that can go on at any time: the lanes of [`scans`](crate::scans).
+//! that can go on at any time: the lanes of [`scans`](super::scans).
 //!
 //! That is for AC coefficients. DC values are few, and read for a row of MCUs
 //! when its blocks are complete.
@@ -26,8 +26,8 @@ use core::ops::Range;
 use zune_core::bytestream::ZByteReaderTrait;
 
 use crate::huffman::HuffmanTable;
-use crate::lanes::{unstuff, Blocks, Source};
-use crate::scans::{
+use super::lanes::{unstuff, Blocks, Source};
+use super::scans::{
     self, fetch, fill_first, fill_refinement, Any, Codes, First, Lists, Piece, Reader, Refinement,
     State, Table, AROUND, LANES, PIECE
 };

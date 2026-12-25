@@ -24,6 +24,7 @@ name = "image-webp"
 version = "0.2.5"
 build = false
 include = [
+    "/VENDORED.md",
     "/src",
     "LICENSE-APACHE",
     "LICENSE-MIT",

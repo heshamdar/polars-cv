@@ -1,7 +1,7 @@
 //! The inverse DCT to 4x4, 2x2 and 1x1 samples a block (polars-cv vendoring).
 //!
-//! What [`idct_scaled_4x4`](super::scalar::idct_scaled_4x4) and its like give,
-//! to the bit, for the blocks [`neon_rows`](super::neon_rows) hands out. As there
+//! What [`idct_scaled_4x4`](crate::idct::scalar::idct_scaled_4x4) and its like give,
+//! to the bit, for the blocks [`idct`](super::idct) hands out. As there
 //! the columns come first, from coefficients in the file's order.
 //!
 //! The sums are the scalar functions' own, in 32 bits that wrap around. So no
@@ -11,8 +11,8 @@
 use core::arch::aarch64::*;
 use core::hint::black_box;
 
-use super::neon_rows::{load, load_bytes, Factors, Place, Work};
-use super::scalar::{HALF_WEIGHTS, QUARTER_WEIGHTS};
+use super::idct::{load, load_bytes, Factors, Place, Work};
+use crate::idct::scalar::{HALF_WEIGHTS, QUARTER_WEIGHTS};
 use crate::misc::UN_ZIGZAG;
 
 #[inline]

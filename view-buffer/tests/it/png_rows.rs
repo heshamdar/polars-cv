@@ -6,6 +6,8 @@
 use proptest::prelude::*;
 use view_buffer::{DType, ImageAdapter, ViewBuffer};
 
+use crate::random::Random;
+
 fn encode(
     w: u32,
     h: u32,
@@ -202,4 +204,78 @@ fn a_file_cut_short_fails_in_the_kept_rows_alone() {
     let rows = ImageAdapter::decode_png_rows(cut, 8, 0).expect("the kept rows are all there");
     assert_eq!(bytes_of(&rows), bytes_of(&want));
     assert!(ImageAdapter::decode_png_rows(cut, 100, 0).is_none());
+}
+
+/// The filters' definitions: what is added to a byte, given those to the left, above
+/// and above left.
+fn predicted(filter: u8, left: u8, up: u8, corner: u8) -> u8 {
+    let from =
+        |value: u8| (i16::from(left) + i16::from(up) - i16::from(corner) - i16::from(value)).abs();
+    match filter {
+        0 => 0,
+        1 => left,
+        2 => up,
+        3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
+        // The first of them that is as near as any.
+        _ => [left, up, corner]
+            .into_iter()
+            .min_by_key(|&value| from(value))
+            .unwrap(),
+    }
+}
+
+/// The decode undoes the filters of several rows at a time on ARM. The rows here have
+/// them in any order, over any bytes, and are held to the definitions.
+#[test]
+fn rows_of_every_filter_have_their_pixels() {
+    let mut random = Random(1);
+    for at in 0..300 {
+        let (color, channels) = random.pick(&[
+            (png::ColorType::Grayscale, 1),
+            (png::ColorType::GrayscaleAlpha, 2),
+            (png::ColorType::Rgb, 3),
+            (png::ColorType::Rgba, 4),
+        ]);
+        let (depth, size) = random.pick(&[(png::BitDepth::Eight, 1), (png::BitDepth::Sixteen, 2)]);
+        let (width, height) = (1 + random.below(150), 1 + random.below(12));
+        let (pixel, line) = (channels * size, width * channels * size);
+        let filters = random.pick(&[&[3][..], &[4], &[3, 4], &[0, 1, 2, 3, 4, 4]]);
+        let most = random.pick(&[3, 16, 256]);
+        // Above the first row all is zero.
+        let (mut filtered, mut pixels) = (Vec::new(), vec![0; line]);
+        for row in 0..height {
+            let filter = random.pick(filters);
+            filtered.push(filter);
+            for x in 0..line {
+                let up = pixels[row * line + x];
+                let (left, corner) = match x.checked_sub(pixel) {
+                    Some(x) => (pixels[(row + 1) * line + x], pixels[row * line + x]),
+                    None => (0, 0),
+                };
+                let byte = random.below(most) as u8;
+                filtered.push(byte);
+                pixels.push(byte.wrapping_add(predicted(filter, left, up, corner)));
+            }
+        }
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, width as u32, height as u32);
+        encoder.set_color(color);
+        encoder.set_depth(depth);
+        let mut writer = encoder.write_header().unwrap();
+        let data = fdeflate::compress_to_vec(&filtered);
+        writer.write_chunk(png::chunk::IDAT, &data).unwrap();
+        writer.finish().unwrap();
+
+        let mut want = pixels.split_off(line);
+        if size == 2 {
+            for sample in want.as_chunks_mut().0 {
+                *sample = u16::from_be_bytes(*sample).to_ne_bytes();
+            }
+        }
+        let got = ImageAdapter::decode(&bytes).unwrap();
+        assert!(
+            bytes_of(&got) == want,
+            "file {at}: {color:?} {depth:?} {filters:?}"
+        );
+    }
 }

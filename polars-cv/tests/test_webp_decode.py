@@ -10,6 +10,7 @@ libwebp too, so any difference is a bug.
 from __future__ import annotations
 
 import io
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -61,13 +62,47 @@ def test_lossy_webp_is_libwebps(size: tuple[int, int], kind: str, quality: int) 
 
 
 @plugin_required
-def test_lossy_webp_with_alpha_is_libwebps() -> None:
-    color, alpha = _content("smooth", 53, 38), _content("noise", 53, 38)[..., :1]
+@pytest.mark.parametrize(
+    ("filtering", "axes"),
+    [("none", None), ("horizontal", [1]), ("vertical", [0]), ("gradient", [0, 1])],
+)
+def test_lossy_webp_with_alpha_is_libwebps(
+    filtering: str, axes: list[int] | None
+) -> None:
+    """The alpha plane with each of its filters. libwebp takes the one that suits
+    the content: none for noise, else the one that undoes the sums along ``axes``."""
+    rng = np.random.default_rng(2)
+    alpha = (
+        rng.integers(0, 256, (38, 53))
+        if axes is None
+        else rng.integers(-3, 4, (38, 53))
+    )
+    for axis in axes or []:
+        alpha = alpha.cumsum(axis)
+    alpha = (alpha % 256).astype(np.uint8)[..., None]
     buf = io.BytesIO()
-    Image.fromarray(np.concatenate([color, alpha], axis=-1)).save(
+    Image.fromarray(np.concatenate([_content("smooth", 53, 38), alpha], axis=-1)).save(
         buf, "WEBP", quality=60
     )
-    _assert_decodes_like_libwebp(buf.getvalue())
+    data = buf.getvalue()
+    chosen = data[data.index(b"ALPH") + 8] >> 2 & 3
+    assert ["none", "horizontal", "vertical", "gradient"][chosen] == filtering
+    _assert_decodes_like_libwebp(data)
+
+
+@plugin_required
+def test_a_lossy_webp_cut_short_is_refused() -> None:
+    """Its last coefficients are not there: an error, as from libwebp, not pixels."""
+    buf = io.BytesIO()
+    Image.fromarray(_content("noise", 67, 90)).save(buf, "WEBP", quality=40)
+    frame = buf.getvalue()[buf.getvalue().index(b"VP8 ") + 8 :]
+    for cut in range(4, 100, 2):
+        chunk = b"WEBPVP8 " + struct.pack("<I", len(frame) - cut) + frame[:-cut]
+        data = b"RIFF" + struct.pack("<I", len(chunk)) + chunk
+        with pytest.raises(OSError, match="failed to read next frame|could not create"):
+            Image.open(io.BytesIO(data)).load()
+        with pytest.raises(pl.exceptions.ComputeError):
+            _assert_decodes_like_libwebp(data)
 
 
 @plugin_required

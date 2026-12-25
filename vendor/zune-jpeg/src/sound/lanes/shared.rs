@@ -225,7 +225,6 @@ fn join(
         match later.peek() {
             Some((next, _)) => {
                 met = lane.meet(next.starts.iter().copied(), data, tables);
-                met = met.filter(|&met| met >= next.wrong);
             }
             None if left > MOST_BLOCKS => return Err(Unsound),
             None => lane.finish(&(from..from + left), data.len() - PADDING, data, tables)?

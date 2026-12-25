@@ -1,14 +1,16 @@
-//! A sound baseline file, from its scan to its pixels (polars-cv vendoring).
+//! A sound file, from its scans to its pixels (polars-cv vendoring).
 //!
 //! [`JpegDecoder::decode_sound`] gives the pixels [`JpegDecoder::decode`] does in
-//! about half the time, or less: [`lanes`](crate::lanes) decode the scan a few
-//! thousand blocks at a time, and each row of MCUs that completes is transformed,
-//! upsampled and converted while it is in the cache. A large image is shared
-//! between threads.
+//! half the time, or less, of the files most photos are: undamaged ones, baseline
+//! or progressive. [`lanes`] decode the scan of a baseline file, and [`scans`]
+//! those of a [`progressive`] one, a few hundred or thousand blocks at a time.
+//! Each row of MCUs that completes is transformed ([`idct`]), upsampled and
+//! converted while it is in the cache. A large baseline image is shared between
+//! threads.
 //!
-//! It keeps to the files most photos are, and to undamaged ones. It changes
-//! nothing of the decoder it is asked of, so that a file it gives up on, in the
-//! middle if need be, is decoded by the release's loop as if never tried.
+//! It changes nothing of the decoder it is asked of, so that a file it gives up
+//! on, in the middle if need be, is decoded by the release's loop as if never
+//! tried.
 
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -22,11 +24,18 @@ use crate::color_convert::neon64::{
 };
 use crate::color_convert::ycbcr_to_grayscale;
 use crate::components::Components;
-use crate::idct::neon_rows::{Layout, Lists, Plane, Size, Spot, COMPONENTS};
-use crate::lanes::{collect, with_room, Blocks, Room, Scan, Source, Stored, Tables};
 use crate::misc::SOFMarkers;
 use crate::team::Team;
 use crate::{JpegDecoder, JpegScale};
+
+mod idct;
+mod idct_reduced;
+mod lanes;
+mod progressive;
+mod scans;
+
+use idct::{Layout, Lists, Plane, Size, Spot, COMPONENTS};
+use lanes::{collect, with_room, Blocks, Room, Scan, Source, Stored, Tables};
 
 /// Blocks with fewer of which the lanes take longer to start than they save: of a
 /// gray image, of a colour one, and of one whose two pairs of tables are not those

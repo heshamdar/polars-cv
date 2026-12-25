@@ -205,6 +205,26 @@ impl Stream {
         self.end_symbol();
     }
 
+    /// A block with the fixed codes, all literals: often the last of a stream.
+    fn fixed_block(&mut self, random: &mut Random, count: usize, last: bool) {
+        let lengths: [u8; 288] = std::array::from_fn(|symbol| match symbol {
+            144..256 => 9,
+            256..280 => 7,
+            _ => 8,
+        });
+        let codes = codes(&lengths);
+        self.put(last.into(), 1);
+        self.put(0b01, 2);
+        for _ in 0..count {
+            let literal = random.below(256);
+            self.symbol(&codes, literal);
+            self.output.push(literal as u8);
+            self.end_symbol();
+        }
+        self.symbol(&codes, 256);
+        self.end_symbol();
+    }
+
     /// The end of the stream after its last block. The checksum is not looked at.
     fn end(&mut self) {
         self.put(0, 7);
@@ -219,7 +239,11 @@ impl Stream {
         let (blocks, count) = (1 + random.below(4), 100 + random.below(12_000));
         for block in 0..blocks {
             let count = random.pick(&[count, count, count / 3]);
-            stream.block(random, count, block + 1 == blocks);
+            let last = block + 1 == blocks;
+            match random.below(4) {
+                0 => stream.fixed_block(random, 1 + count / 100, last),
+                _ => stream.block(random, count, last),
+            }
         }
         stream.end();
         stream
@@ -236,8 +260,8 @@ fn inflate(bytes: &[u8], random: &mut Random) -> (Vec<u8>, Option<DecompressionE
     while !decompressor.is_done() {
         if piece == 0 || random.below(often) == 0 {
             // Less than the last time now and then.
-            let some = random.below(bytes.len());
-            piece = random.pick(&[usize::MAX / 2, 1 << 16, 8192, 2500, some]);
+            let some = random.below(bytes.len() + 1);
+            piece = random.pick(&[usize::MAX / 2, 1 << 16, 8192, 2500, 300, some]);
             room = random.pick(&[1 << 21, 1 << 16, 8192, 300, 40]);
         }
         output.resize(written + room, 0);

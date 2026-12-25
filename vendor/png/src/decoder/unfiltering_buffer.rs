@@ -4,9 +4,8 @@ use crate::common::BytesPerPixel;
 use crate::filter::{unfilter, wave, RowFilter};
 use crate::Info;
 
-/// Whether the inflater decodes long stretches at once, and faster (`vendor/fdeflate`).
-pub(super) const LONG_STRETCHES: bool =
-    cfg!(all(target_arch = "aarch64", target_vendor = "apple"));
+/// Whether the inflater is the faster for long stretches.
+pub(super) const LONG_STRETCHES: bool = fdeflate::IN_LANES;
 
 // Buffer for temporarily holding decompressed, not-yet-`unfilter`-ed rows.
 pub(crate) struct UnfilteringBuffer {
@@ -180,15 +179,11 @@ impl UnfilteringBuffer {
     }
 
     /// Whether `unfilter_curr_row_in_place` could take several rows at once if more of the
-    /// `rows_left` rows of the frame were mutable. Not if one that has begun has a bad filter.
+    /// `rows_left` rows of the frame were mutable.
     pub fn wants_more_rows(&self, rowlen: usize, rows_left: usize) -> bool {
         self.starts_batch()
             && rows_left >= self.batch
             && self.mutable_len_of_curr_row() / rowlen < self.batch
-            && self.data_stream[self.current_start..self.filled]
-                .chunks(rowlen)
-                .take(self.batch)
-                .all(|row| RowFilter::from_u8(row[0]).is_some())
     }
 
     /// Runs `f` on the underlying buffer.

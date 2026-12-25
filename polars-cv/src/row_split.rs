@@ -661,8 +661,8 @@ mod tests {
     use view_buffer::Team;
 
     use super::{
-        exclusive_pool, helpers_worth, row_ranges, split, Idle, Probe, Slot, ALONE_UNTIL,
-        FIRST_ROW_DECIDES_NS, HELPER_MIN_NS, PROBE_NS, THREAD_POOL,
+        exclusive_pool, helpers_worth, row_ranges, set_enabled, split, Idle, Probe, Slot,
+        ALONE_UNTIL, FIRST_ROW_DECIDES_NS, HELPER_MIN_NS, PROBE_NS, THREAD_POOL,
     };
 
     /// A row's work goes to the pool's idle threads, each piece once, and stays
@@ -680,6 +680,11 @@ mod tests {
             runs[piece].fetch_add(1, Ordering::SeqCst);
         });
         assert!(runs.iter().all(|runs| runs.load(Ordering::SeqCst) == 1));
+
+        // `set_row_parallelism(False)`: the pool is never woken.
+        let was_enabled = set_enabled(false);
+        assert_eq!(Idle.size(), 1);
+        set_enabled(was_enabled);
 
         let busy: Vec<_> = std::iter::from_fn(Slot::claim).collect();
         assert_eq!((busy.len(), Idle.size()), (threads - 1, 1));

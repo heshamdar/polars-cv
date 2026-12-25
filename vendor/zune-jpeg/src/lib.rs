@@ -348,15 +348,6 @@ pub use crate::team::Team;
 pub use zune_core::options::JpegScale;
 mod ac_pairs;
 mod alloc_util;
-#[cfg(all(
-    feature = "std",
-    feature = "scaled",
-    feature = "neon",
-    target_arch = "aarch64",
-    target_feature = "neon",
-    target_endian = "little"
-))]
-mod baseline;
 mod bitstream;
 #[cfg(feature = "arith")]
 mod bitstream_arith;
@@ -373,15 +364,6 @@ mod huffman_recovery_tests;
 mod idct;
 #[cfg(fuzzing)]
 pub mod idct;
-#[cfg(all(
-    feature = "std",
-    feature = "scaled",
-    feature = "neon",
-    target_arch = "aarch64",
-    target_feature = "neon",
-    target_endian = "little"
-))]
-mod lanes;
 mod lossless;
 #[cfg(feature = "arith")]
 mod lossless_arith;
@@ -389,15 +371,6 @@ mod marker;
 mod mcu;
 mod mcu_prog;
 mod misc;
-#[cfg(all(
-    feature = "std",
-    feature = "scaled",
-    feature = "neon",
-    target_arch = "aarch64",
-    target_feature = "neon",
-    target_endian = "little"
-))]
-mod progressive;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(feature = "scaled")]
@@ -410,7 +383,7 @@ mod scaled;
     target_feature = "neon",
     target_endian = "little"
 ))]
-mod scans;
+mod sound;
 mod team;
 mod unsafe_utils;
 mod unsafe_utils_avx2;

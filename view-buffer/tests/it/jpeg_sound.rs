@@ -1,5 +1,5 @@
 //! `JpegDecoder::decode_sound`, the vendored zune-jpeg's fast decode of sound
-//! files, held to `decode`: baseline ones here (`vendor/zune-jpeg/src/baseline.rs`),
+//! files, held to `decode`: baseline ones here (`vendor/zune-jpeg/src/sound.rs`),
 //! progressive ones in `jpeg_progressive.rs`.
 //!
 //! Its contract: the pixels `decode` gives, or `None` and a decoder as if it
@@ -208,16 +208,16 @@ impl Bits {
 }
 
 /// How a random file is made.
-struct Kind {
+pub struct Kind {
     /// The largest AC value, of those a file can have.
-    most: i32,
+    pub most: i32,
     /// The largest DC value once dequantized.
-    most_dc: i32,
+    pub most_dc: i32,
     /// The largest quantizer.
-    quantizer: usize,
+    pub quantizer: usize,
 }
 
-const ORDINARY: Kind = Kind {
+pub const ORDINARY: Kind = Kind {
     most: 40,
     most_dc: 1024,
     quantizer: 24,
@@ -499,6 +499,25 @@ fn a_narrow_image_has_the_pixels_of_decode() {
     assert!(sound > 480, "{sound}");
 }
 
+/// A random file whose blocks go on, over and over, until there are just enough to
+/// share.
+fn large_file(random: &mut Random, width: usize) -> File {
+    let mut file = random_file(random, &ORDINARY);
+    let mcu = File::mcu(file.components, file.sampling).len();
+    let (across, down) = if file.components == 1 {
+        (1, 1)
+    } else {
+        file.sampling
+    };
+    file.width = width;
+    let to_a_row = width.div_ceil(8 * across);
+    let rows = 24_000_usize.div_ceil(mcu * to_a_row);
+    file.height = 8 * down * rows - width % 8;
+    let blocks = to_a_row * rows * mcu;
+    file.blocks = file.blocks.iter().copied().cycle().take(blocks).collect();
+    file
+}
+
 /// Images large enough to share have the same pixels from any number of
 /// threads, whatever the sampling and the output, with or without restart
 /// markers.
@@ -507,26 +526,7 @@ fn threads_that_share_an_image_give_the_pixels_of_decode() {
     let mut random = Random(4);
     let mut kinds = std::collections::HashSet::new();
     for at in 0..12 {
-        let mut file = random_file(&mut random, &ORDINARY);
-        let mcu = File::mcu(file.components, file.sampling).len();
-        let (across, down) = if file.components == 1 {
-            (1, 1)
-        } else {
-            file.sampling
-        };
-        // The blocks it has, over and over, until there are just enough to share.
-        file.width = 1000 + at;
-        let to_a_row = file.width.div_ceil(8 * across);
-        let rows = 24_000_usize.div_ceil(mcu * to_a_row);
-        file.height = 8 * down * rows - at % 8;
-        let mcus = to_a_row * rows;
-        file.blocks = file
-            .blocks
-            .iter()
-            .copied()
-            .cycle()
-            .take(mcus * mcu)
-            .collect();
+        let file = large_file(&mut random, 1000 + at);
         let bytes = file.write();
         let other = outputs().nth(1 + at % 7).unwrap();
         for output in [(ColorSpace::RGB, None), other] {
@@ -548,4 +548,84 @@ fn threads_that_share_an_image_give_the_pixels_of_decode() {
         kinds.insert((file.components, file.sampling, file.interval > 0));
     }
     assert!(kinds.len() > 6, "{kinds:?}");
+}
+
+/// Damage in a file that threads share: the pixels are those of `decode`, or it is
+/// left to that.
+#[test]
+fn a_damaged_file_that_is_shared_has_the_pixels_of_decode_or_is_left_to_it() {
+    let mut random = Random(21);
+    let (mut sound, mut shared) = (0, 0);
+    for at in 0..6 {
+        let whole = large_file(&mut random, 1000 + at).write();
+        let scan = whole
+            .windows(2)
+            .position(|pair| pair == [0xFF, 0xDA])
+            .unwrap()
+            + 14;
+        for _ in 0..25 {
+            let mut bytes = whole.clone();
+            // Most of it soon after the start of a thread's part, 48 KiB or more.
+            let length = bytes.len() - scan;
+            let part = length / (length / (48 << 10)).clamp(2, 48);
+            let place = match random.below(4) {
+                0 => random.below(length),
+                _ => (random.below(length / part) * part + random.below(2000)).min(length - 1),
+            };
+            damage(&mut random, &mut bytes, scan + place);
+            let output = (ColorSpace::RGB, Some(JpegScale::Eighth));
+            let Some(mut asked) = decoder(&bytes, output) else {
+                continue;
+            };
+            let threads = Threads(16, AtomicUsize::new(0));
+            let pixels = asked.decode_sound(&threads);
+            shared += usize::from(threads.1.into_inner() > 0);
+            if let Some(pixels) = pixels {
+                sound += 1;
+                let decoded = decoder(&bytes, output).unwrap().decode().ok();
+                assert!(decoded == Some(pixels), "file {at}: other pixels");
+            }
+        }
+    }
+    assert!(shared > 60 && sound > 5, "{shared} shared, {sound} sound");
+}
+
+/// Every pair of chroma values, at a few of luma: libjpeg's formulas, by either
+/// decode. A block's DC value alone, times a quantizer of 8, is its samples.
+#[test]
+fn every_colour_is_converted_as_libjpeg_does() {
+    let mut random = Random(7);
+    let side = 256;
+    let mut file = random_file(&mut random, &ORDINARY);
+    (file.width, file.height) = (8 * side, 8 * side);
+    (file.components, file.sampling, file.interval) = (3, (1, 1), 0);
+    file.quantization = [[8; 64]; 2];
+    let luma = |cb: usize, cr: usize| [0, 77, 128, 255][(cb / 3 + cr) % 4];
+    file.blocks = (0..side * side)
+        .flat_map(|at| {
+            let (cb, cr) = (at / side, at % side);
+            [luma(cb, cr), cb as i32, cr as i32].map(|sample| {
+                let mut block = [0; 64];
+                block[0] = sample - 128;
+                block
+            })
+        })
+        .collect();
+    let bytes = file.write();
+    let output = (ColorSpace::RGB, None);
+    assert!(is_sound(&bytes, output, "every colour"));
+    let pixels = decoder(&bytes, output).unwrap().decode().unwrap();
+    for cb in 0..side {
+        for cr in 0..side {
+            let (y, b, r) = (luma(cb, cr), cb as i32 - 128, cr as i32 - 128);
+            let expected = [
+                y + ((91_881 * r + 32_768) >> 16),
+                y + ((-22_554 * b - 46_802 * r + 32_768) >> 16),
+                y + ((116_130 * b + 32_768) >> 16),
+            ];
+            let at = (cb * 8 * file.width + cr * 8) * 3;
+            let expected = expected.map(|value| value.clamp(0, 255) as u8);
+            assert_eq!(pixels[at..at + 3], expected, "{y} {cb} {cr}");
+        }
+    }
 }

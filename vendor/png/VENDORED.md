@@ -34,6 +34,8 @@ core of an Apple M4 Max, 11 megapixels 2.2 to 2.8 times.
   register: 2.7 cycles a pixel, not 11.8, for Paeth on RGB. Rows of other filters
   can be among them. Two rows at 6 and 8 bytes a pixel. Rows under 64 pixels, and
   batches with little Paeth or Avg in them, go one at a time as before.
+- **Sub**, one row as a running sum in a register (`sub` in `src/filter/neon.rs`,
+  called from `src/filter/mod.rs`; ARM only).
 - **Reading ahead** (`src/decoder/mod.rs`): `next_frame` inflates up to four rows
   before it undoes their filters. An error met on the way is held back until the
   row that needs the data, so that every row before it comes out as it did.

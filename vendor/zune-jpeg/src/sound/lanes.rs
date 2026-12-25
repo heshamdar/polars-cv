@@ -32,6 +32,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::ops::Range;
 
+use super::scans::Codes;
 use crate::huffman::HuffmanTable;
 
 mod shared;
@@ -125,39 +126,15 @@ fn single(length: u32, symbol: u8, dc: bool, bits: u64) -> Entry {
 /// one is left to the release's decoder.
 const MOST_BITS: [u32; 2] = [11, 10];
 
-/// The length and the symbol of the code the top 16 of `bits` start with.
-fn code(table: &HuffmanTable, bits: u64) -> Option<(u32, u8)> {
-    let bits = (bits >> 48) as i32;
-    let length = (1..=16).find(|&length| bits < table.maxcode[length])?;
-    Some((length as u32, symbol(table, bits >> (16 - length), length)))
-}
-
-fn symbol(table: &HuffmanTable, code: i32, length: usize) -> u8 {
-    table.values[(code + table.offset[length]) as usize & 0xff]
-}
-
-/// The codes in sight of a lookup, in order: the first lookahead that starts
-/// with each, its length and its symbol.
-fn codes(table: &HuffmanTable) -> impl Iterator<Item = (usize, u32, u8)> + '_ {
-    let mut end = 0;
-    (1..=LOOKAHEAD).flat_map(move |length| {
-        let (first, left) = (end, LOOKAHEAD - length);
-        end = first.max(table.maxcode[length as usize] >> (16 - LOOKAHEAD));
-        (first..end)
-            .step_by(1 << left)
-            .map(move |at| (at as usize, length, symbol(table, at >> left, length as usize)))
-    })
-}
-
 /// The most bits that can follow a first symbol in sight.
 const MOST_LEFT: u32 = LOOKAHEAD - 1;
 
 /// What an AC symbol adds to the entry of the symbol before it, by the bits in
 /// sight after that one: for `n` bits, 2^n of them from place 2^n. The fields
 /// add up without carrying into each other.
-fn seconds(ac: &HuffmanTable) -> [u64; 2 << MOST_LEFT] {
+fn seconds(ac: &Codes) -> [u64; 2 << MOST_LEFT] {
     let mut seconds = [0; 2 << MOST_LEFT];
-    for (at, length, symbol) in codes(ac) {
+    for (at, length, symbol) in ac.in_sight(LOOKAHEAD) {
         let (run, size) = (u32::from(symbol >> 4), u32::from(symbol & 15));
         let all = length + size;
         // An entry has eight bits for the value, and none for 16 zeros.
@@ -187,10 +164,10 @@ fn seconds(ac: &HuffmanTable) -> [u64; 2 << MOST_LEFT] {
 /// The entries of one Huffman table, whose symbols are followed by AC symbols
 /// that add `seconds`.
 fn fill(
-    entries: &mut [Entry; ENTRIES], table: &HuffmanTable, dc: bool, seconds: &[u64; 2 << MOST_LEFT]
+    entries: &mut [Entry; ENTRIES], codes: &Codes, dc: bool, seconds: &[u64; 2 << MOST_LEFT]
 ) {
     entries.fill(NONE);
-    for (at, length, symbol) in codes(table) {
+    for (at, length, symbol) in codes.in_sight(LOOKAHEAD) {
         let size = u32::from(if dc { symbol } else { symbol & 15 });
         if size > MOST_BITS[usize::from(!dc)] || (size > 0 && length == LOOKAHEAD) {
             continue;
@@ -230,16 +207,18 @@ fn heap<T, const N: usize>(values: Vec<T>) -> Box<[T; N]> {
 pub(crate) struct Pair {
     dc: Arc<HuffmanTable>,
     ac: Arc<HuffmanTable>,
+    codes: [Codes; 2],
     entries: Box<[[Entry; ENTRIES]; 2]>
 }
 
 impl Pair {
     fn new(dc: &Arc<HuffmanTable>, ac: &Arc<HuffmanTable>) -> Pair {
         let mut entries = heap(alloc::vec![[NONE; ENTRIES]; 2]);
-        let seconds = seconds(ac);
-        fill(&mut entries[0], dc, true, &seconds);
-        fill(&mut entries[1], ac, false, &seconds);
-        Pair { dc: Arc::clone(dc), ac: Arc::clone(ac), entries }
+        let codes = [dc, ac].map(|table| Codes::from(&**table));
+        let seconds = seconds(&codes[1]);
+        fill(&mut entries[0], &codes[0], true, &seconds);
+        fill(&mut entries[1], &codes[1], false, &seconds);
+        Pair { dc: Arc::clone(dc), ac: Arc::clone(ac), codes, entries }
     }
 
     fn is_of(&self, dc: &Arc<HuffmanTable>, ac: &Arc<HuffmanTable>) -> bool {
@@ -319,8 +298,8 @@ impl<'t> Tables<'t> {
         };
         let mut entry = entry;
         if entry == NONE {
-            let tables = self.mcu[block % self.mcu.len()];
-            let Some((length, symbol)) = code(if dc { &tables.dc } else { &tables.ac }, bits) else {
+            let codes = &self.mcu[block % self.mcu.len()].codes[usize::from(!dc)];
+            let Some((length, symbol)) = codes.find(bits) else {
                 return damage();
             };
             let size = if dc { symbol } else { symbol & 15 };

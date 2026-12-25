@@ -192,9 +192,9 @@ impl<'a> Jpeg<'a> {
         Some(2 * scaled + coefficients)
     }
 
-    /// The pixels `decode` gives, in half the time, of an undamaged baseline
-    /// file: most photos (`vendor/zune-jpeg/src/baseline.rs`). `None` for any
-    /// other. Its kernels are ARM's, and it has been measured on Apple's cores
+    /// The pixels `decode` gives, in half the time or less, of an undamaged file,
+    /// baseline or progressive: most photos (`vendor/zune-jpeg/src/sound.rs`).
+    /// `None` for any other. Its kernels are ARM's, and it has been measured on Apple's cores
     /// alone, so only there is it asked.
     fn decode_sound(&mut self, team: &dyn Team) -> Option<Vec<u8>> {
         #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]

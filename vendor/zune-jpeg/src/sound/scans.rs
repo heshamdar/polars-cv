@@ -1,10 +1,10 @@
 //! The AC scans of a progressive file, decoded by several lanes on one core
 //! (polars-cv vendoring).
 //!
-//! As in [`lanes`](crate::lanes), one loop decodes several things at a time, so
+//! As in [`lanes`](super::lanes), one loop decodes several things at a time, so
 //! that the work of one fills the waits of the others. Here these are different
 //! scans, each at some blocks that the scans before it are done with:
-//! [`progressive`](crate::progressive) sees to that.
+//! [`progressive`](super::progressive) sees to that.
 //!
 //! **A first scan** ([`First`]) has whole values. A lookup gives a symbol's run,
 //! its length and what to add to its bits to have its value.
@@ -29,7 +29,7 @@ use core::hint::{black_box, cold_path};
 use core::ops::Range;
 
 use crate::huffman::HuffmanTable;
-use crate::idct::neon_rows::{load, load_bytes};
+use super::idct::{load, load_bytes};
 
 /// Scans decoded at a time.
 pub(crate) const LANES: usize = 3;
@@ -89,26 +89,25 @@ impl Codes {
     }
 
     /// The length and the symbol of the code that `bits` start with.
-    fn find(&self, bits: u64) -> Option<(u32, u8)> {
+    pub(crate) fn find(&self, bits: u64) -> Option<(u32, u8)> {
         let bits = (bits >> 48) as i32;
         let length = (1..=16).find(|&length| bits < self.ends[length])?;
         Some((length as u32, self.symbol(bits >> (16 - length), length)))
     }
 
-    /// Call `fill` for each code in sight of a lookup with the entries that start
-    /// with it, the code, its length and its symbol.
-    fn in_sight(&self, table: &mut Table, mut fill: impl FnMut(&mut [u32], u32, u32, u8)) {
-        let mut from = 0;
-        for length in 1..=LOOKAHEAD {
-            let same = 1 << (LOOKAHEAD - length);
-            let end = usize::try_from(self.ends[length as usize] >> (16 - LOOKAHEAD));
-            while from < end.unwrap_or(0) {
-                let code = (from / same) as u32;
-                let symbol = self.symbol(code as i32, length as usize);
-                fill(&mut table[from..from + same], code, length, symbol);
-                from += same;
-            }
-        }
+    /// The codes that lookups with `lookahead` bits have in sight, in order: the
+    /// first lookahead that starts with each, its length and its symbol.
+    pub(crate) fn in_sight(
+        &self, lookahead: u32
+    ) -> impl Iterator<Item = (usize, u32, u8)> + '_ {
+        let mut end = 0;
+        (1..=lookahead).flat_map(move |length| {
+            let (first, left) = (end, lookahead - length);
+            end = first.max(self.ends[length as usize] >> (16 - lookahead));
+            (first..end)
+                .step_by(1 << left)
+                .map(move |at| (at as usize, length, self.symbol(at >> left, length as usize)))
+        })
     }
 }
 
@@ -178,21 +177,24 @@ fn fill_ends(entries: &mut [u32], length: u32, run: u32, entry: u32) {
 pub(crate) fn fill_first(table: &mut Table, codes: &Codes) {
     use first::{ENDS, FAR};
     table.fill(FAR);
-    codes.in_sight(table, |entries, code, length, symbol| {
+    for (at, length, symbol) in codes.in_sight(LOOKAHEAD) {
+        let left = LOOKAHEAD - length;
+        let (entries, code) = (&mut table[at..at + (1 << left)], (at >> left) as u32);
         let (run, size) = (u32::from(symbol >> 4), u32::from(symbol & 15));
         match (run, size) {
             (0, 0) => entries.fill(length | ENDS | 0_u32.wrapping_sub(code) << 16),
             (1..=14, 0) => fill_ends(entries, length, run, (length + run) | FAR | ENDS),
             _ => fill_values(entries, code, length, run, size)
         }
-    });
+    }
 }
 
 /// Fill in the table of a refinement by bit `low`.
 pub(crate) fn fill_refinement(table: &mut Table, codes: &Codes, low: u32) {
     use refinement::{ENDS, SLOW};
     table.fill(SLOW);
-    codes.in_sight(table, |entries, _, length, symbol| {
+    for (at, length, symbol) in codes.in_sight(LOOKAHEAD) {
+        let entries = &mut table[at..at + (1 << (LOOKAHEAD - length))];
         match (u32::from(symbol >> 4), symbol & 15) {
             (15, 0) => entries.fill(SLOW | length << 8),
             (0, 0) => entries.fill(56 | ENDS | length << 8),
@@ -206,7 +208,7 @@ pub(crate) fn fill_refinement(table: &mut Table, codes: &Codes, low: u32) {
             }
             _ => {}
         }
-    });
+    }
 }
 
 /// Have a table in the cache, and not fetched line by line as lookups come to it.

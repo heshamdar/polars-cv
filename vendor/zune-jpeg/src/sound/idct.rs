@@ -1,6 +1,6 @@
 //! The inverse DCT of the blocks of a row of MCUs (polars-cv vendoring).
 //!
-//! What [`idct_int`](super::scalar::idct_int) gives, to the bit, in half the
+//! What [`idct_int`](crate::idct::scalar::idct_int) gives, to the bit, in half the
 //! time of the kernels for a block at a time:
 //!
 //! - **No branch depends on a block.** Blocks are sorted by how far they reach
@@ -16,14 +16,14 @@
 //!   the kernel for one.
 //!
 //! At a reduced size a block becomes fewer samples, for which the kernels are in
-//! [`neon_reduced`](super::neon_reduced).
+//! [`idct_reduced`](super::idct_reduced).
 
 use alloc::vec::Vec;
 use core::arch::aarch64::*;
 use core::hint::black_box;
 
-use super::neon::idct_neon_nonzero;
-use super::neon_reduced::{average, half, quarter, Products};
+use super::idct_reduced::{average, half, quarter, Products};
+use crate::idct::neon::idct_neon_nonzero;
 use crate::misc::UN_ZIGZAG;
 
 /// How many places of the file's order the blocks of each kind may use.
@@ -97,8 +97,7 @@ pub(crate) struct Plane {
 impl Plane {
     /// `quantization` is in natural order, `stride` how many samples there are to
     /// a line, and `prediction` the DC value of the block before the first. `None`
-    /// for quantizers that there is no kernel for: those of 16 bits, which no
-    /// photo has.
+    /// for a quantizer over 32,767 at half the size, for which there is no kernel.
     pub(crate) fn new(
         samples: Vec<i16>, stride: usize, size: Size, quantization: &[i32; 64], prediction: i32
     ) -> Option<Plane> {

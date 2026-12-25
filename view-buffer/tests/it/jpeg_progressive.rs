@@ -1,5 +1,5 @@
 //! `JpegDecoder::decode_sound` on progressive files
-//! (`vendor/zune-jpeg/src/progressive.rs`), held to `decode`.
+//! (`vendor/zune-jpeg/src/sound/progressive.rs`), held to `decode`.
 //!
 //! As `jpeg_sound.rs` does for baseline files: the pixels are those of `decode`,
 //! or there are none and the decoder is as if it had not been asked. The files
@@ -9,7 +9,7 @@
 
 use std::ops::Range;
 
-use crate::jpeg_sound::{damage, is_sound, outputs, Bits, Table};
+use crate::jpeg_sound::{damage, is_sound, outputs, Bits, Kind, Table, ORDINARY};
 use crate::random::Random;
 
 /// What a scan is made of.
@@ -339,22 +339,6 @@ fn random_scans(random: &mut Random, components: usize) -> Vec<Scan> {
         });
     }
 }
-
-/// How a random file is made.
-struct Kind {
-    /// The largest AC value, of those a file can have.
-    most: i32,
-    /// The largest DC value once dequantized.
-    most_dc: i32,
-    /// The largest quantizer.
-    quantizer: usize,
-}
-
-const ORDINARY: Kind = Kind {
-    most: 40,
-    most_dc: 1024,
-    quantizer: 24,
-};
 
 fn random_file(random: &mut Random, kind: &Kind) -> File {
     let count = random.pick(&[1, 3, 3, 3]);
