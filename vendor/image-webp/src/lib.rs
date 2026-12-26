@@ -1,6 +1,8 @@
 //! Decoding and Encoding of WebP Images
 
-#![forbid(unsafe_code)]
+// Only `lossy::avx2` has any.
+#![cfg_attr(not(target_arch = "x86_64"), forbid(unsafe_code))]
+#![cfg_attr(target_arch = "x86_64", deny(unsafe_code))]
 #![deny(missing_docs)]
 // Increase recursion limit for the `quick_error!` macro.
 #![recursion_limit = "256"]

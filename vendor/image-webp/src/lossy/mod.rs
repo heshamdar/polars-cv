@@ -10,6 +10,8 @@ use arithmetic_decoder::{ArithmeticDecoder, HeaderProbs, TokenProbs};
 
 mod arithmetic_decoder;
 mod arithmetic_encoder;
+#[cfg(target_arch = "x86_64")]
+mod avx2;
 mod common;
 pub(crate) mod encoder;
 mod loop_filter;
@@ -524,6 +526,7 @@ impl<R: Read> Vp8Decoder<R> {
         Ok(())
     }
 
+    #[cfg_attr(target_arch = "x86_64", inline(always))]
     fn read_macroblock_header(&mut self, mbx: usize) -> Result<MacroBlock, DecodingError> {
         let probs = HeaderProbs {
             segment: (self.segments_enabled && self.segments_update_map)
@@ -659,6 +662,7 @@ impl<R: Read> Vp8Decoder<R> {
         }
     }
 
+    #[cfg_attr(target_arch = "x86_64", inline(always))]
     fn read_residual_data(
         &mut self,
         mb: &mut MacroBlock,
@@ -864,6 +868,10 @@ impl<R: Read> Vp8Decoder<R> {
 
     /// Decodes the current frame
     pub fn decode_frame(r: R) -> Result<Frame, DecodingError> {
+        #[cfg(target_arch = "x86_64")]
+        if avx2::is_supported() {
+            return avx2::decode_frame(r);
+        }
         let decoder = Self::new(r);
         decoder.decode_frame_()
     }

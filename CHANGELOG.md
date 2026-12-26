@@ -164,7 +164,8 @@ is in the git history of this file.
   photos are 1.3x to 1.6x as fast again, a 128-pixel crop of 11 megapixels 30x.
 - PNG decoding is 1.8x to 2.4x as fast on Apple silicon, less on other ARM
   processors, and 1.3x to 1.7x on x86-64 with AVX2 and BMI2.
-- Lossy WebP decoding is 1.8x as fast.
+- Lossy WebP decoding is 1.8x as fast, and twice as fast again on x86-64
+  processors with AVX2.
 - TIFF files with LZW compression decode 4x to 5x as fast, with Deflate 2.5x on
   Apple silicon and 1.8x on x86-64 (but not float ones with the floating-point
   predictor).
