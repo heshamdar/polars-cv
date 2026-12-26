@@ -54,10 +54,14 @@ def crop_offset(side: int) -> int:
     return round((side - CROP) / 2.0)
 
 
-def read_parquet_images(path: Path) -> list[bytes]:
-    """The encoded images of the Parquet source, as a Python list."""
+def read_parquet_images(path: Path, part: slice | None = None) -> list[bytes]:
+    """The encoded images of the Parquet source, as a Python list; of a ``part`` of
+    its rows, only the row groups they are in are read."""
     import pyarrow.parquet as pq
 
+    if part is not None:
+        rows = pl.scan_parquet(path).slice(part.start, part.stop - part.start)
+        return rows.select("image").collect()["image"].to_list()
     return pq.read_table(path, columns=["image"])["image"].to_pylist()
 
 

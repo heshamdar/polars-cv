@@ -27,7 +27,17 @@ from bench import harness, parity, prep, workloads
 from bench.data import DATA
 
 
-def pipeline(source: str, items: list, threads: int, batch: int, resident: bool):
+def pipeline(
+    source: str,
+    items: list,
+    threads: int,
+    batch: int,
+    resident: bool,
+    decode: str = "mixed",
+    ahead: int = 2,
+):
+    """``decode``: ``mixed`` is nvJPEG, ``cpu`` libjpeg-turbo; the rest is the GPU's.
+    ``ahead``: batches in the making at a time (DALI's own default is 2)."""
     from nvidia.dali import fn, math, pipeline_def, types
 
     def files():
@@ -35,10 +45,15 @@ def pipeline(source: str, items: list, threads: int, batch: int, resident: bool)
             part = items[s : s + batch]
             yield [np.frombuffer(x, np.uint8) for x in part]
 
-    @pipeline_def(batch_size=batch, num_threads=threads, device_id=0)
+    @pipeline_def(
+        batch_size=batch,
+        num_threads=threads,
+        device_id=0,
+        prefetch_queue_depth=ahead,
+    )
     def graph():
         if source == "path":
-            data, _ = fn.readers.file(files=items, name="reader", pad_last_batch=False)
+            data, _ = fn.readers.file(files=items, name="reader", pad_last_batch=True)
         else:
             data = fn.external_source(
                 source=files, dtype=types.UINT8, ndim=1, cycle="raise"
@@ -47,7 +62,7 @@ def pipeline(source: str, items: list, threads: int, batch: int, resident: bool)
         h, w = hwc[0], hwc[1]
         short = math.min(h, w)
         th, tw = h * prep.RESIZE // short, w * prep.RESIZE // short
-        x = fn.decoders.image(data, device="mixed", output_type=types.RGB)
+        x = fn.decoders.image(data, device=decode, output_type=types.RGB).gpu()
         x = fn.resize(
             x,
             size=fn.stack(
@@ -79,41 +94,57 @@ def pipeline(source: str, items: list, threads: int, batch: int, resident: bool)
 
     p = graph()
     p.build()
+    p.fresh = True
     return p
 
 
-def job(p, source: str, n: int, batch: int, resident: bool):
+def _batches(p, source: str, count: int, ahead: int):
+    """The batches of one pass, each good until the next is asked for, and none of the
+    next pass begun."""
+    if source != "path":
+        for _ in range(count):
+            yield p.run()[0]
+        with contextlib.suppress(StopIteration):  # the source's end, not another batch
+            p.run()
+        p.reset()
+        return
+    # A file reader goes on into the next pass by itself, so exactly this one's batches
+    # are asked for. A pipeline's very first call fills its whole queue.
+    for _ in range(1 if p.fresh else min(ahead, count)):
+        p.schedule_run()
+    p.fresh = False
+    for i in range(count):
+        yield p.share_outputs()[0]
+        p.release_outputs()
+        if i + ahead < count:
+            p.schedule_run()
+
+
+def job(p, source: str, n: int, batch: int, resident: bool, ahead: int):
     """The whole set through a built pipeline, to one array."""
     import torch
 
-    # DALI's own batches are put into the array by other threads, as it goes on.
     whole = None if resident else np.empty((n, 3, prep.CROP, prep.CROP), np.float32)
-    done: list = []
-
-    def land(part, start: int, k: int) -> None:
-        whole[start : start + k] = np.asarray(part)[:k]
-
+    kept: list = []
+    # DALI goes on while a batch is copied, by three threads, but it may use the batch's
+    # memory again as soon as the next one is asked for.
     with ThreadPoolExecutor(3) as pool:
-        for start in range(0, n, batch):
-            (out,) = p.run()
-            k = min(batch, n - start)
-            part = out.as_tensor()
+        for i, out in enumerate(_batches(p, source, -(-n // batch), ahead)):
+            start, k = i * batch, min(batch, n - i * batch)
             if resident:
-                done.append(torch.from_dlpack(part)[:k].clone())
+                kept.append(torch.from_dlpack(out.as_tensor())[:k].clone())
+                torch.cuda.synchronize()
                 continue
-            if len(done) >= 3:
-                done[-3].result()
-            done.append(pool.submit(land, part, start, k))
-        if not resident:
-            for f in done:
-                f.result()
-    with contextlib.suppress(StopIteration):  # the epoch's end, not another batch
-        if source != "path":
-            p.run()
-    p.reset()
+            part, rows = np.asarray(out.as_tensor()), whole[start : start + k]
+
+            def land(third: int, part=part, rows=rows) -> None:
+                own = slice(third * len(rows) // 3, (third + 1) * len(rows) // 3)
+                rows[own] = part[own]
+
+            list(pool.map(land, range(3)))
     if not resident:
         return whole
-    x = torch.cat(done)
+    x = torch.cat(kept)
     torch.cuda.synchronize()
     return x
 
@@ -123,6 +154,7 @@ def main() -> None:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--threads", type=int, default=workloads.cpu_count())
     p.add_argument("--batch", type=int, default=64)
+    p.add_argument("--ahead", type=int, default=6)
     p.add_argument("--runs", type=int, default=5)
     p.add_argument("--source", default="bytes,path")
     p.add_argument("--resident", default="0,1")
@@ -134,27 +166,30 @@ def main() -> None:
         [m.filter(pl.col("channels") == 1), m.filter(pl.col("channels") == 3).head(30)]
     )
     want = workloads.prepare("pil", "prep", "path", sample, 1)()
+    places = [m["id"].index_of(i) for i in sample["id"]]
     data = {
         "environment": harness.environment() | {"dali": dali.__version__},
         "threads": args.threads,
         "batch": args.batch,
+        "ahead": args.ahead,
         "cells": [],
     }
     for source in args.source.split(","):
-        small = workloads.load_items(sample, source)
-        got = job(pipeline(source, small, 2, 8, False), source, len(small), 8, False)
-        diff = parity.compare("prep", want, got)
-        print(source, "from PIL:", {k: round(float(v), 3) for k, v in diff.items()})
         items = workloads.load_items(m, source)
         for resident in (bool(int(r)) for r in args.resident.split(",")):
-            pipe = pipeline(source, items, args.threads, args.batch, resident)
+            pipe = pipeline(
+                source, items, args.threads, args.batch, resident, ahead=args.ahead
+            )
             times = []
             for _ in range(args.runs + 1):
                 t = time.perf_counter()
-                out = job(pipe, source, len(items), args.batch, resident)
+                out = job(pipe, source, len(items), args.batch, resident, args.ahead)
                 times.append(time.perf_counter() - t)
                 assert tuple(out.shape) == (len(items), 3, prep.CROP, prep.CROP)
+                # The last timed run is the one that is compared with Pillow's.
+                got = out[places].cpu().numpy() if resident else out[places]
                 del out
+            diff = parity.compare("prep", want, got)
             med = statistics.median(times[1:])
             data["cells"].append(
                 {
@@ -173,6 +208,8 @@ def main() -> None:
                 source,
                 "resident" if resident else "to host",
                 f"{len(items) / med:,.0f} img/s",
+                "from PIL:",
+                {k: round(float(v), 3) for k, v in diff.items()},
                 flush=True,
             )
             harness.dump(args.out, data)
