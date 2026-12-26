@@ -166,7 +166,8 @@ is in the git history of this file.
   processors.
 - Lossy WebP decoding is 1.8x as fast.
 - TIFF files with LZW compression decode 4x to 5x as fast, with Deflate 2.5x on
-  Apple silicon (but not float ones with the floating-point predictor).
+  Apple silicon and 1.8x on x86-64 (but not float ones with the floating-point
+  predictor).
 - `median_filter` and `rank_filter` are 8x to 270x as fast on images, 2x to 8x
   on thumbnails of 28 pixels a side or fewer.
 - `canny` is 4x to 10x as fast on `u8` images, 1.6x to 6x on others.

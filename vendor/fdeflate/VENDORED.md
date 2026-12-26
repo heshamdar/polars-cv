@@ -8,12 +8,12 @@ are not vendored.
 
 ## Local changes
 
-In `src/decompress.rs`, the new `src/lanes.rs` and `src/compress.rs`, without
-`unsafe`, which the crate forbids. None changes what a stream inflates to,
-whether it is refused, or a byte of what is compressed.
+In `src/decompress.rs`, the new `src/lanes.rs` and `src/lanes_x86_64.rs`, and
+`src/compress.rs`. None changes what a stream inflates to, whether it is refused,
+or a byte of what is compressed.
 
 - **A block decoded in eight places at once** (`src/lanes.rs`; where `IN_LANES`
-  says so, which is on Apple silicon, the only cores it was measured on):
+  says so, which is on Apple silicon, the only ARM cores it was measured on):
   decoding a photo's block is one chain of table lookups, and a core spends most
   of the time waiting for the next. Eight lanes run in one loop, all but the first
   started at a guess: a decoder of a Huffman code falls into step with the right
@@ -25,6 +25,17 @@ whether it is refused, or a byte of what is compressed.
   bytes to a bit (flat images and masks): there they are no faster. Where most of
   them do not fall into step, or blocks are too short to build tables for, they
   leave the next ones alone, for longer each time.
+- **The same in three places on x86-64** (`src/lanes_x86_64.rs`, in the place of
+  `lanes.rs`), on CPUs with BMI2, which it asks for at run time. Without it the
+  release's loops decode all blocks. An x86-64 core has few registers and cannot
+  reverse the bits of a word, so tables are looked up with the first bit lowest,
+  each lane notes where it is after every lookup and nothing about matches, and
+  these are found in the notes. Tables are filled in the order of the codes, a
+  symbol's entries side by side, and then brought to that of the lookups. What the
+  lanes cannot take is decoded one symbol after another from the same tables.
+- `forbid(unsafe_code)` is `deny`, with a few allowed blocks in `lanes_x86_64.rs`:
+  the call into functions that need BMI2, the table lookup (its check took a tenth
+  of the time) and copies in steps of 16 and 32 bytes that are known to have room.
 - **An error is returned once the output before it has been**, not in its place:
   a caller that inflates 64 KiB at a time still gets all that is whole, and one
   that stops when it has enough does not hear of an error after that. A wrong
@@ -40,6 +51,10 @@ and 310. Of 1,914 streams of 78 kinds, from photos to masks and from one block t
 one every 100 bytes, all take 0.7 of the release's time or less together, 38 are
 over 5% slower, and a mask of 8 KB is the slowest at 1.3 times.
 
+One core of a Xeon Gold 6240, the same: by Pillow 2177 and 1669, by OpenCV 2251 and
+1807, a synthetic image of 256x256 509 and 355. Of 63 kinds of streams none takes over
+6% longer than without the lanes, and most take 10 to 25% less.
+
 - **The compressor without its two unpredictable branches** (`src/compress.rs`).
   It wrote a word whenever 64 bits were full; it now stores 8 bytes each time it
   has four codes, and moves on by the whole ones. And it coded a chunk of 8 bytes
@@ -53,5 +68,7 @@ which has the checksums of the release's files.
 
 When these were written, 60,000 streams of random codes, whole and in pieces of
 any size, and over two million damaged ones came out as from the release, a third
-with overflow checks on. Guarded by `view-buffer/tests/it/inflate.rs` and the PNG
+with overflow checks on. On x86-64 it was 195,000 streams of random codes, of real
+files and of what other compressors make, half of them damaged or cut short, each
+passed on in several ways, with BMI2 and without. Guarded by `view-buffer/tests/it/inflate.rs` and the PNG
 tests of `view-buffer` and `polars-cv`.
