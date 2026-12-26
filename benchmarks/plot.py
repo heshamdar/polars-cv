@@ -47,7 +47,8 @@ ALL_TITLES = {**TITLES, **{w: title.split(",")[0] for w, _, title, _ in WORKFLOW
 WORKFLOW_LIBRARIES = {
     "polars-cv-streaming": "polars-cv, streaming",
     "polars-cv-eager": "polars-cv, in-memory",
-    "torchvision": "torchvision DataLoader",
+    "torchvision": "torchvision, CPU",
+    "torchvision-mps": "torchvision, GPU",
     "opencv-threads": "OpenCV, thread pool",
     "opencv-mp": "OpenCV, process pool",
     "pil-mp": "PIL, process pool",

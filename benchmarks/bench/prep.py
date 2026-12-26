@@ -84,7 +84,7 @@ def has_rgb_decode() -> bool:
     return "channels" in inspect.signature(Pipeline.source).parameters
 
 
-def polars_cv_job(source: str, items: list | Path, engine: str) -> Job:
+def polars_cv_job(source: str, items: list | Path, engine: Any) -> Job:
     """A lazy query: header sizes, then one pipeline per row, stacked.
 
     With ``source(channels="rgb")`` every row decodes to RGB in the one
