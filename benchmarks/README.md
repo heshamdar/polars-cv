@@ -356,7 +356,15 @@ Its blur is a full 13x13 convolution there, where polars-cv runs two passes.
   photos start and stay there.
 - This says how good torchvision's Metal support is, not what a GPU can do. An NVIDIA
   GPU also decodes JPEGs (nvJPEG, through torchvision or DALI) and is likely to do much
-  better. It is not measured here.
+  better. It is not measured on this machine.
+
+On Linux with an NVIDIA GPU `run.py` also has `torchvision-cuda` and, with the results
+left on the GPU, `torchvision-cuda-resident` ([`bench/cuda.py`](bench/cuda.py)).
+`BENCH_CUDA_DECODE=gpu` has nvJPEG decode, `BENCH_CUDA_BATCH` sets the batch size, and
+`python -m bench.dali_prep` runs prep on NVIDIA DALI, which is not in `uv.lock`: `uv pip
+install nvidia-dali-cuda130`. What a Xeon Gold 6240 and an RTX 2080 Ti gave is in
+`results/*-xeon6240*.json`, not in the tables here: three builds of polars-cv against one
+another and against these libraries, on 16 cores, one core and the whole machine.
 
 ### Earlier results: 4-vCPU Linux container, polars-cv 0.38.0
 
@@ -639,6 +647,7 @@ code is in [`bench/workloads.py`](bench/workloads.py).
 | `opencv` / `opencv-mp` | `cv2.imdecode`/`imread` (EXIF orientation off, as PIL), `cv2.resize(INTER_LINEAR)`, `cvtColor`, `imencode`. w3 uses `cv2.img_hash.pHash` (opencv-contrib). Workers call `cv2.setNumThreads(1)`. |
 | `torchvision` | A `Dataset` + `DataLoader(batch_size=64, num_workers=N)` (0 workers at 1 thread), `torchvision.io.decode_image`, transforms v2 `Resize(antialias=True)`/`Grayscale`, `encode_jpeg`. |
 | `torchvision-mps` | The CPU decodes in a thread pool (`decode_image`), and each image is copied to Apple's GPU, where v2's `resize`, `resized_crop` and `center_crop` run on it in float32; what follows, and the copy back, takes 64 images together. w2 encodes on the CPU (`encode_jpeg`). |
+| `torchvision-cuda` | The same jobs on an NVIDIA GPU, 64 or 128 images to a batch, whichever is faster for the job. The CPU decodes in a thread pool, whose threads also copy each image to the GPU, and encodes w2's thumbnails; results come back through three page-locked buffers that are used in turn. nvJPEG can do both (`BENCH_CUDA_DECODE=gpu`, `BENCH_CUDA_ENCODE=gpu`): through torchvision it decodes on one thread where the GPU has no JPEG engine, with pixels up to 3 levels from libjpeg-turbo's, and stores colour in full. |
 | `daft` | The native runner (`set_runner_native(num_threads=N)`), each frame split into 64-row partitions (`into_batches(64)`), with `decode_image`, `resize`, `convert_image`, `crop`, `image_hash`, and `download` for paths. w3 groups with Daft's `groupby`. A step Daft has no function for is a `@daft.func`, as its users write it: prep's aspect-keeping resize, crop and normalisation (PIL inside), and curate's brightness and blur score (NumPy inside, on a BT.601 gray). |
 | `hf-datasets` | A memory-mapped `Dataset` with an `Image()` feature and `map(batched=True, num_proc=N)` calling PIL ([`bench/hf.py`](bench/hf.py), the same call as the workflows'), its output written to memory-mapped cache files, caching disabled. w3 groups with `to_polars()`. w4 returns raw bytes and a shape, which avoids the per-element NumPy formatter. |
 
@@ -748,7 +757,10 @@ max 3); the installed version decides which bound applies.
   kernel killing other processes or hanging. The 50k run used a 12 GiB cap
   on a 15.7 GiB machine.
 - **Memory.** Peak memory of the process plus all its workers, sampled every
-  50 ms during the timed runs. On Linux it is **PSS**, from
+  50 ms during one more run after the timed ones: on Linux reading it holds up a
+  process with gigabytes in small pages by 10% to 18%. (The results files of the
+  M4 Max and of the older machine were made with the samples taken in the timed
+  runs.) On Linux it is **PSS**, from
   `/proc/<pid>/smaps_rollup`: a shared page is split between the processes
   that map it, so forked workers are not charged for the parent's memory once
   each, as summed RSS would charge them. macOS has no PSS. There it is the
@@ -773,8 +785,8 @@ max 3); the installed version decides which bound applies.
 - **Two machines.** The current numbers are from a 14-core Apple M4 Max laptop
   in use, the older w1–w4 tables from a 4-vCPU cloud container (Intel Xeon @
   2.80GHz, 15 GiB) and a polars-cv from before most of its speed-ups. The current
-  polars-cv has not been timed on x86-64 or on an ARM server, and its fastest JPEG
-  decode runs on Apple silicon alone. The best of two runs reduces what the laptop's
+  polars-cv on x86-64 is in `results/*-xeon6240*.json` alone. It has not been timed on
+  an ARM server, and its fastest JPEG decode runs on Apple silicon alone. The best of two runs reduces what the laptop's
   other processes do to a cell, but cannot rule it out.
 - **OpenCV does less work in w1, w2 and w4.** `INTER_LINEAR` samples 2×2 pixels
   without antialiasing when downscaling, which is cheaper and visibly aliased
