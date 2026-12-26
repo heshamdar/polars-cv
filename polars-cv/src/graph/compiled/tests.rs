@@ -1054,6 +1054,44 @@ fn scalar_ops_run_in_place_on_an_owned_buffer() {
     );
 }
 
+/// An `array` sink's rows are written into the column as they are computed: a call
+/// holds the column and one row, not every row until the last is done.
+#[test]
+fn array_rows_do_not_wait_for_the_column() {
+    const ROWS: usize = 6;
+    let elems = 64 * 48 * 3;
+    let blob = ViewBuffer::from_vec_with_shape(vec![3u8; elems], vec![64, 48, 3]).to_blob();
+    let mut rows = vec![Some(blob); ROWS];
+    rows[2] = None;
+    let input = Series::new("a".into(), rows);
+    let graph = r#"{"version": 2,
+        "nodes": {"n0": {"input": {"decode": {"column": 0, "source": {"format": "blob", "dtype": "u8"}}},
+                         "ops": [{"op": "cast", "dtype": "f32"}, {"op": "scale", "factor": 2.0},
+                                 {"op": "transpose", "axes": [2, 0, 1]}]}},
+        "outputs": {"_output": {"node": "n0", "sink": {"format": "array", "shape": [3, 64, 48]}}}}"#;
+    let compiled = CompiledGraph::compile_json(graph).unwrap();
+    // On this thread alone, which is the one that is counted.
+    let _alone = crate::row_split::exclusive_pool();
+    let was = crate::row_split::set_enabled(false);
+    let (out, peak) = crate::test_alloc::peak_large_allocations(elems * 4, || {
+        compiled.execute_without_credentials(std::slice::from_ref(&input))
+    });
+    crate::row_split::set_enabled(was);
+    let out = out.unwrap();
+    assert!(
+        peak <= 2,
+        "{peak} of the column and its rows were alive at once"
+    );
+    assert_eq!(out.null_count(), 1);
+    let flat = out.array().unwrap().get_inner();
+    let flat = flat.array().unwrap().get_inner();
+    let flat = flat.array().unwrap().get_inner();
+    let values: Vec<_> = flat.f32().unwrap().into_no_null_iter().collect();
+    assert_eq!(values.len(), ROWS * elems);
+    let row = |r: usize| &values[r * elems..(r + 1) * elems];
+    assert!((0..ROWS).all(|r| row(r).iter().all(|&v| v == if r == 2 { 0.0 } else { 6.0 })));
+}
+
 /// A buffer several nodes read goes to the last of them as its own: that
 /// reader writes it in place unless another output still views its storage,
 /// and it is freed with that reader's work, not at the end of the row. The

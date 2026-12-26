@@ -193,7 +193,10 @@ copies, made by the kernel rather than the planner. (Its other dtypes read
 any layout: i8/i16 through their cast to f32, the 32/64-bit integers and f64
 through the f64 resampler's one read; nearest packs as fir does.)
 What a view costs each op is counted by `polars-cv/src/graph/copy_census.rs`,
-which also holds each op's declared effect to the copies it pays.
+which also holds each op's declared effect to the copies it pays. What a whole
+pipeline allocates, from the file to the column, and what for, is in
+`polars-cv/tests/golden/copy_trail.md`, written by `copy_trail.rs` beside it: a
+new image-sized allocation fails there until it is listed with its reason.
 
 ### Operation Categories
 

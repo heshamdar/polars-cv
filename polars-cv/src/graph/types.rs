@@ -124,6 +124,9 @@ pub(crate) enum RowResult {
     TypedList(Option<ViewBuffer>),
     /// Typed fixed-size array for "array" sink (fixed shape, preserves dtype).
     TypedArray(Option<ViewBuffer>),
+    /// A row of an "array" sink whose values are in the column already
+    /// ([`ArrayValues`](super::encode::ArrayValues)).
+    Placed,
     /// Numpy/Torch struct output (zero-copy ViewBuffer ownership transfer),
     /// as `OutputValue::NumpyStruct`.
     NumpyStruct(Option<ViewBuffer>),
@@ -152,6 +155,7 @@ impl RowResult {
             RowResult::Contours(_) => "Contours",
             RowResult::TypedList(_) => "TypedList",
             RowResult::TypedArray(_) => "TypedArray",
+            RowResult::Placed => "Placed",
             RowResult::NumpyStruct(_) => "NumpyStruct",
             RowResult::HistogramBuckets(_) => "HistogramBuckets",
             RowResult::Long(_) => "Long",

@@ -22,6 +22,8 @@ pub(crate) mod sink_kind;
 #[cfg(test)]
 mod copy_census;
 #[cfg(test)]
+mod copy_trail;
+#[cfg(test)]
 mod window_parity;
 
 pub(crate) mod decode;
