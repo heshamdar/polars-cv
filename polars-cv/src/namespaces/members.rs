@@ -339,7 +339,12 @@ impl<const N: usize> MemberOutput for [f64; N] {
     ) -> PolarsResult<Box<dyn Array>> {
         let len = values.len() / N;
         let dtype = elem.to_arrow(CompatLevel::newest());
-        let values = PrimitiveArray::from_vec(values).boxed();
+        // A null member's values are null too, as its fields are in a struct:
+        // `arr.get` of Polars 2.0 reads them whatever the member is.
+        let each: Option<Bitmap> = validity
+            .as_ref()
+            .map(|bits| bits.iter().flat_map(|bit| [bit; N]).collect());
+        let values = PrimitiveArray::from_vec(values).with_validity(each).boxed();
         Ok(FixedSizeListArray::try_new(dtype, len, values, validity)?.boxed())
     }
 }
@@ -688,6 +693,23 @@ mod tests {
         let members = [3, 0, 2, 1, 0].map(|holes| Some(square(holes as f64, holes)));
         let input = column(vec![Some(members.to_vec())], Arity::Set);
         assert!(starts(&input, "raise").unwrap().equals_missing(&input));
+    }
+
+    /// A null result's numbers are null as well, in a struct and in an array:
+    /// a reader that looks at them alone finds no stand-in 0.
+    #[test]
+    fn a_null_result_holds_no_numbers() {
+        let rows = || vec![Some(vec![Some([1.0, 2.0])]), None];
+        let pairs = <[f64; 2]>::column("p".into(), rows(), Arity::Single, &<[f64; 2]>::dtype());
+        let pairs = pairs.unwrap();
+        let inner = pairs.array().unwrap().get_inner();
+        assert_eq!((inner.len(), inner.null_count()), (4, 2));
+
+        let rows = vec![Some(vec![Some(Point::new(1.0, 2.0))]), None];
+        let points = Point::column("p".into(), rows, Arity::Single, &Point::dtype()).unwrap();
+        for field in points.struct_().unwrap().fields_as_series() {
+            assert_eq!(field.null_count(), 1);
+        }
     }
 
     /// What a member-wise call allocates does not grow with its rows, but for
