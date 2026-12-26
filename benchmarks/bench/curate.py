@@ -160,7 +160,7 @@ def _read(item: Any) -> bytes:
 
 
 def polars_cv_job(
-    source: str, items: list, ids: list[int], engine: str, out: Path
+    source: str, items: list, ids: list[int], engine: Any, out: Path
 ) -> Job:
     """One lazy query: read the bytes once, then header facts and one decode
     shared by the three pixel features (a multi-output sink)."""

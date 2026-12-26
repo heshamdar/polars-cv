@@ -7,7 +7,7 @@ requires-python = ">=3.12,<3.13"
 # polars-cv is the published wheel (what users install, release-optimised),
 # not the local checkout.
 dependencies = [
-    "polars-cv==0.43.0",
+    "polars-cv==0.44.0",
     "polars>=2.0",
     "numpy>=2.0",
     "pillow>=11",

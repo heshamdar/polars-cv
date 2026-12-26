@@ -37,6 +37,7 @@ from __future__ import annotations
 import io
 import multiprocessing as mp
 import os
+import sys
 import tempfile
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -47,7 +48,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from bench import crops, curate, prep
+from bench import crops, curate, mps, prep
 from bench.data import images_parquet
 
 WORKLOADS = ("w1", "w2", "w3", "w4", "prep", "curate", "crops")
@@ -72,6 +73,7 @@ LIBRARIES = (
     "opencv-mp",
     "opencv-threads",
     "torchvision",
+    "torchvision-mps",
     "daft",
     "hf-datasets",
 )
@@ -174,6 +176,15 @@ if not PCV_HAS_ROW_PARALLELISM_SWITCH:
         )
 
 
+#: torchvision on Apple's GPU (``bench/mps.py``).
+HAS_MPS = sys.platform == "darwin"
+for _w in WORKLOADS:
+    if not HAS_MPS:
+        NOT_APPLICABLE[("torchvision-mps", _w)] = "Apple's GPU is in a Mac"
+    elif ("torchvision", _w) in NOT_APPLICABLE:
+        NOT_APPLICABLE[("torchvision-mps", _w)] = NOT_APPLICABLE[("torchvision", _w)]
+
+
 class NotApplicable(Exception):
     """This library has no way to run this workload as specified."""
 
@@ -215,16 +226,27 @@ def thumb_size(w: int, h: int, limit: int = THUMB) -> tuple[int, int]:
 # --- polars-cv ----------------------------------------------------------------
 
 
+def _polars_cv_engine(library: str) -> Any:
+    """The engine of a polars-cv library, with the plugin's row pool set for it
+    (process-wide, and each cell is its own process). Streaming runs with the
+    small morsels polars-cv's guide advises for images
+    (``polars_cv.StreamingEngine``), where the installed version has them: not
+    0.44.0 and earlier."""
+    import polars_cv
+
+    engine, row_parallelism = POLARS_CV_MODES[library]
+    if not row_parallelism:
+        polars_cv.set_row_parallelism(False)
+    if engine == "streaming" and hasattr(polars_cv, "StreamingEngine"):
+        return polars_cv.StreamingEngine()
+    return engine
+
+
 def _polars_cv(workload: str, source: str, m: pl.DataFrame, library: str) -> Job:
     from polars_cv import Pipeline, numpy_from_column
 
-    engine, row_parallelism = POLARS_CV_MODES[library]
+    engine = _polars_cv_engine(library)
     resize_filter = "linear" if library in LINEAR_RESIZE else "bilinear"
-    if not row_parallelism:
-        # Process-wide, and each cell is its own process.
-        import polars_cv
-
-        polars_cv.set_row_parallelism(False)
 
     items = load_items(m, source)
     df = pl.DataFrame({"id": m["id"], "src": items}).hstack(m.select(PARAMS))
@@ -862,6 +884,9 @@ def prepare(
         return _per_image(library, CV_FNS, workload, source, manifest, threads)
     if library == "torchvision":
         return _torchvision(workload, source, manifest, threads)
+    if library == "torchvision-mps":
+        items = load_items(manifest, source)
+        return mps.job(workload, items, _params(manifest), threads)
     if library == "daft":
         return _daft(workload, source, manifest, threads)
     if library == "hf-datasets":
@@ -872,14 +897,12 @@ def prepare(
 def _prep(library: str, source: str, m: pl.DataFrame, threads: int) -> Job:
     items = images_parquet(m) if source == "parquet" else load_items(m, source)
     if library.startswith("polars-cv"):
-        engine, row_parallelism = POLARS_CV_MODES[library]
-        if not row_parallelism:
-            import polars_cv
-
-            polars_cv.set_row_parallelism(False)
+        engine = _polars_cv_engine(library)
         return prep.polars_cv_job(source, items, engine)
     if library == "torchvision":
         return prep.torchvision_job(source, items, threads)
+    if library == "torchvision-mps":
+        return mps.prep_job(source, items, threads)
     if library == "daft":
         return prep.daft_job(source, items, threads)
     if library == "hf-datasets":
@@ -892,11 +915,7 @@ def _prep(library: str, source: str, m: pl.DataFrame, threads: int) -> Job:
 
 def _crops(library: str, source: str, m: pl.DataFrame, threads: int) -> Job:
     if library.startswith("polars-cv"):
-        engine, row_parallelism = POLARS_CV_MODES[library]
-        if not row_parallelism:
-            import polars_cv
-
-            polars_cv.set_row_parallelism(False)
+        engine = _polars_cv_engine(library)
         return crops.polars_cv_job(source, m, engine)
     if library in ("pil", "pil-mp", "opencv", "opencv-mp", "opencv-threads"):
         if library.startswith("opencv"):
@@ -913,6 +932,8 @@ def _crops(library: str, source: str, m: pl.DataFrame, threads: int) -> Job:
         return crops.per_image_job(fn, source, m, pool_map)
     if library == "torchvision":
         return crops.torchvision_job(source, m, threads)
+    if library == "torchvision-mps":
+        return mps.crops_job(source, m, threads)
     if library == "daft":
         return crops.daft_job(source, m, threads)
     if library == "hf-datasets":
@@ -928,11 +949,7 @@ def _curate(library: str, source: str, m: pl.DataFrame, threads: int) -> Job:
     DATA_TMP.mkdir(parents=True, exist_ok=True)
     out = DATA_TMP / f"curate-{library}.parquet"
     if library.startswith("polars-cv"):
-        engine, row_parallelism = POLARS_CV_MODES[library]
-        if not row_parallelism:
-            import polars_cv
-
-            polars_cv.set_row_parallelism(False)
+        engine = _polars_cv_engine(library)
         return curate.polars_cv_job(source, items, ids, engine, out)
     if library == "daft":
         return curate.daft_job(source, items, ids, threads, out)

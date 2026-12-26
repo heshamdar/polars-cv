@@ -56,7 +56,7 @@ def _gather(rows: list[int], crops: list[np.ndarray], n: int) -> np.ndarray:
 # --- polars-cv --------------------------------------------------------------------
 
 
-def polars_cv_job(source: str, m: pl.DataFrame, engine: str) -> Job:
+def polars_cv_job(source: str, m: pl.DataFrame, engine: Any) -> Job:
     """``crops()`` where the installed polars-cv has it, else one pipeline per
     annotation (0.42)."""
     from polars_cv import Pipeline
@@ -73,7 +73,7 @@ def _image_sources(source: str, paths: list[str]) -> tuple[list, str, dict]:
     return paths, "file_path", {"allowed_roots": ["*"]}
 
 
-def _polars_cv_crops(source: str, m: pl.DataFrame, engine: str) -> Job:
+def _polars_cv_crops(source: str, m: pl.DataFrame, engine: Any) -> Job:
     """One row per image with its boxes as a bbox list: ``crops()`` decodes it
     once and returns its ``[K, 128, 128, 3]`` stack (``tensor`` sink), placed
     in annotation order. RGB comes from ``source(channels="rgb")`` where the
@@ -133,7 +133,7 @@ def _polars_cv_crops(source: str, m: pl.DataFrame, engine: str) -> Job:
     return job
 
 
-def _polars_cv_per_object(source: str, m: pl.DataFrame, engine: str) -> Job:
+def _polars_cv_per_object(source: str, m: pl.DataFrame, engine: Any) -> Job:
     """A lazy query over the annotation rows: one crop-and-resize pipeline
     each, reading the image named in the row. Grayscale images take a second
     pipeline that converts gray to RGB first (no "decode as RGB" in 0.42)."""

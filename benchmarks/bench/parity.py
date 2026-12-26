@@ -345,8 +345,9 @@ _tol(
     worst_image_mean_abs=12.5,
 )
 
+_TV = ("torchvision", "torchvision-mps") if workloads.HAS_MPS else ("torchvision",)
 _tol(
-    ("torchvision",),
+    _TV,
     "w1",
     "torchvision's antialiased bilinear rounds differently",
     shape_mismatch=0,
@@ -365,7 +366,18 @@ _tol(
     worst_image_mean_abs=1.0,
 )
 _tol(
-    ("torchvision",),
+    _TV[1:],
+    "w2",
+    "libjpeg-turbo on both sides; the GPU resizes in float32 and rounds once, PIL "
+    "after each pass, and the JPEG encode widens a difference of one level",
+    count_mismatch=0,
+    channel_mismatch=0,
+    dims_max=0,
+    mean_abs=1.0,
+    worst_image_mean_abs=1.5,
+)
+_tol(
+    _TV,
     "w4",
     "torchvision's antialiased bilinear rounds differently",
     shape_mismatch=0,
@@ -514,6 +526,28 @@ _tol(
     mean_abs=1.5,
     worst_crop_mean_abs=8.0,
     p99_abs=15,
+)
+
+
+_ONE_ROUNDING = "the GPU resizes in float32, PIL rounds to a level after each pass"
+_tol(
+    _TV[1:],
+    "prep",
+    _ONE_ROUNDING,
+    shape_mismatch=0,
+    mean_abs=0.35,
+    worst_image_mean_abs=0.4,
+    p99_abs=1,
+    max_abs=2,
+)
+_tol(
+    _TV[1:],
+    "crops",
+    _ONE_ROUNDING,
+    **_CROPS,
+    mean_abs=0.3,
+    worst_crop_mean_abs=0.4,
+    p99_abs=2,
 )
 
 
