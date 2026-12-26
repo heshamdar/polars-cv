@@ -1376,7 +1376,9 @@ fn static_ops_are_precompiled_and_dynamic_are_not() {
         OpResolver::Dynamic(op) => {
             let mut slots = Vec::new();
             op.visit_inputs(&mut |name, input| slots.push((name, input)));
-            assert_eq!(slots, [("factor", view_buffer::mode::RowInput::Slot(1))]);
+            let factor =
+                view_buffer::mode::RowInput::Value(1, view_buffer::naming::WireKind::Float);
+            assert_eq!(slots, [("factor", factor)]);
         }
         _ => panic!("expected a dynamic typed op"),
     }

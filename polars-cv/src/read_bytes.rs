@@ -42,8 +42,21 @@ pub struct ReadBytesKwargs {
     pub allowed_roots: Option<Vec<String>>,
 }
 
+fn path_column(dtype: &DataType) -> PolarsResult<()> {
+    polars_ensure!(
+        matches!(dtype, DataType::String | DataType::Null),
+        ComputeError: "read_bytes() expects a String column of paths, got {}", dtype
+    );
+    Ok(())
+}
+
+fn bytes_output(fields: &[Field]) -> PolarsResult<Field> {
+    path_column(fields[0].dtype())?;
+    Ok(Field::new(fields[0].name().clone(), DataType::Binary))
+}
+
 /// Read each path's bytes into a `Binary` column, without decoding.
-#[polars_expr(output_type=Binary)]
+#[polars_expr(output_type_func=bytes_output)]
 fn read_file_bytes(inputs: &[Series], kwargs: ReadBytesKwargs) -> PolarsResult<Series> {
     let input = &inputs[0];
     let name = input.name().clone();
@@ -69,12 +82,8 @@ fn read_file_bytes(inputs: &[Series], kwargs: ReadBytesKwargs) -> PolarsResult<S
         return Ok(Series::full_null(name, input.len(), &DataType::Binary));
     }
 
-    let ca = input.str().map_err(|_| {
-        polars_err!(ComputeError:
-            "read_bytes() expects a String column of paths, got {:?}",
-            input.dtype()
-        )
-    })?;
+    path_column(input.dtype())?;
+    let ca = input.str()?;
 
     // The same fetch window as the `file_path` source: remote rows fetch
     // ahead as the column is read, local ones are read per row.

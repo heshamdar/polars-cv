@@ -472,18 +472,49 @@ impl Source {
         Some(routed)
     }
 
-    /// What the planner can refuse of an `auto` source from its column's
-    /// dtype alone: a channel layout other than the stored one over a column
-    /// that routes to no image decode. [`route`](Self::route) refuses it per
-    /// batch too, including over the binary column holding VIEW blobs, which
-    /// only its bytes reveal.
+    /// Refuse a column no row of which this source could read, from its type
+    /// alone, as the query is planned. It is the column's error and not a
+    /// row's, so it raises under every `on_error`: a wrong column is never a
+    /// column of nulls. (A column of nulls, of no type, is.)
+    ///
+    /// An `auto` source is checked as the format it routes to. What only the
+    /// bytes reveal, such as a channel layout asked of a binary column that
+    /// holds VIEW blobs, [`route`](Self::route) refuses per batch.
     pub fn check_column(&self, column: &DataType) -> Result<(), String> {
-        let empty = Series::new_empty(polars::prelude::PlSmallStr::EMPTY, column);
-        match self.route_by_column(&empty) {
-            Some(Ok(routed)) => self.keeps_channels(routed).map(drop),
-            // An unroutable column is each batch's error, under `on_error`.
-            Some(Err(_)) | None => Ok(()),
+        let (expected, ok) = match self {
+            _ if *column == DataType::Null => return Ok(()),
+            Source::Auto { .. } => {
+                let empty = Series::new_empty(polars::prelude::PlSmallStr::EMPTY, column);
+                return match self.route_by_column(&empty) {
+                    Some(routed) => self.keeps_channels(routed?)?.check_column(column),
+                    None => Ok(()),
+                };
+            }
+            Source::List { .. } | Source::Array { .. } => {
+                return crate::graph::decode::check_grid_type(column, self.dtype())
+            }
+            Source::Contour { .. } => {
+                return crate::namespaces::columns::check_column_type(
+                    view_buffer::mode::ColumnKind::Contours,
+                    column,
+                )
+            }
+            Source::Blob { .. } | Source::ImageBytes { .. } | Source::Raw { .. } => {
+                ("a Binary", *column == DataType::Binary)
+            }
+            Source::FilePath { .. } => ("a String", *column == DataType::String),
+            Source::Tensor { .. } => (
+                "a tensor (the struct sink(\"tensor\") writes)",
+                *column == crate::output::numpy_output_dtype(),
+            ),
+        };
+        if ok {
+            return Ok(());
         }
+        Err(format!(
+            "source(\"{}\") reads {expected} column, got {column}",
+            self.name()
+        ))
     }
 
     /// Whether the element dtype and rank are resolved from the input column's
@@ -746,8 +777,8 @@ mod tests {
         assert!(err.contains("as 'list'"), "{err}");
         assert!(auto.check_column(&DataType::Binary).is_ok());
         assert!(auto.check_column(&DataType::String).is_ok());
-        // An unroutable column stays each batch's error, as without it.
-        assert!(auto.check_column(&DataType::Int32).is_ok());
+        assert!(auto.check_column(&DataType::Int32).is_err());
+        assert!(auto.check_column(&DataType::Null).is_ok());
         // The stored layout routes anywhere, as before.
         let stored = parse(serde_json::json!({"format": "auto"})).unwrap();
         assert!(stored.check_column(&list).is_ok());

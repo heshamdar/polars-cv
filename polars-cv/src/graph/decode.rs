@@ -479,6 +479,28 @@ fn dtype_from_polars_datatype(dt: &DataType) -> Option<view_buffer::DType> {
         other => dtype_from_polars_leaf(other),
     }
 }
+/// Refuse a column of type `dt` no row of which is a grid of values: one that
+/// is not nested, or whose values have no element type where none is declared.
+pub(crate) fn check_grid_type(
+    dt: &DataType,
+    declared: Option<view_buffer::DType>,
+) -> Result<(), String> {
+    let (leaf, sizes) = crate::graph::compiled::peel_nesting(dt);
+    if sizes.is_empty() {
+        return Err(format!(
+            "expected a List or Array column of numbers, got {dt}"
+        ));
+    }
+    if declared.is_none() && leaf != DataType::Null && dtype_from_polars_leaf(&leaf).is_none() {
+        return Err(no_element_type(dt));
+    }
+    Ok(())
+}
+
+fn no_element_type(dt: &DataType) -> String {
+    format!("Cannot infer dtype from Polars type {dt:?}. Please specify dtype explicitly.")
+}
+
 /// Decode a Polars List or Array value at a specific row into a ViewBuffer.
 ///
 /// Uses zero-copy when the data is contiguous (FixedSizeList/Array types),
@@ -497,12 +519,7 @@ pub(crate) fn decode_list_or_array_source(
     let dtype = if let Some(dtype) = dtype {
         dtype
     } else {
-        dtype_from_polars_datatype(series.dtype()).ok_or_else(|| {
-            format!(
-                "Cannot infer dtype from Polars type {:?}. Please specify dtype explicitly.",
-                series.dtype()
-            )
-        })?
+        dtype_from_polars_datatype(series.dtype()).ok_or_else(|| no_element_type(series.dtype()))?
     };
     if let Some(result) = try_decode_array_zero_copy(series, row_idx, dtype)? {
         return Ok(Some(result));

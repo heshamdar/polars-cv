@@ -14,7 +14,7 @@ use polars::prelude::*;
 use pyo3_polars::derive::polars_expr;
 use view_buffer::geometry::contour::{BoundingBox, Contour};
 use view_buffer::geometry::pairwise;
-use view_buffer::mode::Wire;
+use view_buffer::mode::{ColumnKind, RowInput, Wire};
 
 use crate::namespaces::arity::{Arity, ContourOutput};
 use crate::namespaces::columns::BBoxColumn;
@@ -22,18 +22,22 @@ use crate::namespaces::contour::{
     correspond_rows, correspondence_output_type, pairwise_iou_output_type, pairwise_rows,
 };
 use crate::namespaces::fns::BBoxFn;
-use crate::namespaces::params::{parsed_as_another, GeomKwargs, GeomParams};
+use crate::namespaces::params::{
+    column_error, output_field, parsed_as_another, GeomKwargs, GeomParams,
+};
 use crate::namespaces::schema::{bbox_anyvalue, bbox_struct_dtype, contour_struct_dtype};
+use crate::params::check_input_type;
 
 /// The declared type of a per-box accessor whose result per box is `elem`.
-fn bbox_field(input_fields: &[Field], name: &'static str, elem: DataType) -> PolarsResult<Field> {
-    let input = input_fields
-        .first()
-        .ok_or_else(|| polars_err!(ComputeError: "{} takes a bbox column", name))?;
-    Ok(Field::new(
-        input.name().clone(),
-        Arity::of_bboxes(input.dtype()).wrap(elem),
-    ))
+fn bbox_field(
+    fields: &[Field],
+    kwargs: GeomKwargs,
+    name: &str,
+    elem: DataType,
+) -> PolarsResult<Field> {
+    output_field::<BBoxFn<Wire>>(fields, kwargs, name, |inputs| {
+        Ok(Arity::of_bboxes(&inputs[0]).wrap(elem))
+    })
 }
 
 /// Run `compute` on every box of every row, keeping the column's arity.
@@ -72,11 +76,11 @@ macro_rules! bbox_accessor {
         parse $var:ident $({ $($field:ident),* })?;
         |$b:ident, $params:ident, $row:ident| $body:expr
     ) => {
-        fn $out_ty(input_fields: &[Field]) -> PolarsResult<Field> {
-            bbox_field(input_fields, stringify!($name), $elem)
+        fn $out_ty(fields: &[Field], kwargs: GeomKwargs) -> PolarsResult<Field> {
+            bbox_field(fields, kwargs, stringify!($name), $elem)
         }
         $(#[$meta])*
-        #[polars_expr(output_type_func=$out_ty)]
+        #[polars_expr(output_type_func_with_kwargs=$out_ty)]
         fn $name(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
             let (op, geom_params) =
                 GeomParams::parse::<BBoxFn<Wire>>(inputs, kwargs, stringify!($name))?;
@@ -210,14 +214,13 @@ bbox_accessor! {
     }
 }
 
-fn bbox_nms_output_type(input_fields: &[Field]) -> PolarsResult<Field> {
-    let input = input_fields
-        .first()
-        .ok_or_else(|| polars_err!(ComputeError: "bbox_nms takes a bbox column"))?;
-    Ok(Field::new(
-        input.name().clone(),
-        DataType::List(Box::new(DataType::UInt32)),
-    ))
+fn bbox_nms_output_type(fields: &[Field], kwargs: GeomKwargs) -> PolarsResult<Field> {
+    output_field::<BBoxFn<Wire>>(fields, kwargs, "bbox_nms", |inputs| {
+        // The one box function of a set as a whole.
+        check_input_type(RowInput::Column(0, ColumnKind::BBoxSet), &inputs[0])
+            .map_err(|e| column_error(format!("bbox_nms: {e}")))?;
+        Ok(DataType::List(Box::new(DataType::UInt32)))
+    })
 }
 
 /// Greedy non-maximum suppression over each row's box set: the kept
@@ -227,7 +230,7 @@ fn bbox_nms_output_type(input_fields: &[Field]) -> PolarsResult<Field> {
 /// present: a null box in the set would shift them, and is refused, as is a
 /// score list of another length, a null or non-finite score, or a threshold
 /// outside [0, 1].
-#[polars_expr(output_type_func=bbox_nms_output_type)]
+#[polars_expr(output_type_func_with_kwargs=bbox_nms_output_type)]
 fn bbox_nms(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     const NAME: &str = "bbox_nms";
     let (op, params) = GeomParams::parse::<BBoxFn<Wire>>(inputs, kwargs, NAME)?;
@@ -239,13 +242,6 @@ fn bbox_nms(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
         return Err(parsed_as_another(NAME));
     };
     let series = &inputs[0];
-    if Arity::of_bboxes(series.dtype()) != Arity::Set {
-        polars_bail!(ComputeError:
-            "nms takes a set of boxes per row (List[BBOX_SCHEMA]); this column holds \
-             one box per row. Group the boxes into a list first (`.implode()` over \
-             an image's rows)."
-        );
-    }
     let boxes = BBoxColumn::new(series);
     let score_lists = params
         .column(scores)
@@ -301,8 +297,12 @@ fn bbox_nms(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     )
 }
 
+fn bbox_pairwise_iou_type(fields: &[Field], kwargs: GeomKwargs) -> PolarsResult<Field> {
+    pairwise_iou_output_type::<BBoxFn<Wire>>(fields, kwargs, "bbox_pairwise_iou")
+}
+
 /// Pairwise IoU matrix between two sets of bounding boxes.
-#[polars_expr(output_type_func=pairwise_iou_output_type)]
+#[polars_expr(output_type_func_with_kwargs=bbox_pairwise_iou_type)]
 fn bbox_pairwise_iou(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     const NAME: &str = "bbox_pairwise_iou";
     let (op, params) = GeomParams::parse::<BBoxFn<Wire>>(inputs, kwargs, NAME)?;
@@ -321,11 +321,15 @@ fn bbox_pairwise_iou(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Seri
     )
 }
 
+fn bbox_correspond_type(fields: &[Field], kwargs: GeomKwargs) -> PolarsResult<Field> {
+    correspondence_output_type::<BBoxFn<Wire>>(fields, kwargs, "bbox_correspond")
+}
+
 /// One-to-one correspondence between two bbox sets by overlap.
 ///
 /// The bbox half of `contour_correspond`, sharing its driver so the two
 /// cannot disagree about the rule, the threshold, the order or the output.
-#[polars_expr(output_type_func=correspondence_output_type)]
+#[polars_expr(output_type_func_with_kwargs=bbox_correspond_type)]
 fn bbox_correspond(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     const NAME: &str = "bbox_correspond";
     let (op, params) = GeomParams::parse::<BBoxFn<Wire>>(inputs, kwargs, NAME)?;

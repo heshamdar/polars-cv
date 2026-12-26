@@ -362,7 +362,7 @@ pub(super) fn prepare_graph_params(graph: &mut UnifiedGraph) -> PolarsResult<usi
         if let NodeInput::Decode { column, source } = &node.input {
             inputs = inputs.max(column + 1);
             source.visit_inputs(&mut |_, input| {
-                if let view_buffer::mode::RowInput::Slot(slot) = input {
+                if let Some(slot) = input.slot() {
                     inputs = inputs.max(slot + 1);
                 }
             });
@@ -519,26 +519,50 @@ pub(crate) fn planned_node_states(
             NodeInput::Decode { column, source } => {
                 let state = crate::plan::source_state(source);
                 match input_dtypes.get(*column) {
-                    Some(dt) if source.resolves_from_column() => {
-                        source
-                            .check_column(dt)
-                            .map_err(|e| polars_err!(ComputeError: "node '{}': {}", node_id, e))?;
-                        refine_by_column(state, dt)
+                    Some(dt) => {
+                        source.check_column(dt).map_err(|e| in_node(node_id, e))?;
+                        if source.resolves_from_column() {
+                            refine_by_column(state, dt)
+                        } else {
+                            state
+                        }
                     }
-                    _ => state,
+                    None => state,
                 }
             }
             NodeInput::Node(up) => states[up].clone(),
         };
         visit(node_id, None, &state)?;
         for (i, op) in node.ops.iter().enumerate() {
-            state = crate::plan::step(op, &state, &states)
-                .map_err(|e| polars_err!(ComputeError: "node '{}': {}", node_id, e))?;
+            check_op_inputs(op, input_dtypes).map_err(|e| in_node(node_id, e))?;
+            state = crate::plan::step(op, &state, &states).map_err(|e| in_node(node_id, e))?;
             visit(node_id, Some(i), &state)?;
         }
         states.insert(node_id.clone(), state);
     }
     Ok(states)
+}
+
+/// `error`, saying which node it is about.
+fn in_node(node_id: &str, error: String) -> PolarsError {
+    polars_err!(ComputeError: "node '{}': {}", node_id, error)
+}
+
+/// Refuse an input column `op` could read from no row, by its type
+/// ([`check_input_type`](crate::params::check_input_type)). Without columns,
+/// as `.sink()` checks a graph, there is nothing to refuse.
+fn check_op_inputs(op: &crate::catalog::TypedOp, input_dtypes: &[DataType]) -> Result<(), String> {
+    let mut refused = Ok(());
+    op.visit_inputs(&mut |field, input| {
+        let Some(dtype) = input.slot().and_then(|slot| input_dtypes.get(slot)) else {
+            return;
+        };
+        if refused.is_ok() {
+            refused = crate::params::check_input_type(input, dtype)
+                .map_err(|e| format!("{}: {field}: {e}", op.name()));
+        }
+    });
+    refused
 }
 
 /// A root's state with what its input column reveals: a `List`/`Array`
@@ -572,7 +596,7 @@ pub(super) fn refine_by_column(mut state: State, column: &DataType) -> State {
 
 /// Peel List/Array nesting: the leaf dtype, and each level's size, outermost
 /// first — `Some(n)` for a fixed-size `Array`, `None` for a `List`.
-pub(super) fn peel_nesting(dt: &DataType) -> (DataType, Vec<Option<usize>>) {
+pub(crate) fn peel_nesting(dt: &DataType) -> (DataType, Vec<Option<usize>>) {
     let (inner, size) = match dt {
         DataType::List(inner) => (inner, None),
         DataType::Array(inner, n) => (inner, Some(*n)),

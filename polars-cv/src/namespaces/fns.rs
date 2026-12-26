@@ -15,11 +15,16 @@
 use serde::Serialize;
 use view_buffer::geometry::contour::{BorderArc, BoxFormat, CoordOrder, Winding};
 use view_buffer::geometry::label::LabelRegionMode;
-use view_buffer::mode::{ColumnRef, Exec, Mode, OpDesc, Wire, WireOps};
+use view_buffer::mode::holds::{
+    BBoxes, Contours, Grid, Numbers, OneBBox, OneContour, OnePoint, Points, Text,
+};
+use view_buffer::mode::{ColumnKind, ColumnRef, Exec, Mode, OpDesc, Wire, WireOps};
 use view_buffer::ops::Reduction;
 use view_buffer::GeometryOp;
 
 use polars_cv_macros::Ops;
+
+use crate::namespaces::params::GeomFamily;
 
 /// The `.contour` accessor's functions that are not pipeline ops.
 #[derive(Debug, Clone, PartialEq, Ops)]
@@ -113,7 +118,7 @@ pub enum ContourFn<M: Mode = Exec> {
     #[op(name = "contour_iou", python = "iou", sample = {"other": {"$slot": 1}})]
     Iou {
         /// Another contour column to compare with.
-        other: ColumnRef,
+        other: ColumnRef<Contours>,
     },
     /// Compute Dice coefficient with another contour.
     ///
@@ -125,7 +130,7 @@ pub enum ContourFn<M: Mode = Exec> {
     #[op(name = "contour_dice", python = "dice", sample = {"other": {"$slot": 1}})]
     Dice {
         /// Another contour column to compare with.
-        other: ColumnRef,
+        other: ColumnRef<Contours>,
     },
     /// Compute Hausdorff distance to another contour.
     ///
@@ -143,7 +148,7 @@ pub enum ContourFn<M: Mode = Exec> {
          sample = {"other": {"$slot": 1}})]
     Hausdorff {
         /// Another contour column to compare with.
-        other: ColumnRef,
+        other: ColumnRef<Contours>,
     },
     /// The contour's points as plain coordinate pairs, for export — the
     /// inverse of ``polars_cv.geometry.contour_from_coords``. A contour with
@@ -223,13 +228,13 @@ pub enum ContourFn<M: Mode = Exec> {
          sample = {"other": {"$slot": 1}, "sample_step": 0.5})]
     BoundaryDistances {
         /// Another contour column to compare with.
-        other: ColumnRef,
+        other: ColumnRef<Contours>,
         /// Spacing of the points sampled along every edge, > 0; ``None``
         /// samples the vertices only (literal or expression).
         sample_step: Option<M::V<f64>>,
         /// A bbox column, the image frame: boundary not strictly inside it is
         /// not measured. A null frame row gives null.
-        frame: Option<ColumnRef>,
+        frame: Option<ColumnRef<OneBBox>>,
     },
     /// Boundary distances between two contour sets, each measured as one
     /// boundary: the union of its contours.
@@ -251,13 +256,13 @@ pub enum ContourFn<M: Mode = Exec> {
          sample = {"other": {"$slot": 1}, "sample_step": 0.5})]
     SetBoundaryDistances {
         /// Another contour (or contour-set) column to compare with.
-        other: ColumnRef,
+        other: ColumnRef<Contours>,
         /// Spacing of the points sampled along every edge, > 0; ``None``
         /// samples the vertices only (literal or expression).
         sample_step: Option<M::V<f64>>,
         /// A bbox column, the image frame: boundary not strictly inside it is
         /// not measured. A null frame row gives null.
-        frame: Option<ColumnRef>,
+        frame: Option<ColumnRef<OneBBox>>,
     },
     /// Test if contour contains a point.
     ///
@@ -268,7 +273,7 @@ pub enum ContourFn<M: Mode = Exec> {
          sample = {"point": {"$slot": 1}})]
     ContainsPoint {
         /// Point column to test.
-        point: ColumnRef,
+        point: ColumnRef<OnePoint>,
     },
     /// Compute full pairwise IoU matrix between contour sets.
     ///
@@ -278,7 +283,7 @@ pub enum ContourFn<M: Mode = Exec> {
          sample = {"other": {"$slot": 1}})]
     PairwiseIou {
         /// Ground-truth contour-set expression (`List[Contour]`).
-        other: ColumnRef,
+        other: ColumnRef<Contours>,
     },
     /// Pair each contour with at most one contour in *other*, by overlap.
     ///
@@ -304,14 +309,14 @@ pub enum ContourFn<M: Mode = Exec> {
          sample = {"other": {"$slot": 1}, "threshold": 0.5, "order": {"$slot": 2}})]
     Correspond {
         /// Contour-set expression to pair against (`List[Contour]`).
-        other: ColumnRef,
+        other: ColumnRef<Contours>,
         /// Minimum IoU for a pairing, in [0, 1]. Accepts a Polars expression
         /// for a per-row threshold.
         #[param(default = 0.5)]
         threshold: M::V<f64>,
         /// Optional per-row list of indices giving the visit sequence, a
         /// permutation of ``0..n``. Defaults to natural order.
-        order: Option<ColumnRef>,
+        order: Option<ColumnRef<Numbers>>,
     },
     /// Pair each contour with at most one contour in *other*, by coverage.
     ///
@@ -330,7 +335,7 @@ pub enum ContourFn<M: Mode = Exec> {
                    "order": {"$slot": 2}, "sample_step": 1.0})]
     CorrespondByCoverage {
         /// Contour-set expression to pair against (`List[Contour]`).
-        other: ColumnRef,
+        other: ColumnRef<Contours>,
         /// How far from this contour a target sample still counts as
         /// covered, in pixels, >= 0 (literal or expression).
         tolerance: M::V<f64>,
@@ -338,7 +343,7 @@ pub enum ContourFn<M: Mode = Exec> {
         #[param(default = 0.5)]
         threshold: M::V<f64>,
         /// Optional per-row visit order, a permutation of ``0..n``.
-        order: Option<ColumnRef>,
+        order: Option<ColumnRef<Numbers>>,
         /// Spacing of the samples taken along each target edge, > 0; ``None``
         /// samples its vertices only (literal or expression).
         sample_step: Option<M::V<f64>>,
@@ -361,7 +366,7 @@ pub enum ContourFn<M: Mode = Exec> {
          sample = {"image": {"$slot": 1}, "reduction": "mean", "region_mode": "bbox"})]
     LabelReduce {
         /// Image/array expression aligned by row with contour sets.
-        image: ColumnRef,
+        image: ColumnRef<Grid>,
         /// Aggregation over the pixels of each contour region: "sum", "mean",
         /// "min", "max" (default), "std", "median", "count", or a percentile
         /// "pNN" ("p90", "p62.5"). Accepts a Polars expression for a per-row
@@ -389,7 +394,7 @@ pub enum ContourFn<M: Mode = Exec> {
     Single {
         /// String expression aligned by row, quoted in the error to identify
         /// the row (an image id, say).
-        label: ColumnRef,
+        label: ColumnRef<Text>,
     },
 }
 
@@ -472,7 +477,7 @@ pub enum PointFn<M: Mode = Exec> {
     #[op(name = "point_distance", python = "distance", sample = {"other": {"$slot": 1}})]
     Distance {
         /// Another point column.
-        other: ColumnRef,
+        other: ColumnRef<Points>,
     },
     /// Compute Manhattan (L1) distance to another point.
     ///
@@ -482,7 +487,7 @@ pub enum PointFn<M: Mode = Exec> {
          sample = {"other": {"$slot": 1}})]
     ManhattanDistance {
         /// Another point column.
-        other: ColumnRef,
+        other: ColumnRef<Points>,
     },
     /// Compute the minimum distance from the point to the contour boundary.
     ///
@@ -492,7 +497,7 @@ pub enum PointFn<M: Mode = Exec> {
          sample = {"contour": {"$slot": 1}})]
     DistanceToContour {
         /// Contour column.
-        contour: ColumnRef,
+        contour: ColumnRef<OneContour>,
     },
     /// Compute the signed distance from the point to the contour boundary.
     ///
@@ -503,7 +508,7 @@ pub enum PointFn<M: Mode = Exec> {
          sample = {"contour": {"$slot": 1}})]
     SignedDistanceToContour {
         /// Contour column.
-        contour: ColumnRef,
+        contour: ColumnRef<OneContour>,
     },
     /// Find the nearest point on the contour boundary.
     ///
@@ -513,7 +518,7 @@ pub enum PointFn<M: Mode = Exec> {
          sample = {"contour": {"$slot": 1}})]
     NearestOnContour {
         /// Contour column.
-        contour: ColumnRef,
+        contour: ColumnRef<OneContour>,
     },
     /// Compute the angle from this point to another, in radians.
     ///
@@ -522,7 +527,7 @@ pub enum PointFn<M: Mode = Exec> {
     #[op(name = "point_angle_to", python = "angle_to", sample = {"other": {"$slot": 1}})]
     AngleTo {
         /// Target point column.
-        other: ColumnRef,
+        other: ColumnRef<Points>,
     },
     /// Rotate the point about an origin by an angle in radians.
     ///
@@ -536,7 +541,7 @@ pub enum PointFn<M: Mode = Exec> {
         angle: M::V<f64>,
         /// Point column to rotate about; the coordinate origin ``(0, 0)`` when
         /// omitted (or null in a row).
-        origin: Option<ColumnRef>,
+        origin: Option<ColumnRef<OnePoint>>,
     },
     /// Compute the midpoint between two points.
     ///
@@ -545,7 +550,7 @@ pub enum PointFn<M: Mode = Exec> {
     #[op(name = "point_midpoint", python = "midpoint", sample = {"other": {"$slot": 1}})]
     Midpoint {
         /// Another point column.
-        other: ColumnRef,
+        other: ColumnRef<Points>,
     },
     /// Linearly interpolate between this point and another.
     ///
@@ -555,7 +560,7 @@ pub enum PointFn<M: Mode = Exec> {
          sample = {"other": {"$slot": 1}, "t": 0.25})]
     Interpolate {
         /// Another point column.
-        other: ColumnRef,
+        other: ColumnRef<Points>,
         /// Interpolation parameter: 0 gives this point, 1 gives *other*
         /// (literal or expression).
         #[param(default = 0.5)]
@@ -568,7 +573,7 @@ pub enum PointFn<M: Mode = Exec> {
     #[op(name = "point_within_bbox", python = "within_bbox", sample = {"bbox": {"$slot": 1}})]
     WithinBbox {
         /// Bounding-box column.
-        bbox: ColumnRef,
+        bbox: ColumnRef<OneBBox>,
     },
 }
 
@@ -582,7 +587,7 @@ pub enum BBoxFn<M: Mode = Exec> {
     #[op(name = "bbox_pairwise_iou", python = "pairwise_iou", sample = {"other": {"$slot": 1}})]
     PairwiseIou {
         /// Ground-truth bounding-box set expression.
-        other: ColumnRef,
+        other: ColumnRef<BBoxes>,
     },
     /// Pair each box with at most one box in *other*, by IoU.
     ///
@@ -595,14 +600,14 @@ pub enum BBoxFn<M: Mode = Exec> {
          sample = {"other": {"$slot": 1}, "threshold": 0.5, "order": {"$slot": 2}})]
     Correspond {
         /// Bounding-box set expression to pair against.
-        other: ColumnRef,
+        other: ColumnRef<BBoxes>,
         /// Minimum IoU for a pairing, in [0, 1]. Accepts a Polars expression
         /// for a per-row threshold.
         #[param(default = 0.5)]
         threshold: M::V<f64>,
         /// Optional per-row list of indices giving the visit sequence, a
         /// permutation of ``0..n``. Defaults to natural order.
-        order: Option<ColumnRef>,
+        order: Option<ColumnRef<Numbers>>,
     },
     /// The box's area, ``width * height``.
     ///
@@ -726,7 +731,7 @@ pub enum BBoxFn<M: Mode = Exec> {
          sample = {"scores": {"$slot": 1}, "iou_threshold": 0.5})]
     Nms {
         /// Each box's score: a list per row, one finite value per box.
-        scores: ColumnRef,
+        scores: ColumnRef<Numbers>,
         /// Suppress a box whose IoU with a kept one is above this, in [0, 1]
         /// (literal or expression).
         #[param(default = 0.5)]
@@ -738,6 +743,16 @@ pub enum BBoxFn<M: Mode = Exec> {
 // runs; a family with a per-row field reads it through `M::V`, so the mode
 // parameter is always used.
 const _: fn(&ContourFn<Wire>, &PointFn<Wire>, &BBoxFn<Wire>) = |_, _, _| ();
+
+impl GeomFamily for ContourFn<Wire> {
+    const COLUMN: ColumnKind = ColumnKind::Contours;
+}
+impl GeomFamily for PointFn<Wire> {
+    const COLUMN: ColumnKind = ColumnKind::Points;
+}
+impl GeomFamily for BBoxFn<Wire> {
+    const COLUMN: ColumnKind = ColumnKind::BBoxes;
+}
 
 pub use crate::namespaces::contour::OP_ACCESSORS;
 

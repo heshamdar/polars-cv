@@ -9,6 +9,8 @@
 
 use polars::prelude::*;
 use std::cell::Cell;
+use view_buffer::mode::RowInput;
+use view_buffer::naming::WireKind;
 
 /// What a **null** in a per-row expression parameter column means.
 ///
@@ -247,6 +249,33 @@ impl<'a> ParamCol<'a> {
     pub fn at(&self, row_idx: usize) -> (&'a Series, usize) {
         (self.series, self.value_index(row_idx))
     }
+}
+
+/// Refuse an input column that the field reading it could take from no row,
+/// by the column's type alone: what a query's plan is checked with, before
+/// any row is read. A column of nulls (`Null`) reads as nulls everywhere.
+///
+/// For a value this is what [`ParamCol`]'s getters refuse of a type, whatever
+/// the row; for a column read as data, what its reader does
+/// ([`check_column_type`](crate::namespaces::columns::check_column_type)).
+pub(crate) fn check_input_type(input: RowInput, dtype: &DataType) -> Result<(), String> {
+    let (expected, ok) = match input {
+        _ if *dtype == DataType::Null => return Ok(()),
+        RowInput::Shape => return Ok(()),
+        RowInput::Column(_, kind) => {
+            return crate::namespaces::columns::check_column_type(kind, dtype)
+        }
+        RowInput::Value(_, WireKind::Int | WireKind::Float) => (
+            "a column of numbers",
+            dtype.is_primitive_numeric() || dtype.is_decimal() || dtype.is_temporal(),
+        ),
+        RowInput::Value(_, WireKind::Bool) => ("a Boolean column", *dtype == DataType::Boolean),
+        RowInput::Value(_, WireKind::Name) => ("a String column", *dtype == DataType::String),
+    };
+    if ok {
+        return Ok(());
+    }
+    Err(format!("expected {expected}, got {dtype}"))
 }
 
 /// Truncating float→int conversion matching `NumCast` semantics: `None` when

@@ -109,6 +109,12 @@ pixels = gray.histogram(bins=8, output="counts").reduce("sum").sink()
 **`flip` refuses an axis named twice**, such as `flip([0, 0])`, which read
 memory outside the image. Name each axis once.
 
+**A column of the wrong type is refused when the query is planned**, by
+`collect_schema()` or as `collect()` starts: numbers where a source expects
+image bytes, say, or text where a parameter expects a number. It used to fail
+at the first row, and under `on_error="null"` it gave a column of nulls. Name
+the right column, or cast it. A column that is all null still gives nulls.
+
 ### Rows that failed and now succeed
 
 If you count on a null or an error from these, test for the condition itself:

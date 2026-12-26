@@ -23,7 +23,7 @@ use view_buffer::GeometryOp;
 use crate::namespaces::arity::{Arity, ContourOutput};
 use crate::namespaces::columns::ContourColumn;
 use crate::namespaces::exec::execute_geometry_op;
-use crate::namespaces::params::{GeomKwargs, GeomParams};
+use crate::namespaces::params::{output_field, GeomKwargs, GeomParams};
 use crate::namespaces::schema::{
     bbox_anyvalue, bbox_struct_dtype, contour_struct_dtype, point_anyvalue, point_struct_dtype,
 };
@@ -105,13 +105,15 @@ fn form_of(name: &str) -> PolarsResult<Form> {
 }
 
 /// The declared output of the op-backed accessor `name`.
-pub(crate) fn field(input_fields: &[Field], name: &'static str) -> PolarsResult<Field> {
+pub(crate) fn field(
+    fields: &[Field],
+    kwargs: GeomKwargs,
+    name: &'static str,
+) -> PolarsResult<Field> {
     let form = form_of(name)?;
-    let input = input_fields
-        .first()
-        .ok_or_else(|| polars_err!(ComputeError: "{} takes a contour column", name))?;
-    let dtype = form.arity(input.dtype()).wrap(form.elem());
-    Ok(Field::new(input.name().clone(), dtype))
+    output_field::<GeometryOp<Wire>>(fields, kwargs, name, |inputs| {
+        Ok(form.arity(&inputs[0]).wrap(form.elem()))
+    })
 }
 
 /// Run the op-backed accessor `name`: each row's outlines through the step
@@ -249,11 +251,14 @@ macro_rules! op_accessors {
         pub const OP_ACCESSORS: &[(&str, &str, $crate::namespaces::accessor::Form)] =
             &[$((stringify!($name), $method, $form)),*];
         $(
-            fn $out_ty(input_fields: &[Field]) -> PolarsResult<Field> {
-                $crate::namespaces::accessor::field(input_fields, stringify!($name))
+            fn $out_ty(
+                fields: &[Field],
+                kwargs: $crate::namespaces::params::GeomKwargs,
+            ) -> PolarsResult<Field> {
+                $crate::namespaces::accessor::field(fields, kwargs, stringify!($name))
             }
             $(#[$meta])*
-            #[polars_expr(output_type_func=$out_ty)]
+            #[polars_expr(output_type_func_with_kwargs=$out_ty)]
             fn $name(
                 inputs: &[Series],
                 kwargs: $crate::namespaces::params::GeomKwargs,

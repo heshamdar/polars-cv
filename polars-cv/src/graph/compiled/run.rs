@@ -160,20 +160,6 @@ impl CompiledGraph {
                 self.min_inputs, inputs.len()
             ));
         }
-        // A contour column no row can be read as is the column's error, under
-        // every policy: `on_error("null")` would otherwise null each row.
-        for np in &self.plan {
-            if let Some(PlannedDecode {
-                source: Source::Contour { .. },
-                column: col,
-                ..
-            }) = np.input.decode()
-            {
-                if inputs[*col].dtype() != &DataType::Null {
-                    crate::namespaces::columns::ContourColumn::new(&inputs[*col]).check_layout()?;
-                }
-            }
-        }
         let resolved_outputs = resolved_output_specs(
             &self.graph,
             &inputs.iter().map(|s| s.dtype().clone()).collect::<Vec<_>>(),

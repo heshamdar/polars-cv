@@ -135,10 +135,23 @@ impl Param<u32> {
 /// the shape of the buffer its op reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowInput {
-    /// The plugin input column at this position.
-    Slot(usize),
+    /// A value of this kind from the plugin input column at this position
+    /// ([`Param::Slot`]).
+    Value(usize, WireKind),
+    /// The plugin input column at this position, as data ([`ColumnRef`]).
+    Column(usize, ColumnKind),
     /// The shape of the op's input ([`Param::This`]).
     Shape,
+}
+
+impl RowInput {
+    /// The position of the plugin input column read, if one is.
+    pub fn slot(self) -> Option<usize> {
+        match self {
+            RowInput::Value(slot, _) | RowInput::Column(slot, _) => Some(slot),
+            RowInput::Shape => None,
+        }
+    }
 }
 
 /// A number computed from attributes of the buffer an op reads
@@ -448,9 +461,60 @@ impl<T: WireScalar> Literal<T> {
 
 /// An input column the step reads as *data* — `label_reduce`'s contour set —
 /// rather than a parameter value resolved per row. Always a slot: a literal
-/// has nowhere to go.
+/// has nowhere to go. `K` says what the column holds ([`holds`]), by which its
+/// type is checked as a query is planned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ColumnRef(pub usize);
+pub struct ColumnRef<K>(pub usize, core::marker::PhantomData<K>);
+
+/// What a column read as data holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnKind {
+    /// Contours, one or a set per row.
+    Contours,
+    /// One contour per row.
+    OneContour,
+    /// Points, one or a set per row.
+    Points,
+    /// One point per row.
+    OnePoint,
+    /// Boxes, one or a set per row.
+    BBoxes,
+    /// One box per row.
+    OneBBox,
+    /// A set of boxes per row.
+    BBoxSet,
+    /// Boxes or contours, each read as the box it occupies.
+    Regions,
+    /// A grid of numbers per row.
+    Grid,
+    /// A flat list of numbers per row.
+    Numbers,
+    /// Anything, shown as text.
+    Text,
+}
+
+/// The `K` of a [`ColumnRef`]: a type per [`ColumnKind`].
+pub trait ColumnData {
+    const KIND: ColumnKind;
+}
+
+/// The [`ColumnData`] types.
+pub mod holds {
+    use super::{ColumnData, ColumnKind};
+    macro_rules! holds {
+        ($($kind:ident),+) => {$(
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct $kind;
+            impl ColumnData for $kind {
+                const KIND: ColumnKind = ColumnKind::$kind;
+            }
+        )+};
+    }
+    holds!(
+        Contours, OneContour, Points, OnePoint, BBoxes, OneBBox, BBoxSet, Regions, Grid, Numbers,
+        Text
+    );
+}
 
 /// Another graph node, by id: the operand of a binary op, a mask, a merged
 /// channel. Graph topology, so never per-row.
@@ -533,9 +597,9 @@ impl Resolve for NodeRef {
     }
 }
 
-impl Resolve for ColumnRef {
-    type Exec = ColumnRef;
-    fn resolve<V: Values>(&self, _values: &V) -> Result<ColumnRef, V::Error> {
+impl<K: Copy> Resolve for ColumnRef<K> {
+    type Exec = ColumnRef<K>;
+    fn resolve<V: Values>(&self, _values: &V) -> Result<ColumnRef<K>, V::Error> {
         Ok(*self)
     }
 }
@@ -761,7 +825,7 @@ impl<T: WireScalar> FieldType for Param<T> {
     fn visit_inputs(&self, f: &mut dyn FnMut(RowInput)) {
         match self {
             Param::Lit(_) => {}
-            Param::Slot(idx) => f(RowInput::Slot(*idx)),
+            Param::Slot(idx) => f(RowInput::Value(*idx, T::KIND)),
             Param::This(_) => f(RowInput::Shape),
         }
     }
@@ -966,17 +1030,19 @@ pub fn refuse_unknown_fields(
     }
 }
 
-impl Serialize for ColumnRef {
+impl<K> Serialize for ColumnRef<K> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         Param::<i64>::Slot(self.0).serialize(s)
     }
 }
 
-impl<'de> Deserialize<'de> for ColumnRef {
+impl<'de, K> Deserialize<'de> for ColumnRef<K> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(d)?;
         match as_slot(&value) {
-            Some(slot) => slot.map(ColumnRef).map_err(D::Error::custom),
+            Some(slot) => slot
+                .map(|slot| ColumnRef(slot, core::marker::PhantomData))
+                .map_err(D::Error::custom),
             None => Err(D::Error::custom(format!(
                 "this parameter is an input column and must be a Polars \
                  expression, got the literal {value}"
@@ -1002,12 +1068,12 @@ impl<'de> Deserialize<'de> for NodeRef {
     }
 }
 
-impl FieldType for ColumnRef {
+impl<K: ColumnData> FieldType for ColumnRef<K> {
     fn describe() -> TypeDesc {
         TypeDesc::Column
     }
     fn visit_inputs(&self, f: &mut dyn FnMut(RowInput)) {
-        f(RowInput::Slot(self.0));
+        f(RowInput::Column(self.0, K::KIND));
     }
     fn bind_this(&mut self, _planned: &PlannedThis<'_>) -> Result<(), String> {
         Ok(())

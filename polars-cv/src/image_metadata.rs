@@ -172,6 +172,18 @@ pub struct MetaKwargs {
     allowed_roots: Option<Vec<String>>,
 }
 
+/// Refuse a column that holds neither image bytes nor paths.
+fn metadata_column(dtype: &DataType) -> PolarsResult<()> {
+    polars_ensure!(
+        matches!(dtype, DataType::Binary | DataType::String | DataType::Null),
+        ComputeError:
+        "image metadata is read from a Binary column of image bytes or a String column \
+         of paths, got {}",
+        dtype
+    );
+    Ok(())
+}
+
 /// Each row's header metadata: from the bytes of a `Binary` column, or from
 /// the files a `String` column of paths names — read only as far as the
 /// header needs ([`crate::fetch::Fetcher::header`]). `None` for a null row, an
@@ -238,10 +250,7 @@ fn metas(
             }
             Ok(rows)
         }
-        other => polars_bail!(ComputeError:
-            "{} takes a Binary column of image bytes or a String column of paths, got {}",
-            name, other
-        ),
+        other => Err(metadata_column(other).expect_err("neither bytes nor paths")),
     }
 }
 
@@ -265,25 +274,25 @@ fn size_column(
 }
 
 /// Image width (header-only, no full decode).
-#[polars_expr(output_type=Int64)]
+#[polars_expr(output_type_func=size_output)]
 fn image_width(inputs: &[Series], kwargs: MetaKwargs) -> PolarsResult<Series> {
     size_column(inputs, kwargs, "width()", |m| Some(m.width))
 }
 
 /// Image height (header-only, no full decode).
-#[polars_expr(output_type=Int64)]
+#[polars_expr(output_type_func=size_output)]
 fn image_height(inputs: &[Series], kwargs: MetaKwargs) -> PolarsResult<Series> {
     size_column(inputs, kwargs, "height()", |m| Some(m.height))
 }
 
 /// Image channel count (header-only, no full decode).
-#[polars_expr(output_type=Int64)]
+#[polars_expr(output_type_func=size_output)]
 fn image_channels(inputs: &[Series], kwargs: MetaKwargs) -> PolarsResult<Series> {
     size_column(inputs, kwargs, "channels()", |m| m.channels)
 }
 
 /// Image element dtype (header-only, no full decode).
-#[polars_expr(output_type=String)]
+#[polars_expr(output_type_func=dtype_output)]
 fn image_dtype(inputs: &[Series], kwargs: MetaKwargs) -> PolarsResult<Series> {
     let out: StringChunked = metas(inputs, &kwargs, "image_dtype()", false)?
         .iter()
@@ -303,17 +312,25 @@ fn image_info_fields() -> Vec<Field> {
     ]
 }
 
-fn image_info_output_type(input_fields: &[Field]) -> PolarsResult<Field> {
-    let name = input_fields.first().map_or_else(
-        || PlSmallStr::from_static("image_info"),
-        |f| f.name().clone(),
-    );
-    Ok(Field::new(name, DataType::Struct(image_info_fields())))
+/// The output field of a metadata function: named for its column, which is
+/// refused as the query is planned if it holds neither bytes nor paths.
+fn output(fields: &[Field], dtype: DataType) -> PolarsResult<Field> {
+    metadata_column(fields[0].dtype())?;
+    Ok(Field::new(fields[0].name().clone(), dtype))
+}
+fn size_output(fields: &[Field]) -> PolarsResult<Field> {
+    output(fields, DataType::Int64)
+}
+fn dtype_output(fields: &[Field]) -> PolarsResult<Field> {
+    output(fields, DataType::String)
+}
+fn info_output(fields: &[Field]) -> PolarsResult<Field> {
+    output(fields, DataType::Struct(image_info_fields()))
 }
 
 /// Width, height, channels, dtype and the orientation tag from one header
 /// read per row. Width and height are the stored ones, whatever the tag.
-#[polars_expr(output_type_func=image_info_output_type)]
+#[polars_expr(output_type_func=info_output)]
 fn image_info(inputs: &[Series], kwargs: MetaKwargs) -> PolarsResult<Series> {
     let metas = metas(inputs, &kwargs, "image_info()", true)?;
     let [w, h, c, d, o] =
