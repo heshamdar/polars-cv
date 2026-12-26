@@ -737,7 +737,9 @@ mod tests {
                 return f64::NAN;
             }
             let mean = total() / n;
-            let squares = line.iter().map(|x| (wide(x) - mean).powi(2)).sum::<f64>();
+            // Not `powi`, which is `pow` on Windows: another last bit now and then.
+            let square = |apart: f64| apart * apart;
+            let squares = line.iter().map(|x| square(wide(x) - mean)).sum::<f64>();
             (squares / (n - ddof)).sqrt()
         };
         let extreme = |want| wide(&line[arg_extreme(line, want)]);
