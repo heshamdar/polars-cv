@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -112,6 +113,25 @@ def test_matches_reference(library, workload, source, samples, reference) -> Non
     if failures and (why := parity.is_over_as_expected(library, workload, diff)):
         pytest.xfail(f"{why}: {failures}")
     assert not failures, f"{library} {workload} {source}: {failures}; diff={diff}"
+
+
+@pytest.mark.skipif(not workloads.cuda.HAS_CUDA, reason="no NVIDIA GPU here")
+@pytest.mark.parametrize("workload", ["prep", "crops", "w2", "w4"])
+def test_processes_on_one_gpu_make_what_one_makes(
+    workload, samples, monkeypatch
+) -> None:
+    """Each kind of result that ``bench/cuda.py`` puts together from the parts of
+    several processes: rows in order, crops at their places, files, images of any
+    size. On samples that do not divide evenly."""
+
+    def run(processes: int) -> Any:
+        monkeypatch.setenv("BENCH_CUDA_PROCESSES", str(processes))
+        m = samples[workload]
+        job = workloads.prepare("torchvision-cuda", workload, "bytes", m, 4)
+        return workloads.to_common(workload, job())
+
+    diff = parity.compare(workload, run(1), run(3))
+    assert not parity.check(diff, parity.EXACT), diff
 
 
 @pytest.mark.parametrize(("library", "workload"), sorted(NOT_APPLICABLE))

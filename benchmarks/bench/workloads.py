@@ -204,11 +204,35 @@ if cuda.HAS_CUDA:
     )
 
 
-def _gpu(library: str, workload: str) -> mps.Gpu | None:
-    """The GPU of a torchvision library that runs on one."""
+def gpu_job(
+    workload: str,
+    source: str,
+    m: pl.DataFrame,
+    threads: int,
+    gpu: mps.Gpu,
+    part: slice | None = None,
+) -> Job:
+    """torchvision's job on a GPU; ``part``: only for these of the images."""
+    if workload == "crops":
+        return mps.crops_job(source, m, threads, gpu, part or slice(None))
+    if workload == "prep" and source == "parquet":
+        return mps.prep_job(source, images_parquet(m), threads, gpu, part)
+    m = m if part is None else m[part]
+    items = load_items(m, source)
+    if workload == "prep":
+        return mps.prep_job(source, items, threads, gpu)
+    return mps.job(workload, items, _params(m), threads, gpu)
+
+
+def _on_gpu(
+    library: str, workload: str, source: str, m: pl.DataFrame, threads: int
+) -> Job | None:
+    """The job of a torchvision library that runs on a GPU."""
     if library in CUDA:
-        return cuda.gpu(resident=CUDA[library], workload=workload)
-    return mps.MPS if library == "torchvision-mps" else None
+        return cuda.job(workload, source, m, threads, resident=CUDA[library])
+    if library == "torchvision-mps":
+        return gpu_job(workload, source, m, threads, mps.MPS)
+    return None
 
 
 class NotApplicable(Exception):
@@ -895,6 +919,8 @@ def prepare(
         raise NotApplicable(f"{library} is a single-process loop; see {library}-mp")
     if library in MULTI_THREAD_ONLY and threads == 1:
         raise NotApplicable(f"{library} with one process is the {library[:-3]} loop")
+    if gpu := _on_gpu(library, workload, source, manifest, threads):
+        return gpu
     if workload == "prep" and not library.startswith(("pil", "opencv")):
         return _prep(library, source, manifest, threads)
     if workload == "curate" and not library.startswith(("pil", "opencv")):
@@ -912,9 +938,6 @@ def prepare(
         return _per_image(library, CV_FNS, workload, source, manifest, threads)
     if library == "torchvision":
         return _torchvision(workload, source, manifest, threads)
-    if gpu := _gpu(library, workload):
-        items = load_items(manifest, source)
-        return mps.job(workload, items, _params(manifest), threads, gpu)
     if library == "daft":
         return _daft(workload, source, manifest, threads)
     if library == "hf-datasets":
@@ -929,8 +952,6 @@ def _prep(library: str, source: str, m: pl.DataFrame, threads: int) -> Job:
         return prep.polars_cv_job(source, items, engine)
     if library == "torchvision":
         return prep.torchvision_job(source, items, threads)
-    if gpu := _gpu(library, "prep"):
-        return mps.prep_job(source, items, threads, gpu)
     if library == "daft":
         return prep.daft_job(source, items, threads)
     if library == "hf-datasets":
@@ -960,8 +981,6 @@ def _crops(library: str, source: str, m: pl.DataFrame, threads: int) -> Job:
         return crops.per_image_job(fn, source, m, pool_map)
     if library == "torchvision":
         return crops.torchvision_job(source, m, threads)
-    if gpu := _gpu(library, "crops"):
-        return mps.crops_job(source, m, threads, gpu)
     if library == "daft":
         return crops.daft_job(source, m, threads)
     if library == "hf-datasets":

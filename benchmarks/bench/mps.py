@@ -88,6 +88,13 @@ class Gpu:
     #: every library's job ends in main memory.
     resident: bool = False
 
+    def array(self, *shape: int, dtype: torch.dtype) -> torch.Tensor:
+        """Room for a job's one array: in main memory, or on the GPU if it stays there."""
+        import torch
+
+        device = self.device if self.resident else "cpu"
+        return torch.empty(shape, dtype=dtype, device=device)
+
     def expect(self, rows: int) -> None:
         """``out`` is about to be given the parts of one array of ``rows``."""
 
@@ -145,7 +152,14 @@ def _to_cpu(images: list[torch.Tensor], gpu: Gpu) -> list[torch.Tensor]:
     return [p.view(x.shape) for p, x in zip(parts, images, strict=True)]
 
 
-def prep_job(source: str, items: list | Path, threads: int, gpu: Gpu = MPS) -> prep.Job:
+def prep_job(
+    source: str,
+    items: list | Path,
+    threads: int,
+    gpu: Gpu = MPS,
+    part: slice | None = None,
+) -> prep.Job:
+    """``part``: only these rows of the Parquet file."""
     import torch
     from torchvision.transforms.v2 import functional as F
 
@@ -157,18 +171,25 @@ def prep_job(source: str, items: list | Path, threads: int, gpu: Gpu = MPS) -> p
         return gpu.out(F.normalize(torch.stack(x) / 255, prep.MEAN, prep.STD))
 
     def job() -> np.ndarray:
-        data = prep.read_parquet_images(items) if source == "parquet" else items
+        data = prep.read_parquet_images(items, part) if source == "parquet" else items
         gpu.expect(len(data))
         return gpu.done(gpu.cat(_run(batch, data, threads, gpu)))
 
     return job
 
 
-def crops_job(source: str, m: pl.DataFrame, threads: int, gpu: Gpu = MPS) -> crops.Job:
+def crops_job(
+    source: str,
+    m: pl.DataFrame,
+    threads: int,
+    gpu: Gpu = MPS,
+    part: slice = slice(None),
+) -> crops.Job:
+    """``part``: only the crops of these images, at their places among all."""
     import torch
     from torchvision.transforms.v2 import functional as F
 
-    images = crops.by_image(m)
+    images = crops.by_image(m)[part]
     boxes = [list(zip(*b, strict=True)) for b in images.select(crops.BOX).rows()]
     rows = [r for rs in images["row"] for r in rs]
     paths = images["path"].to_list()
@@ -186,13 +207,12 @@ def crops_job(source: str, m: pl.DataFrame, threads: int, gpu: Gpu = MPS) -> cro
 
     def job() -> tuple[np.ndarray, np.ndarray]:
         parts = _run(cut, items, threads, gpu)
+        out = gpu.array(m.height, *size, 3, dtype=torch.uint8)
         if gpu.resident:
-            out = torch.empty((m.height, *parts[0].shape[1:]), dtype=torch.uint8)
-            out = out.to(gpu.device)
             out[torch.tensor(rows, device=gpu.device)] = torch.cat(parts)
-            return gpu.done(out), labels.copy()
-        flat = [c for part in parts for c in part.numpy()]
-        return crops._gather(rows, flat, m.height), labels.copy()
+        else:
+            out.numpy()[rows] = np.concatenate([x.numpy() for x in parts])
+        return gpu.done(out), labels.copy()
 
     return job
 
@@ -259,14 +279,16 @@ def job(
                     images, params[start:], strict=False
                 )
             ]
-            out = [_u8(x).permute(1, 2, 0) for x in out]
-            return out if gpu.resident else [x.numpy() for x in _to_cpu(out, gpu)]
+            return _to_cpu([_u8(x).permute(1, 2, 0) for x in out], gpu)
 
         def w4() -> list[np.ndarray]:
-            parts = _run(cut, items, threads, gpu)
-            if gpu.resident:
-                gpu.synchronize()
-            return [x for part in parts for x in part]
+            gpu.expect(sum(3 * th * tw for *_, th, tw in params))
+            out = [x for part in _run(cut, items, threads, gpu) for x in part]
+            gpu.expect(0)
+            if not gpu.resident:
+                return [x.numpy() for x in out]
+            gpu.synchronize()
+            return out
 
         return w4
 
