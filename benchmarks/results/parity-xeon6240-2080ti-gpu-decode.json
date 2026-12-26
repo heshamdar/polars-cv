@@ -1,0 +1,134 @@
+{
+ "torchvision-cuda-resident/crops/bytes": {
+  "label_mismatch": 0,
+  "mean_abs": 0.180551,
+  "p99_abs": 1.0,
+  "shape_mismatch": 0,
+  "worst_crop_mean_abs": 0.227091
+ },
+ "torchvision-cuda-resident/crops/path": {
+  "label_mismatch": 0,
+  "mean_abs": 0.180551,
+  "p99_abs": 1.0,
+  "shape_mismatch": 0,
+  "worst_crop_mean_abs": 0.227091
+ },
+ "torchvision-cuda-resident/prep/bytes": {
+  "max_abs": 2.8842,
+  "mean_abs": 0.286073,
+  "p99_abs": 0.798199,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.300248
+ },
+ "torchvision-cuda-resident/prep/parquet": {
+  "max_abs": 2.8842,
+  "mean_abs": 0.286073,
+  "p99_abs": 0.798199,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.300248
+ },
+ "torchvision-cuda-resident/prep/path": {
+  "max_abs": 2.8842,
+  "mean_abs": 0.286073,
+  "p99_abs": 0.798199,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.300248
+ },
+ "torchvision-cuda-resident/w1/bytes": {
+  "max_abs": 2,
+  "mean_abs": 0.672653,
+  "p99_abs": 2.0,
+  "shape_mismatch": 0
+ },
+ "torchvision-cuda-resident/w1/path": {
+  "max_abs": 2,
+  "mean_abs": 0.672653,
+  "p99_abs": 2.0,
+  "shape_mismatch": 0
+ },
+ "torchvision-cuda-resident/w4/bytes": {
+  "max_abs": 3,
+  "mean_abs": 0.146634,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.201554
+ },
+ "torchvision-cuda-resident/w4/path": {
+  "max_abs": 3,
+  "mean_abs": 0.146634,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.201554
+ },
+ "torchvision-cuda/crops/bytes": {
+  "label_mismatch": 0,
+  "mean_abs": 0.180551,
+  "p99_abs": 1.0,
+  "shape_mismatch": 0,
+  "worst_crop_mean_abs": 0.227091
+ },
+ "torchvision-cuda/crops/path": {
+  "label_mismatch": 0,
+  "mean_abs": 0.180551,
+  "p99_abs": 1.0,
+  "shape_mismatch": 0,
+  "worst_crop_mean_abs": 0.227091
+ },
+ "torchvision-cuda/prep/bytes": {
+  "max_abs": 2.8842,
+  "mean_abs": 0.286073,
+  "p99_abs": 0.798199,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.300248
+ },
+ "torchvision-cuda/prep/parquet": {
+  "max_abs": 2.8842,
+  "mean_abs": 0.286073,
+  "p99_abs": 0.798199,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.300248
+ },
+ "torchvision-cuda/prep/path": {
+  "max_abs": 2.8842,
+  "mean_abs": 0.286073,
+  "p99_abs": 0.798199,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.300248
+ },
+ "torchvision-cuda/w1/bytes": {
+  "max_abs": 2,
+  "mean_abs": 0.672653,
+  "p99_abs": 2.0,
+  "shape_mismatch": 0
+ },
+ "torchvision-cuda/w1/path": {
+  "max_abs": 2,
+  "mean_abs": 0.672653,
+  "p99_abs": 2.0,
+  "shape_mismatch": 0
+ },
+ "torchvision-cuda/w2/bytes": {
+  "channel_mismatch": 0,
+  "count_mismatch": 0,
+  "dims_max": 0,
+  "mean_abs": 0.821995,
+  "worst_image_mean_abs": 1.16642
+ },
+ "torchvision-cuda/w2/path": {
+  "channel_mismatch": 0,
+  "count_mismatch": 0,
+  "dims_max": 0,
+  "mean_abs": 0.821995,
+  "worst_image_mean_abs": 1.16642
+ },
+ "torchvision-cuda/w4/bytes": {
+  "max_abs": 3,
+  "mean_abs": 0.146634,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.201554
+ },
+ "torchvision-cuda/w4/path": {
+  "max_abs": 3,
+  "mean_abs": 0.146634,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.201554
+ }
+}
