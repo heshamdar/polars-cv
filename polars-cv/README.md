@@ -308,8 +308,8 @@ these jobs at about half the speed.
 
 | Job (14 threads, Apple M4 Max) | polars-cv | torchvision, CPU | torchvision, GPU | OpenCV, threads | OpenCV, processes | PIL, processes | Daft | HF `datasets` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **prep** from JPEG files, images/s | **8,179** | 3,683 | 2,130 | 2,860 | 1,831 | 1,920 | 1,154 | 2,752 |
-| **prep** from a Parquet file, images/s | **10,559** | 3,400 | 1,951 | 2,987 | 1,796 | 1,870 | 1,213 | 2,689 |
+| **prep** from JPEG files, images/s | **9,132** | 3,683 | 2,130 | 2,860 | 1,831 | 1,920 | 1,154 | 2,752 |
+| **prep** from a Parquet file, images/s | **11,212** | 3,400 | 1,951 | 2,987 | 1,796 | 1,870 | 1,213 | 2,689 |
 | **curate**, images/s | **8,963** | n/a | n/a | 4,039 | 5,509 | 3,139 | 1,853 | 3,109 |
 | **crops**, objects/s | **48,191** | 9,910 | 6,453 | 18,112 | 15,054 | 15,457 | 3,288 | 9,717 |
 
@@ -319,7 +319,7 @@ these jobs at about half the speed.
   de-duplication and a filter, for 5,250 images.
 - **crops:** all 21,221 annotated objects, each with 10% context, at 128×128.
 
-prep is 2.2× torchvision from JPEG files and 3.1× from Parquet. curate is
+prep is 2.5× torchvision from JPEG files and 3.3× from Parquet. curate is
 1.6× OpenCV's process pool, whose cheaper pHash finds fewer of the duplicates
 (69% against 73%). crops is 2.7× OpenCV's thread pool, because one decode
 serves every object in the image.
@@ -328,7 +328,7 @@ serves every object in the image.
 
 | Workload (5,000 images) | polars-cv | polars-cv, linear resize | torchvision, CPU | torchvision, GPU | OpenCV, threads | OpenCV, processes | PIL, processes | Daft | HF `datasets` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| decode → 224² → gray | 12,529 | **14,439** | 5,477 | 2,411 | 6,454 | 6,580 | 4,587 | 2,511 | 3,965 |
+| decode → 224² → gray | 11,994 | **13,601** | 5,477 | 2,411 | 6,454 | 6,580 | 4,587 | 2,511 | 3,965 |
 | thumbnail → JPEG | 11,789 | **12,978** | 5,539 | 1,855 | 6,168 | 6,521 | 4,390 | n/a | 4,193 |
 | size + pHash → duplicate groups | **13,919** |  | n/a | n/a | 6,619 | 7,001 | 4,112 | 3,062 | 4,099 |
 | per-row crop + resize | 14,464 | **16,065** | 4,458 | 2,360 | 6,577 | 6,246 | 4,984 | n/a | 4,677 |
@@ -341,8 +341,8 @@ matches.
 **The GPU** does not help torchvision here. torchvision cannot decode JPEGs on a
 Mac's GPU, which is most of the work in these jobs, and the images go to it one by
 one, as their sizes differ. With the decode left out, the GPU beats torchvision on
-the CPU at all but normalising. It is level with polars-cv, on the CPU, at a
-rotation, ahead of it at normalising, and behind it at resizes and a blur ([table](https://github.com/heshamdar/polars-cv/tree/main/benchmarks#on-the-gpu)).
+the CPU at all but normalising, and polars-cv, on the CPU, is ahead of both at the
+six operations measured ([table](https://github.com/heshamdar/polars-cv/tree/main/benchmarks#on-the-gpu)).
 An NVIDIA GPU can decode JPEGs too, and is likely to do much better. That is not
 measured here.
 

@@ -1,9 +1,8 @@
 """Choosing a sink: what each one gives, and which to reach for.
 
 Demonstrates:
-- `array`: a fixed-shape batch, one NumPy array for the whole column
-- `list`: ragged images as nested lists
-- `tensor`: one zero-copy tensor per row, for a loader
+- `tensor`: one zero-copy tensor per row, and a batch stacked from them
+- `array` and `list`: plain Polars columns of the values
 - `tensor` with `compact=True`: tensors that persist (Parquet) and read back
 - `png` / `jpeg`: encoded bytes
 - `blob`: bytes another pipeline reads back, dtype and shape included
@@ -25,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 from PIL import Image
-from polars_cv import Pipeline, Sink, numpy_from_struct
+from polars_cv import Pipeline, Sink, numpy_from_column, numpy_from_struct
 
 
 def make_images() -> pl.DataFrame:
@@ -45,15 +44,27 @@ def main() -> None:
     decoded = Pipeline().source("image_bytes", dtype="u8")
     resized = decoded.resize(height=32, width=32)
 
+    # --8<-- [start:tensor]
+    # One tensor per row for a data loader: no copy on the way out.
+    tensors = df.select(x=pl.col("image").cv.pipe(decoded).sink("tensor"))
+    shapes = [image.shape for image in numpy_from_column(tensors["x"])]
+    assert shapes == [(40, 60, 3), (50, 50, 3), (64, 48, 3)]
+    # --8<-- [end:tensor]
+
+    # --8<-- [start:batch]
+    # Every row the same shape, and the whole column wanted as one array.
+    batch = df.select(x=pl.col("image").cv.pipe(resized).sink("tensor"))
+    assert np.stack(numpy_from_column(batch["x"])).shape == (3, 32, 32, 3)
+    # --8<-- [end:batch]
+
     # --8<-- [start:array]
-    # Every row the same shape, and the whole column wanted as one array. A
-    # decoded image's channel count is only known per file, so the sink is
-    # told the shape (a row that does not have it is an error).
-    batch = df.select(
+    # A fixed-size Polars column: every row the same shape. A decoded image's
+    # channel count is only known per file, so the sink is told the shape (a row
+    # that does not have it is an error).
+    fixed = df.select(
         x=pl.col("image").cv.pipe(resized).sink("array", shape=[32, 32, 3])
     )
-    assert batch.schema["x"] == pl.Array(pl.UInt8, (32, 32, 3))
-    assert batch["x"].to_numpy().shape == (3, 32, 32, 3)
+    assert fixed.schema["x"] == pl.Array(pl.UInt8, (32, 32, 3))
     # --8<-- [end:array]
 
     # --8<-- [start:list]
@@ -62,13 +73,6 @@ def main() -> None:
     assert ragged.schema["x"] == pl.List(pl.List(pl.List(pl.UInt8)))
     assert ragged["x"].list.len().to_list() == [40, 50, 64]  # each row's height
     # --8<-- [end:list]
-
-    # --8<-- [start:tensor]
-    # One tensor per row for a data loader: no copy on the way out.
-    tensors = df.select(x=pl.col("image").cv.pipe(decoded).sink("tensor"))
-    shapes = [numpy_from_struct(row).shape for row in tensors["x"]]
-    assert shapes == [(40, 60, 3), (50, 50, 3), (64, 48, 3)]
-    # --8<-- [end:tensor]
 
     # --8<-- [start:persist]
     # Persisting tensors: `compact=True` makes each row's data exactly its

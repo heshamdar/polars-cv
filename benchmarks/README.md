@@ -74,9 +74,9 @@ the 24 GiB cap on summed RSS.
 
 | Library | path | bytes | parquet |
 |---|---:|---:|---:|
-| polars-cv, in-memory | 7,530 | **10,868** | **10,559** |
-| polars-cv, streaming | **8,179** | 10,026 | 9,691 |
-| polars-cv, streaming, no row pool | 8,009 | 10,005 | 9,552 |
+| polars-cv, in-memory | 7,371 | 10,757 | 10,107 |
+| polars-cv, streaming | **9,132** | **11,554** | **11,212** |
+| polars-cv, streaming, no row pool | 8,773 | 11,316 | 11,048 |
 | torchvision `DataLoader`, CPU | 3,683 | 3,777 | 3,400 |
 | torchvision, GPU | 2,130 | 1,988 | 1,951 |
 | OpenCV, threads | 2,860 | 3,100 | 2,987 |
@@ -118,10 +118,10 @@ precision 1.0 for all):
 
 **What these say**
 
-- **prep.** polars-cv is 2.2x torchvision's `DataLoader` from a directory of JPEGs,
-  2.9x from bytes in memory and 3.1x from Parquet, where it reads the file and
-  preprocesses in one query, with no worker processes to feed. Its in-memory engine
-  leads by 8-9% from bytes and Parquet, its streaming engine by 9% from files.
+- **prep.** polars-cv is 2.5x torchvision's `DataLoader` from a directory of JPEGs,
+  3.1x from bytes in memory and 3.3x from Parquet, where it reads the file and
+  preprocesses in one query, with no worker processes to feed. Its streaming engine
+  leads its in-memory one by 7-24%.
 - **curate.** polars-cv streaming is 1.6x OpenCV's process pool from files and 1.9x from
   bytes. One decode feeds its blur, brightness and pHash (a multi-output sink).
   OpenCV's own pHash is cheaper than imagehash's algorithm, and it finds 6% fewer
@@ -164,7 +164,7 @@ has no resize and runs once.
 
 | Workload (5,000 images, from paths) | polars-cv eager / streaming | polars-cv, linear resize | Best other | Next best | polars-cv peak memory |
 |---|---:|---:|---:|---:|---:|
-| **w1** decode → 224² → gray → numpy | 11,724 / 12,529 | **14,439** | OpenCV processes 6,580 | OpenCV threads 6,454 | 744–776 MiB (OpenCV threads 690, torchvision 1,190) |
+| **w1** decode → 224² → gray → numpy | 11,517 / 11,994 | **13,601** | OpenCV processes 6,580 | OpenCV threads 6,454 | 751–819 MiB (OpenCV threads 690, torchvision 1,190) |
 | **w2** thumbnail → JPEG | 8,666 / 11,789 | **12,978** | OpenCV processes 6,521 | OpenCV threads 6,168 | 346–426 MiB (OpenCV threads 211, torchvision 933) |
 | **w3** size + pHash → duplicate groups | 9,073 / **13,919** |  | OpenCV processes 7,001 | OpenCV threads 6,619 | 216–325 MiB (OpenCV threads 142) |
 | **w4** per-row crop + resize | 14,464 / 14,169 | **16,065** | OpenCV threads 6,577 | OpenCV processes 6,246 | 874–928 MiB (OpenCV threads 714, torchvision 2,645) |
@@ -172,10 +172,10 @@ has no resize and runs once.
 **What these say**
 
 - **polars-cv leads all four**, from paths by 1.8-2.2x over the best other library, from
-  bytes by 2.0-2.4x. Most of that is its JPEG decode, about twice as fast as
+  bytes by 1.9-2.4x. Most of that is its JPEG decode, about twice as fast as
   libjpeg-turbo's on Apple silicon. Its decoder for other processors is slower,
   so expect less there.
-- **Resizing as OpenCV does** is another 10-21% faster than the antialiased
+- **Resizing as OpenCV does** is another 10-19% faster than the antialiased
   default, which reads every source pixel under a widened filter.
 - **Streaming or in memory**: streaming is level with or ahead of the in-memory
   engine, most of all from paths, where w3 runs 1.5x as fast.
@@ -192,10 +192,10 @@ has no resize and runs once.
 
 | library | 14 thr img/s (IQR) | 14 thr peak MiB |
 |---|---:|---:|
-| polars-cv-eager | 13,884 (13,771–13,885) | 2,330 |
-| polars-cv-streaming | 15,921 (15,890–16,104) | 2,365 |
-| polars-cv-streaming-nopool | 15,853 (15,802–15,899) | 2,054 |
-| polars-cv-streaming-linear-resize | 19,209 (19,135–19,268) | 2,144 |
+| polars-cv-eager | 13,720 (13,615–13,778) | 2,346 |
+| polars-cv-streaming | 15,308 (15,042–15,523) | 2,419 |
+| polars-cv-streaming-nopool | 15,124 (14,819–15,364) | 2,301 |
+| polars-cv-streaming-linear-resize | 17,961 (17,675–18,226) | 2,400 |
 | pil-mp | 4,992 (4,950–5,005) | 3,131 |
 | opencv-mp | 7,313 (7,153–7,354) | 2,867 |
 | opencv-threads | 7,920 (7,891–7,978) | 1,494 |
@@ -255,10 +255,10 @@ has no resize and runs once.
 
 | library | 14 thr img/s (IQR) | 14 thr peak MiB |
 |---|---:|---:|
-| polars-cv-eager | 11,724 (11,639–11,729) | 744 |
-| polars-cv-streaming | 12,529 (12,442–12,534) | 776 |
-| polars-cv-streaming-nopool | 12,312 (12,054–12,388) | 456 |
-| polars-cv-streaming-linear-resize | 14,439 (14,385–14,451) | 742 |
+| polars-cv-eager | 11,517 (11,492–11,613) | 751 |
+| polars-cv-streaming | 11,994 (11,775–12,363) | 819 |
+| polars-cv-streaming-nopool | 11,886 (11,782–12,197) | 715 |
+| polars-cv-streaming-linear-resize | 13,601 (13,244–13,700) | 805 |
 | pil-mp | 4,587 (4,569–4,644) | 1,408 |
 | opencv-mp | 6,580 (6,516–6,599) | 1,124 |
 | opencv-threads | 6,454 (6,433–6,500) | 690 |
@@ -338,21 +338,22 @@ in memory as one array, images/s
 
 | Operation | polars-cv, CPU | torchvision, CPU | torchvision, GPU | the same, staying on the GPU |
 |---|---:|---:|---:|---:|
-| normalise: uint8 to float32, ImageNet mean and std, channels first | 4,415 | **12,746** | 6,743 | 9,636 |
-| resize to 224x224, antialiased bilinear | **47,063** | 10,704 | 12,149 | 13,727 |
-| resize to 224x224, bilinear, not antialiased | **70,695** | 13,754 | 29,754 | 41,359 |
-| rotate by 30 degrees, bilinear | 13,719 | 5,077 | **14,044** | 17,699 |
-| Gaussian blur, sigma 2 | **9,332** | 274 | 5,732 | 6,312 |
-| blur, antialiased resize, normalise | **7,727** | 273 | 3,597 | 3,822 |
+| normalise: uint8 to float32, ImageNet mean and std, channels first | **14,866** | 12,630 | 6,845 | 9,638 |
+| resize to 224x224, antialiased bilinear | **53,139** | 10,756 | 12,101 | 13,572 |
+| resize to 224x224, bilinear, not antialiased | **89,960** | 13,482 | 29,263 | 40,125 |
+| rotate by 30 degrees, bilinear | **20,616** | 4,987 | 13,629 | 17,454 |
+| Gaussian blur, sigma 2 | **11,397** | 273 | 5,709 | 6,282 |
+| blur, antialiased resize, normalise | **8,637** | 273 | 3,529 | 3,795 |
 
-The GPU column has the copies there and back; the last one leaves them out, as for a
+polars-cv's rows come out as views (`tensor`, `numpy_from_column`) and are stacked. The
+GPU column has the copies there and back; the last one leaves them out, as for a
 model on the same GPU. The outputs are at most a level apart. torchvision's CPU
 column is the faster of an image per thread and batches on PyTorch's own threads.
 Its blur is a full 13x13 convolution there, where polars-cv runs two passes.
 
 - The GPU beats torchvision on the CPU at everything but normalising.
-- polars-cv on the CPU is ahead of the GPU at both resizes and at the blur, level at
-  the rotation, and behind at normalising, where torchvision's CPU is fastest.
+- polars-cv on the CPU is ahead of both at all six, and of the GPU even where the
+  photos start and stay there.
 - This says how good torchvision's Metal support is, not what a GPU can do. An NVIDIA
   GPU also decodes JPEGs (nvJPEG, through torchvision or DALI) and is likely to do much
   better. It is not measured here.
@@ -630,7 +631,7 @@ code is in [`bench/workloads.py`](bench/workloads.py).
 
 | Library | How |
 |---|---|
-| `polars-cv-eager` | `Pipeline` → `.cv.pipe(...).sink(...)` in `df.lazy()...collect(engine="in-memory")`. w1 uses the fixed-shape `array` sink and `to_numpy()`. w2 and w3 read width, height and channels with one header read (`.cv.image_info()`), and w3 groups with `group_by`. w4's crop box and size are `pl.col(...)` parameters. |
+| `polars-cv-eager` | `Pipeline` → `.cv.pipe(...).sink(...)` in `df.lazy()...collect(engine="in-memory")`. Pixels come out through the `tensor` sink and `numpy_from_column`, a view per row; w1 and prep stack them into the one array. w2 and w3 read width, height and channels with one header read (`.cv.image_info()`), and w3 groups with `group_by`. w4's crop box and size are `pl.col(...)` parameters. |
 | `polars-cv-streaming` | The same queries, `collect(engine=polars_cv.StreamingEngine())`: Polars' streaming engine with 12 images to a morsel. `engine="streaming"` on polars-cv 0.44.0 and earlier, which do not have it. |
 | `polars-cv-streaming-linear-resize` | The streaming queries of w1, w2 and w4 with `resize(..., filter="linear")`: bilinear without antialiasing, OpenCV's `INTER_LINEAR`. Only on the workloads that resize, and on a polars-cv that has `filter="linear"` (after 0.42.0). |
 | `polars-cv-streaming-nopool` | The same streaming queries with `polars_cv.set_row_parallelism(False)`, so each plugin call runs its rows on the thread polars called it on and the morsels are the only parallelism. polars-cv 0.38 or newer (N/A before). |

@@ -111,15 +111,13 @@ def implementations(x: Any, pcv: Callable, tv: Callable, threads: int) -> dict:
     import torch
 
     df = pl.DataFrame({"x": x.permute(0, 2, 3, 1).contiguous().numpy()})
-    shape = list(tv(x[:1]).shape[1:])
-    is_u8 = tv(x[:1]).dtype == torch.uint8
     pipe = pcv(polars_cv.Pipeline().source("array", dtype="u8"))
-    sink = [*shape[1:], shape[0]] if is_u8 else shape
-    query = df.lazy().select(o=pl.col("x").cv.pipe(pipe).sink("array", shape=sink))
+    query = df.lazy().select(o=pl.col("x").cv.pipe(pipe).sink("tensor"))
     on_gpu = x.to("mps")
 
     def polars() -> np.ndarray:
-        return query.collect(engine=polars_cv.StreamingEngine())["o"].to_numpy()
+        out = query.collect(engine=polars_cv.StreamingEngine())["o"]
+        return np.stack(polars_cv.numpy_from_column(out))
 
     def cpu_threads() -> np.ndarray:
         torch.set_num_threads(1)

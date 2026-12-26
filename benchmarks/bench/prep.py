@@ -93,7 +93,7 @@ def polars_cv_job(source: str, items: list | Path, engine: Any) -> Job:
     count read from the header, and the two results are concatenated and
     re-sorted.
     """
-    from polars_cv import Pipeline
+    from polars_cv import Pipeline, numpy_from_column
 
     rgb_decode = has_rgb_decode()
 
@@ -135,8 +135,7 @@ def polars_cv_job(source: str, items: list | Path, engine: Any) -> Job:
         )
 
     def tensors(lf: pl.LazyFrame, gray: bool) -> pl.LazyFrame:
-        expr = src.cv.pipe(pipeline(gray)).sink("array", shape=[3, CROP, CROP])
-        return lf.select("id", x=expr)
+        return lf.select("id", x=src.cv.pipe(pipeline(gray)).sink("tensor"))
 
     def job() -> np.ndarray:
         info = src.cv.image_info(**roots)
@@ -144,14 +143,15 @@ def polars_cv_job(source: str, items: list | Path, engine: Any) -> Job:
             w=info.struct["width"], h=info.struct["height"], c=info.struct["channels"]
         )
         if rgb_decode:
-            return tensors(lf, gray=False).collect(engine=engine)["x"].to_numpy()
+            out = tensors(lf, gray=False).collect(engine=engine)
+            return np.stack(numpy_from_column(out["x"]))
         query = pl.concat(
             [
                 tensors(lf.filter(pl.col("c") != 1), gray=False),
                 tensors(lf.filter(pl.col("c") == 1), gray=True),
             ]
         ).sort("id")
-        return query.collect(engine=engine)["x"].to_numpy()
+        return np.stack(numpy_from_column(query.collect(engine=engine)["x"]))
 
     return job
 
