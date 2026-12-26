@@ -10,6 +10,7 @@ pub(crate) mod construct;
 pub(crate) mod contour;
 pub(crate) mod exec;
 pub(crate) mod fns;
+pub(crate) mod members;
 pub(crate) mod params;
 pub(crate) mod point;
 pub(crate) mod schema;

@@ -108,9 +108,11 @@ is in the git history of this file.
 - `sink("array")` writes each row into the column as it is computed: a call takes
   half the memory, and large float outputs are 1.2x to 1.6x as fast.
 - `sink("blob")` of a transposed or flipped image takes half the memory.
-- `.contour.translate`, `scale`, `simplify`, `convex_hull`, `smooth` and
-  `densify` speed up with more threads, 10x to 17x on 14 cores; each row waited
-  for a lock.
+- `.contour` accessors with a result per contour are 2x to 6x as fast, and
+  `translate`, `scale`, `simplify`, `convex_hull`, `smooth` and `densify` 3x to
+  34x on 14 cores, where they were slower than on one.
+- `.bbox` accessors with a result per box are 2.5x to 19x as fast, and `.point`
+  accessors 2.5x to 4x.
 - JPEG decoding is 1.5x as fast on photos, 1.7x to 2x with
   `decode_max_size`, and up to 7x for a progressive JPEG at 1/8 scale. On Apple
   silicon it is 2.3x to 2.7x, 4x to 5x and 15x, and 4x for a progressive JPEG at

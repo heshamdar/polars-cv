@@ -27,16 +27,20 @@
 //!   are skipped.
 //!
 //! An open contour (`is_closed = false`) is a polyline: it is read as an
-//! [`Outline::Open`] by [`ContourColumn::outlines`], for the functions that
-//! measure a boundary, and refused by [`ContourColumn::row`], which hands the
+//! [`Outline::Open`], for the functions that measure a boundary, and refused
+//! by [`ContourColumn::row`] and
+//! [`ReadContour`](crate::namespaces::arity::ReadContour), which hand the
 //! region functions (area, overlap, containment, rasterizing) a [`Contour`] —
 //! a closed region — or nothing. An open contour with holes is refused by both.
 //!
+//! A function of each member reads them one by one
+//! ([`MemberColumn::each`]), a contour into one outline's memory; one of the
+//! whole set reads a row's members at once.
+//!
 //! A point's coordinates are its `x`/`X` and `y`/`Y` fields
 //! ([`POINT_FIELD_SPELLINGS`]). A bbox's are [`BBOX_FIELD_NAMES`]. The
-//! column's layout is
-//! resolved once, but a layout it cannot read is reported only for a
-//! non-null row, so an all-null column of any dtype reads as nulls.
+//! column's layout is resolved once. One that no row can be read through is
+//! refused as the query is planned ([`check_column_type`]).
 
 use polars::prelude::*;
 use polars_arrow::array::{Array, BooleanArray, ListArray, PrimitiveArray, StructArray};
@@ -45,7 +49,8 @@ use view_buffer::geometry::contour::{Contour, Outline, Point};
 use view_buffer::geometry::contour::BoundingBox;
 use view_buffer::mode::ColumnKind;
 
-use crate::namespaces::arity::{is_point_dtype, Arity, ReadContour};
+use crate::namespaces::arity::{is_point_dtype, Arity};
+use crate::namespaces::members::MemberColumn;
 use crate::namespaces::params::column_error;
 use crate::namespaces::schema::{BBOX_FIELD_NAMES, POINT_FIELD_SPELLINGS};
 
@@ -59,7 +64,7 @@ pub(crate) struct ContourColumn<'a> {
 /// How one chunk's rows hold their contours.
 enum Rows<'a> {
     /// One contour per row, the chunk's `index`th.
-    Single(&'a dyn Array, Contours<'a>),
+    Single(Contours<'a>),
     /// A list of contours per row.
     Set(&'a ListArray<i64>, &'a dyn Array, Contours<'a>),
 }
@@ -136,16 +141,11 @@ impl<'a> ContourColumn<'a> {
                         Ok(Rows::Set(list, values, contours(values, elem)?))
                     })
                 }
-                _ => contours(chunk, dtype).map(|c| Rows::Single(chunk, c)),
+                _ => contours(chunk, dtype).map(Rows::Single),
             };
             rows
         });
         ContourColumn { arity, chunks }
-    }
-
-    /// Whether the column holds a set of contours per row.
-    pub(crate) fn arity(&self) -> Arity {
-        self.arity
     }
 
     /// Row `i`'s contours — exactly one for a single-contour column — or
@@ -178,66 +178,129 @@ impl<'a> ContourColumn<'a> {
     /// `None` in its place, so a result lines up with the set it was computed
     /// from: each caller decides what a missing member means
     /// ([`present`], [`all_present`]).
+    ///
+    /// For a function of the whole set; one of each member reads them one by
+    /// one ([`MemberColumn::each`]).
     pub(crate) fn outlines(&self, row: usize) -> PolarsResult<Option<Vec<Option<Outline>>>> {
-        let ((array, rows), i) = self.chunks.locate(row)?;
-        let rows = match rows {
-            Ok(rows) => rows,
-            Err(_) if !array.is_valid(i) => return Ok(None),
-            Err(msg) => return Err(column_error(msg)),
-        };
-        let contours = match rows {
-            Rows::Single(array, contours) if array.is_valid(i) => {
-                contours.get(i).map(|c| Some(vec![Some(c)]))
-            }
-            Rows::Set(list, values, contours) if list.is_valid(i) => {
-                let (start, end) = list.offsets().start_end(i);
-                (start..end)
-                    .map(|j| values.is_valid(j).then(|| contours.get(j)).transpose())
-                    .collect::<Result<_, _>>()
-                    .map(Some)
-            }
-            _ => Ok(None),
-        };
-        contours.map_err(ReadError::into_error)
+        let mut outlines = Vec::new();
+        let present = self.each_at(row, |contours, j| {
+            outlines.push(match j {
+                Some(j) => {
+                    let mut outline = Outline::Open(Vec::new());
+                    contours
+                        .read(j, &mut outline)
+                        .map_err(ReadError::into_error)?;
+                    Some(outline)
+                }
+                None => None,
+            });
+            Ok(())
+        })?;
+        Ok(present.then_some(outlines))
     }
 
-    /// Row `i`'s one contour, for a function of a single contour, or `None`
+    /// Call `f` for each contour of row `row`: the array it is in and its
+    /// index there, or `None` for a null one. `false` for a null row.
+    #[inline]
+    fn each_at(
+        &self,
+        row: usize,
+        mut f: impl FnMut(&Contours<'a>, Option<usize>) -> PolarsResult<()>,
+    ) -> PolarsResult<bool> {
+        let ((array, rows), i) = self.chunks.locate(row)?;
+        if !array.is_valid(i) {
+            return Ok(false);
+        }
+        match rows {
+            Err(msg) => return Err(column_error(msg)),
+            Ok(Rows::Single(contours)) => f(contours, Some(i))?,
+            Ok(Rows::Set(list, values, contours)) => {
+                let (start, end) = list.offsets().start_end(i);
+                for j in start..end {
+                    f(contours, values.is_valid(j).then_some(j))?;
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Row `row`'s one contour, for a function of a single contour, or `None`
     /// for a null row. A contour set is refused: which of its contours is
-    /// meant has no default.
-    ///
-    /// Read as `T`: a region ([`Contour`]) or a boundary ([`Outline`]).
-    pub(crate) fn single_as<T: ReadContour>(&self, i: usize) -> PolarsResult<Option<T>> {
+    /// meant has no default. ([`ReadContour::one`](crate::namespaces::arity::ReadContour::one) reads it
+    /// as a region.)
+    pub(crate) fn single(&self, row: usize) -> PolarsResult<Option<Outline>> {
         one_per_row(self.arity, "contour").map_err(column_error)?;
-        Ok(T::read(self, i)?.and_then(|mut v| v.pop().flatten()))
+        Ok(self.outlines(row)?.and_then(|mut v| v.pop().flatten()))
+    }
+}
+
+impl MemberColumn for ContourColumn<'_> {
+    type Member = Outline;
+    type Scratch = OutlineBuffer;
+
+    fn arity(&self) -> Arity {
+        self.arity
+    }
+
+    #[inline]
+    fn each(
+        &self,
+        row: usize,
+        OutlineBuffer(outline): &mut OutlineBuffer,
+        mut f: impl FnMut(Option<&Outline>) -> PolarsResult<()>,
+    ) -> PolarsResult<bool> {
+        self.each_at(row, |contours, j| match j {
+            Some(j) => {
+                contours.read(j, outline).map_err(ReadError::into_error)?;
+                f(Some(outline))
+            }
+            None => f(None),
+        })
+    }
+}
+
+/// The outline one member after another is read into.
+pub(crate) struct OutlineBuffer(Outline);
+
+impl Default for OutlineBuffer {
+    fn default() -> Self {
+        OutlineBuffer(Outline::Open(Vec::new()))
     }
 }
 
 impl Contours<'_> {
-    /// The `j`th contour.
-    fn get(&self, j: usize) -> Result<Outline, ReadError> {
-        match self {
-            Contours::Ring(rings) => rings.get(j).map(|ring| Outline::Closed(Contour::new(ring))),
+    /// Read the `j`th contour into `outline`, whose memory it takes over.
+    fn read(&self, j: usize, outline: &mut Outline) -> Result<(), ReadError> {
+        let (mut points, mut rings) = match std::mem::replace(outline, Outline::Open(Vec::new())) {
+            Outline::Closed(old) => (old.exterior, old.holes),
+            Outline::Open(old) => (old, Vec::new()),
+        };
+        let closed = match self {
+            Contours::Ring(ring) => {
+                ring.read(j, &mut points)?;
+                rings.clear();
+                true
+            }
             Contours::Struct {
                 exterior,
                 holes,
                 is_closed,
             } => {
-                let holes = match holes {
-                    None => Vec::new(),
-                    Some((per_contour, rings)) => {
-                        let (start, end) = per_contour.offsets().start_end(j);
-                        let mut present = (start..end)
-                            .filter(|&r| per_contour.values().is_valid(r))
-                            .peekable();
-                        match (present.peek(), rings) {
-                            (None, _) => Vec::new(),
-                            (Some(_), Err(msg)) => return Err(ReadError::Layout(msg.clone())),
-                            (Some(_), Ok(rings)) => {
-                                present.map(|r| rings.get(r)).collect::<Result<_, _>>()?
-                            }
+                let mut count = 0;
+                if let Some((per_contour, holes)) = holes {
+                    let (start, end) = per_contour.offsets().start_end(j);
+                    for r in (start..end).filter(|&r| per_contour.values().is_valid(r)) {
+                        let holes = holes
+                            .as_ref()
+                            .map_err(|msg| ReadError::Layout(msg.clone()))?;
+                        if count == rings.len() {
+                            rings.push(Vec::new());
                         }
+                        holes.read(r, &mut rings[count])?;
+                        count += 1;
                     }
-                };
+                }
+                rings.truncate(count);
                 // Unspecified — no field, or a null one, which is what a dict
                 // without the key becomes under CONTOUR_SCHEMA — is closed, as
                 // unspecified `holes` is none: only an explicit `false` opens.
@@ -245,39 +308,46 @@ impl Contours<'_> {
                     Some(flags) if flags.is_valid(j) => flags.value(j),
                     _ => true,
                 };
-                match (closed, holes.is_empty()) {
-                    (true, _) => Ok(Outline::Closed(Contour::with_holes(
-                        exterior.get(j)?,
-                        holes,
-                    ))),
-                    (false, true) => Ok(Outline::Open(exterior.get(j)?)),
-                    (false, false) => Err(ReadError::Value(
+                if !closed && count > 0 {
+                    return Err(ReadError::Value(
                         "an open contour (is_closed = false) has holes, but a polyline \
                          bounds no region for a hole to be cut from"
                             .to_string(),
-                    )),
+                    ));
                 }
+                exterior.read(j, &mut points)?;
+                closed
             }
-        }
+        };
+        *outline = if closed {
+            Outline::Closed(Contour::with_holes(points, rings))
+        } else {
+            Outline::Open(points)
+        };
+        Ok(())
     }
 }
 
 impl Rings<'_> {
-    /// The `j`th ring's points. A null point, or a point with a null
-    /// coordinate, is refused: it has no position, and reading one as the
-    /// origin (as this once did) moves the ring silently.
-    fn get(&self, j: usize) -> Result<Vec<Point>, ReadError> {
+    /// Read the `j`th ring's points into `ring`. A null point, or a point with
+    /// a null coordinate, is refused: it has no position, and reading one as
+    /// the origin (as this once did) moves the ring silently.
+    fn read(&self, j: usize, ring: &mut Vec<Point>) -> Result<(), ReadError> {
+        ring.clear();
         let (start, end) = self.list.offsets().start_end(j);
         if start == end {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let points = self
             .points
             .as_ref()
             .map_err(|msg| ReadError::Layout(msg.clone()))?;
-        // Sized up front: collecting `Result`s loses the length hint, and a
-        // growing vector reallocates as it goes.
-        let mut ring = Vec::with_capacity(end - start);
+        if let Some([xs, ys]) = plain_values(points, start..end) {
+            ring.extend(xs.iter().zip(ys).map(|(&x, &y)| Point::new(x, y)));
+            return Ok(());
+        }
+        // One of them is not a position: which, and why.
+        ring.reserve(end - start);
         for k in start..end {
             if !points.0.is_valid(k) {
                 return Err(ReadError::Value("a contour point is null".to_string()));
@@ -285,8 +355,23 @@ impl Rings<'_> {
             let [x, y] = values(points, k, "contour point")?;
             ring.push(Point::new(x, y));
         }
-        Ok(ring)
+        Ok(())
     }
+}
+
+/// The values of structs `range` where they lie, a slice per field, if every
+/// one is present and finite.
+fn plain_values<'a, const N: usize>(
+    (structs, fields): &Fields<'a, N>,
+    range: std::ops::Range<usize>,
+) -> Option<[&'a [f64]; N]> {
+    if structs.null_count() > 0 || fields.iter().any(|(_, array)| array.null_count() > 0) {
+        return None;
+    }
+    let slices = fields.map(|(_, array)| &array.values().as_slice()[range.clone()]);
+    // Without stopping at the first, so that it runs on vectors.
+    let finite = |values: &[f64]| values.iter().fold(true, |all, v| all & v.is_finite());
+    slices.iter().all(|values| finite(values)).then_some(slices)
 }
 
 /// Why a contour could not be read: its column's layout — known before any
@@ -455,24 +540,24 @@ pub(crate) fn check_column_type(kind: ColumnKind, dtype: &DataType) -> Result<()
             one_per_row(Arity::of(dtype), "contour")?;
             ContourColumn::new(&empty).chunks.layout()
         }
-        ColumnKind::Points => PointColumn::new(&empty).chunks.layout(),
+        ColumnKind::Points => PointColumn::new(&empty).0.chunks.layout(),
         ColumnKind::OnePoint => {
             one_per_row(Arity::of_points(dtype), "point")?;
-            PointColumn::new(&empty).chunks.layout()
+            PointColumn::new(&empty).0.chunks.layout()
         }
-        ColumnKind::BBoxes => BBoxColumn::new(&empty).chunks.layout(),
+        ColumnKind::BBoxes => BBoxColumn::new(&empty).0.chunks.layout(),
         ColumnKind::OneBBox => {
             one_per_row(Arity::of_bboxes(dtype), "bbox")?;
-            BBoxColumn::new(&empty).chunks.layout()
+            BBoxColumn::new(&empty).0.chunks.layout()
         }
         ColumnKind::BBoxSet if Arity::of_bboxes(dtype) == Arity::Single => Err(format!(
             "expected a set of boxes per row (List[BBOX_SCHEMA]), got {dtype}; \
              group one box per row into lists first (`.implode()` over an \
              image's rows)"
         )),
-        ColumnKind::BBoxSet => BBoxColumn::new(&empty).chunks.layout(),
+        ColumnKind::BBoxSet => BBoxColumn::new(&empty).0.chunks.layout(),
         ColumnKind::Regions => match RegionColumn::new(&empty) {
-            RegionColumn::BBoxes(column) => column.chunks.layout(),
+            RegionColumn::BBoxes(column) => column.0.chunks.layout(),
             RegionColumn::Contours(column) => column.chunks.layout(),
         },
         ColumnKind::Grid => crate::graph::decode::check_grid_type(dtype, None),
@@ -551,72 +636,122 @@ impl<T> Chunks<'_, Result<T, String>> {
     }
 }
 
-/// A point column's rows: one `{x, y}` struct per row, or a point set
-/// (`List({x, y})`, [`Arity::Set`]) per row.
-pub(crate) struct PointColumn<'a> {
+/// A column of structs of `N` numbers, one per row or a list of them
+/// ([`Arity::Set`]): what a point and a box column both are.
+struct Structs<'a, const N: usize> {
     arity: Arity,
-    chunks: Chunks<'a, Result<PointRows<'a>, String>>,
+    chunks: Chunks<'a, Result<StructRows<'a, N>, String>>,
 }
 
-enum PointRows<'a> {
-    Single(Points<'a>),
-    Set(&'a ListArray<i64>, Points<'a>),
+enum StructRows<'a, const N: usize> {
+    Single(Fields<'a, N>),
+    Set(&'a ListArray<i64>, Fields<'a, N>),
 }
 
-impl<'a> PointColumn<'a> {
-    /// Resolve `series`'s layout, chunk by chunk. Reads no rows.
-    pub(crate) fn new(series: &'a Series) -> Self {
+impl<'a, const N: usize> Structs<'a, N> {
+    /// Resolve `series`'s layout, chunk by chunk: the structs' fields by
+    /// their `spellings`. Reads no rows.
+    fn new(series: &'a Series, arity: Arity, spellings: [&[&'static str]; N], what: &str) -> Self {
         let dtype = series.dtype();
-        let arity = Arity::of_points(dtype);
-        let chunks = Chunks::new(series, |chunk| {
-            let rows = match (arity, dtype) {
-                (Arity::Set, DataType::List(elem)) => {
-                    downcast::<ListArray<i64>>(chunk, "a point set").and_then(|list| {
-                        coordinates(list.values().as_ref(), elem).map(|p| PointRows::Set(list, p))
-                    })
-                }
-                _ => coordinates(chunk, dtype).map(PointRows::Single),
-            };
-            rows
+        let chunks = Chunks::new(series, |chunk| match (arity, dtype) {
+            (Arity::Set, DataType::List(elem)) => {
+                let list = downcast::<ListArray<i64>>(chunk, "a geometry set")?;
+                named_f64(list.values().as_ref(), elem, spellings, what)
+                    .map(|fields| StructRows::Set(list, fields))
+            }
+            _ => named_f64(chunk, dtype, spellings, what).map(StructRows::Single),
         });
-        PointColumn { arity, chunks }
+        Structs { arity, chunks }
     }
 
-    /// Whether the column holds a point set per row.
-    pub(crate) fn arity(&self) -> Arity {
-        self.arity
-    }
-
-    /// Row `row`'s points — exactly one for a single-point column — or `None`
-    /// for a null row. A null point inside a set is `None` in its place, so a
-    /// result lines up with the set it was computed from.
-    pub(crate) fn row(&self, row: usize) -> PolarsResult<Option<Vec<Option<Point>>>> {
+    /// Call `f` with each struct of row `row`, read by `read`, a null one as
+    /// `None`. `false` for a null row.
+    #[inline]
+    fn each<T>(
+        &self,
+        row: usize,
+        read: impl Fn(&Fields<'a, N>, usize) -> Result<T, String>,
+        mut f: impl FnMut(Option<&T>) -> PolarsResult<()>,
+    ) -> PolarsResult<bool> {
         let ((array, rows), i) = self.chunks.locate(row)?;
         if !array.is_valid(i) {
-            return Ok(None);
+            return Ok(false);
         }
-        let at = |points: &Points<'_>, k: usize| {
-            values(points, k, "point").map(|[x, y]| Point::new(x, y))
-        };
-        let read = match rows {
+        let read = |fields, k| read(fields, k).map_err(|msg| polars_err!(ComputeError: "{}", msg));
+        match rows {
             Err(msg) => return Err(column_error(msg)),
-            Ok(PointRows::Single(points)) => at(points, i).map(|p| vec![Some(p)]),
-            Ok(PointRows::Set(list, points)) => {
+            Ok(StructRows::Single(fields)) => f(Some(&read(fields, i)?))?,
+            Ok(StructRows::Set(list, fields)) => {
                 let (start, end) = list.offsets().start_end(i);
-                (start..end)
-                    .map(|k| points.0.is_valid(k).then(|| at(points, k)).transpose())
-                    .collect()
+                for k in start..end {
+                    if fields.0.is_valid(k) {
+                        f(Some(&read(fields, k)?))?;
+                    } else {
+                        f(None)?;
+                    }
+                }
             }
-        };
-        read.map(Some)
-            .map_err(|msg| polars_err!(ComputeError: "{}", msg))
+        }
+        Ok(true)
+    }
+}
+
+/// Row `row`'s one member, for an operand of one per row (a rotation's
+/// origin, a frame), or `None` for a null row. A set is refused.
+fn one_of<M: MemberColumn<Scratch = ()>>(
+    column: &M,
+    row: usize,
+    what: &str,
+) -> PolarsResult<Option<M::Member>>
+where
+    M::Member: Copy,
+{
+    one_per_row(column.arity(), what).map_err(column_error)?;
+    let mut one = None;
+    column.each(row, &mut (), |member| {
+        one = member.copied();
+        Ok(())
+    })?;
+    Ok(one)
+}
+
+/// A point column's rows: one `{x, y}` struct per row, or a point set
+/// (`List({x, y})`, [`Arity::Set`]) per row.
+pub(crate) struct PointColumn<'a>(Structs<'a, 2>);
+
+impl<'a> PointColumn<'a> {
+    /// Resolve `series`'s layout. Reads no rows.
+    pub(crate) fn new(series: &'a Series) -> Self {
+        let arity = Arity::of_points(series.dtype());
+        PointColumn(Structs::new(series, arity, POINT_FIELD_SPELLINGS, "Point"))
     }
 
-    /// Row `row`'s one point, or `None` for a null row, for an operand that
-    /// is a single point (a rotation's origin). A point set is refused.
+    /// Row `row`'s one point ([`one_of`]).
     pub(crate) fn get(&self, row: usize) -> PolarsResult<Option<Point>> {
-        one_per_row(self.arity, "point").map_err(column_error)?;
-        Ok(self.row(row)?.and_then(|mut v| v.pop().flatten()))
+        one_of(self, row, "point")
+    }
+}
+
+impl MemberColumn for PointColumn<'_> {
+    type Member = Point;
+    type Scratch = ();
+
+    fn arity(&self) -> Arity {
+        self.0.arity
+    }
+
+    #[inline]
+    fn each(
+        &self,
+        row: usize,
+        _: &mut (),
+        f: impl FnMut(Option<&Point>) -> PolarsResult<()>,
+    ) -> PolarsResult<bool> {
+        self.0.each(
+            row,
+            |points, k| values(points, k, "point").map(|[x, y]| Point::new(x, y)),
+            f,
+        )
     }
 }
 
@@ -641,65 +776,52 @@ fn bbox_at(fields: &Fields<'_, 4>, k: usize) -> Result<BoundingBox, String> {
 }
 
 /// A bbox column's rows: one `{x, y, width, height}` struct per row, or a
-/// list of them ([`Arity::Set`]), whose null elements are skipped.
-pub(crate) struct BBoxColumn<'a> {
-    arity: Arity,
-    chunks: Chunks<'a, Result<BBoxRows<'a>, String>>,
-}
-
-enum BBoxRows<'a> {
-    Single(Fields<'a, 4>),
-    Set(&'a ListArray<i64>, Fields<'a, 4>),
-}
+/// list of them ([`Arity::Set`]).
+pub(crate) struct BBoxColumn<'a>(Structs<'a, 4>);
 
 impl<'a> BBoxColumn<'a> {
-    /// Resolve `series`'s layout, chunk by chunk. Reads no rows.
+    /// Resolve `series`'s layout. Reads no rows.
     pub(crate) fn new(series: &'a Series) -> Self {
         let spellings: [&[&'static str]; 4] =
             std::array::from_fn(|i| std::slice::from_ref(&BBOX_FIELD_NAMES[i]));
-        let dtype = series.dtype();
-        let arity = Arity::of_bboxes(dtype);
-        let chunks = Chunks::new(series, |chunk| {
-            let rows = match (arity, dtype) {
-                (Arity::Set, DataType::List(elem)) => {
-                    downcast::<ListArray<i64>>(chunk, "a bbox list").and_then(|list| {
-                        named_f64(list.values().as_ref(), elem, spellings, "BBox")
-                            .map(|f| BBoxRows::Set(list, f))
-                    })
-                }
-                _ => named_f64(chunk, dtype, spellings, "BBox").map(BBoxRows::Single),
-            };
-            rows
-        });
-        BBoxColumn { arity, chunks }
+        let arity = Arity::of_bboxes(series.dtype());
+        BBoxColumn(Structs::new(series, arity, spellings, "BBox"))
     }
 
     /// Row `row`'s bboxes — exactly one for a single-bbox column — or `None`
     /// for a null row. A null box inside a set is `None` in its place, as for
     /// [`ContourColumn::outlines`].
     pub(crate) fn row(&self, row: usize) -> PolarsResult<Option<Vec<Option<BoundingBox>>>> {
-        let ((array, rows), i) = self.chunks.locate(row)?;
-        if !array.is_valid(i) {
-            return Ok(None);
-        }
-        let read = match rows {
-            Err(msg) => return Err(column_error(msg)),
-            Ok(BBoxRows::Single(fields)) => bbox_at(fields, i).map(|b| vec![Some(b)]),
-            Ok(BBoxRows::Set(list, fields)) => {
-                let (start, end) = list.offsets().start_end(i);
-                (start..end)
-                    .map(|k| fields.0.is_valid(k).then(|| bbox_at(fields, k)).transpose())
-                    .collect()
-            }
-        };
-        read.map(Some)
-            .map_err(|msg| polars_err!(ComputeError: "{}", msg))
+        let mut boxes = Vec::new();
+        let present = self.each(row, &mut (), |b| {
+            boxes.push(b.copied());
+            Ok(())
+        })?;
+        Ok(present.then_some(boxes))
     }
 
-    /// Row `row`'s one bbox, or `None` for a null row. A set is refused.
+    /// Row `row`'s one bbox ([`one_of`]).
     pub(crate) fn single(&self, row: usize) -> PolarsResult<Option<BoundingBox>> {
-        one_per_row(self.arity, "bbox").map_err(column_error)?;
-        Ok(self.row(row)?.and_then(|mut v| v.pop().flatten()))
+        one_of(self, row, "bbox")
+    }
+}
+
+impl MemberColumn for BBoxColumn<'_> {
+    type Member = BoundingBox;
+    type Scratch = ();
+
+    fn arity(&self) -> Arity {
+        self.0.arity
+    }
+
+    #[inline]
+    fn each(
+        &self,
+        row: usize,
+        _: &mut (),
+        f: impl FnMut(Option<&BoundingBox>) -> PolarsResult<()>,
+    ) -> PolarsResult<bool> {
+        self.0.each(row, bbox_at, f)
     }
 }
 
@@ -763,7 +885,8 @@ mod tests {
     use view_buffer::geometry::contour::{Contour, Point};
 
     use super::ContourColumn;
-    use crate::namespaces::arity::{Arity, ContourOutput};
+    use crate::namespaces::arity::Arity;
+    use crate::namespaces::members::MemberOutput;
 
     fn square(x0: f64, with_hole: bool) -> Contour {
         let exterior = vec![

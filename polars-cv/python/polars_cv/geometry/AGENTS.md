@@ -209,15 +209,20 @@ from it:
 - `elementwise_dtype` / `binary_dtype` wrap the element type for the declaration,
   through `params::output_field`: the one output-type function, which first
   refuses an input column of a type its field cannot read.
-- `map_contours` / `zip_contours` wrap the results
-  with the same `Arity::wrap`, and are the only decode path the accessors use.
+- `map_contours` / `zip_contours` run the body, over the member loops below.
 - `contour_accessor!` emits both halves from a single `-> <elem>` declaration.
 
-`map_contours` also owns the null-parameter policy: it runs each
-*row* through `GeomParams::map_rows` (which also splits rows over the thread
-pool), so `on_null("null")` nulls the row rather than each
-contour. That is the job `contour_row` used to do, moved so it cannot be
-forgotten.
+**Every member-wise function of the three namespaces runs through one pair of
+row loops**, `map_members` and `zip_members` (`src/namespaces/members.rs`). A
+column gives its members one at a time (`MemberColumn::each`; a contour is
+read into one outline's memory, kept from row to row), and each result is
+pushed straight onto the growing arrays of its type (`MemberOutput`:
+`f64`, `bool`, `Point`, `BoundingBox`, `Outline`, …), which end as a column
+wrapped by the same `Arity::wrap`. Return such a type, not an `AnyValue`, from
+a new accessor: a value or a vector per row is what made these slow
+(`a_member_wise_call_allocates_nothing_per_row`). The loops also own the
+policies: each *row* runs under `GeomParams::at_row`, so `on_null("null")`
+nulls the row rather than each contour, and split over the thread pool.
 
 `GeomParams::row` applies `on_error` the same way: under `"null"` any row
 error nulls the row **except** a `SchemaMismatch`, which marks an error about
@@ -225,16 +230,16 @@ the operand column (an arity a function cannot take, a layout no reader
 understands — `namespaces::params::column_error`). Such an error must be raised with
 `column_error`, never `ComputeError`, or `on_error("null")` would turn a query
 that cannot work into an all-null column. The readers carry the distinction
-internally (`namespaces::columns::ReadError`), since a layout error is deferred to
-the first non-null row.
+internally (`namespaces::columns::ReadError`). A layout no row can be read
+through was refused already, as the query was planned (`check_column_type`).
 
 Every reader locates rows through `namespaces::columns::Chunks`, which broadcasts a
 one-row operand to every row, as `ParamCol` does for a parameter.
 
-`contour_contains_point` is the one accessor with its own loop: its second
-operand is a point, so neither the `map` arm (one operand) nor the `zip` arm
-(two contour operands) describes it. It still reads `Arity::of` and wraps
-through `elementwise_dtype`/`ContourOutput`, so only the loop is local.
+`contour_contains_point` is declared without the macro: its second operand is
+a point, so neither the `map` arm (one operand) nor the `zip` arm (two contour
+operands) describes it. It calls `map_members` itself, with the row's point as
+what its members share.
 
 ### Adding an accessor
 
@@ -260,7 +265,7 @@ nulls. The set readers (`ContourColumn::outlines`/`row`, `BBoxColumn::row`,
 `RegionColumn::row`) return `Vec<Option<_>>`, so every consumer states which
 case it is: a **member-wise** result (a measure, a transform, a per-member
 test, `label_reduce`) is null in the member's place (`map_contours`,
-`zip_contours`, `map_bboxes`, `step_rows`); a **set-wise** one (a union,
+`zip_contours`, `map_bboxes`, `accessor::Run`); a **set-wise** one (a union,
 `largest`, distances between sets) ignores it (`columns::present`); an
 **index-returning** one (`pairwise_iou`, `correspond*`) computes over the
 present members and reports positions in the set as stored (`compact`); and a

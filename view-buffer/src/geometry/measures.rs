@@ -5,11 +5,11 @@
 //! [`Contour`] and [`geo::Polygon`] and keeps the crate's degenerate-input
 //! conventions.
 
-use super::contour::{BoundingBox, Contour, Outline, Point, Winding};
+use super::contour::{ring_to_geo, BoundingBox, Contour, Outline, Point, Winding};
 use geo::{Area, Centroid, Closest, ClosestPoint, Distance, Euclidean, Length, LineString};
 
 fn ring_polygon(points: &[Point]) -> geo::Polygon<f64> {
-    Contour::new(points.to_vec()).to_geo()
+    geo::Polygon::new(ring_to_geo(points), Vec::new())
 }
 
 fn ring_line_string(points: &[Point]) -> LineString<f64> {
@@ -22,10 +22,7 @@ fn path_line_string(points: &[Point], closed: bool) -> LineString<f64> {
     if closed {
         ring_line_string(points)
     } else {
-        points
-            .iter()
-            .map(|p| geo::coord! { x: p.x, y: p.y })
-            .collect()
+        ring_to_geo(points)
     }
 }
 
@@ -71,7 +68,12 @@ pub fn signed_area(points: &[Point]) -> f64 {
 /// # Returns
 /// Area value (absolute if `signed` is false)
 pub fn area(contour: &Contour, signed: bool) -> f64 {
-    let magnitude = contour.to_geo_region().unsigned_area();
+    // A region without holes is its ring, measured the same.
+    let magnitude = if contour.has_holes() {
+        contour.to_geo_region().unsigned_area()
+    } else {
+        ring_polygon(&contour.exterior).unsigned_area()
+    };
 
     if signed && signed_area(&contour.exterior) < 0.0 {
         -magnitude
@@ -143,7 +145,12 @@ pub fn centroid_of_ring(points: &[Point]) -> Point {
 /// # Returns
 /// Centroid point
 pub fn centroid(contour: &Contour) -> Point {
-    contour.to_geo_region().centroid().map_or_else(
+    let centroid = if contour.has_holes() {
+        contour.to_geo_region().centroid()
+    } else {
+        ring_polygon(&contour.exterior).centroid()
+    };
+    centroid.map_or_else(
         || centroid_of_ring(&contour.exterior),
         |c| Point::new(c.x(), c.y()),
     )

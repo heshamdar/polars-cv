@@ -6,10 +6,9 @@
 //!
 //! Every function reads its operands through the geometry column readers
 //! ([`PointColumn`], [`ContourColumn`], [`BBoxColumn`]) and runs its rows
-//! through [`map_points`] or [`zip_points`] — the one row loop, over
-//! [`GeomParams::map_rows`] (split over the plugin's thread pool, with the
-//! null-parameter policy) — so none of them parses a value or walks rows by
-//! hand. A null input row is a null result; a point with a null coordinate is
+//! through [`map_points`] or [`zip_points`], over the member loops every
+//! geometry function shares (`namespaces::members`), so none of them parses a
+//! value or walks rows by hand. A null input row is a null result; a point with a null coordinate is
 //! an error.
 //!
 //! **Arity.** A point column holds one point per row, or a point set
@@ -32,127 +31,14 @@ use crate::catalog::ColumnRef;
 use crate::namespaces::arity::{Arity, ReadContour};
 use crate::namespaces::columns::{BBoxColumn, ContourColumn, PointColumn};
 use crate::namespaces::fns::PointFn;
+use crate::namespaces::members::{map_members, zip_members, MemberColumn, TypedOutput};
 use crate::namespaces::params::{output_field, parsed_as_another, GeomKwargs, GeomParams};
 use view_buffer::mode::holds::{OneContour, Points};
 use view_buffer::mode::Wire;
 
-/// A per-point result of a point function, and the column of them.
-pub(crate) trait PointOutput: Sized + Send {
-    /// The element dtype.
-    fn dtype() -> DataType;
-    fn series(name: PlSmallStr, values: Vec<Option<Self>>) -> PolarsResult<Series>;
-}
-
-impl PointOutput for f64 {
-    fn dtype() -> DataType {
-        DataType::Float64
-    }
-    fn series(name: PlSmallStr, values: Vec<Option<Self>>) -> PolarsResult<Series> {
-        Ok(Float64Chunked::from_iter_options(name, values.into_iter()).into_series())
-    }
-}
-
-impl PointOutput for bool {
-    fn dtype() -> DataType {
-        DataType::Boolean
-    }
-    fn series(name: PlSmallStr, values: Vec<Option<Self>>) -> PolarsResult<Series> {
-        Ok(BooleanChunked::from_iter_options(name, values.into_iter()).into_series())
-    }
-}
-
-/// A point, as the `{x, y}` struct of [`point_struct_dtype`](crate::namespaces::schema::point_struct_dtype).
-impl PointOutput for Point {
-    fn dtype() -> DataType {
-        crate::namespaces::schema::point_struct_dtype()
-    }
-    fn series(name: PlSmallStr, values: Vec<Option<Self>>) -> PolarsResult<Series> {
-        let [x, y] = crate::namespaces::schema::POINT_FIELD_NAMES;
-        let xs = Float64Chunked::from_iter_options(x.into(), values.iter().map(|p| p.map(|p| p.x)));
-        let ys = Float64Chunked::from_iter_options(y.into(), values.iter().map(|p| p.map(|p| p.y)));
-        let mut out = StructChunked::from_series(
-            name,
-            values.len(),
-            [xs.into_series(), ys.into_series()].iter(),
-        )?;
-        // A null value is a null point, not a point of nulls.
-        if values.iter().any(Option::is_none) {
-            let validity: polars_arrow::bitmap::Bitmap =
-                values.iter().map(Option::is_some).collect();
-            out = out.with_outer_validity(Some(validity));
-        }
-        Ok(out.into_series())
-    }
-}
-
-/// A point's coordinates as a pair, `Array(Float64, 2)`.
-impl PointOutput for [f64; 2] {
-    fn dtype() -> DataType {
-        DataType::Array(Box::new(DataType::Float64), 2)
-    }
-    fn series(name: PlSmallStr, values: Vec<Option<Self>>) -> PolarsResult<Series> {
-        use polars_arrow::array::{FixedSizeListArray, PrimitiveArray};
-        let flat: Vec<f64> = values.iter().flat_map(|v| v.unwrap_or([0.0; 2])).collect();
-        let validity: Option<polars_arrow::bitmap::Bitmap> = values
-            .iter()
-            .any(Option::is_none)
-            .then(|| values.iter().map(Option::is_some).collect());
-        let dtype = Self::dtype().to_arrow(CompatLevel::newest());
-        let array = FixedSizeListArray::try_new(
-            dtype,
-            values.len(),
-            PrimitiveArray::from_vec(flat).boxed(),
-            validity,
-        )?;
-        Series::from_arrow(name, array.boxed())
-    }
-}
-
-/// The column of `rows` — per row `None` (a null row) or one result per point
-/// — in `arity`: the results themselves for one point per row, a list of them
-/// for a set.
-pub(crate) fn assemble<T: PointOutput>(
-    name: PlSmallStr,
-    rows: Vec<Option<Vec<Option<T>>>>,
-    arity: Arity,
-) -> PolarsResult<Series> {
-    use polars_arrow::array::ListArray;
-    use polars_arrow::offset::Offsets;
-
-    if arity == Arity::Single {
-        let values = rows
-            .into_iter()
-            .map(|row| row.and_then(|v| v.into_iter().next().flatten()))
-            .collect();
-        return T::series(name, values);
-    }
-    let lengths: Vec<usize> = rows
-        .iter()
-        .map(|r| r.as_ref().map_or(0, Vec::len))
-        .collect();
-    let validity: Option<polars_arrow::bitmap::Bitmap> = rows
-        .iter()
-        .any(Option::is_none)
-        .then(|| rows.iter().map(Option::is_some).collect());
-    let flat: Vec<Option<T>> = rows.into_iter().flatten().flatten().collect();
-    let values = T::series(PlSmallStr::from_static("item"), flat)?
-        .rechunk()
-        .to_arrow(0, CompatLevel::newest());
-    let offsets = Offsets::<i64>::try_from_lengths(lengths.into_iter())?;
-    let dtype = ListArray::<i64>::default_datatype(values.dtype().clone());
-    let list = ListArray::<i64>::try_new(dtype, offsets.into(), values, validity)?;
-    let series = Series::from_arrow(name, list.boxed())?;
-    let declared = arity.wrap(T::dtype());
-    if series.dtype() == &declared {
-        Ok(series)
-    } else {
-        series.strict_cast(&declared)
-    }
-}
-
 /// The declared output of a function of the point column alone (any other
 /// operand is one per row): `T`, per point.
-fn per_point<T: PointOutput>(
+fn per_point<T: TypedOutput>(
     fields: &[Field],
     kwargs: GeomKwargs,
     name: &str,
@@ -164,7 +50,7 @@ fn per_point<T: PointOutput>(
 
 /// The declared output of a function of two point columns, the second its
 /// `other` operand at input 1 ([`zip_points`] holds the call to that).
-fn per_pair<T: PointOutput>(
+fn per_pair<T: TypedOutput>(
     fields: &[Field],
     kwargs: GeomKwargs,
     name: &str,
@@ -204,36 +90,28 @@ output_types! {
     point_within_bbox_type: point_within_bbox => per_point::<bool>;
 }
 
-/// **The one row loop of the one-point-column functions.** Per row, `ctx`
+/// Map each point of the call's column ([`map_members`]). Per row, `ctx`
 /// reads what the row's points share (per-row parameters, a contour or bbox
-/// operand) — `None` nulls the row, as a null operand does — and `f` maps
-/// each point. Over a set, one result per point in input order.
-fn map_points<C, T: PointOutput>(
+/// operand).
+fn map_points<C, T: TypedOutput>(
     inputs: &[Series],
     params: &GeomParams,
     ctx: impl Fn(&GeomParams, usize) -> PolarsResult<Option<C>> + Sync,
     f: impl Fn(&C, Point) -> PolarsResult<Option<T>> + Sync,
 ) -> PolarsResult<Series> {
     let points = PointColumn::new(&inputs[0]);
-    let rows = params.map_rows(inputs[0].len(), |params, i| {
-        let Some(row) = points.row(i)? else {
-            return Ok(None);
-        };
-        let Some(c) = ctx(params, i)? else {
-            return Ok(None);
-        };
-        row.into_iter()
-            .map(|p| p.map_or(Ok(None), |p| f(&c, p)))
-            .collect::<PolarsResult<Vec<_>>>()
-            .map(Some)
-    })?;
-    assemble(inputs[0].name().clone(), rows, points.arity())
+    map_members(
+        &inputs[0],
+        &points,
+        params,
+        &T::dtype(),
+        ctx,
+        |c, p, _, _| f(c, *p),
+    )
 }
 
-/// **The one row loop of the two-point-column functions.** A set on either
-/// side broadcasts against the other side's point, each result keeping the
-/// operands' order (`f(this, other)`); a set on both sides is refused.
-fn zip_points<T: PointOutput>(
+/// Match each point of the call's column with its `other` ([`zip_members`]).
+fn zip_points<T: TypedOutput>(
     inputs: &[Series],
     params: &GeomParams,
     other: &ColumnRef<Points>,
@@ -251,22 +129,15 @@ fn zip_points<T: PointOutput>(
         PointColumn::new(params.column(other)),
     );
     let arity = a.arity().combine(b.arity(), "point")?;
-    let rows = params.map_rows(inputs[0].len(), |params, i| {
-        let (Some(left), Some(right)) = (a.row(i)?, b.row(i)?) else {
-            return Ok(None);
-        };
-        let pair = |p: Option<Point>, q: Option<Point>| match (p, q) {
-            (Some(p), Some(q)) => f(params, i, p, q).map(Some),
-            _ => Ok(None),
-        };
-        let results = match (a.arity(), b.arity()) {
-            (Arity::Set, _) => left.iter().map(|&p| pair(p, right[0])).collect(),
-            (_, Arity::Set) => right.iter().map(|&q| pair(left[0], q)).collect(),
-            (Arity::Single, Arity::Single) => pair(left[0], right[0]).map(|r| vec![r]),
-        };
-        results.map(Some)
-    })?;
-    assemble(inputs[0].name().clone(), rows, arity)
+    let elem = T::dtype();
+    zip_members(
+        &inputs[0],
+        (&a, &b),
+        arity,
+        params,
+        &elem,
+        |p, q, params, i| f(params, i, *p, *q).map(Some),
+    )
 }
 
 /// The call's definition as `PointFn::$var`, or the function's error.
@@ -517,7 +388,7 @@ fn point_interpolate(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Seri
 
 /// Map each point of the row against the row's one contour, read as `C`: a
 /// region ([`Contour`]) or a boundary ([`Outline`]).
-fn with_contour<C: ReadContour, T: PointOutput>(
+fn with_contour<C: ReadContour, T: TypedOutput>(
     inputs: &[Series],
     params: &GeomParams,
     contour: &ColumnRef<OneContour>,
@@ -527,7 +398,7 @@ fn with_contour<C: ReadContour, T: PointOutput>(
     map_points(
         inputs,
         params,
-        |_, i| contours.single_as::<C>(i),
+        |_, i| C::one(&contours, i),
         |c, p| Ok(f(p, c)),
     )
 }

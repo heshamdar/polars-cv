@@ -23,9 +23,10 @@ use view_buffer::geometry::{
 use crate::catalog::{ColumnRef, Param};
 use crate::contour_accessor;
 use crate::namespaces::accessor::Form;
-use crate::namespaces::arity::{elementwise_dtype, Arity, ContourOutput};
+use crate::namespaces::arity::{elementwise_dtype, Arity, ReadContour};
 use crate::namespaces::columns::{BBoxColumn, ContourColumn, PointColumn};
 use crate::namespaces::fns::ContourFn;
+use crate::namespaces::members::{map_members, MemberOutput};
 use crate::namespaces::params::{
     check_range, output_field, parsed_as_another, GeomFamily, GeomKwargs, GeomParams,
 };
@@ -43,10 +44,10 @@ use view_buffer::mode::Wire;
 /// - holes: List[List[{x: Float64, y: Float64}]] — the sole carrier of hole-ness;
 ///   ring winding is never interpreted as a hole signal
 /// - is_closed: Boolean — `true`: a [`Contour`] is always a closed region (an
-///   open polyline is an `Outline::Open`, written by `contour_array`).
+///   open polyline is an `Outline::Open`, written by `ContourValues`).
 ///
 /// Test-only: production contour columns are built straight into Arrow by
-/// `namespaces::schema::contour_array`. This per-value construction stays as
+/// `namespaces::schema::ContourValues`. This per-value construction stays as
 /// the independent oracle the equivalence tests compare that builder against.
 #[cfg(test)]
 pub fn contour_to_anyvalue(contour: &view_buffer::geometry::contour::Contour) -> AnyValue<'static> {
@@ -428,13 +429,10 @@ contour_accessor! {
     map fn contour_winding / contour_winding_output_type -> DataType::String;
     reads Contour;
     parse ContourFn::Winding;
-    |contour, _params, _row| Ok(AnyValue::StringOwned(
-        match measures::contour_winding(contour) {
-            Winding::CounterClockwise => "ccw",
-            Winding::Clockwise => "cw",
-        }
-        .into(),
-    ))
+    |contour, _params, _row| Ok(match measures::contour_winding(contour) {
+        Winding::CounterClockwise => "ccw",
+        Winding::Clockwise => "cw",
+    })
 }
 
 // ============================================================================
@@ -446,7 +444,7 @@ contour_accessor! {
     map fn contour_is_convex / contour_is_convex_output_type -> DataType::Boolean;
     reads Contour;
     parse ContourFn::IsConvex;
-    |contour, _params, _row| Ok(AnyValue::Boolean(predicates::contour_is_convex(contour)))
+    |contour, _params, _row| Ok(predicates::contour_is_convex(contour))
 }
 
 /// Declared type of `contour_contains_point`: one bool per contour.
@@ -458,15 +456,10 @@ fn contour_contains_point_output_type(fields: &[Field], kwargs: GeomKwargs) -> P
 
 /// Check if contour contains a specific point.
 ///
-/// The one accessor with its own row loop. Its second operand is a *point*, not
-/// a contour, so neither the `map` arm (one operand) nor the `zip` arm (two
-/// contour operands, broadcast) describes it: the arity comes from the contour
-/// column alone, while a null point nulls the whole row the way `zip_contours`
-/// does rather than each element.
-///
-/// It still reads the arity through [`Arity::of`] and wraps through
-/// [`elementwise_dtype`] / [`ContourOutput`], so the *decision* and the *wrapping*
-/// stay single-authority — only the loop is local.
+/// Its second operand is a *point*, not a contour, so neither the `map` arm
+/// (one operand) nor the `zip` arm (two contour operands, broadcast) describes
+/// it: the arity comes from the contour column alone, while a null point nulls
+/// the whole row the way `zip_contours` does rather than each element.
 #[polars_expr(output_type_func_with_kwargs=contour_contains_point_output_type)]
 fn contour_contains_point(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     const NAME: &str = "contour_contains_point";
@@ -476,28 +469,14 @@ fn contour_contains_point(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult
     };
     let contours = ContourColumn::new(&inputs[0]);
     let points = PointColumn::new(params.column(point));
-    let rows = params.map_rows(inputs[0].len(), |_, i| {
-        let Some(p) = points.get(i)? else {
-            return Ok(None);
-        };
-        let Some(row) = contours.row(i)? else {
-            return Ok(None);
-        };
-        // Member-wise: a null contour's answer is null, in its place.
-        Ok(Some(
-            row.iter()
-                .map(|c| {
-                    c.as_ref()
-                        .map(|c| AnyValue::Boolean(predicates::contains_point(c, p.x, p.y)))
-                })
-                .collect(),
-        ))
-    })?;
-    AnyValue::column(
-        inputs[0].name().clone(),
-        rows,
-        contours.arity(),
+    let point = |_: &GeomParams, i| points.get(i);
+    map_members(
+        &inputs[0],
+        &contours,
+        &params,
         &DataType::Boolean,
+        point,
+        |p, c, _, _| Ok(Some(predicates::contains_point(Contour::of(c)?, p.x, p.y))),
     )
 }
 
@@ -725,7 +704,7 @@ contour_accessor! {
     zip fn contour_iou / contour_iou_output_type -> DataType::Float64;
     reads Contour;
     parse ContourFn::Iou { other };
-    |a, b, _params, _row| Ok(AnyValue::Float64(pairwise::iou(a, b)))
+    |a, b, _params, _row| Ok(pairwise::iou(a, b))
 }
 
 contour_accessor! {
@@ -733,7 +712,7 @@ contour_accessor! {
     zip fn contour_dice / contour_dice_output_type -> DataType::Float64;
     reads Contour;
     parse ContourFn::Dice { other };
-    |a, b, _params, _row| Ok(AnyValue::Float64(pairwise::dice(a, b)))
+    |a, b, _params, _row| Ok(pairwise::dice(a, b))
 }
 
 contour_accessor! {
@@ -741,7 +720,7 @@ contour_accessor! {
     zip fn contour_hausdorff / contour_hausdorff_output_type -> DataType::Float64;
     reads Outline;
     parse ContourFn::Hausdorff { other };
-    |a, b, _params, _row| Ok(AnyValue::Float64(pairwise::hausdorff_distance_outlines(a, b)))
+    |a, b, _params, _row| Ok(pairwise::hausdorff_distance_outlines(a, b))
 }
 
 fn coords_dtype() -> DataType {
@@ -761,13 +740,7 @@ contour_accessor! {
             );
         }
         let order = params.value(order, row)?;
-        let pairs: Vec<Option<[f64; 2]>> =
-            outline.exterior().iter().map(|p| Some(order.pair(p))).collect();
-        let series = <[f64; 2] as crate::namespaces::point::PointOutput>::series(
-            PlSmallStr::from_static("coords"),
-            pairs,
-        )?;
-        Ok(AnyValue::List(series))
+        Ok(outline.exterior().iter().map(|p| order.pair(p)).collect::<Vec<_>>())
     }
 }
 

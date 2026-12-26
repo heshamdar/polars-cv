@@ -6,7 +6,7 @@
 //! (so integers and `Array(_, 2)` pairs arrive alike); every pair must hold
 //! exactly two non-null, finite numbers, or the row is an error naming it. The results
 //! are built by the same assemblers the geometry functions use
-//! ([`crate::namespaces::point::assemble`], [`ContourOutput`]), so the published schema is
+//! ([`MemberOutput::column`]), so the published schema is
 //! the canonical one.
 
 use polars::prelude::*;
@@ -14,7 +14,8 @@ use pyo3_polars::derive::polars_expr;
 use serde::Deserialize;
 use view_buffer::geometry::contour::{Contour, CoordOrder, Outline, Point};
 
-use crate::namespaces::arity::{Arity, ContourOutput};
+use crate::namespaces::arity::Arity;
+use crate::namespaces::members::MemberOutput;
 use crate::namespaces::schema::{contour_struct_dtype, point_struct_dtype};
 
 /// Static kwargs of the constructors. Closed: an argument Python sends and
@@ -126,7 +127,12 @@ fn geom_point_from_coords(inputs: &[Series], kwargs: CoordKwargs) -> PolarsResul
                 .map_err(|e| in_row(e, i, len))
         })
         .collect::<PolarsResult<Vec<_>>>()?;
-    crate::namespaces::point::assemble(inputs[0].name().clone(), rows, Arity::Single)
+    Point::column(
+        inputs[0].name().clone(),
+        rows,
+        Arity::Single,
+        &point_struct_dtype(),
+    )
 }
 
 /// A contour per ring of pairs (`List(List(Float64))`).
