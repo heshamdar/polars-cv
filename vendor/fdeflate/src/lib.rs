@@ -18,12 +18,13 @@
 //! * [fpnge](https://github.com/veluca93/fpnge)
 //! * [zune-inflate](https://github.com/etemesi254/zune-image/tree/main/zune-inflate)
 //! * [RealTime Data Compression blog](https://fastcompression.blogspot.com/2015/10/huffman-revisited-part-4-multi-bytes.html)
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)] // Allowed in a few places in `lanes_x86_64.rs`.
 #![warn(missing_docs)]
 
 mod compress;
 mod decompress;
 mod huffman;
+#[cfg_attr(target_arch = "x86_64", path = "lanes_x86_64.rs")]
 mod lanes;
 mod tables;
 

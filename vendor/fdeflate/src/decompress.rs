@@ -90,8 +90,11 @@ enum State {
 
 /// Whether blocks are decoded in several places at once, which gains the more the longer the
 /// stretches of input and output are that a call has (polars-cv vendoring). It has been measured
-/// on Apple's cores alone, so only there.
-pub const IN_LANES: bool = cfg!(all(target_arch = "aarch64", target_vendor = "apple"));
+/// on Apple's cores and on x86-64 alone, where it takes a CPU with BMI2, so only there.
+pub const IN_LANES: bool = cfg!(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_vendor = "apple")
+));
 
 /// A position in the input, with a bit buffer that is full, and in the output.
 #[derive(Clone, Copy)]

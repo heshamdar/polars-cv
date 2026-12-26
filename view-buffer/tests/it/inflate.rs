@@ -1,7 +1,8 @@
-//! The vendored fdeflate's inflater, which on ARM decodes a block at several
-//! places at once (`vendor/fdeflate/src/lanes.rs`), on streams written symbol by
-//! symbol: with codes of every length, few and many of them, matches near and
-//! far, whole, cut short and damaged, and passed on in pieces of any size.
+//! The vendored fdeflate's inflater, which on Apple silicon and on x86-64 with BMI2
+//! decodes a block at several places at once (`vendor/fdeflate/src/lanes.rs`,
+//! `lanes_x86_64.rs`), on streams written symbol by symbol: with codes of every
+//! length, few and many of them, matches near and far, whole, cut short and
+//! damaged, and passed on in pieces of any size.
 
 use fdeflate::{DecompressionError, Decompressor};
 
@@ -295,6 +296,29 @@ fn a_stream_inflates_to_its_bytes() {
     }
 }
 
+/// In these streams a lane goes on past where the next one began, and only falls into
+/// step with it after that one has been where the third began. Found by a search with
+/// that case left out: 14 of 60,000 streams have it.
+#[test]
+fn lanes_that_meet_late_inflate_to_their_bytes() {
+    for seed in [
+        7379, 18015, 23540, 26757, 27691, 27874, 28322, 40356, 46057, 49460,
+    ] {
+        let stream = Stream::random(&mut Random(seed));
+        let mut decompressor = Decompressor::new();
+        decompressor.ignore_adler32();
+        let mut output = vec![0; stream.output.len() + 1];
+        let (mut read, mut written) = (0, 0);
+        while !decompressor.is_done() {
+            let (more_read, more_written) = decompressor
+                .read(&stream.bytes[read..], &mut output, written, true)
+                .unwrap_or_else(|error| panic!("seed {seed}: {error:?}"));
+            (read, written) = (read + more_read, written + more_written);
+        }
+        assert!(output[..written] == stream.output, "seed {seed}");
+    }
+}
+
 /// Three lookups take in 64 bits here, and most guesses come to the block's end at
 /// once, as its code is one bit. Once the first lane took in more bits than it can
 /// count with the last of these seeds.
@@ -410,6 +434,58 @@ fn damage_changes_nothing_before_it() {
         assert!(output.len() >= written, "stream {at}");
         assert!(output[..written] == stream.output[..written], "stream {at}");
     }
+}
+
+/// A stream of noise with a single block, whose code lengths `change` has changed.
+fn with_code_lengths(random: &mut Random, change: impl Fn(&mut [u8; 320])) -> Vec<u8> {
+    let mut lengths = [0; 320];
+    let (literals, distances) = lengths.split_at_mut(288);
+    // 254 codes of 8 bits and 4 of 9 bits are a whole code.
+    literals[..254].fill(8);
+    literals[254..258].fill(9);
+    distances[..2].fill(1);
+    change(&mut lengths);
+    let mut stream = Stream::default();
+    stream.put(0x78, 8);
+    stream.put(0x9c, 8);
+    stream.header(&lengths, true);
+    for _ in 0..20_000 {
+        stream.put(random.below(256), 8);
+    }
+    stream.bytes
+}
+
+/// The codes are looked at before anything is decoded, also where the block is long
+/// enough for the lanes.
+#[test]
+fn codes_that_are_none_are_refused() {
+    let mut random = Random(15);
+    let mut refuse = |change: fn(&mut [u8; 320]), error| {
+        let bytes = with_code_lengths(&mut random, change);
+        assert_eq!(fdeflate::decompress_to_vec(&bytes), Err(error));
+        assert_eq!(inflate(&bytes, &mut random), (Vec::new(), Some(error)));
+    };
+    // No end, one code too many, one too few, and the same of distances.
+    refuse(
+        |lengths| (lengths[256], lengths[258]) = (0, 9),
+        DecompressionError::BadLiteralLengthHuffmanTree,
+    );
+    refuse(
+        |lengths| lengths[258] = 9,
+        DecompressionError::BadCodeLengthHuffmanTree,
+    );
+    refuse(
+        |lengths| lengths[257] = 0,
+        DecompressionError::BadCodeLengthHuffmanTree,
+    );
+    refuse(
+        |lengths| lengths[290] = 1,
+        DecompressionError::BadDistanceHuffmanTree,
+    );
+    refuse(
+        |lengths| lengths[289] = 2,
+        DecompressionError::BadDistanceHuffmanTree,
+    );
 }
 
 /// What is wrong is said after all that comes before it, and what comes after it
