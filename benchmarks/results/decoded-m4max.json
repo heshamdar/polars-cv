@@ -1,0 +1,474 @@
+{
+ "environment": {
+  "cpu": "arm",
+  "logical_cpus": 14,
+  "physical_cpus": 14,
+  "affinity_cpus": null,
+  "memory_bytes": 38654705664,
+  "os": "macOS-26.5.2-arm64-arm-64bit",
+  "python": "3.12.9",
+  "libraries": {
+   "polars-cv": "0.44.0",
+   "polars": "2.2.0",
+   "numpy": "2.5.5",
+   "pillow": "13.0.0",
+   "opencv-contrib-python-headless": "5.1.0.95",
+   "torch": "2.15.0",
+   "torchvision": "0.29.2",
+   "daft": "0.7.26",
+   "datasets": "5.2.0",
+   "imagehash": "4.3.2",
+   "pyarrow": "25.0.1",
+   "psutil": "7.2.2"
+  },
+  "uv_lock": {
+   "daft": "0.7.26",
+   "datasets": "5.2.0",
+   "imagehash": "4.3.2",
+   "numpy": "2.5.5",
+   "opencv-contrib-python-headless": "5.1.0.95",
+   "pillow": "13.0.0",
+   "polars": "2.2.0",
+   "polars-cv": "0.43.0",
+   "psutil": "7.2.2",
+   "pyarrow": "25.0.1",
+   "torch": "2.15.0",
+   "torchvision": "0.29.2"
+  },
+  "git_commit": "00b876f554e5a8997fd6e5cd7c73db47e7b4a8f0",
+  "timestamp": "2026-12-26T13:18:27+0900"
+ },
+ "images": 1000,
+ "cells": [
+  {
+   "operation": "normalise",
+   "library": "polars-cv",
+   "images_per_s": 4415.300186282548,
+   "times_s": [
+    0.21836491700378247,
+    0.21944620800786652,
+    0.2405084999918472,
+    0.22933458298211917,
+    0.22648516698973253
+   ],
+   "from_torchvision": {
+    "mean": 0.0,
+    "max": 0.0
+   }
+  },
+  {
+   "operation": "normalise",
+   "library": "torchvision-threads",
+   "images_per_s": 5041.699060508425,
+   "times_s": [
+    0.23270012499415316,
+    0.19489741598954424,
+    0.23529479198623449,
+    0.19834583302144893,
+    0.19400104199303314
+   ],
+   "from_torchvision": {
+    "mean": 0.0,
+    "max": 0.0
+   }
+  },
+  {
+   "operation": "normalise",
+   "library": "torchvision-batches",
+   "images_per_s": 12745.754070710005,
+   "times_s": [
+    0.0784574999997858,
+    0.07853708299808204,
+    0.07862216600915417,
+    0.07749258299008943,
+    0.0778059579897672
+   ],
+   "from_torchvision": {
+    "mean": 0.0,
+    "max": 0.0
+   }
+  },
+  {
+   "operation": "normalise",
+   "library": "torchvision-mps",
+   "images_per_s": 6743.39904125944,
+   "times_s": [
+    0.1439549160131719,
+    0.1482931669743266,
+    0.15011170899379067,
+    0.14686145799350925,
+    0.15062066601240076
+   ],
+   "from_torchvision": {
+    "mean": 0.0,
+    "max": 0.0
+   }
+  },
+  {
+   "operation": "normalise",
+   "library": "torchvision-mps-resident",
+   "images_per_s": 9636.2941697185,
+   "times_s": [
+    0.10397529101464897,
+    0.10390858299797401,
+    0.10362254199571908,
+    0.10360804200172424,
+    0.10377433299436234
+   ],
+   "from_torchvision": null
+  },
+  {
+   "operation": "resize",
+   "library": "polars-cv",
+   "images_per_s": 47062.88311315683,
+   "times_s": [
+    0.0217699590139091,
+    0.02068979199975729,
+    0.020754375000251457,
+    0.02124816700234078,
+    0.02132587498635985
+   ],
+   "from_torchvision": {
+    "mean": 0.16933053731918335,
+    "max": 1.0
+   }
+  },
+  {
+   "operation": "resize",
+   "library": "torchvision-threads",
+   "images_per_s": 10704.002224944115,
+   "times_s": [
+    0.09070495801279321,
+    0.09342300001299009,
+    0.09311058302409947,
+    0.09468279100838117,
+    0.12903791599092074
+   ],
+   "from_torchvision": {
+    "mean": 0.0,
+    "max": 0.0
+   }
+  },
+  {
+   "operation": "resize",
+   "library": "torchvision-batches",
+   "images_per_s": 8734.946749160152,
+   "times_s": [
+    0.10755008299020119,
+    0.11752333299955353,
+    0.1180195419874508,
+    0.11448266700608656,
+    0.11131349997594953
+   ],
+   "from_torchvision": {
+    "mean": 0.0,
+    "max": 0.0
+   }
+  },
+  {
+   "operation": "resize",
+   "library": "torchvision-mps",
+   "images_per_s": 12148.583247368106,
+   "times_s": [
+    0.08252204200834967,
+    0.08249895900371484,
+    0.08231412500026636,
+    0.08210816598148085,
+    0.08220516701112501
+   ],
+   "from_torchvision": {
+    "mean": 0.16291797161102295,
+    "max": 1.0
+   }
+  },
+  {
+   "operation": "resize",
+   "library": "torchvision-mps-resident",
+   "images_per_s": 13727.299130406054,
+   "times_s": [
+    0.07284399998025037,
+    0.07285062500159256,
+    0.07271433397545479,
+    0.07284754200372845,
+    0.07288333398173563
+   ],
+   "from_torchvision": null
+  },
+  {
+   "operation": "resize, not antialiased",
+   "library": "polars-cv",
+   "images_per_s": 70694.68976127513,
+   "times_s": [
+    0.014277250011218712,
+    0.013741334027145058,
+    0.014145334018394351,
+    0.014356792002217844,
+    0.014108916016994044
+   ],
+   "from_torchvision": {
+    "mean": 0.3657914996147156,
+    "max": 1.0
+   }
+  },
+  {
+   "operation": "resize, not antialiased",
+   "library": "torchvision-threads",
+   "images_per_s": 13753.920712044648,
+   "times_s": [
+    0.07099779098643921,
+    0.07297599999583326,
+    0.07391733399708755,
+    0.07203845799085684,
+    0.07270654098829255
+   ],
+   "from_torchvision": {
+    "mean": 0.0,
+    "max": 0.0
+   }
+  },
+  {
+   "operation": "resize, not antialiased",
+   "library": "torchvision-batches",
+   "images_per_s": 11803.988864109066,
+   "times_s": [
+    0.08427345802192576,
+    0.09126429201569408,
+    0.08471712499158457,
+    0.08475725000607781,
+    0.08452854098868556
+   ],
+   "from_torchvision": {
+    "mean": 0.0,
+    "max": 0.0
+   }
+  },
+  {
+   "operation": "resize, not antialiased",
+   "library": "torchvision-mps",
+   "images_per_s": 29753.566690936732,
+   "times_s": [
+    0.03352045899373479,
+    0.033609415986575186,
+    0.03336041700094938,
+    0.033889541984535754,
+    0.03363866699510254
+   ],
+   "from_torchvision": {
+    "mean": 0.49183085560798645,
+    "max": 1.0
+   }
+  },
+  {
+   "operation": "resize, not antialiased",
+   "library": "torchvision-mps-resident",
+   "images_per_s": 41358.772964839685,
+   "times_s": [
+    0.02429250002023764,
+    0.02424337502452545,
+    0.02417866702307947,
+    0.024091375002171844,
+    0.023996417003218085
+   ],
+   "from_torchvision": null
+  },
+  {
+   "operation": "rotate by 30 degrees",
+   "library": "polars-cv",
+   "images_per_s": 13719.193330476293,
+   "times_s": [
+    0.07289058298920281,
+    0.07312337501207367,
+    0.07298420797451399,
+    0.07074879200081341,
+    0.06824062499799766
+   ],
+   "from_torchvision": {
+    "mean": 0.00015487468044739217,
+    "max": 1.0
+   }
+  },
+  {
+   "operation": "rotate by 30 degrees",
+   "library": "torchvision-threads",
+   "images_per_s": 2999.2014567062706,
+   "times_s": [
+    0.38196324999444187,
+    0.3322317499842029,
+    0.33342208398971707,
+    0.35811450000619516,
+    0.3257432089885697
+   ],
+   "from_torchvision": {
+    "mean": 0.0,
+    "max": 0.0
+   }
+  },
+  {
+   "operation": "rotate by 30 degrees",
+   "library": "torchvision-batches",
+   "images_per_s": 5076.985066259785,
+   "times_s": [
+    0.20142258299165405,
+    0.1973987919918727,
+    0.19665204201010056,
+    0.1964596669713501,
+    0.19696729199495167
+   ],
+   "from_torchvision": {
+    "mean": 0.0,
+    "max": 0.0
+   }
+  },
+  {
+   "operation": "rotate by 30 degrees",
+   "library": "torchvision-mps",
+   "images_per_s": 14044.105511583284,
+   "times_s": [
+    0.07974137499695644,
+    0.07107874998473562,
+    0.07115016700117849,
+    0.07120425000903197,
+    0.0712296659767162
+   ],
+   "from_torchvision": {
+    "mean": 5.5155465815914795e-05,
+    "max": 1.0
+   }
+  },
+  {
+   "operation": "rotate by 30 degrees",
+   "library": "torchvision-mps-resident",
+   "images_per_s": 17699.389150022773,
+   "times_s": [
+    0.05682066601002589,
+    0.056499124999390915,
+    0.05661620898172259,
+    0.05623458299669437,
+    0.05611679100547917
+   ],
+   "from_torchvision": null
+  },
+  {
+   "operation": "blur",
+   "library": "polars-cv",
+   "images_per_s": 9332.48252060178,
+   "times_s": [
+    0.10715262501616962,
+    0.10627629200462252,
+    0.10721520899096504,
+    0.1063384169829078,
+    0.10809416699339636
+   ],
+   "from_torchvision": {
+    "mean": 2.0701159883174114e-05,
+    "max": 1.0
+   }
+  },
+  {
+   "operation": "blur",
+   "library": "torchvision-threads",
+   "images_per_s": 274.32612019629823,
+   "times_s": [
+    3.6487339590094052,
+    3.6420651669905055,
+    3.694628500001272,
+    3.635225999983959,
+    3.645296333008446
+   ],
+   "from_torchvision": {
+    "mean": 0.0,
+    "max": 0.0
+   }
+  },
+  {
+   "operation": "blur",
+   "library": "torchvision-mps",
+   "images_per_s": 5731.6129366871955,
+   "times_s": [
+    0.18102433299645782,
+    0.17447095800889656,
+    0.17435616700095125,
+    0.17414366698358208,
+    0.1746507080097217
+   ],
+   "from_torchvision": {
+    "mean": 5.5191185310832225e-06,
+    "max": 1.0
+   }
+  },
+  {
+   "operation": "blur",
+   "library": "torchvision-mps-resident",
+   "images_per_s": 6311.920930037916,
+   "times_s": [
+    0.15837687498424202,
+    0.1584260420058854,
+    0.158460999984527,
+    0.15843037501326762,
+    0.15854729097918607
+   ],
+   "from_torchvision": null
+  },
+  {
+   "operation": "blur, resize, normalise",
+   "library": "polars-cv",
+   "images_per_s": 7726.776068440909,
+   "times_s": [
+    0.13160933399922214,
+    0.12632537499302998,
+    0.1288887499831617,
+    0.12942008298705332,
+    0.12948779101134278
+   ],
+   "from_torchvision": {
+    "mean": 0.06515898555517197,
+    "max": 1.000017762184143
+   }
+  },
+  {
+   "operation": "blur, resize, normalise",
+   "library": "torchvision-threads",
+   "images_per_s": 273.15327701501417,
+   "times_s": [
+    3.667918541992549,
+    3.6609482080093585,
+    3.652146124979481,
+    3.6516570409876294,
+    3.701070582988905
+   ],
+   "from_torchvision": {
+    "mean": 0.0,
+    "max": 0.0
+   }
+  },
+  {
+   "operation": "blur, resize, normalise",
+   "library": "torchvision-mps",
+   "images_per_s": 3596.7233893524963,
+   "times_s": [
+    0.27907454199157655,
+    0.277894250000827,
+    0.2780308329965919,
+    0.2784061249985825,
+    0.27793662500334904
+   ],
+   "from_torchvision": {
+    "mean": 0.18929903209209442,
+    "max": 1.000017762184143
+   }
+  },
+  {
+   "operation": "blur, resize, normalise",
+   "library": "torchvision-mps-resident",
+   "images_per_s": 3821.9859152946833,
+   "times_s": [
+    0.2611270840279758,
+    0.2616778750088997,
+    0.26164408298791386,
+    0.27406833300483413,
+    0.26124204200459644
+   ],
+   "from_torchvision": null
+  }
+ ]
+}

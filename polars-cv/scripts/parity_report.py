@@ -214,9 +214,10 @@ from PIL (0–255 levels, or hash bits):
 
 OpenCV's larger gap is its `INTER_LINEAR` resize, which doesn't antialias when
 downscaling, not a bug; polars-cv's linear resize does the same, on purpose,
-and lands as far from PIL. Daft's JPEG decoder is a level or two from
-libjpeg-turbo at chroma edges, as was polars-cv's up to 0.44.0 (these figures
-are from 0.43.0). Versions after it give libjpeg-turbo's own pixels.
+and lands as far from PIL. The figures are from the development version after
+0.44.0, which decodes a JPEG to libjpeg-turbo's own pixels, as PIL, OpenCV and
+torchvision do. Daft's decoder is a level or two off at chroma edges, as was
+polars-cv's up to 0.44.0.
 {END}"""
 
 
@@ -263,15 +264,15 @@ PIL's output before anything is timed. Mean / worst difference from PIL:
 
 Where the differences come from (from `benchmarks/bench/parity.py`):
 
-- **JPEG decoding.** PIL, OpenCV and torchvision use libjpeg-turbo. Daft's
-  pure-Rust decoder is a level or two off at chroma edges, as was polars-cv's
-  up to 0.44.0 (these figures are from 0.43.0). Versions after it give
-  libjpeg-turbo's own pixels.
+- **JPEG decoding.** PIL, OpenCV and torchvision use libjpeg-turbo, and
+  polars-cv gives its pixels: these figures are from the development version
+  after 0.44.0. Daft's pure-Rust decoder is a level or two off at chroma edges,
+  as was polars-cv's up to 0.44.0.
 - **Resize.** PIL, torchvision, polars-cv and Daft widen the bilinear filter
   when downscaling. OpenCV's `INTER_LINEAR` doesn't, so it aliases on a 640 to
   224 downscale.
-- **Thumbnails** are re-encoded JPEGs, so both sides are lossy. polars-cv's
-  0.43.0 stores colour in full resolution, the others at half (now `chroma="half"`).
+- **Thumbnails** are re-encoded JPEGs, so both sides are lossy. All store
+  colour at half the resolution (in polars-cv `chroma="half"`).
 - **pHash.** polars-cv follows imagehash's algorithm; its grayscale and
   Lanczos resize round differently from Pillow's, so a few bits move. OpenCV's
   `img_hash` is another variant, so its bits are not comparable, but every
