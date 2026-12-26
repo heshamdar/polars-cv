@@ -8,7 +8,7 @@ import io
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 import numpy as np
 import polars as pl
@@ -165,6 +165,47 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
 def pytest_sessionfinish(session: pytest.Session) -> None:
     if _parity_recorder is not None:
         _parity_recorder.write()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _every_query_returns_the_schema_it_planned() -> Iterator[None]:
+    """Hold every ``collect`` and ``collect_all`` of the suite, eager ones
+    included, to ``collect_schema()``.
+
+    A plugin function declares its output type apart from the code that makes
+    it, and Polars trusts the declaration. Polars' own suite and GeoPolars'
+    have the same fixture. Patched once for the session, not through each
+    test's ``monkeypatch``, which would then be set up before, and undone
+    after, the test's own fixtures.
+    """
+    from polars.lazyframe.engine import _LocalEngine
+
+    collect, collect_all = _LocalEngine.collect, _LocalEngine.collect_all
+
+    def check(lf: pl.LazyFrame, out: object) -> None:
+        # A background query hands back a handle, with nothing to compare.
+        if isinstance(out, pl.DataFrame):
+            planned = lf.collect_schema()
+            assert out.schema == planned, (
+                f"planned {dict(planned)}, but the query returned {dict(out.schema)}"
+            )
+
+    def checked_collect(self: Any, lf: pl.LazyFrame, **kwargs: Any) -> Any:
+        out = collect(self, lf, **kwargs)
+        check(lf, out)
+        return out
+
+    def checked_collect_all(self: Any, lfs: Any, **kwargs: Any) -> Any:
+        lfs = list(lfs)
+        outs = collect_all(self, lfs, **kwargs)
+        for lf, out in zip(lfs, outs, strict=True):
+            check(lf, out)
+        return outs
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_LocalEngine, "collect", checked_collect)
+        patch.setattr(_LocalEngine, "collect_all", checked_collect_all)
+        yield
 
 
 def _plugin_available() -> bool:
