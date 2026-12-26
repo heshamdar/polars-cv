@@ -59,7 +59,7 @@ from .geometry.points import PointNamespace
 from .hashing import hamming_distance, hash_similarity
 from .lazy import LazyPipelineExpr
 from .masks import mask_dice, mask_iou, region_stats
-from .numpy_io import numpy_from_column, numpy_from_struct
+from .numpy_io import numpy_batch, numpy_from_column, numpy_from_struct
 from .pipeline import Pipeline
 
 # Registered at import, not on first use: a Parquet/IPC read of a tagged column
@@ -192,6 +192,7 @@ __all__ = [
     # NumPy conversion utilities
     "numpy_from_struct",
     "numpy_from_column",
+    "numpy_batch",
     "NUMPY_OUTPUT_SCHEMA",
     # Arrow extension types
     "NdArrayType",

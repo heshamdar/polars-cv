@@ -1,6 +1,7 @@
 //! The `tensor` sink's zero-copy struct output (`NumpyRowOutput`,
-//! `build_numpy_series`), and `ArrowBytes` / `binary_rows`, which give Python
-//! the address of each row of a `Binary` column without copying it.
+//! `build_numpy_series`), `ArrowBytes` / `binary_rows`, which give Python
+//! the address of each row of a `Binary` column without copying it, and
+//! `stack_tensor_rows`, which copies the rows of a `tensor` column into one array.
 //!
 //! This module provides zero-copy output encoding for the `tensor` sink.
 //! Instead of prepending a header to binary data (which requires copying), we return
@@ -34,6 +35,8 @@ use polars_arrow::array::{BinaryViewArrayGeneric, View};
 use polars_arrow::bitmap::MutableBitmap;
 use pyo3::prelude::*;
 use view_buffer::{DType as VbDType, ViewBuffer};
+
+use crate::row_ref::at_row;
 
 /// Get the Polars DataType of the tensor sink's storage struct.
 ///
@@ -368,6 +371,82 @@ pub(crate) fn binary_rows(
         }
     }
     Ok(rows)
+}
+
+/// Copy the rows of a `tensor` column into `out`, one after another: what
+/// `np.stack` makes of their views, on the pool's threads and not on one.
+///
+/// `out` holds as many bytes as the rows' elements come to, `dtype` being the
+/// numpy name of these: memory that is new, so that nothing else knows of it.
+/// Every row is read as a pipeline's source reads it
+/// ([`decode_tensor_row`](crate::graph::decode::decode_tensor_row)), which refuses a
+/// struct that does not describe its own bytes. One that is null, or of another
+/// size or dtype, is an error.
+#[pyfunction]
+pub(crate) fn stack_tensor_rows(
+    py: Python<'_>,
+    series: pyo3_polars::PySeries,
+    dtype: &str,
+    out: pyo3::buffer::PyBuffer<u8>,
+) -> PyResult<()> {
+    /// The first byte of `out`, for the threads to find their rows' places from.
+    struct Out(*mut u8);
+    // SAFETY: each thread writes the bytes of its own rows alone (below).
+    unsafe impl Sync for Out {}
+    impl Out {
+        /// A method, so that a closure captures the `Out` and not its pointer.
+        fn at(&self, byte: usize) -> *mut u8 {
+            self.0.wrapping_add(byte)
+        }
+    }
+
+    let series = &series.0;
+    let bytes = out
+        .as_mut_slice(py)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("`out` cannot be written"))?;
+    let each = bytes.len().checked_div(series.len()).unwrap_or(0);
+    if each * series.len() != bytes.len() {
+        let msg = format!("{} rows do not fill {} bytes", series.len(), bytes.len());
+        return Err(pyo3::exceptions::PyValueError::new_err(msg));
+    }
+    let out = Out(bytes.as_ptr().cast::<u8>().cast_mut());
+    let copy = |row: usize| -> Result<(), String> {
+        let view = crate::graph::decode::decode_tensor_row(series, row)?.ok_or("it is null")?;
+        let elements: usize = view.shape().iter().product();
+        let size = view.dtype().size_of();
+        if view.dtype().numpy_name() != dtype || elements * size != each {
+            let (shape, name) = (view.shape(), view.dtype().numpy_name());
+            return Err(format!(
+                "it is {shape:?} {name}, and not {each} bytes of {dtype}"
+            ));
+        }
+        let place = out.at(row * each);
+        if place.align_offset(size) != 0 {
+            return Err(format!("its place is not aligned for {dtype}"));
+        }
+        view_buffer::with_dtype!(view.dtype(), T => {
+            // SAFETY: `each` bytes, as many as `elements` of `T`, from the row's own
+            // place on: inside `out`, whose length was checked, and no other row's.
+            // The caller holds the only reference to that memory, which outlives the
+            // call with `out`. It is aligned for `T`.
+            let place = unsafe {
+                std::slice::from_raw_parts_mut(
+                    place.cast::<std::mem::MaybeUninit<T>>(),
+                    elements,
+                )
+            };
+            view.write_to(place);
+        });
+        Ok(())
+    };
+    let done = py.detach(|| {
+        crate::row_split::run_split(series.len(), |_, mut rows| {
+            rows.try_for_each(|row| copy(row).map_err(|e| at_row(e, row, series.len())))
+        })
+    });
+    done.into_iter()
+        .collect::<Result<(), String>>()
+        .map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
 /// Build a `Binary` series from owned per-row blobs without copying the bytes

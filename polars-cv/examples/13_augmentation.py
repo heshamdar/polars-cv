@@ -20,7 +20,7 @@ from io import BytesIO
 import numpy as np
 import polars as pl
 from PIL import Image
-from polars_cv import Pipeline, numpy_from_column
+from polars_cv import Pipeline, numpy_batch
 
 OUT = 64  # the side of every augmented image
 
@@ -101,7 +101,7 @@ def epoch_batch(df: pl.DataFrame, *, seed: int, epoch: int) -> np.ndarray:
     out = with_params(df, seed=seed, epoch=epoch).select(
         x=pl.col("image").cv.pipe(augment()).sink("tensor")
     )
-    return np.stack(numpy_from_column(out["x"]))
+    return numpy_batch(out["x"])
 
 
 # --8<-- [end:pipeline]

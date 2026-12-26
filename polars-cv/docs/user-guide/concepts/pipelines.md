@@ -139,17 +139,22 @@ trip; Polars' struct operations need `.ext.storage()` first
 --8<-- "examples/14_choosing_a_sink.py:tensor"
 ```
 
-**A batch.** Where a model takes one array, stack the views: that is the one copy.
+**A batch.** Where a model takes one array, `numpy_batch` makes it: that is the one
+copy, and all cores share it. (`np.stack` over the views makes the same array on one
+core, which for large tensors takes about as long as the pipeline did.)
 
 ```python
 --8<-- "examples/14_choosing_a_sink.py:batch"
 ```
 
 **Plain Polars types.** `array` and `list` are there so that Polars, or a tool that
-knows no extension type, can read the values. They are not a way to reach NumPy:
-each row is copied into the column, and `to_numpy()` on a column that was streamed
-copies it once more, on one core. `array` needs a shape that is known when the query
-is planned; a decoded image's channel count is not, so give the sink its shape.
+knows no extension type, can read the values. Mostly they are not a way to reach
+NumPy: each row is copied into the column, and `to_numpy()` on a column that was
+streamed copies it once more, on one core. The exception is a frame that is in memory
+and run by the in-memory engine: there the `array` column is a single block, which
+`to_numpy()` hands over as it is, the quickest way to one array of all its images.
+`array` needs a shape that is known when the query is planned; a decoded image's
+channel count is not, so give the sink its shape.
 
 ```python
 --8<-- "examples/14_choosing_a_sink.py:array"

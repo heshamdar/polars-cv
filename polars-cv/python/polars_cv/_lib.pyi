@@ -22,6 +22,7 @@ extension), only the shape of each signature.
 
 from __future__ import annotations
 
+import numpy as np
 import polars as pl
 
 __version__: str
@@ -134,6 +135,10 @@ def geom_catalog() -> str:
 
 class ArrowBytes:
     """An Arrow buffer of a column, kept alive for the arrays viewing it."""
+
+def stack_tensor_rows(series: pl.Series, dtype: str, out: np.ndarray) -> None:
+    """Copy a tensor column's rows into ``out``, new bytes that they fill, one
+    after another."""
 
 def binary_rows(series: pl.Series) -> list[tuple[ArrowBytes, int, int] | None]:
     """Each row of a Binary column as ``(owner, address, length)``; no copies."""

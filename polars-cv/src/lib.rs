@@ -92,6 +92,7 @@ fn polars_cv_lib(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(extension_types, m)?)?;
     m.add_class::<output::ArrowBytes>()?;
     m.add_function(wrap_pyfunction!(output::binary_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(output::stack_tensor_rows, m)?)?;
     m.add_function(wrap_pyfunction!(_last_split_workers, m)?)?;
     m.add_function(wrap_pyfunction!(set_row_parallelism, m)?)?;
     m.add_function(wrap_pyfunction!(row_parallelism, m)?)?;
