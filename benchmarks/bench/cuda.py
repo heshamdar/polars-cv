@@ -145,12 +145,18 @@ class Cuda(mps.Gpu):
         return super().cat(parts) if whole is None else whole
 
 
-def gpu(resident: bool = False) -> Cuda:
+#: Images to a batch: for each job the fastest of 32, 64, 128 and 256 on an RTX 2080 Ti
+#: with 16 cores. ``BENCH_CUDA_BATCH`` sets one for all.
+BATCHES = {"prep": 64, "w1": 128, "w2": 128, "w4": 128, "crops": 128}
+
+
+def gpu(resident: bool = False, workload: str | None = None) -> Cuda:
     encode = os.environ.get("BENCH_CUDA_ENCODE", "cpu") == "gpu"
+    batch = os.environ.get("BENCH_CUDA_BATCH") or BATCHES.get(workload, mps.BATCH)
     return Cuda(
         "cuda",
         decoded_on_gpu if decodes_on_gpu() else decoded_on_cpu,
-        batch=int(os.environ.get("BENCH_CUDA_BATCH", "64")),
+        batch=int(batch),
         encode=encode_on_gpu if encode else None,
         resident=resident,
     )
