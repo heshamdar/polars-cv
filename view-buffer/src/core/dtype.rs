@@ -121,6 +121,7 @@ dtype_table!(
 /// is exhaustive, so a dtype added to `dtype_table!` fails to compile here
 /// rather than falling through to a default arm. Nest it for dtype pairs:
 /// `with_dtype!(src, S => with_dtype!(dst, D => convert::<S, D>(..)))`.
+#[macro_export]
 macro_rules! with_dtype {
     ($dtype:expr, $T:ident => $body:expr) => {
         match $dtype {

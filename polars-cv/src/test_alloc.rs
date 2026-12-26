@@ -7,7 +7,7 @@
 //! call under test must run inline (one row runs as one range, on the caller).
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 struct Counting;
 
@@ -18,6 +18,28 @@ thread_local! {
     /// Counted allocations not yet freed, and the most there were at once.
     static LIVE: Cell<usize> = const { Cell::new(0) };
     static PEAK: Cell<usize> = const { Cell::new(0) };
+    /// Where each counted allocation was made, while [`trail`] records them.
+    static TRAIL: RefCell<Option<Vec<Allocation>>> = const { RefCell::new(None) };
+}
+
+/// One counted allocation: its size, and the call stack it was made on, as
+/// `std::backtrace` prints one.
+pub(crate) struct Allocation {
+    pub(crate) bytes: usize,
+    pub(crate) stack: String,
+}
+
+/// Record an allocation in the trail. Taking the stack allocates too: the trail
+/// is taken out meanwhile, so that those are not recorded.
+fn record(bytes: usize) {
+    let _ = TRAIL.try_with(|trail| {
+        let Some(mut made) = trail.try_borrow_mut().ok().and_then(|mut t| t.take()) else {
+            return;
+        };
+        let stack = std::backtrace::Backtrace::force_capture().to_string();
+        made.push(Allocation { bytes, stack });
+        *trail.borrow_mut() = Some(made);
+    });
 }
 
 fn note(size: usize) {
@@ -32,6 +54,7 @@ fn note(size: usize) {
             if let Ok(live) = live {
                 let _ = PEAK.try_with(|p| p.set(p.get().max(live)));
             }
+            record(size);
         }
     });
 }
@@ -91,4 +114,12 @@ pub(crate) fn peak_large_allocations<R>(threshold: usize, f: impl FnOnce() -> R)
     PEAK.with(|p| p.set(0));
     let (out, _) = large_allocations(threshold, f);
     (out, PEAK.with(Cell::get))
+}
+
+/// The allocations of at least `threshold` bytes that `f` makes on this thread,
+/// in order.
+pub(crate) fn trail<R>(threshold: usize, f: impl FnOnce() -> R) -> (R, Vec<Allocation>) {
+    TRAIL.set(Some(Vec::new()));
+    let (out, _) = large_allocations(threshold, f);
+    (out, TRAIL.take().unwrap_or_default())
 }

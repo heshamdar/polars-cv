@@ -1274,12 +1274,13 @@ impl ViewBuffer {
     /// Byte-identical to `to_blob` (which is implemented on top of this);
     /// callers that reuse a scratch buffer avoid the per-call allocation.
     pub fn write_blob_into(&self, out: &mut Vec<u8>) {
-        // 1. Ensure Contiguous
-        let buffer = self.to_contiguous();
-        let shape = buffer.shape();
-        let strides = buffer.strides_bytes();
-        let dtype = buffer.dtype();
-        let rank = shape.len();
+        // 1. The layout the elements have in the blob: packed
+        let packed = match self.layout.is_contiguous() {
+            true => self.layout.clone(),
+            false => Layout::new_contiguous(self.layout.shape.clone(), self.dtype()),
+        };
+        let dtype = self.dtype();
+        let rank = packed.shape.len();
 
         // 2. Prepare Metadata
         let shape_bytes_len = rank * 8; // u64 per dim
@@ -1296,9 +1297,7 @@ impl ViewBuffer {
             reserved: [0; 40],
         };
 
-        // The view's elements: a contiguous view may cover only part of its
-        // storage (leading or middle rows), so the storage length is not it.
-        let data_len = buffer.logical_len_bytes();
+        let data_len = self.logical_len_bytes();
         out.reserve((data_offset as usize) + data_len);
 
         // 3. Write Parts
@@ -1314,27 +1313,24 @@ impl ViewBuffer {
         out.extend_from_slice(header_slice);
 
         // Shape (u64)
-        for &dim in shape {
+        for &dim in packed.shape.iter() {
             out.extend_from_slice(&(dim as u64).to_le_bytes());
         }
 
         // Strides (i64)
-        for &stride in strides {
+        for &stride in packed.strides.iter() {
             out.extend_from_slice(&(stride as i64).to_le_bytes());
         }
 
-        // Data
-        // Since we called to_contiguous, the data is just the raw buffer content.
-        // We use the pointer to copy the bytes.
-        // SAFETY: `buffer` is contiguous (`to_contiguous` above) and
-        // `data_len = logical_len_bytes()` is the byte length of its elements,
-        // all of which lie in its storage from `layout.offset`; `u8` needs no
-        // alignment.
-        let raw_ptr = unsafe { buffer.as_ptr::<u8>() };
-        // SAFETY: as above: `data_len` initialised bytes from `raw_ptr`, borrowed
-        // from `buffer`, which outlives the slice.
-        let raw_slice = unsafe { std::slice::from_raw_parts(raw_ptr, data_len) };
-        out.extend_from_slice(raw_slice);
+        // Data: each element once, from wherever the view has it.
+        let len = out.len();
+        // SAFETY: `reserve` made room for `data_len` bytes past the header, shape
+        // and strides, which `copy_elements_into` writes in full (at any
+        // alignment) before the length grows.
+        unsafe {
+            self.copy_elements_into(out.as_mut_ptr().add(len));
+            out.set_len(len + data_len);
+        }
     }
 
     /// Deserializes a ViewBuffer from a binary blob.

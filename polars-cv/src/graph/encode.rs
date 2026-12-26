@@ -3,10 +3,11 @@
 //! assemble into.
 
 use polars::prelude::*;
+use std::cell::UnsafeCell;
 use std::mem::MaybeUninit;
 use std::ops::Range;
 use view_buffer::geometry::contour::Outline;
-use view_buffer::{DType, PlannedDType, ViewBuffer};
+use view_buffer::{with_dtype, DType, PlannedDType, ViewBuffer};
 
 use super::decode::polars_dtype_for;
 use super::sink_kind::SinkKind;
@@ -318,13 +319,18 @@ fn vector_row(vals: Vec<f64>) -> ViewBuffer {
 /// inspecting the first row's data. This allows proper handling of null values
 /// while preserving the expected output type. Each kind accepts a fixed set of
 /// row variants; `None` of an accepted variant is a null row, and any other
-/// variant is an internal error.
+/// variant is an internal error. `values` holds the rows that were written into
+/// the column as they were computed.
 pub(crate) fn build_series_from_spec(
     name: PlSmallStr,
     spec: &OutputSpec,
     data: RowParts,
+    values: Option<ArrayValues>,
     split: Option<&crate::row_split::Split>,
 ) -> PolarsResult<Series> {
+    if let Some(values) = values {
+        return values.into_series(name, data, split);
+    }
     let dtype = spec.expected_dtype;
     let kind = SinkKind::resolve(spec)?;
     match kind {
@@ -547,32 +553,13 @@ fn flat_values(
         };
     }
     starts.push(total);
-    macro_rules! flat {
-        ($t:ty) => {{
-            let mut flat: Vec<$t> = Vec::with_capacity(total);
-            fill_rows::<$t>(
-                rows,
-                &starts,
-                &mut flat.spare_capacity_mut()[..total],
-                split,
-            );
-            // SAFETY: `fill_rows` wrote every one of the `total` slots.
-            unsafe { flat.set_len(total) };
-            Box::new(PrimitiveArray::<$t>::from_vec(flat)) as Box<dyn polars_arrow::array::Array>
-        }};
-    }
-    Ok(match dtype {
-        DType::U8 => flat!(u8),
-        DType::I8 => flat!(i8),
-        DType::U16 => flat!(u16),
-        DType::I16 => flat!(i16),
-        DType::U32 => flat!(u32),
-        DType::I32 => flat!(i32),
-        DType::U64 => flat!(u64),
-        DType::I64 => flat!(i64),
-        DType::F32 => flat!(f32),
-        DType::F64 => flat!(f64),
-    })
+    Ok(with_dtype!(dtype, T => {
+        let mut flat: Vec<T> = Vec::with_capacity(total);
+        fill_rows::<T>(rows, &starts, &mut flat.spare_capacity_mut()[..total], split);
+        // SAFETY: `fill_rows` wrote every one of the `total` slots.
+        unsafe { flat.set_len(total) };
+        Box::new(PrimitiveArray::<T>::from_vec(flat)) as Box<dyn polars_arrow::array::Array>
+    }))
 }
 
 /// Write every row into its slot of `out` (`starts[i]..starts[i + 1]`): a
@@ -623,6 +610,158 @@ fn fill_rows<T: view_buffer::core::ViewType + Default + Send>(
             split.run(rows.len(), |_, range| write(range));
         }
         None => write(0..rows.len()),
+    }
+}
+
+/// The values of an `array` column whose row shape and dtype are planned: every
+/// row has its place from the start, and is written there as soon as it is
+/// computed. So a call holds the column and a row for each thread, where
+/// [`flat_values`] holds every row twice, and no row's memory is new.
+pub(crate) struct ArrayValues {
+    rows: usize,
+    shape: Vec<usize>,
+    dtype: DType,
+    values: Box<dyn Places>,
+}
+
+/// [`ArrayValues`]' storage, of one element type.
+trait Places: Sync {
+    /// Write `row` into the places from `start` on, or placeholders for a null.
+    ///
+    /// # Safety
+    /// No other call may be writing to any of the same places.
+    unsafe fn write(&self, start: usize, len: usize, row: Option<&ViewBuffer>);
+
+    /// The values as an Arrow array.
+    ///
+    /// # Safety
+    /// Every place must have been written.
+    unsafe fn finish(self: Box<Self>) -> Box<dyn polars_arrow::array::Array>;
+}
+
+/// Uninitialised places that threads fill, each its own.
+struct Typed<T>(Vec<UnsafeCell<MaybeUninit<T>>>);
+
+// SAFETY: a place is only reached through `write`, whose caller promises that no
+// two threads reach the same one, and which moves `T`s in (`T: Send`).
+unsafe impl<T: Send> Sync for Typed<T> {}
+
+impl<T: view_buffer::core::ViewType + Default + Send + polars_arrow::types::NativeType> Places
+    for Typed<T>
+{
+    unsafe fn write(&self, start: usize, len: usize, row: Option<&ViewBuffer>) {
+        let places = &self.0[start..start + len];
+        let first = UnsafeCell::raw_get(places.as_ptr());
+        // SAFETY: `places` is in bounds, an `UnsafeCell<U>` is laid out as `U`, and
+        // the caller promises that nothing else reaches these.
+        let places = unsafe { std::slice::from_raw_parts_mut(first, len) };
+        match row {
+            Some(row) => row.write_to(places),
+            None => places.fill(MaybeUninit::new(T::default())),
+        }
+    }
+
+    unsafe fn finish(self: Box<Self>) -> Box<dyn polars_arrow::array::Array> {
+        let mut values = std::mem::ManuallyDrop::new(self.0);
+        let (start, len, capacity) = (values.as_mut_ptr(), values.len(), values.capacity());
+        // SAFETY: the parts of a vector that is not dropped, whose elements are laid
+        // out as `T` and, the caller promises, hold one each.
+        let values = unsafe { Vec::from_raw_parts(start.cast::<T>(), len, capacity) };
+        Box::new(polars_arrow::array::PrimitiveArray::<T>::from_vec(values))
+    }
+}
+
+impl ArrayValues {
+    /// The places for `rows` rows of the output `spec`, or `None` where its rows
+    /// are not an `array` sink's images of a planned dtype and shape.
+    pub(crate) fn planned(spec: &OutputSpec, rows: usize) -> PolarsResult<Option<Self>> {
+        let shape = spec.sink_shape().or_else(|| spec.expected_shape.clone());
+        let (SinkKind::BufferArray, PlannedDType::Known(dtype), Some(shape)) =
+            (SinkKind::resolve(spec)?, spec.expected_dtype, shape)
+        else {
+            return Ok(None);
+        };
+        if shape.is_empty() {
+            return Ok(None);
+        }
+        let total = shape.iter().try_fold(rows, |n, &size| n.checked_mul(size));
+        let values = total.and_then(|total| {
+            with_dtype!(dtype, T => {
+                let mut values = Vec::<UnsafeCell<MaybeUninit<T>>>::new();
+                values.try_reserve_exact(total).ok()?;
+                // SAFETY: reserved above, and a `MaybeUninit` needs no value.
+                unsafe { values.set_len(total) };
+                Some(Box::new(Typed(values)) as Box<dyn Places>)
+            })
+        });
+        let Some(values) = values else {
+            polars_bail!(ComputeError:
+                "no memory for an array column of {rows} rows of {} {shape:?}",
+                dtype.short_name());
+        };
+        Ok(Some(Self {
+            rows,
+            shape,
+            dtype,
+            values,
+        }))
+    }
+
+    /// Write row `row` of the call into its place.
+    ///
+    /// # Safety
+    /// No other thread may be writing the same row.
+    pub(crate) unsafe fn place(&self, row: usize, data: &ViewBuffer) -> Result<(), String> {
+        let len: usize = self.shape.iter().product();
+        if data.dtype() != self.dtype || element_count(data) != len {
+            return Err(format!(
+                "produced {:?} {}, but the array column was planned as {:?} {}",
+                data.shape(),
+                data.dtype().short_name(),
+                self.shape,
+                self.dtype.short_name()
+            ));
+        }
+        // SAFETY: the row's own places, which the caller promises are its alone.
+        unsafe { self.values.write(row * len, len, Some(data)) };
+        Ok(())
+    }
+
+    /// The column, once every row is [placed](Self::place) or null.
+    fn into_series(
+        self,
+        name: PlSmallStr,
+        data: RowParts,
+        split: Option<&Split>,
+    ) -> PolarsResult<Series> {
+        let len: usize = self.shape.iter().product();
+        let rows: Vec<bool> = data
+            .into_iter()
+            .flatten()
+            .map(|row| match row {
+                RowResult::Placed => Ok(true),
+                RowResult::TypedArray(None) => Ok(false),
+                other => Err(foreign_row(SinkKind::BufferArray, other.variant_name())),
+            })
+            .collect::<PolarsResult<_>>()?;
+        assert_eq!(rows.len(), self.rows, "a row of the call has no result");
+        let fill = |range: Range<usize>| {
+            for row in range.filter(|&row| !rows[row]) {
+                // SAFETY: the ranges do not overlap, so each row is one thread's.
+                unsafe { self.values.write(row * len, len, None) };
+            }
+        };
+        let all_valid = rows.iter().all(|&valid| valid);
+        match split {
+            _ if all_valid => {}
+            Some(split) => drop(split.run(rows.len(), |_, range| fill(range))),
+            None => fill(0..rows.len()),
+        }
+        // SAFETY: `rows` holds one entry for each row there is room for: a placed
+        // one, or a null, written above.
+        let array = unsafe { self.values.finish() };
+        let validity = (!all_valid).then(|| rows.iter().copied().collect());
+        fixed_size_series(name, array, &self.shape, rows.len(), validity)
     }
 }
 
@@ -686,20 +825,18 @@ pub(super) fn build_typed_list_series_from_rows_with_dtype(
     // row nulls.
     let mut array = flat_values(rows, dtype, None, split)?;
     for level in (0..ndim).rev() {
-        let mut lengths: Vec<usize> = Vec::new();
+        // How many lists of what length a row has here.
+        let lists = |row: &TypedListRow| match row {
+            Some(data) => (data.shape()[..level].iter().product(), data.shape()[level]),
+            None if level == 0 => (1, 0),
+            None => (0, 0),
+        };
+        let mut offsets = Offsets::<i64>::with_capacity(rows.iter().map(|r| lists(r).0).sum());
         for row in rows {
-            match row {
-                Some(data) => {
-                    let shape = data.shape();
-                    let repeats: usize = shape[..level].iter().product();
-                    lengths.extend(std::iter::repeat_n(shape[level], repeats));
-                }
-                None if level == 0 => lengths.push(0),
-                None => {}
-            }
+            let (count, length) = lists(row);
+            offsets.try_extend_from_lengths(std::iter::repeat_n(length, count))?;
         }
-        let offsets: OffsetsBuffer<i64> =
-            Offsets::<i64>::try_from_lengths(lengths.into_iter())?.into();
+        let offsets: OffsetsBuffer<i64> = offsets.into();
         let validity = if level == 0 { row_validity(rows) } else { None };
         let arrow_dtype = ListArray::<i64>::default_datatype(array.dtype().clone());
         array = Box::new(ListArray::<i64>::try_new(
@@ -726,8 +863,6 @@ pub(super) fn build_typed_array_series_from_rows_with_dtype(
     expected_shape: Option<&Vec<usize>>,
     split: Option<&Split>,
 ) -> PolarsResult<Series> {
-    use polars_arrow::array::FixedSizeListArray;
-
     // Spec first, and no data fallback: an `array` sink's whole point is a
     // fixed shape published at plan time. Taking it from the first non-null row
     // would make the column's dtype depend on which row happened to arrive
@@ -762,12 +897,25 @@ pub(super) fn build_typed_array_series_from_rows_with_dtype(
         }
     }
 
+    let array = flat_values(rows, dtype, Some(expected_len), split)?;
+    fixed_size_series(name, array, &shape, rows.len(), row_validity(rows))
+}
+
+/// The `array` column of `rows` rows of `shape` whose values are `array`.
+fn fixed_size_series(
+    name: PlSmallStr,
+    mut array: Box<dyn polars_arrow::array::Array>,
+    shape: &[usize],
+    rows: usize,
+    mut validity: Option<polars_arrow::bitmap::Bitmap>,
+) -> PolarsResult<Series> {
+    use polars_arrow::array::FixedSizeListArray;
+
     // Innermost dimension first; level `k` holds rows * prod(shape[..k]) slots
     // of size shape[k]. Lengths are explicit so a zero-sized dimension works.
-    let mut array = flat_values(rows, dtype, Some(expected_len), split)?;
     for level in (0..shape.len()).rev() {
-        let length = rows.len() * shape[..level].iter().product::<usize>();
-        let validity = if level == 0 { row_validity(rows) } else { None };
+        let length = rows * shape[..level].iter().product::<usize>();
+        let validity = if level == 0 { validity.take() } else { None };
         let arrow_dtype = FixedSizeListArray::default_datatype(array.dtype().clone(), shape[level]);
         array = Box::new(FixedSizeListArray::try_new(
             arrow_dtype,
@@ -1484,7 +1632,7 @@ mod contour_sink_tests {
                 }))
             })
             .collect();
-        let got = build_series_from_spec("o".into(), &spec(), vec![data], None).unwrap();
+        let got = build_series_from_spec("o".into(), &spec(), vec![data], None, None).unwrap();
         assert_eq!(got.dtype(), expected.dtype());
         assert!(
             got.equals_missing(&expected),

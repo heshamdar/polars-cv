@@ -19,7 +19,7 @@ use crate::graph::step::GraphStep;
 
 use crate::graph::decode::{decode_source_row, RowFetch};
 use crate::graph::encode::{
-    build_series_from_spec, encode_node_output, null_row_result_for_spec, RowParts,
+    build_series_from_spec, encode_node_output, null_row_result_for_spec, ArrayValues, RowParts,
 };
 use crate::graph::types::{OutputSpec, OutputValue, RowErrorPolicy, RowResult};
 
@@ -50,6 +50,9 @@ pub(super) struct ExecState<'a> {
     /// Position in `plan` of each resolved output's node (aligned with
     /// `resolved_outputs`).
     pub(super) output_nodes: Vec<Option<usize>>,
+    /// The columns that rows are written into as they are computed, aligned
+    /// with `resolved_outputs`; `None` for one that is built once all are.
+    pub(super) values: Vec<Option<ArrayValues>>,
 }
 
 impl CompiledGraph {
@@ -179,13 +182,18 @@ impl CompiledGraph {
             .iter()
             .map(|(_, spec)| self.node_index.get(&spec.node).copied())
             .collect();
-        let state = ExecState {
+        let values = resolved_outputs
+            .iter()
+            .map(|(_, spec)| ArrayValues::planned(spec, len))
+            .collect::<PolarsResult<_>>()?;
+        let mut state = ExecState {
             inputs,
             rows: len,
             resolved_outputs,
             fetchers: self.fetchers(inputs, credentials)?,
             routed_sources: self.route_auto_sources(inputs),
             output_nodes,
+            values,
         };
 
         // Rows are independent: the call's rows run in contiguous ranges on
@@ -227,17 +235,20 @@ impl CompiledGraph {
         if self.build_panics.load(Ordering::SeqCst) {
             panic!("a panic while building the output Series");
         }
+        let mut values = std::mem::take(&mut state.values).into_iter();
         if !self.graph.returns_struct() {
             let (_, spec) = &state.resolved_outputs[0];
+            let values = values.next().flatten();
             // Take ownership of the row results so the encoder can move each
             // row's bytes/buffers into Arrow instead of copying them.
             let data = results.swap_remove(0);
-            build_series_from_spec(inputs[0].name().clone(), spec, data, Some(&split))
+            build_series_from_spec(inputs[0].name().clone(), spec, data, values, Some(&split))
         } else {
             let mut fields: Vec<Series> = Vec::with_capacity(state.resolved_outputs.len() + 1);
-            for ((alias, spec), data) in state.resolved_outputs.iter().zip(results) {
-                let field_series =
-                    build_series_from_spec(PlSmallStr::from_str(alias), spec, data, Some(&split))?;
+            let outputs = state.resolved_outputs.iter().zip(results).zip(values);
+            for (((alias, spec), data), values) in outputs {
+                let alias = PlSmallStr::from_str(alias);
+                let field_series = build_series_from_spec(alias, spec, data, values, Some(&split))?;
                 fields.push(field_series);
             }
             if self.graph.adds_error_field() {
@@ -381,10 +392,11 @@ impl CompiledGraph {
             self.rendezvous.visit();
         }
         self.run_row_nodes(state, ctx, row_idx, node_outputs, dto_scratch, plan_cache)?;
-        for (((alias, spec), node), rows) in state
+        for ((((alias, spec), node), values), rows) in state
             .resolved_outputs
             .iter()
             .zip(&state.output_nodes)
+            .zip(&state.values)
             .zip(results.iter_mut())
         {
             if let Some(output) = node.and_then(|i| node_outputs.output(i)) {
@@ -399,7 +411,14 @@ impl CompiledGraph {
                                 RowResult::Contours(Some((*contours).clone()))
                             }
                             OutputValue::TypedList(buf) => RowResult::TypedList(Some(buf)),
-                            OutputValue::TypedArray(buf) => RowResult::TypedArray(Some(buf)),
+                            OutputValue::TypedArray(buf) => match values {
+                                Some(values) => {
+                                    // SAFETY: a row runs once, on one thread.
+                                    unsafe { values.place(row_idx, &buf) }?;
+                                    RowResult::Placed
+                                }
+                                None => RowResult::TypedArray(Some(buf)),
+                            },
                             OutputValue::NumpyStruct(buf) => RowResult::NumpyStruct(Some(buf)),
                             OutputValue::Long(row) => RowResult::Long(Some(row)),
                             OutputValue::HistogramBuckets(buckets) => {

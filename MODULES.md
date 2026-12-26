@@ -92,6 +92,7 @@ has no usable header. The rest of each header (in the file) says more.
 ### `polars-cv/src/graph/`
 
 - [`copy_census.rs`](polars-cv/src/graph/copy_census.rs): What a view costs each op: the copies a crop, flip or transpose makes an op pay, counted for every op in the typed catalogue.
+- [`copy_trail.rs`](polars-cv/src/graph/copy_trail.rs): Every image-sized allocation of typical pipelines, from the file to the column: `tests/golden/copy_trail.md`.
 - [`decode.rs`](polars-cv/src/graph/decode.rs): Source decoding: a row of an input column to the buffer a graph node starts from (binary blobs, raw bytes and images, in place where the bytes allow; list/array columns).
 - [`encode.rs`](polars-cv/src/graph/encode.rs): Sinks: what an output publishes and how its rows become a Series — the planned output dtype, each row's encoded value, and the column the rows assemble into.
 - [`explain.rs`](polars-cv/src/graph/explain.rs): A graph described as it will run: its nodes in execution order, each op with the state the planner gives its result, the fused segments, the outputs with their planned dtypes, and the engine passes.
