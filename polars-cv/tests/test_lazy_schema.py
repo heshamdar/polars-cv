@@ -157,3 +157,18 @@ def test_lazy_schema_array_sink_with_manual_shape():
 
     expected_type = pl.Array(pl.Array(pl.Array(pl.UInt8, 3), 100), 100)
     assert schema["img_path"] == expected_type
+
+
+def test_a_query_that_returns_another_schema_fails_any_test() -> None:
+    """The suite's own check (``conftest.py``), on a query whose declared type
+    is wrong, alone and among several."""
+    frame = pl.DataFrame({"a": [1, 2]})
+    lying = frame.lazy().map_batches(
+        lambda df: df.cast(pl.Float64),
+        schema={"a": pl.Int64},
+        validate_output_schema=False,
+    )
+    with pytest.raises(AssertionError, match="planned"):
+        lying.collect()
+    with pytest.raises(AssertionError, match="planned"):
+        pl.collect_all([frame.lazy(), lying])
