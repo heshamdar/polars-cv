@@ -33,10 +33,19 @@ def test_peak_sampler_sees_an_allocation() -> None:
     assert s.peak - before > 250 * 2**20
 
 
-def test_measure_counts_runs_and_warmup() -> None:
-    calls = []
-    t = harness.measure(lambda: calls.append(1), runs=3, warmup=2)
-    assert len(calls) == 5 and len(t.times_s) == 3
+def test_measure_counts_runs_and_warmup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two to warm up, three that are timed, and one whose memory is sampled: not
+    while a run is timed, which on Linux slows it."""
+    sampling, sampled = [False], []
+
+    class Sampler(harness.PeakSampler):
+        def __enter__(self):
+            sampling[0] = True
+            return super().__enter__()
+
+    monkeypatch.setattr(harness, "PeakSampler", Sampler)
+    t = harness.measure(lambda: sampled.append(sampling[0]), runs=3, warmup=2)
+    assert sampled == [False] * 5 + [True] and len(t.times_s) == 3
 
 
 def test_pinned_env_sets_every_thread_variable() -> None:
