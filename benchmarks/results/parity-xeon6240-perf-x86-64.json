@@ -1,0 +1,358 @@
+{
+ "polars-cv-eager/crops/bytes": {
+  "label_mismatch": 0,
+  "mean_abs": 0.108817,
+  "p99_abs": 1.0,
+  "shape_mismatch": 0,
+  "worst_crop_mean_abs": 0.216064
+ },
+ "polars-cv-eager/crops/path": {
+  "label_mismatch": 0,
+  "mean_abs": 0.108817,
+  "p99_abs": 1.0,
+  "shape_mismatch": 0,
+  "worst_crop_mean_abs": 0.216064
+ },
+ "polars-cv-eager/curate/bytes": {
+  "blur_max_rel": 0.00125194,
+  "brightness_max_abs": 0.0532317,
+  "dup_pairs_symdiff": 0,
+  "hash_max_bits": 2,
+  "hash_mean_bits": 0.111111,
+  "kept_symdiff": 0,
+  "meta_mismatch": 0
+ },
+ "polars-cv-eager/curate/path": {
+  "blur_max_rel": 0.00125194,
+  "brightness_max_abs": 0.0532317,
+  "dup_pairs_symdiff": 0,
+  "hash_max_bits": 2,
+  "hash_mean_bits": 0.111111,
+  "kept_symdiff": 0,
+  "meta_mismatch": 0
+ },
+ "polars-cv-eager/prep/bytes": {
+  "max_abs": 1.00003,
+  "mean_abs": 0.17472,
+  "p99_abs": 1.00001,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.226167
+ },
+ "polars-cv-eager/prep/parquet": {
+  "max_abs": 1.00003,
+  "mean_abs": 0.17472,
+  "p99_abs": 1.00001,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.226167
+ },
+ "polars-cv-eager/prep/path": {
+  "max_abs": 1.00003,
+  "mean_abs": 0.17472,
+  "p99_abs": 1.00001,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.226167
+ },
+ "polars-cv-eager/w1/bytes": {
+  "max_abs": 2,
+  "mean_abs": 0.152086,
+  "p99_abs": 1.0,
+  "shape_mismatch": 0
+ },
+ "polars-cv-eager/w1/path": {
+  "max_abs": 2,
+  "mean_abs": 0.152086,
+  "p99_abs": 1.0,
+  "shape_mismatch": 0
+ },
+ "polars-cv-eager/w2/bytes": {
+  "channel_mismatch": 0,
+  "count_mismatch": 0,
+  "dims_max": 0,
+  "mean_abs": 1.13427,
+  "worst_image_mean_abs": 1.60188
+ },
+ "polars-cv-eager/w2/path": {
+  "channel_mismatch": 0,
+  "count_mismatch": 0,
+  "dims_max": 0,
+  "mean_abs": 1.13427,
+  "worst_image_mean_abs": 1.60188
+ },
+ "polars-cv-eager/w3/bytes": {
+  "groups": 4,
+  "groups_equal": 1,
+  "hash_max_bits": 2,
+  "hash_mean_bits": 0.15,
+  "meta_mismatch": 0
+ },
+ "polars-cv-eager/w3/full-set-false-duplicate-groups": {
+  "groups": 0
+ },
+ "polars-cv-eager/w3/path": {
+  "groups": 4,
+  "groups_equal": 1,
+  "hash_max_bits": 2,
+  "hash_mean_bits": 0.15,
+  "meta_mismatch": 0
+ },
+ "polars-cv-eager/w4/bytes": {
+  "max_abs": 1,
+  "mean_abs": 0.145431,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.208415
+ },
+ "polars-cv-eager/w4/path": {
+  "max_abs": 1,
+  "mean_abs": 0.145431,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.208415
+ },
+ "polars-cv-streaming-linear-resize/w1/bytes": {
+  "max_abs": 127,
+  "mean_abs": 4.1722,
+  "p99_abs": 34.0,
+  "shape_mismatch": 0
+ },
+ "polars-cv-streaming-linear-resize/w1/path": {
+  "max_abs": 127,
+  "mean_abs": 4.1722,
+  "p99_abs": 34.0,
+  "shape_mismatch": 0
+ },
+ "polars-cv-streaming-linear-resize/w2/bytes": {
+  "channel_mismatch": 0,
+  "count_mismatch": 0,
+  "dims_max": 0,
+  "mean_abs": 5.60145,
+  "worst_image_mean_abs": 12.1482
+ },
+ "polars-cv-streaming-linear-resize/w2/path": {
+  "channel_mismatch": 0,
+  "count_mismatch": 0,
+  "dims_max": 0,
+  "mean_abs": 5.60145,
+  "worst_image_mean_abs": 12.1482
+ },
+ "polars-cv-streaming-linear-resize/w4/bytes": {
+  "max_abs": 136,
+  "mean_abs": 4.77528,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 11.7703
+ },
+ "polars-cv-streaming-linear-resize/w4/path": {
+  "max_abs": 136,
+  "mean_abs": 4.77528,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 11.7703
+ },
+ "polars-cv-streaming-nopool/crops/bytes": {
+  "label_mismatch": 0,
+  "mean_abs": 0.108817,
+  "p99_abs": 1.0,
+  "shape_mismatch": 0,
+  "worst_crop_mean_abs": 0.216064
+ },
+ "polars-cv-streaming-nopool/crops/path": {
+  "label_mismatch": 0,
+  "mean_abs": 0.108817,
+  "p99_abs": 1.0,
+  "shape_mismatch": 0,
+  "worst_crop_mean_abs": 0.216064
+ },
+ "polars-cv-streaming-nopool/curate/bytes": {
+  "blur_max_rel": 0.00125194,
+  "brightness_max_abs": 0.0532317,
+  "dup_pairs_symdiff": 0,
+  "hash_max_bits": 2,
+  "hash_mean_bits": 0.111111,
+  "kept_symdiff": 0,
+  "meta_mismatch": 0
+ },
+ "polars-cv-streaming-nopool/curate/path": {
+  "blur_max_rel": 0.00125194,
+  "brightness_max_abs": 0.0532317,
+  "dup_pairs_symdiff": 0,
+  "hash_max_bits": 2,
+  "hash_mean_bits": 0.111111,
+  "kept_symdiff": 0,
+  "meta_mismatch": 0
+ },
+ "polars-cv-streaming-nopool/prep/bytes": {
+  "max_abs": 1.00003,
+  "mean_abs": 0.17472,
+  "p99_abs": 1.00001,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.226167
+ },
+ "polars-cv-streaming-nopool/prep/parquet": {
+  "max_abs": 1.00003,
+  "mean_abs": 0.17472,
+  "p99_abs": 1.00001,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.226167
+ },
+ "polars-cv-streaming-nopool/prep/path": {
+  "max_abs": 1.00003,
+  "mean_abs": 0.17472,
+  "p99_abs": 1.00001,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.226167
+ },
+ "polars-cv-streaming-nopool/w1/bytes": {
+  "max_abs": 2,
+  "mean_abs": 0.152086,
+  "p99_abs": 1.0,
+  "shape_mismatch": 0
+ },
+ "polars-cv-streaming-nopool/w1/path": {
+  "max_abs": 2,
+  "mean_abs": 0.152086,
+  "p99_abs": 1.0,
+  "shape_mismatch": 0
+ },
+ "polars-cv-streaming-nopool/w2/bytes": {
+  "channel_mismatch": 0,
+  "count_mismatch": 0,
+  "dims_max": 0,
+  "mean_abs": 1.13427,
+  "worst_image_mean_abs": 1.60188
+ },
+ "polars-cv-streaming-nopool/w2/path": {
+  "channel_mismatch": 0,
+  "count_mismatch": 0,
+  "dims_max": 0,
+  "mean_abs": 1.13427,
+  "worst_image_mean_abs": 1.60188
+ },
+ "polars-cv-streaming-nopool/w3/bytes": {
+  "groups": 4,
+  "groups_equal": 1,
+  "hash_max_bits": 2,
+  "hash_mean_bits": 0.15,
+  "meta_mismatch": 0
+ },
+ "polars-cv-streaming-nopool/w3/path": {
+  "groups": 4,
+  "groups_equal": 1,
+  "hash_max_bits": 2,
+  "hash_mean_bits": 0.15,
+  "meta_mismatch": 0
+ },
+ "polars-cv-streaming-nopool/w4/bytes": {
+  "max_abs": 1,
+  "mean_abs": 0.145431,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.208415
+ },
+ "polars-cv-streaming-nopool/w4/path": {
+  "max_abs": 1,
+  "mean_abs": 0.145431,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.208415
+ },
+ "polars-cv-streaming/crops/bytes": {
+  "label_mismatch": 0,
+  "mean_abs": 0.108817,
+  "p99_abs": 1.0,
+  "shape_mismatch": 0,
+  "worst_crop_mean_abs": 0.216064
+ },
+ "polars-cv-streaming/crops/path": {
+  "label_mismatch": 0,
+  "mean_abs": 0.108817,
+  "p99_abs": 1.0,
+  "shape_mismatch": 0,
+  "worst_crop_mean_abs": 0.216064
+ },
+ "polars-cv-streaming/curate/bytes": {
+  "blur_max_rel": 0.00125194,
+  "brightness_max_abs": 0.0532317,
+  "dup_pairs_symdiff": 0,
+  "hash_max_bits": 2,
+  "hash_mean_bits": 0.111111,
+  "kept_symdiff": 0,
+  "meta_mismatch": 0
+ },
+ "polars-cv-streaming/curate/path": {
+  "blur_max_rel": 0.00125194,
+  "brightness_max_abs": 0.0532317,
+  "dup_pairs_symdiff": 0,
+  "hash_max_bits": 2,
+  "hash_mean_bits": 0.111111,
+  "kept_symdiff": 0,
+  "meta_mismatch": 0
+ },
+ "polars-cv-streaming/prep/bytes": {
+  "max_abs": 1.00003,
+  "mean_abs": 0.17472,
+  "p99_abs": 1.00001,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.226167
+ },
+ "polars-cv-streaming/prep/parquet": {
+  "max_abs": 1.00003,
+  "mean_abs": 0.17472,
+  "p99_abs": 1.00001,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.226167
+ },
+ "polars-cv-streaming/prep/path": {
+  "max_abs": 1.00003,
+  "mean_abs": 0.17472,
+  "p99_abs": 1.00001,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.226167
+ },
+ "polars-cv-streaming/w1/bytes": {
+  "max_abs": 2,
+  "mean_abs": 0.152086,
+  "p99_abs": 1.0,
+  "shape_mismatch": 0
+ },
+ "polars-cv-streaming/w1/path": {
+  "max_abs": 2,
+  "mean_abs": 0.152086,
+  "p99_abs": 1.0,
+  "shape_mismatch": 0
+ },
+ "polars-cv-streaming/w2/bytes": {
+  "channel_mismatch": 0,
+  "count_mismatch": 0,
+  "dims_max": 0,
+  "mean_abs": 1.13427,
+  "worst_image_mean_abs": 1.60188
+ },
+ "polars-cv-streaming/w2/path": {
+  "channel_mismatch": 0,
+  "count_mismatch": 0,
+  "dims_max": 0,
+  "mean_abs": 1.13427,
+  "worst_image_mean_abs": 1.60188
+ },
+ "polars-cv-streaming/w3/bytes": {
+  "groups": 4,
+  "groups_equal": 1,
+  "hash_max_bits": 2,
+  "hash_mean_bits": 0.15,
+  "meta_mismatch": 0
+ },
+ "polars-cv-streaming/w3/path": {
+  "groups": 4,
+  "groups_equal": 1,
+  "hash_max_bits": 2,
+  "hash_mean_bits": 0.15,
+  "meta_mismatch": 0
+ },
+ "polars-cv-streaming/w4/bytes": {
+  "max_abs": 1,
+  "mean_abs": 0.145431,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.208415
+ },
+ "polars-cv-streaming/w4/path": {
+  "max_abs": 1,
+  "mean_abs": 0.145431,
+  "shape_mismatch": 0,
+  "worst_image_mean_abs": 0.208415
+ }
+}
