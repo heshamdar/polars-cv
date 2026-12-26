@@ -84,6 +84,16 @@ def has_rgb_decode() -> bool:
     return "channels" in inspect.signature(Pipeline.source).parameters
 
 
+def one_array(column: pl.Series) -> np.ndarray:
+    """A tensor column as one array: copied by every thread where the installed
+    polars-cv does that (``numpy_batch``), else stacked by NumPy, on one."""
+    import polars_cv
+
+    if hasattr(polars_cv, "numpy_batch"):
+        return polars_cv.numpy_batch(column)
+    return np.stack(polars_cv.numpy_from_column(column))
+
+
 def polars_cv_job(source: str, items: list | Path, engine: Any) -> Job:
     """A lazy query: header sizes, then one pipeline per row, stacked.
 
@@ -93,7 +103,7 @@ def polars_cv_job(source: str, items: list | Path, engine: Any) -> Job:
     count read from the header, and the two results are concatenated and
     re-sorted.
     """
-    from polars_cv import Pipeline, numpy_from_column
+    from polars_cv import Pipeline
 
     rgb_decode = has_rgb_decode()
 
@@ -144,14 +154,14 @@ def polars_cv_job(source: str, items: list | Path, engine: Any) -> Job:
         )
         if rgb_decode:
             out = tensors(lf, gray=False).collect(engine=engine)
-            return np.stack(numpy_from_column(out["x"]))
+            return one_array(out["x"])
         query = pl.concat(
             [
                 tensors(lf.filter(pl.col("c") != 1), gray=False),
                 tensors(lf.filter(pl.col("c") == 1), gray=True),
             ]
         ).sort("id")
-        return np.stack(numpy_from_column(query.collect(engine=engine)["x"]))
+        return one_array(query.collect(engine=engine)["x"])
 
     return job
 

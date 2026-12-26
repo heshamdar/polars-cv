@@ -207,7 +207,8 @@ def measure(
     warmup: int,
     inspect: Callable[[object], None] | None = None,
 ) -> Timing:
-    """``warmup`` untimed calls, then ``runs`` timed ones under the sampler.
+    """``warmup`` untimed calls, then ``runs`` timed ones, then one more under the
+    memory sampler.
 
     The result of each call is dropped before the next starts, so a run's
     peak never includes the previous run's output. ``inspect`` sees the first
@@ -225,8 +226,10 @@ def measure(
         del out
         gc.collect()
     times = []
-    with PeakSampler() as sampler:
-        for _ in range(runs):
+
+    def timed_runs(count: int) -> None:
+        nonlocal inspect
+        for _ in range(count):
             t0 = time.perf_counter()
             out = fn()
             times.append(time.perf_counter() - t0)
@@ -235,6 +238,18 @@ def measure(
                 inspect = None
             del out
             gc.collect()
+
+    if os.environ.get("BENCH_SAMPLE_WHILE_TIMING") == "1":
+        with PeakSampler() as sampler:
+            timed_runs(runs)
+        return Timing(times, sampler.peak, baseline)
+    timed_runs(runs)
+    # The memory of one more run, which is not timed. On Linux a sample is a walk over
+    # every page of the processes, with a lock held that their page faults wait for: it
+    # made jobs with gigabytes of small pages up to 15% slower.
+    with PeakSampler() as sampler:
+        out = fn()
+        del out
     return Timing(times, sampler.peak, baseline)
 
 
