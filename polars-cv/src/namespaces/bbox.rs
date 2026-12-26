@@ -6,7 +6,7 @@
 //! A box column holds one box per row or a set ([`Arity::of_bboxes`]), read
 //! through [`BBoxColumn`], which refuses a null, non-finite or negative-size
 //! field. Each per-box accessor maps over whichever it is given, as the
-//! contour accessors do, and assembles its column through [`ContourOutput`],
+//! contour accessors do, and assembles its column through [`MemberOutput`],
 //! so the declared type ([`bbox_field`]) and the data wrap alike. The
 //! arithmetic is [`BoundingBox`]'s.
 
@@ -16,16 +16,17 @@ use view_buffer::geometry::contour::{BoundingBox, Contour};
 use view_buffer::geometry::pairwise;
 use view_buffer::mode::{ColumnKind, RowInput, Wire};
 
-use crate::namespaces::arity::{Arity, ContourOutput};
+use crate::namespaces::arity::Arity;
 use crate::namespaces::columns::BBoxColumn;
 use crate::namespaces::contour::{
     correspond_rows, correspondence_output_type, pairwise_iou_output_type, pairwise_rows,
 };
 use crate::namespaces::fns::BBoxFn;
+use crate::namespaces::members::{map_members, MemberOutput};
 use crate::namespaces::params::{
     column_error, output_field, parsed_as_another, GeomKwargs, GeomParams,
 };
-use crate::namespaces::schema::{bbox_anyvalue, bbox_struct_dtype, contour_struct_dtype};
+use crate::namespaces::schema::{bbox_struct_dtype, contour_struct_dtype};
 use crate::params::check_input_type;
 
 /// The declared type of a per-box accessor whose result per box is `elem`.
@@ -41,30 +42,17 @@ fn bbox_field(
 }
 
 /// Run `compute` on every box of every row, keeping the column's arity.
-fn map_bboxes<R: ContourOutput + Send>(
+fn map_bboxes<R: MemberOutput>(
     series: &Series,
     params: &GeomParams,
-    elem: DataType,
+    elem: &DataType,
     compute: impl Fn(&BoundingBox, &GeomParams, usize) -> PolarsResult<R> + Sync,
 ) -> PolarsResult<Series> {
     let column = BBoxColumn::new(series);
-    let rows = params.map_rows(series.len(), |params, i| {
-        let Some(boxes) = column.row(i)? else {
-            return Ok(None);
-        };
-        // Member-wise: a null box's result is null, in its place.
-        boxes
-            .iter()
-            .map(|b| b.as_ref().map(|b| compute(b, params, i)).transpose())
-            .collect::<PolarsResult<Vec<_>>>()
-            .map(Some)
-    })?;
-    R::column(
-        series.name().clone(),
-        rows,
-        Arity::of_bboxes(series.dtype()),
-        &elem,
-    )
+    let none = |_: &GeomParams, _| Ok(Some(()));
+    map_members(series, &column, params, elem, none, |(), b, params, row| {
+        compute(b, params, row).map(Some)
+    })
 }
 
 /// A per-box accessor: its declared type and its plugin function, parsing
@@ -87,20 +75,14 @@ macro_rules! bbox_accessor {
             let BBoxFn::$var $({ $($field),* })? = &op else {
                 return Err(parsed_as_another(stringify!($name)));
             };
-            map_bboxes(&inputs[0], &geom_params, $elem, |$b, $params, $row| $body)
+            map_bboxes(&inputs[0], &geom_params, &$elem, |$b, $params, $row| $body)
         }
     };
 }
 
 /// A box result, or the refusal `why` names.
-fn bbox(
-    result: Option<BoundingBox>,
-    why: impl FnOnce() -> String,
-) -> PolarsResult<AnyValue<'static>> {
-    match result {
-        Some(b) => Ok(bbox_anyvalue(Some(b))),
-        None => Err(polars_err!(ComputeError: "{}", why())),
-    }
+fn bbox(result: Option<BoundingBox>, why: impl FnOnce() -> String) -> PolarsResult<BoundingBox> {
+    result.ok_or_else(|| polars_err!(ComputeError: "{}", why()))
 }
 
 /// An image size a box is read against: `width` and `height` at least 0
@@ -119,7 +101,7 @@ bbox_accessor! {
     /// Each box's area.
     map fn bbox_area / bbox_area_output_type -> DataType::Float64;
     parse Area;
-    |b, _params, _row| Ok(AnyValue::Float64(b.area()))
+    |b, _params, _row| Ok(b.area())
 }
 
 bbox_accessor! {
@@ -127,10 +109,7 @@ bbox_accessor! {
     map fn bbox_to_coords / bbox_to_coords_output_type
         -> DataType::Array(Box::new(DataType::Float64), 4);
     parse ToCoords { format };
-    |b, params, row| {
-        let coords = b.coords(params.value(format, row)?);
-        Ok(AnyValue::Array(Series::new(PlSmallStr::EMPTY, coords.to_vec()), 4))
-    }
+    |b, params, row| Ok(b.coords(params.value(format, row)?))
 }
 
 bbox_accessor! {
@@ -144,9 +123,7 @@ bbox_accessor! {
     /// Each box moved.
     map fn bbox_translate / bbox_translate_output_type -> bbox_struct_dtype();
     parse Translate { dx, dy };
-    |b, params, row| Ok(bbox_anyvalue(Some(
-        b.translated(params.value(dx, row)?, params.value(dy, row)?),
-    )))
+    |b, params, row| Ok(b.translated(params.value(dx, row)?, params.value(dy, row)?))
 }
 
 bbox_accessor! {
@@ -187,7 +164,7 @@ bbox_accessor! {
     parse Clip { width, height };
     |b, params, row| {
         let (w, h) = image_size(params.value(width, row)?, params.value(height, row)?, false)?;
-        Ok(bbox_anyvalue(Some(b.clipped(w, h))))
+        Ok(b.clipped(w, h))
     }
 }
 
@@ -289,7 +266,7 @@ fn bbox_nms(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
             kept,
         )))]))
     })?;
-    <AnyValue<'static> as ContourOutput>::column(
+    <AnyValue<'static> as MemberOutput>::column(
         series.name().clone(),
         rows,
         Arity::Single,

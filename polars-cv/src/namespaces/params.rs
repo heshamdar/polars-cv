@@ -137,20 +137,12 @@ impl<'a> GeomParams<'a> {
         Ok((op, shared.params()))
     }
 
-    /// Resolve one row's parameters, applying the call's [`NullParamPolicy`].
-    ///
-    /// Returns `Ok(None)` when `f` failed *because* a per-row parameter was null
-    /// and the policy asks for a null result — the caller pushes its null for
-    /// that row, exactly as it already does for null input data. Every other
-    /// error propagates unchanged.
-    ///
-    /// Wrapping resolution in this one helper is what keeps the policy a shared
-    /// mechanism: no geometry function re-implements null handling.
     /// Run `row(params, i)` for every row `0..len`, split over the plugin's
     /// thread pool ([`run_split`](crate::row_split::run_split)), and return
     /// the rows in order.
     ///
-    /// **The one row loop of the geometry functions.** Each row range
+    /// For a function whose result is a row's; a member's is collected by
+    /// [`members`](crate::namespaces::members). Each row range
     /// resolves parameters through its own `GeomParams` (the null flag is per
     /// thread), and each row runs under [`row`](Self::row): `Ok(None)` is a
     /// null row (a null input), and so is a null per-row parameter under
@@ -163,26 +155,48 @@ impl<'a> GeomParams<'a> {
         len: usize,
         row: impl Fn(&GeomParams, usize) -> PolarsResult<Option<T>> + Sync,
     ) -> PolarsResult<Vec<Option<T>>> {
-        let shared = self.shared();
-        let parts = crate::row_split::run_split(len, |_, range| {
-            let params = shared.params();
+        let parts = self.map_ranges(len, |params, range| {
             range
                 .map(|i| {
                     params
-                        .row(|| row(&params, i))
+                        .at_row(i, len, || row(params, i))
                         .map(Option::flatten)
-                        .map_err(|e| match e {
-                            PolarsError::SchemaMismatch(_) => e,
-                            e => e.wrap_msg(|m| crate::row_ref::at_row(m, i, len)),
-                        })
                 })
                 .collect::<PolarsResult<Vec<_>>>()
-        });
+        })?;
         let mut rows = Vec::with_capacity(len);
-        for part in parts {
-            rows.extend(part?);
-        }
+        parts.into_iter().for_each(|part| rows.extend(part));
         Ok(rows)
+    }
+
+    /// Run `run` on contiguous ranges of the rows `0..len`, split over the
+    /// plugin's thread pool, and return what each gave, in row order. Each
+    /// range has a `GeomParams` of its own. The first failing range's error is
+    /// the earliest failing row's, as a sequential loop would report.
+    pub fn map_ranges<A: Send>(
+        &self,
+        len: usize,
+        run: impl Fn(&GeomParams, std::ops::Range<usize>) -> PolarsResult<A> + Sync,
+    ) -> PolarsResult<Vec<A>> {
+        let shared = self.shared();
+        crate::row_split::run_split(len, |_, range| run(&shared.params(), range))
+            .into_iter()
+            .collect()
+    }
+
+    /// Row `i` of `len` under the call's policies ([`row`](Self::row)), its
+    /// error naming it (a column error is about no row, and is left as it is).
+    #[inline]
+    pub fn at_row<T>(
+        &self,
+        i: usize,
+        len: usize,
+        f: impl FnOnce() -> PolarsResult<T>,
+    ) -> PolarsResult<Option<T>> {
+        self.row(f).map_err(|e| match e {
+            PolarsError::SchemaMismatch(_) => e,
+            e => e.wrap_msg(|m| crate::row_ref::at_row(m, i, len)),
+        })
     }
 
     /// What another thread's rows need to make their own `GeomParams`.
@@ -194,6 +208,15 @@ impl<'a> GeomParams<'a> {
         }
     }
 
+    /// Resolve one row's parameters, applying the call's [`NullParamPolicy`].
+    ///
+    /// Returns `Ok(None)` when `f` failed *because* a per-row parameter was null
+    /// and the policy asks for a null result — the caller pushes its null for
+    /// that row, exactly as it already does for null input data. Every other
+    /// error propagates unchanged.
+    ///
+    /// Wrapping resolution in this one helper is what keeps the policy a shared
+    /// mechanism: no geometry function re-implements null handling.
     pub fn row<T>(&self, f: impl FnOnce() -> PolarsResult<T>) -> PolarsResult<Option<T>> {
         self.ctx.clear_null();
         match f() {

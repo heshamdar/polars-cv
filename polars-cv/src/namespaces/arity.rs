@@ -25,7 +25,8 @@
 //!   parser uses, so the dispatch cannot admit something the parser then rejects.
 //! - [`elementwise_dtype`] / [`binary_dtype`] wrap the per-contour element type
 //!   for the declaration.
-//! - [`map_contours`] / [`zip_contours`] wrap the per-contour *results* with the
+//! - [`map_contours`] / [`zip_contours`] run over the member loops
+//!   ([`members`](crate::namespaces::members)), which wrap the results with the
 //!   same [`Arity::wrap`], and are the only decode path the accessors use.
 //!
 //! The [`contour_accessor!`](crate::contour_accessor) macro then emits both
@@ -46,6 +47,7 @@ use polars::prelude::*;
 use view_buffer::geometry::contour::{Contour, Outline};
 
 use crate::namespaces::columns::ContourColumn;
+use crate::namespaces::members::{map_members, zip_members, MemberColumn, MemberOutput};
 use crate::namespaces::params::{column_error, GeomParams};
 use crate::namespaces::schema::{BBOX_FIELD_NAMES, POINT_FIELD_SPELLINGS};
 
@@ -168,243 +170,86 @@ pub(crate) fn binary_dtype(inputs: &[DataType], elem: DataType) -> PolarsResult<
     Ok(arity.wrap(elem))
 }
 
-/// A per-contour result type, and how a column of them is assembled.
-///
-/// `rows` holds one entry per row: `None` for a null row, otherwise that row's
-/// per-contour results (exactly one under [`Arity::Single`]). The column must
-/// have dtype `arity.wrap(elem)`, the type the accessor declared.
-pub(crate) trait ContourOutput: Sized {
-    fn column(
-        name: PlSmallStr,
-        rows: Vec<Option<Vec<Option<Self>>>>,
-        arity: Arity,
-        elem: &DataType,
-    ) -> PolarsResult<Series>;
-}
-
-/// Measures, points, boxes and lists: small per-contour values.
-impl ContourOutput for AnyValue<'static> {
-    fn column(
-        name: PlSmallStr,
-        rows: Vec<Option<Vec<Option<Self>>>>,
-        arity: Arity,
-        elem: &DataType,
-    ) -> PolarsResult<Series> {
-        let values = rows
-            .into_iter()
-            .map(|row| match row {
-                None => Ok(AnyValue::Null),
-                // `Single` ran exactly one contour, so its result *is* the row.
-                Some(results) if arity == Arity::Single => Ok(results
-                    .into_iter()
-                    .next()
-                    .flatten()
-                    .unwrap_or(AnyValue::Null)),
-                Some(results) => Series::from_any_values_and_dtype(
-                    PlSmallStr::from_static("item"),
-                    &results
-                        .into_iter()
-                        .map(|r| r.unwrap_or(AnyValue::Null))
-                        .collect::<Vec<_>>(),
-                    elem,
-                    true,
-                )
-                .map(AnyValue::List),
-            })
-            .collect::<PolarsResult<Vec<_>>>()?;
-        Series::from_any_values_and_dtype(name, &values, &arity.wrap(elem.clone()), true)
-    }
-}
-
-/// How an accessor reads a contour column's rows: as closed regions
+/// How an accessor reads a contour column's members: as closed regions
 /// ([`Contour`], refusing an open polyline) or as boundaries ([`Outline`],
 /// either). The one choice every `.contour` accessor makes.
 pub(crate) trait ReadContour: Sized {
-    /// Row `row`'s members, a null one `None` in its place.
-    fn read(column: &ContourColumn<'_>, row: usize) -> PolarsResult<Option<Vec<Option<Self>>>>;
+    fn of(outline: &Outline) -> PolarsResult<&Self>;
+
+    /// Row `row`'s one contour, or `None` for a null row; a set is refused.
+    fn one(column: &ContourColumn<'_>, row: usize) -> PolarsResult<Option<Self>>;
 }
 
 impl ReadContour for Contour {
-    fn read(column: &ContourColumn<'_>, row: usize) -> PolarsResult<Option<Vec<Option<Self>>>> {
-        column.row(row)
+    #[inline]
+    fn of(outline: &Outline) -> PolarsResult<&Self> {
+        // The one region rule, shared with the pipeline's region ops.
+        outline
+            .region()
+            .map_err(|e| polars_err!(ComputeError: "{}", e))
+    }
+
+    fn one(column: &ContourColumn<'_>, row: usize) -> PolarsResult<Option<Self>> {
+        let region = |o: Outline| {
+            o.into_region()
+                .map_err(|e| polars_err!(ComputeError: "{}", e))
+        };
+        column.single(row)?.map(region).transpose()
     }
 }
 
 impl ReadContour for Outline {
-    fn read(column: &ContourColumn<'_>, row: usize) -> PolarsResult<Option<Vec<Option<Self>>>> {
-        column.outlines(row)
+    #[inline]
+    fn of(outline: &Outline) -> PolarsResult<&Self> {
+        Ok(outline)
+    }
+
+    fn one(column: &ContourColumn<'_>, row: usize) -> PolarsResult<Option<Self>> {
+        column.single(row)
     }
 }
 
-impl ContourOutput for Contour {
-    fn column(
-        name: PlSmallStr,
-        rows: Vec<Option<Vec<Option<Self>>>>,
-        arity: Arity,
-        elem: &DataType,
-    ) -> PolarsResult<Series> {
-        contour_column(name, rows, arity, elem, Contour::new(Vec::new()))
-    }
-}
-
-impl ContourOutput for Outline {
-    fn column(
-        name: PlSmallStr,
-        rows: Vec<Option<Vec<Option<Self>>>>,
-        arity: Arity,
-        elem: &DataType,
-    ) -> PolarsResult<Series> {
-        contour_column(name, rows, arity, elem, Outline::Open(Vec::new()))
-    }
-}
-
-/// Transforms: a contour per contour, built straight into Arrow through
-/// [`crate::namespaces::schema::contour_array`] rather than as an `AnyValue` with a
-/// sub-`Series` per ring, which made `.contour.translate()` cost as much as
-/// extracting the contours in the first place. `empty` fills a null
-/// row's slot, and a null member's.
-fn contour_column<C: crate::namespaces::schema::ContourParts>(
-    name: PlSmallStr,
-    rows: Vec<Option<Vec<Option<C>>>>,
-    arity: Arity,
-    elem: &DataType,
-    empty: C,
-) -> PolarsResult<Series> {
-    use polars_arrow::array::{Array, ListArray};
-    use polars_arrow::bitmap::Bitmap;
-    use polars_arrow::offset::Offsets;
-
-    let validity: Option<Bitmap> = rows
-        .iter()
-        .any(Option::is_none)
-        .then(|| rows.iter().map(Option::is_some).collect());
-    let array: Box<dyn Array> = match arity {
-        Arity::Single => {
-            // One slot per row; a null row's slot holds an empty contour
-            // under a cleared validity bit.
-            let slots: Vec<&C> = rows
-                .iter()
-                .map(|row| match row {
-                    Some(results) if results.len() == 1 => {
-                        Ok(results[0].as_ref().unwrap_or(&empty))
-                    }
-                    Some(results) => Err(polars_err!(ComputeError:
-                        "internal: a single-contour row produced {} results",
-                        results.len()
-                    )),
-                    None => Ok(&empty),
-                })
-                .collect::<PolarsResult<_>>()?;
-            crate::namespaces::schema::contour_array(slots.iter().copied())?.with_validity(validity)
-        }
-        Arity::Set => {
-            // A null member holds an empty contour under a cleared bit.
-            let members: Vec<&Option<C>> = rows.iter().flatten().flatten().collect();
-            let member_validity: Option<Bitmap> = members
-                .iter()
-                .any(|m| m.is_none())
-                .then(|| members.iter().map(|m| m.is_some()).collect());
-            let values = crate::namespaces::schema::contour_array(
-                members.iter().map(|m| m.as_ref().unwrap_or(&empty)),
-            )?
-            .with_validity(member_validity);
-            let lengths = rows.iter().map(|r| r.as_ref().map_or(0, Vec::len));
-            let offsets = Offsets::<i64>::try_from_lengths(lengths)?;
-            let dtype = ListArray::<i64>::default_datatype(values.dtype().clone());
-            ListArray::<i64>::try_new(dtype, offsets.into(), values, validity)?.boxed()
-        }
-    };
-    // A contour result is the canonical struct and nothing else: casting it
-    // to another declared layout dropped what that layout cannot hold (a
-    // hole, a line's `is_closed`), so a declaration that differs is refused.
-    let series = Series::from_arrow(name, array)?;
-    let declared = arity.wrap(elem.clone());
-    if series.dtype() != &declared {
-        polars_bail!(ComputeError:
-            "internal: a contour result is declared {declared:?}, but contours \
-             are published as {:?} (namespaces::schema::contour_struct_dtype)",
-            series.dtype()
-        );
-    }
-    Ok(series)
-}
-
-/// Run `compute` for every contour in every row, in the column's own arity,
-/// each row's work under the call's
-/// [`NullParamPolicy`](crate::params::NullParamPolicy).
-///
-/// **The one decode-and-assemble path for the single-column `.contour`
+/// Run `compute` for every contour in every row, in the column's own arity
+/// ([`map_members`]): **the one path of the single-column `.contour`
 /// functions that are not pipeline ops** (an op-backed accessor runs its
-/// pipeline step instead, `crate::namespaces::accessor`). Rows are read through [`ContourColumn`] in the arity the
-/// column's dtype declares, so no accessor is free to disagree with what its
-/// `output_type_func` declared.
-///
-/// The policy is a *row*-level decision, so an accessor with per-row parameters
-/// wraps the row rather than each contour: `on_null("null")` nulls the whole
-/// row, exactly as a null input contour already does. Routing it through here
-/// keeps it from being re-implemented per accessor — the job `contour_row` did
-/// for the single-contour accessors, which this replaces.
-pub(crate) fn map_contours<T: ReadContour, R: ContourOutput + Send>(
+/// pipeline step instead, `crate::namespaces::accessor`).
+pub(crate) fn map_contours<T: ReadContour, R: MemberOutput>(
     series: &Series,
     params: &GeomParams,
-    elem: DataType,
+    elem: &DataType,
     compute: impl Fn(&T, &GeomParams, usize) -> PolarsResult<R> + Sync,
 ) -> PolarsResult<Series> {
     let column = ContourColumn::new(series);
-    let rows = params.map_rows(series.len(), |params, i| {
-        let Some(contours) = T::read(&column, i)? else {
-            return Ok(None);
-        };
-        // Member-wise: a null member's result is null, in its place.
-        contours
-            .iter()
-            .map(|contour| contour.as_ref().map(|c| compute(c, params, i)).transpose())
-            .collect::<PolarsResult<Vec<_>>>()
-            .map(Some)
-    })?;
-    R::column(series.name().clone(), rows, column.arity(), &elem)
+    let none = |_: &GeomParams, _| Ok(Some(()));
+    map_members(
+        series,
+        &column,
+        params,
+        elem,
+        none,
+        |(), outline, params, row| compute(T::of(outline)?, params, row).map(Some),
+    )
 }
 
 /// Run `compute` over two contour columns, broadcasting a single against a set
-/// ([`Arity::combine`], which refuses a set on both sides).
-pub(crate) fn zip_contours<T: ReadContour, R: ContourOutput + Send>(
+/// ([`Arity::combine`], which refuses a set on both sides; [`zip_members`]).
+pub(crate) fn zip_contours<T: ReadContour, R: MemberOutput>(
     a: &Series,
     b: &Series,
     params: &GeomParams,
-    elem: DataType,
+    elem: &DataType,
     compute: impl Fn(&T, &T, &GeomParams, usize) -> PolarsResult<R> + Sync,
 ) -> PolarsResult<Series> {
-    let (a_arity, b_arity) = (Arity::of(a.dtype()), Arity::of(b.dtype()));
-    let arity = a_arity.combine(b_arity, "contour")?;
-    let (a_column, b_column) = (ContourColumn::new(a), ContourColumn::new(b));
-    let row = |params: &GeomParams, i: usize| -> PolarsResult<Option<Vec<Option<R>>>> {
-        let (Some(left), Some(right)) = (T::read(&a_column, i)?, T::read(&b_column, i)?) else {
-            return Ok(None);
-        };
-        // Exactly one side is a set, so the other side's single contour is
-        // repeated against it; when neither is, both are one-element (a single
-        // column's member is never null: a null is the row's). A set against
-        // an empty single side yields an empty set. Member-wise: a null set
-        // member's result is null, in its place.
-        let pair = |a: &Option<T>, b: &Option<T>| match (a, b) {
-            (Some(a), Some(b)) => compute(a, b, params, i).map(Some),
-            _ => Ok(None),
-        };
-        let results = match (a_arity, b_arity) {
-            (Arity::Set, _) => match right.first() {
-                Some(single) => left.iter().map(|c| pair(c, single)).collect(),
-                None => Ok(Vec::new()),
-            },
-            (_, Arity::Set) => match left.first() {
-                Some(single) => right.iter().map(|c| pair(single, c)).collect(),
-                None => Ok(Vec::new()),
-            },
-            (Arity::Single, Arity::Single) => pair(&left[0], &right[0]).map(|r| vec![r]),
-        }?;
-        Ok(Some(results))
-    };
-    let rows = params.map_rows(a.len(), row)?;
-    R::column(a.name().clone(), rows, arity, &elem)
+    let (left, right) = (ContourColumn::new(a), ContourColumn::new(b));
+    let arity = left.arity().combine(right.arity(), "contour")?;
+    zip_members(
+        a,
+        (&left, &right),
+        arity,
+        params,
+        elem,
+        |x, y, params, row| compute(T::of(x)?, T::of(y)?, params, row).map(Some),
+    )
 }
 
 /// Declare a `.contour` accessor's output type and body from one statement.
@@ -464,7 +309,7 @@ macro_rules! contour_accessor {
             $crate::namespaces::arity::map_contours::<$read, _>(
                 &inputs[0],
                 &geom_params,
-                $elem,
+                &$elem,
                 |$c, $params, $row| $body,
             )
         }
@@ -498,7 +343,7 @@ macro_rules! contour_accessor {
                 &inputs[0],
                 params.column($other),
                 &params,
-                $elem,
+                &$elem,
                 |$a, $b, $params, $row| $body,
             )
         }
@@ -509,7 +354,8 @@ macro_rules! contour_accessor {
 /// and must publish exactly what the per-contour `AnyValue` assembly did.
 #[cfg(test)]
 mod contour_output_tests {
-    use super::{Arity, ContourOutput};
+    use super::Arity;
+    use crate::namespaces::members::MemberOutput;
     use polars::prelude::*;
     use view_buffer::geometry::contour::{Contour, Point};
 
@@ -623,9 +469,9 @@ mod split_tests {
         let inputs = [column(256)];
         let params = params(&inputs);
         let rendezvous = Rendezvous::new(true);
-        let out = map_contours::<Contour, _>(&inputs[0], &params, DataType::Float64, |c, _, _| {
+        let out = map_contours::<Contour, _>(&inputs[0], &params, &DataType::Float64, |c, _, _| {
             rendezvous.visit();
-            Ok(AnyValue::Float64(c.exterior[0].x))
+            Ok(c.exterior[0].x)
         })
         .unwrap();
         // Rows come back in order.
@@ -647,9 +493,9 @@ mod split_tests {
         let params = params(&inputs[..1]);
         let rendezvous = Rendezvous::new(true);
         let out =
-            zip_contours::<Contour, _>(a, b, &params, DataType::Float64, |l, r, _params, _| {
+            zip_contours::<Contour, _>(a, b, &params, &DataType::Float64, |l, r, _params, _| {
                 rendezvous.visit();
-                Ok(AnyValue::Float64(l.exterior[0].x + r.exterior[0].x))
+                Ok(l.exterior[0].x + r.exterior[0].x)
             })
             .unwrap();
         let sums: Vec<f64> = out.f64().unwrap().into_no_null_iter().collect();
@@ -673,9 +519,9 @@ mod split_tests {
         let inputs = [column(256)];
         let params = params(&inputs);
         let rendezvous = Rendezvous::new(false);
-        let out = map_contours::<Contour, _>(&inputs[0], &params, DataType::Float64, |c, _, _| {
+        let out = map_contours::<Contour, _>(&inputs[0], &params, &DataType::Float64, |c, _, _| {
             rendezvous.visit();
-            Ok(AnyValue::Float64(c.exterior[0].x))
+            Ok(c.exterior[0].x)
         })
         .unwrap();
         assert_eq!(out.len(), 256);

@@ -125,6 +125,7 @@ has no usable header. The rest of each header (in the file) says more.
 - [`contour.rs`](polars-cv/src/namespaces/contour.rs): The `.contour` plugin functions, and the set-matching row drivers (`pairwise_rows`, `correspond_rows`) the bbox matchers share.
 - [`exec.rs`](polars-cv/src/namespaces/exec.rs): Geometry execution: the one runner of a geometry step, shared by the pipeline graph and every op-backed `.contour` accessor.
 - [`fns.rs`](polars-cv/src/namespaces/fns.rs): The geometry namespaces' functions: one typed definition per plugin function, as the ops are defined.
+- [`members.rs`](polars-cv/src/namespaces/members.rs): The geometry functions' member-wise results: one per contour, point or box of a row, computed as the column is read and written straight into the result's arrays.
 - [`mod.rs`](polars-cv/src/namespaces/mod.rs): The geometry functions: the `.contour`/`.point`/`.bbox` namespaces' definitions, readers and schemas, and the one runner of a geometry step (`exec`), which the pipeline graph shares.
 - [`params.rs`](polars-cv/src/namespaces/params.rs): Per-row parameter resolution for the geometry namespaces.
 - [`point.rs`](polars-cv/src/namespaces/point.rs): The `.point` plugin functions: transforms, distances and predicates over a point column.

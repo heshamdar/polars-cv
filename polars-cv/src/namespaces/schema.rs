@@ -20,7 +20,8 @@
 //! chaining them would silently drag a point rename into the bbox wire format.
 
 use polars::prelude::*;
-use view_buffer::geometry::contour::BoundingBox;
+use polars_arrow::array::{Array, BooleanArray, ListArray, PrimitiveArray, StructArray};
+use polars_arrow::offset::Offsets;
 
 /// The field names of an `{x, y}` point, in wire order.
 ///
@@ -54,7 +55,10 @@ pub(crate) fn point_struct_dtype() -> DataType {
     DataType::Struct(point_fields())
 }
 
-/// One point as a struct value matching [`point_struct_dtype`].
+/// One point as a struct value matching [`point_struct_dtype`], for the
+/// oracle that the column builders are compared with
+/// (`namespaces::contour::contour_to_anyvalue`).
+#[cfg(test)]
 pub(crate) fn point_anyvalue(x: f64, y: f64) -> AnyValue<'static> {
     AnyValue::StructOwned(Box::new((
         vec![AnyValue::Float64(x), AnyValue::Float64(y)],
@@ -70,7 +74,7 @@ pub(crate) const CONTOUR_FIELD_NAMES: [&str; 3] = ["exterior", "holes", "is_clos
 
 /// The `{exterior, holes, is_closed}` fields a contour-valued result publishes.
 ///
-/// **This is the declaration.** `contour_array` (the column builder),
+/// **This is the declaration.** `ContourValues` (the column builder),
 /// `contour_to_anyvalue` (its test oracle) and the test helper that
 /// needs this layout all read it.
 ///
@@ -99,81 +103,154 @@ pub(crate) fn contour_struct_dtype() -> DataType {
     DataType::Struct(contour_fields())
 }
 
-/// A column of contours, built straight into Arrow from the [`contour_fields`]
-/// declaration: one flat `x`/`y` buffer for every point, with offsets for the
-/// exterior rings, the holes and each hole's ring.
-///
-/// Replaces building one `AnyValue` per point and a sub-`Series` per ring, which
-/// cost ~30 ms per ~90k points in the contour sink. Each declared
-/// field is matched by name to the array that fills it; a field this does not
-/// know is an error, so a schema change cannot be half-applied here.
-pub(crate) fn contour_array<'a, C: ContourParts + 'a>(
-    contours: impl ExactSizeIterator<Item = &'a C> + Clone,
-) -> PolarsResult<Box<dyn polars_arrow::array::Array>> {
-    use polars_arrow::array::{Array, BooleanArray, ListArray, PrimitiveArray, StructArray};
-    use polars_arrow::datatypes::ArrowDataType;
-    use polars_arrow::offset::Offsets;
-
-    let arrow = |dt: &DataType| dt.to_arrow(CompatLevel::newest());
-    let points = |pts: &mut dyn Iterator<Item = &'a view_buffer::geometry::Point>| {
-        let (xs, ys): (Vec<f64>, Vec<f64>) = pts.map(|p| (p.x, p.y)).unzip();
-        let len = xs.len();
-        StructArray::try_new(
-            arrow(&point_struct_dtype()),
-            len,
-            vec![
-                PrimitiveArray::from_vec(xs).boxed(),
-                PrimitiveArray::from_vec(ys).boxed(),
-            ],
-            None,
-        )
-    };
-    let list = |dtype: &DataType, lengths: Vec<usize>, values: Box<dyn Array>| {
-        let offsets = Offsets::<i64>::try_from_lengths(lengths.into_iter())?;
-        ListArray::<i64>::try_new(arrow(dtype), offsets.into(), values, None).map(|a| a.boxed())
-    };
-
-    let n = contours.len();
-    let fields = contour_fields();
-    let mut values: Vec<Box<dyn Array>> = Vec::with_capacity(fields.len());
-    for field in &fields {
-        let array = match field.name().as_str() {
-            "exterior" => {
-                let exterior = points(&mut contours.clone().flat_map(|c| c.exterior().iter()))?;
-                let lengths = contours.clone().map(|c| c.exterior().len()).collect();
-                list(field.dtype(), lengths, exterior.boxed())?
-            }
-            "holes" => {
-                let ring_points =
-                    points(&mut contours.clone().flat_map(|c| c.holes().iter().flatten()))?;
-                let ring_dtype = match field.dtype() {
-                    DataType::List(inner) => inner.as_ref().clone(),
-                    other => polars_bail!(ComputeError:
-                        "contour field 'holes' is declared as {other:?}, not a list of rings"),
-                };
-                let ring_lengths = contours
-                    .clone()
-                    .flat_map(|c| c.holes().iter().map(Vec::len))
-                    .collect();
-                let rings = list(&ring_dtype, ring_lengths, ring_points.boxed())?;
-                let hole_counts = contours.clone().map(|c| c.holes().len()).collect();
-                list(field.dtype(), hole_counts, rings)?
-            }
-            "is_closed" => BooleanArray::from_slice(
-                contours.clone().map(|c| c.is_closed()).collect::<Vec<_>>(),
-            )
-            .boxed(),
-            other => polars_bail!(ComputeError:
-                "contour field '{other}' is declared in contour_fields but \
-                 contour_array does not build it"),
-        };
-        values.push(array);
-    }
-    let dtype: ArrowDataType = arrow(&DataType::Struct(fields));
-    Ok(StructArray::try_new(dtype, n, values, None)?.boxed())
+/// A growing column of contours, straight in Arrow's layout: one flat `x`/`y`
+/// buffer for every point of the exteriors and one for the holes', with where
+/// each ring ends, and each contour's holes.
+#[derive(Default)]
+pub(crate) struct ContourValues {
+    exterior: Rings,
+    holes: Rings,
+    /// Where each contour's rings end in `holes`.
+    hole_ends: Vec<i64>,
+    is_closed: Vec<bool>,
 }
 
-/// What [`contour_array`] writes of a contour: its rings and whether it closes.
+/// Rings one after the other.
+#[derive(Default)]
+struct Rings {
+    x: Vec<f64>,
+    y: Vec<f64>,
+    /// Where each ring's points end.
+    ends: Vec<i64>,
+}
+
+impl Rings {
+    fn push(&mut self, ring: &[view_buffer::geometry::Point]) {
+        self.x.extend(ring.iter().map(|p| p.x));
+        self.y.extend(ring.iter().map(|p| p.y));
+        self.ends.push(self.x.len() as i64);
+    }
+
+    fn truncate(&mut self, rings: usize) {
+        self.ends.truncate(rings);
+        let points = last(&self.ends) as usize;
+        self.x.truncate(points);
+        self.y.truncate(points);
+    }
+
+    fn append(&mut self, other: Self) {
+        extend_ends(&mut self.ends, &other.ends);
+        self.x.extend_from_slice(&other.x);
+        self.y.extend_from_slice(&other.y);
+    }
+
+    /// The `List({x, y})` array of the rings.
+    fn into_array(self) -> PolarsResult<Box<dyn Array>> {
+        let points = StructArray::try_new(
+            arrow(&point_struct_dtype()),
+            self.x.len(),
+            vec![
+                PrimitiveArray::from_vec(self.x).boxed(),
+                PrimitiveArray::from_vec(self.y).boxed(),
+            ],
+            None,
+        )?;
+        list(self.ends, points.boxed())
+    }
+}
+
+fn arrow(dtype: &DataType) -> ArrowDataType {
+    dtype.to_arrow(CompatLevel::newest())
+}
+
+pub(crate) fn last(ends: &[i64]) -> i64 {
+    ends.last().copied().unwrap_or(0)
+}
+
+/// `more`, ends counted from 0, after `ends`.
+pub(crate) fn extend_ends(ends: &mut Vec<i64>, more: &[i64]) {
+    let start = last(ends);
+    ends.extend(more.iter().map(|end| start + end));
+}
+
+/// The lists of `values` that end at `ends`.
+pub(crate) fn list(mut ends: Vec<i64>, values: Box<dyn Array>) -> PolarsResult<Box<dyn Array>> {
+    ends.insert(0, 0);
+    let dtype = ListArray::<i64>::default_datatype(values.dtype().clone());
+    let offsets = Offsets::<i64>::try_from(ends)?;
+    Ok(ListArray::<i64>::try_new(dtype, offsets.into(), values, None)?.boxed())
+}
+
+impl ContourValues {
+    pub(crate) fn push(&mut self, contour: &impl ContourParts) {
+        self.exterior.push(contour.exterior());
+        contour
+            .holes()
+            .iter()
+            .for_each(|hole| self.holes.push(hole));
+        self.hole_ends.push(self.holes.ends.len() as i64);
+        self.is_closed.push(contour.is_closed());
+    }
+
+    /// A stand-in, for a null.
+    pub(crate) fn push_empty(&mut self) {
+        self.push(&view_buffer::geometry::Contour::new(Vec::new()));
+    }
+
+    /// Take back all but the first `len` contours.
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.exterior.truncate(len);
+        self.hole_ends.truncate(len);
+        self.holes.truncate(last(&self.hole_ends) as usize);
+        self.is_closed.truncate(len);
+    }
+
+    /// `other`'s contours after these.
+    pub(crate) fn append(&mut self, other: Self) {
+        self.exterior.append(other.exterior);
+        self.holes.append(other.holes);
+        extend_ends(&mut self.hole_ends, &other.hole_ends);
+        self.is_closed.extend(other.is_closed);
+    }
+
+    /// The array of the contours, as [`contour_fields`] declares them: each
+    /// declared field is matched by name to the array that fills it, and one
+    /// this does not know is an error, so a schema change cannot be
+    /// half-applied here.
+    pub(crate) fn into_array(self) -> PolarsResult<Box<dyn Array>> {
+        let len = self.is_closed.len();
+        let fields = contour_fields();
+        let mut exterior = Some(self.exterior);
+        let mut holes = Some((self.hole_ends, self.holes));
+        let values = fields
+            .iter()
+            .map(|field| match field.name().as_str() {
+                "exterior" => exterior.take().unwrap_or_default().into_array(),
+                "holes" => {
+                    let (ends, rings) = holes.take().unwrap_or_default();
+                    list(ends, rings.into_array()?)
+                }
+                "is_closed" => Ok(BooleanArray::from_slice(&self.is_closed).boxed()),
+                other => polars_bail!(ComputeError:
+                    "contour field '{other}' is declared in contour_fields but \
+                     ContourValues does not build it"),
+            })
+            .collect::<PolarsResult<Vec<_>>>()?;
+        let dtype = arrow(&DataType::Struct(fields));
+        Ok(StructArray::try_new(dtype, len, values, None)?.boxed())
+    }
+}
+
+/// The array of `contours` ([`ContourValues`]).
+pub(crate) fn contour_array<'a, C: ContourParts + 'a>(
+    contours: impl Iterator<Item = &'a C>,
+) -> PolarsResult<Box<dyn Array>> {
+    let mut values = ContourValues::default();
+    contours.for_each(|contour| values.push(contour));
+    values.into_array()
+}
+
+/// What [`ContourValues`] writes of a contour: its rings and whether it closes.
 ///
 /// A [`Contour`](view_buffer::geometry::Contour) is a closed region; an
 /// [`Outline`](view_buffer::geometry::contour::Outline) may be an open
@@ -230,25 +307,12 @@ pub(crate) fn bbox_struct_dtype() -> DataType {
     DataType::Struct(bbox_fields())
 }
 
-/// One bbox as a struct value matching [`bbox_struct_dtype`], or null.
-pub(crate) fn bbox_anyvalue(bbox: Option<BoundingBox>) -> AnyValue<'static> {
-    let Some(bbox) = bbox else {
-        return AnyValue::Null;
-    };
-    AnyValue::StructOwned(Box::new((
-        vec![
-            AnyValue::Float64(bbox.x),
-            AnyValue::Float64(bbox.y),
-            AnyValue::Float64(bbox.width),
-            AnyValue::Float64(bbox.height),
-        ],
-        bbox_fields(),
-    )))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::namespaces::arity::Arity;
+    use crate::namespaces::members::MemberOutput;
+    use view_buffer::geometry::contour::BoundingBox;
 
     #[test]
     fn the_names_and_the_fields_agree() {
@@ -310,28 +374,14 @@ mod tests {
     }
 
     #[test]
-    fn a_bbox_value_matches_the_published_dtype() {
-        let DataType::Struct(fields) = bbox_struct_dtype() else {
-            panic!("bbox_struct_dtype must be a struct");
-        };
-        let AnyValue::StructOwned(payload) =
-            bbox_anyvalue(Some(BoundingBox::new(1.0, 2.0, 3.0, 4.0)))
-        else {
-            panic!("bbox_anyvalue must be an owned struct");
-        };
-        assert_eq!(payload.1, fields);
-        assert_eq!(payload.0.len(), fields.len());
-    }
-
-    #[test]
     fn an_emitted_bbox_reads_back() {
         // Emit via the authority, read via the one bbox reader: the two agree.
         let source = BoundingBox::new(5.0, 6.0, 7.0, 8.0);
-        let column = Series::from_any_values_and_dtype(
+        let column = BoundingBox::column(
             "b".into(),
-            &[bbox_anyvalue(Some(source)), bbox_anyvalue(None)],
+            vec![Some(vec![Some(source)]), None],
+            Arity::Single,
             &bbox_struct_dtype(),
-            true,
         )
         .unwrap();
         let reader = crate::namespaces::columns::BBoxColumn::new(&column);

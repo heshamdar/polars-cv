@@ -591,13 +591,12 @@ impl From<Contour> for Outline {
     }
 }
 
-fn ring_to_geo(points: &[Point]) -> geo::LineString<f64> {
-    geo::LineString::from(
-        points
-            .iter()
-            .map(|p| geo::coord! { x: p.x, y: p.y })
-            .collect::<Vec<_>>(),
-    )
+/// A ring's points, with room for the closing one that `geo::Polygon::new`
+/// adds: without it that one point moved the ring.
+pub(crate) fn ring_to_geo(points: &[Point]) -> geo::LineString<f64> {
+    let mut ring = Vec::with_capacity(points.len() + 1);
+    ring.extend(points.iter().map(|p| geo::coord! { x: p.x, y: p.y }));
+    geo::LineString(ring)
 }
 
 fn ring_from_geo(ring: &geo::LineString<f64>) -> Vec<Point> {
