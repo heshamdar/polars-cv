@@ -47,6 +47,19 @@ batch = [a for a in arrays if a is not None]
 Prefer it to `numpy_from_struct` over `.to_list()` rows, which copies every
 row into Python `bytes` first.
 
+### numpy_batch
+
+Read a numpy/ndarray sink column whose rows all have one shape as one array,
+`(rows, *shape)`: what `np.stack(numpy_from_column(column))` gives, copied by all
+of polars-cv's threads and not by one. A null row, or rows of different shapes, are
+an error.
+
+```python
+from polars_cv import numpy_batch
+
+batch = numpy_batch(result["tensor"])
+```
+
 ## Extension Types
 
 ::: polars_cv.extension_types

@@ -19,6 +19,8 @@ is in the git history of this file.
   rows per morsel. Streaming photos into tensors is 1.3x as fast in a quarter
   of the memory. Pass it as `engine=` to `collect`, `collect_batches` and
   the sinks, in place of `pl.Config.set_streaming_chunk_size`.
+- `numpy_batch(column)` reads a `tensor` column as one array, `(rows, *shape)`: what
+  `np.stack(numpy_from_column(column))` gives, copied by every core.
 - `sink("jpeg", chroma="half")` stores colour at half the width and height
   (4:2:0 chroma subsampling), as OpenCV and Pillow do by default. Photos come out
   20% smaller and encode in two thirds of the time; the default stays `"full"`.

@@ -3,7 +3,8 @@ Reading ``sink("tensor")`` output back as NumPy arrays.
 
 ``numpy_from_struct`` reads one row, ``numpy_from_column`` a whole column
 without copying; both build the array through :func:`_view`, the one place a
-sink struct becomes memory. Re-exported from :mod:`polars_cv`.
+sink struct becomes memory. ``numpy_batch`` copies a column's rows into one array,
+in Rust. Re-exported from :mod:`polars_cv`.
 """
 
 from __future__ import annotations
@@ -237,6 +238,19 @@ class _RowView:
         self.__array_interface__ = interface
 
 
+def _storage(column: pl.Series, reader: str) -> pl.Series:
+    """A ``sink("tensor")`` column, tagged or not, as the struct it is stored as."""
+    if isinstance(column.dtype, NdArrayType):
+        column = column.ext.storage()
+    if column.dtype != NUMPY_OUTPUT_SCHEMA:
+        msg = (
+            f"{reader} reads a numpy/ndarray sink column "
+            f"({NUMPY_OUTPUT_SCHEMA}), got {column.dtype}"
+        )
+        raise TypeError(msg)
+    return column
+
+
 def numpy_from_column(
     column: pl.Series,
     *,
@@ -252,7 +266,8 @@ def numpy_from_column(
     reading rows as dicts and calling :func:`numpy_from_struct` costs: one copy
     of every row into ``bytes``, and another with ``copy=True``. The views are
     read-only, since Polars memory is immutable, and each keeps the memory it
-    reads alive after the column is gone.
+    reads alive after the column is gone. For all rows as one array use
+    :func:`numpy_batch`, not ``np.stack``, which copies them on one core.
 
     Args:
         column: A numpy- or ndarray-sink output column.
@@ -269,16 +284,7 @@ def numpy_from_column(
     """
     from ._lib import binary_rows
 
-    if isinstance(column.dtype, NdArrayType):
-        column = column.ext.storage()
-    if column.dtype != NUMPY_OUTPUT_SCHEMA:
-        msg = (
-            f"numpy_from_column reads a numpy/ndarray sink column "
-            f"({NUMPY_OUTPUT_SCHEMA}), got {column.dtype}"
-        )
-        raise TypeError(msg)
-
-    fields = column.struct.unnest()
+    fields = _storage(column, "numpy_from_column").struct.unnest()
     arrays: list[np.ndarray | None] = []
     for row, dtype_name, shape, strides, offset in zip(
         binary_rows(fields["data"]),
@@ -318,3 +324,52 @@ def _as_buffer(data: object) -> bytes | bytearray | memoryview:
     except TypeError:  # pragma: no cover  # non-buffer input; defensive fallback
         # Fallback: copy into bytes
         return bytes(data)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+
+
+def numpy_batch(column: pl.Series) -> np.ndarray:
+    """
+    Read a ``sink("tensor")`` column whose rows all have one shape as one
+    array, ``(rows, *shape)``.
+
+    It is the array that ``np.stack(numpy_from_column(column))`` makes. That
+    copies every row on one core, which for large rows takes as long as making
+    them did; here all of polars-cv's threads copy.
+
+    Args:
+        column: A numpy- or ndarray-sink output column, with a row or more.
+
+    Returns:
+        A new, writable, C-contiguous array.
+
+    Raises:
+        TypeError: The column is not a numpy/ndarray sink column.
+        ValueError: The column is empty, a row is null, the rows differ in shape
+            or dtype, or a row describes memory outside its bytes (a hand-built
+            struct; the sink never produces one).
+    """
+    import numpy as np
+
+    from ._lib import stack_tensor_rows
+
+    storage = _storage(column, "numpy_batch")
+    if storage.is_empty():
+        msg = "numpy_batch needs a row or more: the shape is theirs"
+        raise ValueError(msg)
+    fields = storage.struct.unnest()
+    kinds = fields.select("dtype", "shape").unique(maintain_order=True)
+    if fields["data"].null_count() or kinds["shape"].null_count():
+        msg = "numpy_batch cannot stack a null row: drop it, or use numpy_from_column"
+        raise ValueError(msg)
+    if len(kinds) != 1:
+        first, second = kinds.rows()[:2]
+        msg = (
+            f"numpy_batch stacks rows of one shape and dtype, got {first[1]} "
+            f"{first[0]} and {second[1]} {second[0]}: resize or pad them, or use "
+            f"numpy_from_column"
+        )
+        raise ValueError(msg)
+    dtype_name, shape = kinds.row(0)
+    out = np.empty((len(storage), *shape), _checked_dtype(dtype_name))
+    if out.size:
+        stack_tensor_rows(storage, dtype_name, out.reshape(-1).view(np.uint8))
+    return out

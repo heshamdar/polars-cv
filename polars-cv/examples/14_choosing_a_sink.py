@@ -24,7 +24,13 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 from PIL import Image
-from polars_cv import Pipeline, Sink, numpy_from_column, numpy_from_struct
+from polars_cv import (
+    Pipeline,
+    Sink,
+    numpy_batch,
+    numpy_from_column,
+    numpy_from_struct,
+)
 
 
 def make_images() -> pl.DataFrame:
@@ -54,7 +60,7 @@ def main() -> None:
     # --8<-- [start:batch]
     # Every row the same shape, and the whole column wanted as one array.
     batch = df.select(x=pl.col("image").cv.pipe(resized).sink("tensor"))
-    assert np.stack(numpy_from_column(batch["x"])).shape == (3, 32, 32, 3)
+    assert numpy_batch(batch["x"]).shape == (3, 32, 32, 3)
     # --8<-- [end:batch]
 
     # --8<-- [start:array]

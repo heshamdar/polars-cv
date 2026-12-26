@@ -64,7 +64,7 @@ has no usable header. The rest of each header (in the file) says more.
 - [`image_metadata.rs`](polars-cv/src/image_metadata.rs): Header-only image metadata extraction.
 - [`lib.rs`](polars-cv/src/lib.rs): The plugin crate root: the one `#[pymodule]` (`_lib`), the `vb_graph` expression function with its plan-time dtype inference, and the catalogue and check FFI the Python builder reads.
 - [`naming.rs`](polars-cv/src/naming.rs): This crate's own enum vocabularies, and the registry that surfaces them.
-- [`output.rs`](polars-cv/src/output.rs): The `tensor` sink's zero-copy struct output (`NumpyRowOutput`, `build_numpy_series`), and `ArrowBytes` / `binary_rows`, which give Python the address of each row of a `Binary` column without copying it.
+- [`output.rs`](polars-cv/src/output.rs): The `tensor` sink's zero-copy struct output (`NumpyRowOutput`, `build_numpy_series`), `ArrowBytes` / `binary_rows`, which give Python the address of each row of a `Binary` column without copying it, and `stack_tensor_rows`, which copies the rows of a `tensor` column into one array.
 - [`params.rs`](polars-cv/src/params.rs): The per-call view of expression-parameter columns.
 - [`passes.rs`](polars-cv/src/passes.rs): The logical optimisation passes, and the ones that rewrite one node's op list.
 - [`plan.rs`](polars-cv/src/plan.rs): The planner: a pipeline's `Plan` and the step that extends it.

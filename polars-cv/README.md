@@ -49,9 +49,8 @@ Polars' streaming engine.
 ```python
 from pathlib import Path
 
-import numpy as np
 import polars as pl
-from polars_cv import Pipeline, numpy_from_column
+from polars_cv import Pipeline, numpy_batch
 
 # Your labels table; here, a stand-in with one row per photo.
 paths = sorted(str(p) for p in Path("photos").glob("*.jpg"))
@@ -77,7 +76,7 @@ train = (
     .with_columns(x=pl.col("path").cv.pipe(pipe).sink("tensor"))
     .collect()
 )
-X = np.stack(numpy_from_column(train["x"]))  # (n, 224, 224, 3) uint8
+X = numpy_batch(train["x"])  # (n, 224, 224, 3) uint8
 y = train["label"].to_numpy()  # in step with X: one table holds both
 ```
 
@@ -248,15 +247,14 @@ and [Multi-output pipelines](https://heshamdar.github.io/polars-cv/user-guide/co
 
 `.collect_batches()` hands a lazy query's result over one batch at a time, so
 a dataset larger than memory feeds a training loop as it is read. The
-`tensor` sink hands each row's array over without copying, and
-`numpy_from_column` reads them as NumPy views:
+`tensor` sink hands each row's array over without copying, and `numpy_batch` puts
+them into one NumPy array, on every core (`numpy_from_column` gives a view per row):
 
 ```python
 from pathlib import Path
 
-import numpy as np
 import polars as pl
-from polars_cv import Pipeline, numpy_from_column
+from polars_cv import Pipeline, numpy_batch
 
 pipe = (
     Pipeline()
@@ -267,7 +265,7 @@ lf = pl.LazyFrame({"path": sorted(str(p) for p in Path("photos").glob("*.jpg"))}
 for batch in lf.select(x=pl.col("path").cv.pipe(pipe).sink("tensor")).collect_batches(
     chunk_size=256
 ):
-    x = np.stack(numpy_from_column(batch["x"]))  # (rows, 64, 64, 3) uint8
+    x = numpy_batch(batch["x"])  # (rows, 64, 64, 3) uint8
 ```
 
 On 3,000 COCO images this is 1.2× the throughput of `sink("array")` and
