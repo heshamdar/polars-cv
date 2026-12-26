@@ -1,3 +1,4 @@
+#[cfg(not(target_arch = "x86_64"))]
 use crate::BytesPerPixel;
 
 // This code path is used on non-x86_64 architectures but we allow dead code
@@ -25,7 +26,7 @@ pub(super) fn filter_paeth(a: u8, b: u8, c: u8) -> u8 {
     out
 }
 
-// ARM has no use for it.
+// `x86.rs` has it for whole pixels. Alone it is for the tests and `simd.rs`.
 #[allow(dead_code)]
 pub(super) fn filter_paeth_stbi(a: i16, b: i16, c: i16) -> u8 {
     // Decoding optimizes better with this algorithm than with `filter_paeth`
@@ -215,167 +216,8 @@ pub(super) fn unfilter(tbpp: BytesPerPixel, previous: &[u8], current: &mut [u8])
     }
 }
 
-/// The x86_64 functions avoid casting between u8xN and i16xN SIMD
-/// representations when possible by maintaining [i16; BPP] arrays
-/// between iterations instead of [u8; BPP].
-#[allow(unreachable_code)]
 #[cfg(target_arch = "x86_64")]
-pub(super) fn unfilter(tbpp: BytesPerPixel, previous: &[u8], current: &mut [u8]) {
-    // Paeth filter pixels:
-    // C B D
-    // A X
-    match tbpp {
-        BytesPerPixel::One => {
-            const BPP: usize = 1;
-            let mut a_bpp = [0; BPP];
-            let mut c_bpp = [0; BPP];
-
-            for (c, p) in current
-                .chunks_exact_mut(BPP)
-                .zip(previous.chunks_exact(BPP))
-            {
-                for i in 0..BPP {
-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
-                }
-
-                a_bpp = [c[0] as i16];
-                c_bpp = [p[0] as i16];
-            }
-        }
-        BytesPerPixel::Two => {
-            const BPP: usize = 2;
-            let mut a_bpp = [0; BPP];
-            let mut c_bpp = [0; BPP];
-
-            for (c, p) in current
-                .chunks_exact_mut(BPP)
-                .zip(previous.chunks_exact(BPP))
-            {
-                for i in 0..BPP {
-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
-                }
-
-                a_bpp = [c[0] as i16, c[1] as i16];
-                c_bpp = [p[0] as i16, p[1] as i16];
-            }
-        }
-        BytesPerPixel::Three => {
-            #[cfg(feature = "unstable")]
-            {
-                // Results in PR: https://github.com/image-rs/image-png/pull/632
-                // 23% better on an Epyc 7B13, 10% on a Zen 3 part.
-                // ~30% when targeting x86-64-v2.
-                super::simd::paeth_unfilter_3bpp(current, previous);
-                return;
-            }
-            const BPP: usize = 3;
-            let mut a_bpp = [0; BPP];
-            let mut c_bpp = [0; BPP];
-
-            for (c, p) in current
-                .chunks_exact_mut(BPP)
-                .zip(previous.chunks_exact(BPP))
-            {
-                for i in 0..BPP {
-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
-                }
-
-                a_bpp = [c[0] as i16, c[1] as i16, c[2] as i16];
-                c_bpp = [p[0] as i16, p[1] as i16, p[2] as i16];
-            }
-        }
-        BytesPerPixel::Four => {
-            #[cfg(feature = "unstable")]
-            {
-                // Results in PR: https://github.com/image-rs/image-png/pull/633
-                // May be slightly faster on AMD EPYC 7B13.
-                super::simd::paeth_unfilter_4bpp(current, previous);
-                return;
-            }
-            const BPP: usize = 4;
-            let mut a_bpp = [0; BPP];
-            let mut c_bpp = [0; BPP];
-
-            for (c, p) in current
-                .chunks_exact_mut(BPP)
-                .zip(previous.chunks_exact(BPP))
-            {
-                for i in 0..BPP {
-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
-                }
-
-                a_bpp = [c[0] as i16, c[1] as i16, c[2] as i16, c[3] as i16];
-                c_bpp = [p[0] as i16, p[1] as i16, p[2] as i16, p[3] as i16];
-            }
-        }
-        BytesPerPixel::Six => {
-            const BPP: usize = 6;
-            let mut a_bpp = [0; BPP];
-            let mut c_bpp = [0; BPP];
-
-            for (c, p) in current
-                .chunks_exact_mut(BPP)
-                .zip(previous.chunks_exact(BPP))
-            {
-                for i in 0..BPP {
-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
-                }
-
-                a_bpp = [
-                    c[0] as i16,
-                    c[1] as i16,
-                    c[2] as i16,
-                    c[3] as i16,
-                    c[4] as i16,
-                    c[5] as i16,
-                ];
-                c_bpp = [
-                    p[0] as i16,
-                    p[1] as i16,
-                    p[2] as i16,
-                    p[3] as i16,
-                    p[4] as i16,
-                    p[5] as i16,
-                ];
-            }
-        }
-        BytesPerPixel::Eight => {
-            const BPP: usize = 8;
-            let mut a_bpp = [0; BPP];
-            let mut c_bpp = [0; BPP];
-
-            for (c, p) in current
-                .chunks_exact_mut(BPP)
-                .zip(previous.chunks_exact(BPP))
-            {
-                for i in 0..BPP {
-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
-                }
-
-                a_bpp = [
-                    c[0] as i16,
-                    c[1] as i16,
-                    c[2] as i16,
-                    c[3] as i16,
-                    c[4] as i16,
-                    c[5] as i16,
-                    c[6] as i16,
-                    c[7] as i16,
-                ];
-                c_bpp = [
-                    p[0] as i16,
-                    p[1] as i16,
-                    p[2] as i16,
-                    p[3] as i16,
-                    p[4] as i16,
-                    p[5] as i16,
-                    p[6] as i16,
-                    p[7] as i16,
-                ];
-            }
-        }
-    }
-}
+pub(super) use super::x86::paeth as unfilter;
 
 #[cfg(test)]
 mod tests {

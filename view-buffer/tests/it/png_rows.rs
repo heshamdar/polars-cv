@@ -230,8 +230,9 @@ fn predicted(filter: u8, left: u8, up: u8, corner: u8) -> u8 {
     }
 }
 
-/// The decode undoes the filters of several rows at a time on ARM. The rows here have
-/// them in any order, over any bytes, and are held to the definitions.
+/// The decode undoes the filters of several rows at a time, four on ARM and eight on
+/// x86-64 with AVX2. The rows here have them in any order, over any bytes, and are
+/// held to the definitions.
 #[test]
 fn rows_of_every_filter_have_their_pixels() {
     let mut random = Random(1);
@@ -243,7 +244,7 @@ fn rows_of_every_filter_have_their_pixels() {
             (png::ColorType::Rgba, 4),
         ]);
         let (depth, size) = random.pick(&[(png::BitDepth::Eight, 1), (png::BitDepth::Sixteen, 2)]);
-        let (width, height) = (1 + random.below(150), 1 + random.below(12));
+        let (width, height) = (1 + random.below(150), 1 + random.below(30));
         let (pixel, line) = (channels * size, width * channels * size);
         let filters = random.pick(&[&[3][..], &[4], &[3, 4], &[0, 1, 2, 3, 4, 4]]);
         let most = random.pick(&[3, 16, 256]);

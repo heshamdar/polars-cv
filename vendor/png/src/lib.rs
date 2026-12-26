@@ -59,7 +59,7 @@
 //! ```
 //!
 
-#![deny(unsafe_code)] // Allowed in a few places in `filter/neon.rs`.
+#![deny(unsafe_code)] // Allowed in a few places in `filter/neon.rs` and `filter/x86.rs`.
 // Silence certain clippy warnings until our MSRV is higher.
 //
 // The #[default] attribute was stabilized in Rust 1.62.0.

@@ -5,6 +5,8 @@ use crate::{common::BytesPerPixel, Compression};
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 pub(crate) mod neon;
 mod paeth;
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod x86;
 
 #[cfg(feature = "unstable")]
 mod simd;
@@ -12,8 +14,13 @@ mod simd;
 /// Unfiltering several rows at once.
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 pub(crate) use neon as wave;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use x86 as wave;
 /// Not available: one row is a batch.
-#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+#[cfg(not(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    target_arch = "x86_64"
+)))]
 pub(crate) mod wave {
     pub(crate) fn batch(_: &crate::Info<'_>) -> usize {
         1
@@ -139,6 +146,8 @@ pub(crate) fn unfilter(
         NoFilter => {}
         #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
         Sub => neon::sub(tbpp, current),
+        #[cfg(target_arch = "x86_64")]
+        Sub if x86::sub(tbpp, current) => {}
         #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
         Sub => match tbpp {
             BytesPerPixel::One => {
