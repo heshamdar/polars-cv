@@ -730,6 +730,11 @@ impl StreamingDecoder {
     /// while the inflater is faster the more it has at once.
     fn join_chunks(&self, buf: &[u8]) -> Option<JoinedChunks> {
         const MOST: usize = 256 * 1024;
+        // On x86-64 copying a chunk of this size takes longer than the inflater gains by it.
+        const ENOUGH: usize = match cfg!(target_arch = "x86_64") {
+            true => 32 * 1024,
+            false => usize::MAX,
+        };
         let mut joined = JoinedChunks {
             data: Vec::new(),
             consumed: 0,
@@ -744,7 +749,8 @@ impl StreamingDecoder {
                 _ => None,
             };
             // A chunk that is alone, or long enough, can stay where it is.
-            if (count == 0 && next.is_none()) || joined.data.len() + len > MOST {
+            let is_enough = count == 0 && (next.is_none() || len >= ENOUGH);
+            if is_enough || joined.data.len() + len > MOST {
                 break;
             }
             let (data, checksum) = chunk.split_at(len);

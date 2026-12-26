@@ -1,6 +1,7 @@
-diff -ruN a/Cargo.toml b/Cargo.toml
---- a/Cargo.toml	1970-01-01 09:00:01
-+++ b/Cargo.toml	2026-12-25 14:41:29
+diff --git a/Cargo.toml b/Cargo.toml
+index 24a9828..c92adbc 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
 @@ -1,3 +1,5 @@
 +# Vendored from crates.io png 0.18.1 (MIT OR Apache-2.0).
 +# Dev-dependencies, benches and examples are not vendored (see VENDORED.md).
@@ -30,7 +31,7 @@ diff -ruN a/Cargo.toml b/Cargo.toml
      "/LICENSE-MIT",
      "/LICENSE-APACHE",
      "/README.md",
-@@ -45,45 +54,6 @@
+@@ -45,45 +54,6 @@ zlib-rs = ["flate2/zlib-rs"]
  name = "png"
  path = "src/lib.rs"
  
@@ -76,7 +77,7 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  [dependencies.bitflags]
  version = "2.0"
  
-@@ -92,6 +62,7 @@
+@@ -92,6 +62,7 @@ version = "1.2.0"
  
  [dependencies.fdeflate]
  version = "0.3.3"
@@ -84,11 +85,10 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  
  [dependencies.flate2]
  version = "1.0.35"
-@@ -99,30 +70,6 @@
- [dependencies.miniz_oxide]
+@@ -100,30 +71,6 @@ version = "1.0.35"
  version = "0.8"
  features = ["simd"]
--
+ 
 -[dev-dependencies.approx]
 -version = "0.5.1"
 -
@@ -112,13 +112,16 @@ diff -ruN a/Cargo.toml b/Cargo.toml
 -
 -[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies.criterion]
 -version = "0.7.0"
- 
+-
  [lints.rust.unexpected_cfgs]
  level = "warn"
-diff -ruN a/VENDORED.md b/VENDORED.md
---- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-27 23:32:18
-@@ -0,0 +1,76 @@
+ priority = 0
+diff --git a/b/VENDORED.md b/VENDORED.md
+new file mode 100644
+index 0000000..87bf71e
+--- /dev/null
++++ b/VENDORED.md
+@@ -0,0 +1,89 @@
 +# Vendored `png` 0.18.1
 +
 +Source: crates.io `png` 0.18.1 (MIT OR Apache-2.0, both licence files kept),
@@ -139,18 +142,22 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +- as many rows come out before the error, or more, but for a few files in 100,000
 +  that lose up to 33 KiB of them;
 +- one in 100,000 that is cut short inside its last symbols, in chunks of a few
-+  bytes, is refused, which the release decodes.
++  bytes, is refused, which the release decodes;
++- of two things that are wrong the other one can be reported.
 +
 +With the inflater's changes a whole photo decodes 2 to 2.4 times as fast on one
-+core of an Apple M4 Max, 11 megapixels 2.2 to 2.8 times.
++core of an Apple M4 Max, 11 megapixels 2.2 to 2.8 times. On one of a Xeon Gold 6240
++a 640x480 photo takes 2209 us, not 3754, if Pillow wrote it, and 2339, not 3019, if
++OpenCV did, which leaves less to the filters.
 +
 +- **Chunks joined** (`src/decoder/stream.rs`): most encoders put 8 KiB of data in
 +  an `IDAT` chunk, and the inflater is the faster the more it has at once. Where the
 +  reader's buffer has several chunks whole, and their checksums are right, their
 +  data goes to it in one piece, 256 KiB at most. Not if it is to look at the
 +  Adler-32 checksum, which `image` and polars-cv leave alone.
++  On x86-64 a first chunk of 32 KiB or more stays where it is: the copy costs more.
 +- **64 KiB inflated at a time**, not 8 (`src/decoder/unfiltering_buffer.rs`). Both
-+  on Apple silicon, for its inflater.
++  where the inflater has lanes: on Apple silicon and x86-64.
 +- **Four rows at a time**, 3 to 4 times as fast (new `src/filter/neon.rs`, called from
 +  `src/decoder/unfiltering_buffer.rs`; ARM only): a pixel of the Paeth or Avg
 +  filter needs the one before it, so a row is one long chain of steps. Four rows,
@@ -158,27 +165,36 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +  register: 2.7 cycles a pixel, not 11.8, for Paeth on RGB. Rows of other filters
 +  can be among them. Two rows at 6 and 8 bytes a pixel. Rows under 64 pixels, and
 +  batches with little Paeth or Avg in them, go one at a time as before.
-+- **Sub**, one row as a running sum in a register (`sub` in `src/filter/neon.rs`,
-+  called from `src/filter/mod.rs`; ARM only).
-+- **Reading ahead** (`src/decoder/mod.rs`): `next_frame` inflates up to four rows
-+  before it undoes their filters. An error met on the way is held back until the
-+  row that needs the data, so that every row before it comes out as it did.
++- **Eight rows at a time on x86-64** (new `src/filter/x86.rs`), four at 6 and 8 bytes
++  a pixel, on CPUs with AVX2, which it asks for at run time. As on ARM, but each row
++  is a block of pixels behind the one above, and the predictor is worked out in
++  bytes: 2.3 cycles a pixel, not 15, for Paeth on RGB at 640 pixels a row.
++- **Paeth on x86-64**, one row with the SSE2 that all of them have (`paeth` in
++  `src/filter/x86.rs`, for `unfilter` in `src/filter/paeth.rs`): 9.8 cycles a pixel.
++- **Sub**, one row as a running sum in a register (`sub` in `src/filter/neon.rs`, and
++  with AVX2 in `src/filter/x86.rs`, called from `src/filter/mod.rs`).
++- **Reading ahead** (`src/decoder/mod.rs`): `next_frame` inflates as many rows as are
++  taken at a time before it undoes their filters. An error met on the way is held
++  back until the row that needs the data, so that every row before it comes out as
++  it did.
 +- **The encoder's adaptive filter in one pass** (`least_sum_filter` in
 +  `src/filter/mod.rs`, for `sum_buffer`): it wrote a row by each of the four
 +  filters, added up each result in a pass of its own and often filtered once
 +  more. All four need the same four bytes. The choice is the same, so the file
 +  is too. With the compressor's change (`vendor/fdeflate/VENDORED.md`) a 640x480
 +  photo encodes in 585 us, not 1,155.
-+- `filter_paeth_stbi` allows itself to be unused, as it is on ARM: cargo shows the
-+  warnings of a path dependency.
-+- `forbid(unsafe_code)` is `deny`, with four allowed blocks in `neon.rs`: a load
-+  from and a store to an array of 16 bytes, and two calls into functions that
-+  need NEON, which the module is only compiled with. All access to rows is
-+  through checked slices.
++- `filter_paeth_stbi` allows itself to be unused, as it is but for tests: cargo shows
++  the warnings of a path dependency.
++- `forbid(unsafe_code)` is `deny`, with four allowed blocks in `neon.rs` and five in
++  `x86.rs`: a load from and a store to an array of 16 bytes, and the calls into
++  functions that need NEON, which the module is only compiled with, SSE2, which all
++  x86-64 has, or AVX2, which is asked for first. All access to rows is through
++  checked slices.
 +
 +When these were written, 36,000 files of every colour type and depth and 65,000
 +damaged ones gave the release's pixels, by `next_frame`, by `next_row` and by mixes
-+of both, and 1.2 million random images encoded to its files. Guarded by
++of both, on x86-64 another 230,000, half of them damaged, with AVX2 and BMI2 and
++without, and 1.2 million random images encoded to its files. Guarded by
 +`view-buffer/tests/it/png_rows.rs`, `png_encode.rs` and the PNG tests of
 +`polars-cv/tests`.
 +
@@ -195,10 +211,11 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +
 +Drop them when a release of `png` undoes filters several rows at a time; the check of
 +the palette with its next release, and the limit on the profile with `image`'s.
-diff -ruN a/src/decoder/mod.rs b/src/decoder/mod.rs
---- a/src/decoder/mod.rs	2006-07-24 10:21:28
-+++ b/src/decoder/mod.rs	2026-12-25 14:41:29
-@@ -203,6 +203,7 @@
+diff --git a/src/decoder/mod.rs b/src/decoder/mod.rs
+index 17f7279..18b721f 100644
+--- a/src/decoder/mod.rs
++++ b/src/decoder/mod.rs
+@@ -203,6 +203,7 @@ impl<R: BufRead + Seek> Decoder<R> {
              transform_fn: None,
              scratch_buffer: Vec::new(),
              finished: false,
@@ -206,7 +223,7 @@ diff -ruN a/src/decoder/mod.rs b/src/decoder/mod.rs
          };
  
          // Check if the decoding buffer of a single raw line has a valid size.
-@@ -310,6 +311,8 @@
+@@ -310,6 +311,8 @@ pub struct Reader<R: BufRead + Seek> {
      scratch_buffer: Vec<u8>,
      /// Whether `ImageEnd` was already reached by `fn finish`.
      finished: bool,
@@ -215,7 +232,7 @@ diff -ruN a/src/decoder/mod.rs b/src/decoder/mod.rs
  }
  
  /// The subframe specific information.
-@@ -472,12 +475,14 @@
+@@ -472,12 +475,14 @@ impl<R: BufRead + Seek> Reader<R> {
                  .map(|info| info.line_number())
                  .unwrap_or(self.subframe.height);
  
@@ -231,7 +248,7 @@ diff -ruN a/src/decoder/mod.rs b/src/decoder/mod.rs
              }
          }
  
-@@ -572,7 +577,7 @@
+@@ -572,7 +577,7 @@ impl<R: BufRead + Seek> Reader<R> {
          let output_line_size = self.output_line_size_for_interlace_info(&interlace);
          let output_buffer = &mut output_buffer[..output_line_size];
  
@@ -240,7 +257,7 @@ diff -ruN a/src/decoder/mod.rs b/src/decoder/mod.rs
  
          Ok(Some(interlace))
      }
-@@ -602,12 +607,15 @@
+@@ -602,12 +607,15 @@ impl<R: BufRead + Seek> Reader<R> {
      }
  
      /// Fetch the next interlaced row and filter it according to our own transformations.
@@ -257,7 +274,7 @@ diff -ruN a/src/decoder/mod.rs b/src/decoder/mod.rs
          let row = self.unfiltering_buffer.prev_row();
          assert_eq!(row.len(), rowlen - 1);
  
-@@ -697,7 +705,11 @@
+@@ -697,7 +705,11 @@ impl<R: BufRead + Seek> Reader<R> {
      }
  
      /// Unfilter the next raw interlaced row into `self.unfiltering_buffer`.
@@ -270,7 +287,7 @@ diff -ruN a/src/decoder/mod.rs b/src/decoder/mod.rs
          // Read image data until we have at least one full row (but possibly more than one).
          while self.unfiltering_buffer.mutable_len_of_curr_row() < rowlen {
              if self.subframe.consumed_and_flushed {
-@@ -707,9 +719,12 @@
+@@ -707,9 +719,12 @@ impl<R: BufRead + Seek> Reader<R> {
              }
  
              assert!(self.unfiltering_buffer.remaining_bytes() > 0);
@@ -286,13 +303,10 @@ diff -ruN a/src/decoder/mod.rs b/src/decoder/mod.rs
              match completion_status {
                  Ok(ImageDataCompletionStatus::ExpectingMoreData) => (),
                  Ok(ImageDataCompletionStatus::Done) => self.mark_subframe_as_consumed_and_flushed(),
-@@ -722,6 +737,24 @@
-                         .unfilter_curr_row_using_scratch_buffer(rowlen, self.bpp);
-                 }
-                 Err(other_error) => return Err(other_error),
-+            }
-+        }
-+
+@@ -725,6 +740,24 @@ impl<R: BufRead + Seek> Reader<R> {
+             }
+         }
+ 
 +        // Several rows at once are unfiltered faster, so read ahead to have them, in the same steps
 +        // as without. Only past rows that nothing can go wrong with, so that the caller will get to
 +        // the row that needs the data, and to the error if there was one.
@@ -308,13 +322,17 @@ diff -ruN a/src/decoder/mod.rs b/src/decoder/mod.rs
 +                Ok(ImageDataCompletionStatus::ExpectingMoreData) => (),
 +                Ok(ImageDataCompletionStatus::Done) => self.mark_subframe_as_consumed_and_flushed(),
 +                Err(error) => self.read_ahead_error = Some(error),
-             }
-         }
- 
-diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
---- a/src/decoder/stream.rs	2006-07-24 10:21:28
-+++ b/src/decoder/stream.rs	2026-12-27 23:32:18
-@@ -6,6 +6,7 @@
++            }
++        }
++
+         self.unfiltering_buffer
+             .unfilter_curr_row_in_place(rowlen, self.bpp)
+     }
+diff --git a/src/decoder/stream.rs b/src/decoder/stream.rs
+index c94f63d..70653b0 100644
+--- a/src/decoder/stream.rs
++++ b/src/decoder/stream.rs
+@@ -6,6 +6,7 @@ use std::{borrow::Cow, cmp::min};
  
  use crc32fast::Hasher as Crc32;
  
@@ -322,7 +340,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
  use super::zlib::UnfilterBuf;
  use super::zlib::ZlibStream;
  use crate::chunk::is_critical;
-@@ -535,6 +536,10 @@
+@@ -535,6 +536,10 @@ impl DecodeOptions {
  pub struct StreamingDecoder {
      state: Option<State>,
      current_chunk: ChunkState,
@@ -333,7 +351,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
      /// The inflater state handling consecutive `IDAT` and `fdAT` chunks.
      inflater: ZlibStream,
      /// The complete image info read from all prior chunks.
-@@ -557,6 +562,15 @@
+@@ -557,6 +562,15 @@ pub struct StreamingDecoder {
      pub(crate) limits: Limits,
  }
  
@@ -349,7 +367,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
  struct ChunkState {
      /// The type of the current chunk.
      /// Relevant for `IDAT` and `fdAT` which aggregate consecutive chunks of their own type.
-@@ -596,6 +610,8 @@
+@@ -596,6 +610,8 @@ impl StreamingDecoder {
  
          StreamingDecoder {
              state: Some(State::new_u32(U32ValueKind::Signature1stU32)),
@@ -358,7 +376,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
              current_chunk: ChunkState {
                  type_: ChunkType([0; 4]),
                  crc: Crc32::new(),
-@@ -618,6 +634,8 @@
+@@ -618,6 +634,8 @@ impl StreamingDecoder {
      /// Resets the StreamingDecoder
      pub fn reset(&mut self) {
          self.state = Some(State::new_u32(U32ValueKind::Signature1stU32));
@@ -367,7 +385,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
          self.current_chunk.crc = Crc32::new();
          self.current_chunk.remaining = 0;
          self.current_chunk.raw_bytes.clear();
-@@ -707,6 +725,46 @@
+@@ -707,6 +725,52 @@ impl StreamingDecoder {
          Ok((len - buf.len(), Decoded::Nothing))
      }
  
@@ -376,6 +394,11 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
 +    /// while the inflater is faster the more it has at once.
 +    fn join_chunks(&self, buf: &[u8]) -> Option<JoinedChunks> {
 +        const MOST: usize = 256 * 1024;
++        // On x86-64 copying a chunk of this size takes longer than the inflater gains by it.
++        const ENOUGH: usize = match cfg!(target_arch = "x86_64") {
++            true => 32 * 1024,
++            false => usize::MAX,
++        };
 +        let mut joined = JoinedChunks {
 +            data: Vec::new(),
 +            consumed: 0,
@@ -390,7 +413,8 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
 +                _ => None,
 +            };
 +            // A chunk that is alone, or long enough, can stay where it is.
-+            if (count == 0 && next.is_none()) || joined.data.len() + len > MOST {
++            let is_enough = count == 0 && (next.is_none() || len >= ENOUGH);
++            if is_enough || joined.data.len() + len > MOST {
 +                break;
 +            }
 +            let (data, checksum) = chunk.split_at(len);
@@ -414,7 +438,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
      fn next_state(
          &mut self,
          buf: &[u8],
-@@ -806,6 +864,36 @@
+@@ -806,6 +870,36 @@ impl StreamingDecoder {
              }
              ImageData(type_str) => {
                  debug_assert!(type_str == IDAT || type_str == chunk::fdAT);
@@ -451,7 +475,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
                  let len = std::cmp::min(buf.len(), self.current_chunk.remaining as usize);
                  let buf = &buf[..len];
  
-@@ -943,6 +1031,7 @@
+@@ -943,6 +1037,7 @@ impl StreamingDecoder {
                          }
                          self.have_idat = true;
                          self.current_chunk.action = ChunkAction::Process;
@@ -459,7 +483,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
                          Some(State::ImageData(type_str))
                      }
                      _ => Some(self.start_chunk(type_str, length)?),
-@@ -1275,6 +1364,14 @@
+@@ -1275,6 +1370,14 @@ impl StreamingDecoder {
              Err(DecodingError::Format(
                  FormatErrorInner::DuplicateChunk { kind: chunk::PLTE }.into(),
              ))
@@ -474,7 +498,7 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
          } else {
              info.palette = Some(Cow::Owned(self.current_chunk.raw_bytes.clone()));
              Ok(())
-@@ -1723,7 +1820,10 @@
+@@ -1723,7 +1826,10 @@ impl StreamingDecoder {
              }
          }
  
@@ -486,9 +510,10 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
              Ok(profile) => {
                  self.limits.reserve_bytes(profile.len())?;
                  info.icc_profile = Some(Cow::Owned(profile));
-diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.rs
---- a/src/decoder/unfiltering_buffer.rs	2006-07-24 10:21:28
-+++ b/src/decoder/unfiltering_buffer.rs	2026-12-25 14:41:29
+diff --git a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.rs
+index 18c76cd..cb3175a 100644
+--- a/src/decoder/unfiltering_buffer.rs
++++ b/src/decoder/unfiltering_buffer.rs
 @@ -1,9 +1,12 @@
  use super::stream::{DecodingError, FormatErrorInner};
  use super::zlib::UnfilterBuf;
@@ -503,7 +528,7 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
  // Buffer for temporarily holding decompressed, not-yet-`unfilter`-ed rows.
  pub(crate) struct UnfilteringBuffer {
      /// Vec containing the uncompressed image data currently being processed.
-@@ -23,12 +26,20 @@
+@@ -23,12 +26,20 @@ pub(crate) struct UnfilteringBuffer {
      shift_back_limit: usize,
      /// How many bytes are left to decompress into this buffer for the current frame.
      remaining_bytes: u64,
@@ -525,7 +550,7 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
  
      /// Asserts in debug builds that all the invariants hold.  No-op in release
      /// builds.  Intended to be called after creating or mutating `self` to
-@@ -97,6 +108,8 @@
+@@ -97,6 +108,8 @@ impl UnfilteringBuffer {
              available: 0,
              shift_back_limit,
              remaining_bytes: u64::MAX,
@@ -534,7 +559,7 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
              scratch_buffer: Vec::new(),
          };
  
-@@ -124,6 +137,7 @@
+@@ -124,6 +137,7 @@ impl UnfilteringBuffer {
          self.filled = 0;
          self.available = 0;
          self.remaining_bytes = frame_bytes;
@@ -542,7 +567,7 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
      }
  
      pub fn remaining_bytes(&self) -> u64 {
-@@ -156,6 +170,26 @@
+@@ -156,6 +170,26 @@ impl UnfilteringBuffer {
          self.filled - self.current_start
      }
  
@@ -569,12 +594,19 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
      /// Runs `f` on the underlying buffer.
      ///
      /// Invariants of `self` depend on the assumption that the caller will only
-@@ -183,17 +217,12 @@
+@@ -183,16 +217,11 @@ impl UnfilteringBuffer {
              self.shift_buffer_left(discard_size);
          }
  
 -        if self.filled + Self::GROWTH_BYTES > self.data_stream.len() {
 -            self.data_stream.resize(self.filled + Self::GROWTH_BYTES, 0);
+-        }
+-
+-        if self.remaining_bytes < usize::MAX as u64
+-            && self.filled.saturating_add(self.remaining_bytes as usize) < self.data_stream.len()
+-        {
+-            self.data_stream
+-                .resize(self.filled + self.remaining_bytes as usize, 0);
 -        }
 +        // Room for the next bytes, but not past the end of the frame.
 +        let len = (self.filled + Self::GROWTH_BYTES).max(self.data_stream.len());
@@ -582,17 +614,9 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
 +        self.data_stream
 +            .resize(len.min(self.filled.saturating_add(left)), 0);
  
--        if self.remaining_bytes < usize::MAX as u64
--            && self.filled.saturating_add(self.remaining_bytes as usize) < self.data_stream.len()
--        {
--            self.data_stream
--                .resize(self.filled + self.remaining_bytes as usize, 0);
--        }
--
          let old_filled = self.filled;
          let ret = f(&mut UnfilterBuf {
-             buffer: &mut self.data_stream,
-@@ -266,12 +295,19 @@
+@@ -266,12 +295,19 @@ impl UnfilteringBuffer {
          debug_assert!(self.mutable_len_of_curr_row() >= rowlen);
  
          let filter = self.curr_row_filter()?;
@@ -615,16 +639,19 @@ diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.r
  
          self.reset_prev_row();
          self.prev_row = PrevRow::InPlace(self.current_start + 1);
-diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
---- a/src/filter/mod.rs	2006-07-24 10:21:28
-+++ b/src/filter/mod.rs	2026-12-25 18:21:20
-@@ -2,11 +2,30 @@
+diff --git a/src/filter/mod.rs b/src/filter/mod.rs
+index 899854d..2d0eb62 100644
+--- a/src/filter/mod.rs
++++ b/src/filter/mod.rs
+@@ -2,11 +2,37 @@ use core::convert::TryInto;
  
  use crate::{common::BytesPerPixel, Compression};
  
 +#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 +pub(crate) mod neon;
  mod paeth;
++#[cfg(target_arch = "x86_64")]
++pub(crate) mod x86;
  
  #[cfg(feature = "unstable")]
  mod simd;
@@ -632,8 +659,13 @@ diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
 +/// Unfiltering several rows at once.
 +#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 +pub(crate) use neon as wave;
++#[cfg(target_arch = "x86_64")]
++pub(crate) use x86 as wave;
 +/// Not available: one row is a batch.
-+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
++#[cfg(not(any(
++    all(target_arch = "aarch64", target_feature = "neon"),
++    target_arch = "x86_64"
++)))]
 +pub(crate) mod wave {
 +    pub(crate) fn batch(_: &crate::Info<'_>) -> usize {
 +        1
@@ -649,17 +681,19 @@ diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
  /// The byte level filter applied to scanlines to prepare them for compression.
  ///
  /// Compression in general benefits from repetitive data. The filter is a content-aware method of
-@@ -118,6 +137,9 @@
+@@ -118,6 +144,11 @@ pub(crate) fn unfilter(
  
      match filter {
          NoFilter => {}
 +        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 +        Sub => neon::sub(tbpp, current),
++        #[cfg(target_arch = "x86_64")]
++        Sub if x86::sub(tbpp, current) => {}
 +        #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
          Sub => match tbpp {
              BytesPerPixel::One => {
                  current.iter_mut().reduce(|&mut prev, curr| {
-@@ -527,6 +549,100 @@
+@@ -527,6 +558,100 @@ fn adaptive_filter(
      filter_choice
  }
  
@@ -760,7 +794,7 @@ diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
  pub(crate) fn filter(
      method: Filter,
      bpp: BytesPerPixel,
-@@ -538,7 +654,7 @@
+@@ -538,7 +663,7 @@ pub(crate) fn filter(
      let len = current.len();
  
      match method {
@@ -769,7 +803,7 @@ diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
          Filter::MinEntropy => adaptive_filter(entropy, bpp, len, previous, current, output),
          _ => {
              let filter = RowFilter::from_method(method).unwrap();
-@@ -604,30 +720,6 @@
+@@ -604,30 +729,6 @@ fn entropy(buf: &[u8]) -> u64 {
      entropy as u64
  }
  
@@ -800,11 +834,10 @@ diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
  #[cfg(test)]
  mod test {
      use super::*;
-@@ -717,17 +809,5 @@
-                 roundtrip(filter, bpp);
+@@ -718,16 +819,4 @@ mod test {
              }
          }
--    }
+     }
 -
 -    #[test]
 -    // This tests that converting u8 to i8 doesn't overflow when taking the
@@ -816,11 +849,13 @@ diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
 -        let buf: Vec<u8> = (0_u8..=255).collect();
 -
 -        assert_eq!(sum, crate::filter::sum_buffer(&buf));
-     }
+-    }
  }
-diff -ruN a/src/filter/neon.rs b/src/filter/neon.rs
---- a/src/filter/neon.rs	1970-01-01 09:00:00
-+++ b/src/filter/neon.rs	2026-12-25 14:41:29
+diff --git a/b/src/filter/neon.rs b/src/filter/neon.rs
+new file mode 100644
+index 0000000..047c606
+--- /dev/null
++++ b/src/filter/neon.rs
 @@ -0,0 +1,436 @@
 +//! Unfiltering with NEON (aarch64 only; other targets keep the code in `mod.rs` and `paeth.rs`).
 +//!
@@ -1258,27 +1293,678 @@ diff -ruN a/src/filter/neon.rs b/src/filter/neon.rs
 +    }
 +    r
 +}
-diff -ruN a/src/filter/paeth.rs b/src/filter/paeth.rs
---- a/src/filter/paeth.rs	2006-07-24 10:21:28
-+++ b/src/filter/paeth.rs	2026-12-25 14:41:29
-@@ -25,6 +25,8 @@
+diff --git a/src/filter/paeth.rs b/src/filter/paeth.rs
+index d3d0c36..df3c924 100644
+--- a/src/filter/paeth.rs
++++ b/src/filter/paeth.rs
+@@ -1,3 +1,4 @@
++#[cfg(not(target_arch = "x86_64"))]
+ use crate::BytesPerPixel;
+ 
+ // This code path is used on non-x86_64 architectures but we allow dead code
+@@ -25,6 +26,8 @@ pub(super) fn filter_paeth(a: u8, b: u8, c: u8) -> u8 {
      out
  }
  
-+// ARM has no use for it.
++// `x86.rs` has it for whole pixels. Alone it is for the tests and `simd.rs`.
 +#[allow(dead_code)]
  pub(super) fn filter_paeth_stbi(a: i16, b: i16, c: i16) -> u8 {
      // Decoding optimizes better with this algorithm than with `filter_paeth`
      //
-diff -ruN a/src/lib.rs b/src/lib.rs
---- a/src/lib.rs	2006-07-24 10:21:28
-+++ b/src/lib.rs	2026-12-25 14:41:29
+@@ -213,167 +216,8 @@ pub(super) fn unfilter(tbpp: BytesPerPixel, previous: &[u8], current: &mut [u8])
+     }
+ }
+ 
+-/// The x86_64 functions avoid casting between u8xN and i16xN SIMD
+-/// representations when possible by maintaining [i16; BPP] arrays
+-/// between iterations instead of [u8; BPP].
+-#[allow(unreachable_code)]
+ #[cfg(target_arch = "x86_64")]
+-pub(super) fn unfilter(tbpp: BytesPerPixel, previous: &[u8], current: &mut [u8]) {
+-    // Paeth filter pixels:
+-    // C B D
+-    // A X
+-    match tbpp {
+-        BytesPerPixel::One => {
+-            const BPP: usize = 1;
+-            let mut a_bpp = [0; BPP];
+-            let mut c_bpp = [0; BPP];
+-
+-            for (c, p) in current
+-                .chunks_exact_mut(BPP)
+-                .zip(previous.chunks_exact(BPP))
+-            {
+-                for i in 0..BPP {
+-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
+-                }
+-
+-                a_bpp = [c[0] as i16];
+-                c_bpp = [p[0] as i16];
+-            }
+-        }
+-        BytesPerPixel::Two => {
+-            const BPP: usize = 2;
+-            let mut a_bpp = [0; BPP];
+-            let mut c_bpp = [0; BPP];
+-
+-            for (c, p) in current
+-                .chunks_exact_mut(BPP)
+-                .zip(previous.chunks_exact(BPP))
+-            {
+-                for i in 0..BPP {
+-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
+-                }
+-
+-                a_bpp = [c[0] as i16, c[1] as i16];
+-                c_bpp = [p[0] as i16, p[1] as i16];
+-            }
+-        }
+-        BytesPerPixel::Three => {
+-            #[cfg(feature = "unstable")]
+-            {
+-                // Results in PR: https://github.com/image-rs/image-png/pull/632
+-                // 23% better on an Epyc 7B13, 10% on a Zen 3 part.
+-                // ~30% when targeting x86-64-v2.
+-                super::simd::paeth_unfilter_3bpp(current, previous);
+-                return;
+-            }
+-            const BPP: usize = 3;
+-            let mut a_bpp = [0; BPP];
+-            let mut c_bpp = [0; BPP];
+-
+-            for (c, p) in current
+-                .chunks_exact_mut(BPP)
+-                .zip(previous.chunks_exact(BPP))
+-            {
+-                for i in 0..BPP {
+-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
+-                }
+-
+-                a_bpp = [c[0] as i16, c[1] as i16, c[2] as i16];
+-                c_bpp = [p[0] as i16, p[1] as i16, p[2] as i16];
+-            }
+-        }
+-        BytesPerPixel::Four => {
+-            #[cfg(feature = "unstable")]
+-            {
+-                // Results in PR: https://github.com/image-rs/image-png/pull/633
+-                // May be slightly faster on AMD EPYC 7B13.
+-                super::simd::paeth_unfilter_4bpp(current, previous);
+-                return;
+-            }
+-            const BPP: usize = 4;
+-            let mut a_bpp = [0; BPP];
+-            let mut c_bpp = [0; BPP];
+-
+-            for (c, p) in current
+-                .chunks_exact_mut(BPP)
+-                .zip(previous.chunks_exact(BPP))
+-            {
+-                for i in 0..BPP {
+-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
+-                }
+-
+-                a_bpp = [c[0] as i16, c[1] as i16, c[2] as i16, c[3] as i16];
+-                c_bpp = [p[0] as i16, p[1] as i16, p[2] as i16, p[3] as i16];
+-            }
+-        }
+-        BytesPerPixel::Six => {
+-            const BPP: usize = 6;
+-            let mut a_bpp = [0; BPP];
+-            let mut c_bpp = [0; BPP];
+-
+-            for (c, p) in current
+-                .chunks_exact_mut(BPP)
+-                .zip(previous.chunks_exact(BPP))
+-            {
+-                for i in 0..BPP {
+-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
+-                }
+-
+-                a_bpp = [
+-                    c[0] as i16,
+-                    c[1] as i16,
+-                    c[2] as i16,
+-                    c[3] as i16,
+-                    c[4] as i16,
+-                    c[5] as i16,
+-                ];
+-                c_bpp = [
+-                    p[0] as i16,
+-                    p[1] as i16,
+-                    p[2] as i16,
+-                    p[3] as i16,
+-                    p[4] as i16,
+-                    p[5] as i16,
+-                ];
+-            }
+-        }
+-        BytesPerPixel::Eight => {
+-            const BPP: usize = 8;
+-            let mut a_bpp = [0; BPP];
+-            let mut c_bpp = [0; BPP];
+-
+-            for (c, p) in current
+-                .chunks_exact_mut(BPP)
+-                .zip(previous.chunks_exact(BPP))
+-            {
+-                for i in 0..BPP {
+-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
+-                }
+-
+-                a_bpp = [
+-                    c[0] as i16,
+-                    c[1] as i16,
+-                    c[2] as i16,
+-                    c[3] as i16,
+-                    c[4] as i16,
+-                    c[5] as i16,
+-                    c[6] as i16,
+-                    c[7] as i16,
+-                ];
+-                c_bpp = [
+-                    p[0] as i16,
+-                    p[1] as i16,
+-                    p[2] as i16,
+-                    p[3] as i16,
+-                    p[4] as i16,
+-                    p[5] as i16,
+-                    p[6] as i16,
+-                    p[7] as i16,
+-                ];
+-            }
+-        }
+-    }
+-}
++pub(super) use super::x86::paeth as unfilter;
+ 
+ #[cfg(test)]
+ mod tests {
+diff --git a/b/src/filter/x86.rs b/src/filter/x86.rs
+new file mode 100644
+index 0000000..30a608e
+--- /dev/null
++++ b/src/filter/x86.rs
+@@ -0,0 +1,469 @@
++//! Unfiltering on x86-64.
++//!
++//! * [`rows`]: several rows of any filter types at once, as in `neon.rs`: each row is some pixels
++//!   behind the row above it, so that "above" and "above left" are ready when a pixel needs them,
++//!   and one register holds one pixel of every row. With AVX2 there are eight rows to a register,
++//!   and each is a whole block behind, as a register of blocks is what is cheap to turn into one of
++//!   pixels.
++//! * [`sub`]: one row, a prefix sum of whole pixels in a register, with AVX2.
++//! * [`paeth`]: one row, with the SSE2 that every x86-64 CPU has.
++//!
++//! All loads and stores go through slices, so there is no unchecked access. `unsafe` is needed to
++//! call a function that requires a target feature, and to load and store an array.
++use super::RowFilter;
++use crate::common::{BytesPerPixel, Info};
++use core::arch::x86_64::*;
++
++/// Rows of fewer pixels go one by one, as [`rows`] would spend most of its time on their ends.
++const MIN_PIXELS: usize = 64;
++
++/// The number of rows that [`rows`] takes at once, or 1 if it does not suit the image or the CPU.
++pub(crate) fn batch(info: &Info<'_>) -> usize {
++    let bpp = info.bpp_in_prediction();
++    let rowlen = info.checked_raw_row_length().unwrap_or(0);
++    let is_small = info.interlaced || rowlen < MIN_PIXELS * bpp.into_usize();
++    if is_small || !is_x86_feature_detected!("avx2") {
++        return 1;
++    }
++    match bpp {
++        BytesPerPixel::Six | BytesPerPixel::Eight => 4,
++        _ => 8,
++    }
++}
++
++/// Whether to call [`rows`] for a row with this filter type and those after it. Rows of the other
++/// types cost next to nothing one by one, and then leave their place to another one.
++pub(crate) fn is_worthwhile(filter: u8) -> bool {
++    matches!(
++        RowFilter::from_u8(filter),
++        Some(RowFilter::Avg | RowFilter::Paeth)
++    )
++}
++
++/// Unfilters the first [`batch`] rows of `data` in place. Every row is `rowlen` bytes long and
++/// starts with its filter type; `prev` is the unfiltered row above them, without filter type.
++///
++/// Returns `false`, and does nothing, if a filter type is unknown or one by one is faster.
++pub(crate) fn rows(tbpp: BytesPerPixel, prev: &[u8], data: &mut [u8], rowlen: usize) -> bool {
++    if !is_x86_feature_detected!("avx2") {
++        return false;
++    }
++    // SAFETY: the CPU has AVX2.
++    #[allow(unsafe_code)]
++    unsafe {
++        match tbpp {
++            BytesPerPixel::One => wave_any::<8, 4, 1, 4>(prev, data, rowlen),
++            BytesPerPixel::Two => wave_any::<8, 4, 2, 8>(prev, data, rowlen),
++            BytesPerPixel::Three => wave_any::<8, 4, 3, 12>(prev, data, rowlen),
++            BytesPerPixel::Four => wave_any::<8, 4, 4, 16>(prev, data, rowlen),
++            BytesPerPixel::Six => wave_any::<4, 2, 6, 12>(prev, data, rowlen),
++            BytesPerPixel::Eight => wave_any::<4, 2, 8, 16>(prev, data, rowlen),
++        }
++    }
++}
++
++/// `Sub` for one row. Returns `false`, and does nothing, without AVX2.
++pub(super) fn sub(tbpp: BytesPerPixel, row: &mut [u8]) -> bool {
++    if !is_x86_feature_detected!("avx2") {
++        return false;
++    }
++    // SAFETY: the CPU has AVX2.
++    #[allow(unsafe_code)]
++    unsafe {
++        match tbpp {
++            BytesPerPixel::One => sub_row::<1, 16>(row),
++            BytesPerPixel::Two => sub_row::<2, 16>(row),
++            BytesPerPixel::Three => sub_row::<3, 12>(row),
++            BytesPerPixel::Four => sub_row::<4, 16>(row),
++            BytesPerPixel::Six => sub_row::<6, 12>(row),
++            BytesPerPixel::Eight => sub_row::<8, 16>(row),
++        }
++    }
++    true
++}
++
++/// `Paeth` for one row.
++pub(super) fn paeth(tbpp: BytesPerPixel, prev: &[u8], row: &mut [u8]) {
++    // SAFETY: `sse2` is part of the target's baseline.
++    #[allow(unsafe_code)]
++    unsafe {
++        match tbpp {
++            BytesPerPixel::One => paeth_row::<1>(prev, row),
++            BytesPerPixel::Two => paeth_row::<2>(prev, row),
++            BytesPerPixel::Three => paeth_row::<3>(prev, row),
++            BytesPerPixel::Four => paeth_row::<4>(prev, row),
++            BytesPerPixel::Six => paeth_row::<6>(prev, row),
++            BytesPerPixel::Eight => paeth_row::<8>(prev, row),
++        }
++    }
++}
++
++#[inline]
++#[target_feature(enable = "avx2")]
++fn load(b: &[u8; 16]) -> __m128i {
++    // SAFETY: reads the 16 bytes that `b` borrows.
++    #[allow(unsafe_code)]
++    unsafe {
++        _mm_loadu_si128(b.as_ptr().cast())
++    }
++}
++
++#[inline]
++#[target_feature(enable = "avx2")]
++fn store(b: &mut [u8; 16], v: __m128i) {
++    // SAFETY: writes the 16 bytes that `b` borrows.
++    #[allow(unsafe_code)]
++    unsafe {
++        _mm_storeu_si128(b.as_mut_ptr().cast(), v)
++    }
++}
++
++/// Writes the first 4, 8 or 16 bytes of `v`, as many as `N` at least.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn put<const N: usize>(b: &mut [u8], v: __m128i) {
++    match N {
++        4 => b[..4].copy_from_slice(&_mm_cvtsi128_si32(v).to_le_bytes()),
++        8 => b[..8].copy_from_slice(&_mm_cvtsi128_si64(v).to_le_bytes()),
++        _ => store(b.first_chunk_mut().unwrap(), v),
++    }
++}
++
++#[target_feature(enable = "sse2")]
++fn paeth_row<const BPP: usize>(prev: &[u8], row: &mut [u8]) {
++    let zero = _mm_setzero_si128();
++    // A pixel, 16 bits a byte.
++    let wide = |px: &[u8; BPP]| {
++        let mut b = [0; 8];
++        b[..BPP].copy_from_slice(px);
++        _mm_unpacklo_epi8(_mm_cvtsi64_si128(i64::from_le_bytes(b)), zero)
++    };
++    let (mut a, mut c) = (zero, zero);
++    let above = prev.as_chunks::<BPP>().0;
++    for (x, b) in row.as_chunks_mut::<BPP>().0.iter_mut().zip(above) {
++        let b = wide(b);
++        // As `filter_paeth_stbi` has it: with t = 3 * c - b - a the predictor is
++        //   the smaller of a and b if t is no smaller than either,
++        //   the larger if t is no larger than either,
++        //   c if t is between them.
++        // The next pixel waits for what comes after a alone. The subtraction saturates, which
++        // 16 bits never do here, so that the compiler does not add a and b up first.
++        let t = _mm_subs_epi16(_mm_add_epi16(_mm_add_epi16(c, c), c), b);
++        let t = _mm_sub_epi16(t, a);
++        let (small, large) = (_mm_min_epi16(a, b), _mm_max_epi16(a, b));
++        // What the choice adds to c: the bytes of one of the two differences or none.
++        let small = _mm_andnot_si128(_mm_cmpgt_epi16(large, t), _mm_sub_epi8(small, c));
++        let large = _mm_andnot_si128(
++            _mm_cmpgt_epi16(t, _mm_min_epi16(a, b)),
++            _mm_sub_epi8(large, c),
++        );
++        a = _mm_add_epi8(_mm_add_epi8(wide(x), c), _mm_or_si128(small, large));
++        c = b;
++        let bytes = _mm_cvtsi128_si64(_mm_packus_epi16(a, a)).to_le_bytes();
++        x.copy_from_slice(&bytes[..BPP]);
++    }
++}
++
++/// `N` is a multiple of `BPP`: the bytes taken at a time.
++#[target_feature(enable = "avx2")]
++fn sub_row<const BPP: usize, const N: usize>(row: &mut [u8]) {
++    // Of a block's sums the last pixel in all places, and after them the last bytes as they are.
++    let last = const {
++        let mut t = [0; 16];
++        let mut i = 0;
++        while i < 16 {
++            t[i] = if i < N {
++                N - BPP + i % BPP
++            } else {
++                i - (16 - N)
++            } as u8;
++            i += 1;
++        }
++        t
++    };
++    let last = load(&last);
++    let row = row.as_chunks_mut::<BPP>().0.as_flattened_mut();
++    let mut left = _mm_setzero_si128();
++    let mut at = 0;
++    while at + 16 <= row.len() {
++        let block: &mut [u8; 16] = (&mut row[at..at + 16]).try_into().unwrap();
++        let mut v = load(block);
++        // Now `v[i]` is one pixel; make it the sum of all from the start of the block.
++        if BPP == 1 {
++            v = _mm_add_epi8(v, _mm_slli_si128::<1>(v));
++        }
++        if BPP <= 2 {
++            v = _mm_add_epi8(v, _mm_slli_si128::<2>(v));
++        }
++        if BPP == 3 {
++            v = _mm_add_epi8(v, _mm_slli_si128::<3>(v));
++        }
++        if BPP <= 4 && BPP != 3 {
++            v = _mm_add_epi8(v, _mm_slli_si128::<4>(v));
++        }
++        if N == 12 {
++            v = _mm_add_epi8(v, _mm_slli_si128::<6>(v));
++        } else {
++            v = _mm_add_epi8(v, _mm_slli_si128::<8>(v));
++        }
++        if N == 16 {
++            store(block, _mm_add_epi8(v, left));
++            left = _mm_add_epi8(left, _mm_shuffle_epi8(v, last));
++        } else {
++            v = _mm_add_epi8(v, left);
++            if at == 0 {
++                put::<8>(row, v);
++                put::<4>(&mut row[8..], _mm_srli_si128::<8>(v));
++            } else {
++                // With the last bytes of the block before in front of it. The next load is of
++                // nothing that this writes then, and has not to wait for it.
++                let with_last = _mm_alignr_epi8::<12>(v, left);
++                store((&mut row[at - 4..at + 12]).try_into().unwrap(), with_last);
++            }
++            left = _mm_shuffle_epi8(v, last);
++        }
++        at += N;
++    }
++    for i in at.max(BPP)..row.len() {
++        row[i] = row[i].wrapping_add(row[i - BPP]);
++    }
++}
++
++#[inline]
++#[target_feature(enable = "avx2")]
++fn wave_any<const K: usize, const S: usize, const BPP: usize, const N: usize>(
++    prev: &[u8],
++    data: &mut [u8],
++    rowlen: usize,
++) -> bool {
++    if (rowlen - 1) % BPP != 0 {
++        return false; // Not whole pixels: no such image exists, but `unfilter` defines it.
++    }
++    let mut filters = [RowFilter::NoFilter; K];
++    for (f, row) in filters.iter_mut().zip(data.chunks_exact(rowlen)) {
++        match RowFilter::from_u8(row[0]) {
++            Some(x) => *f = x,
++            None => return false,
++        }
++    }
++    let count = |x| filters.iter().filter(|&&f| f == x).count();
++    match (count(RowFilter::Paeth), count(RowFilter::Avg)) {
++        // `Avg` alone costs about a third of what `Paeth` does.
++        (paeth, avg) if 3 * paeth + avg <= K / 2 => return false,
++        (paeth, _) if paeth == K => wave::<K, S, BPP, N, PAETH>(prev, data, rowlen, filters),
++        (_, 0) => wave::<K, S, BPP, N, NO_AVG>(prev, data, rowlen, filters),
++        _ => wave::<K, S, BPP, N, ANY>(prev, data, rowlen, filters),
++    }
++    true
++}
++
++/// What the rows of one [`wave`] are.
++const PAETH: u8 = 0;
++const NO_AVG: u8 = 1;
++const ANY: u8 = 2;
++
++/// `K` rows by blocks of `S = K / 2` pixels, `N = S * BPP` bytes. Row j is j blocks behind row 0.
++#[target_feature(enable = "avx2")]
++fn wave<const K: usize, const S: usize, const BPP: usize, const N: usize, const KIND: u8>(
++    prev: &[u8],
++    data: &mut [u8],
++    rowlen: usize,
++    filters: [RowFilter; K],
++) {
++    // The pixels of a block to lanes of 32 / K bytes, and back. A block of 12 bytes comes back to
++    // the end of 16, after 4 that are free.
++    let free = N.next_power_of_two() - N;
++    let (spread, pack) = const {
++        let lane = 16 / S;
++        let (mut spread, mut pack) = ([255; 16], [255; 16]);
++        let mut i = 0;
++        while i < 16 {
++            if i < N {
++                spread[i / BPP * lane + i % BPP] = i as u8;
++            }
++            let from = (i + 2 * N - N.next_power_of_two()) % N;
++            pack[i] = (from / BPP * lane + from % BPP) as u8;
++            i += 1;
++        }
++        (spread, pack)
++    };
++    let spread = _mm256_broadcastsi128_si256(load(&spread));
++    let pack = _mm256_broadcastsi128_si256(load(&pack));
++    let down = _mm256_setr_epi32(0, 0, 1, 2, 3, 4, 5, 6);
++
++    // Lane masks for rows that are not `Paeth`: its predictor is a or b where the other two are 0,
++    // and 0 where all are.
++    let lanes = |on: fn(RowFilter) -> bool| {
++        let m: [i32; 8] = core::array::from_fn(|i| if on(filters[i * K / 8]) { -1 } else { 0 });
++        _mm256_setr_epi32(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7])
++    };
++    let see_left = lanes(|f| !matches!(f, RowFilter::NoFilter | RowFilter::Up));
++    let see_above = lanes(|f| !matches!(f, RowFilter::NoFilter | RowFilter::Sub));
++    let see_corner = lanes(|f| f == RowFilter::Paeth);
++    let avg = lanes(|f| f == RowFilter::Avg);
++
++    let (zero, one) = (_mm256_setzero_si256(), _mm256_set1_epi8(1));
++    // The last block's pixels, and the last "above".
++    let mut out = [zero; S];
++    let mut b_before = zero;
++    // From a block of every row, and that above the first one, to the blocks' pixels.
++    let mut step = |up: &[u8; 16], x: [&[u8; 16]; K]| {
++        let x = transpose::<S>(core::array::from_fn(|j| {
++            let x = _mm256_set_m128i(load(x[j + S]), load(x[j]));
++            match N {
++                16 => x,
++                _ => _mm256_shuffle_epi8(x, spread),
++            }
++        }));
++        let mut a = out[S - 1];
++        for i in 0..S {
++            // What the row above has had here a block ago; above the first row it is `up`.
++            let up = &up[i * BPP..];
++            let mut b = if S == 4 {
++                let up = _mm_cvtsi32_si128(i32::from_le_bytes(up[..4].try_into().unwrap()));
++                let above = _mm256_permutevar8x32_epi32(out[i], down);
++                _mm256_blend_epi32::<0b1>(above, _mm256_castsi128_si256(up))
++            } else {
++                let up = _mm_cvtsi64_si128(i64::from_le_bytes(up[..8].try_into().unwrap()));
++                let above = _mm256_permute4x64_epi64::<0b10_01_00_00>(out[i]);
++                _mm256_blend_epi32::<0b11>(above, _mm256_castsi128_si256(up))
++            };
++            let mut c = b_before;
++            b_before = b;
++            if KIND != PAETH {
++                a = _mm256_and_si256(a, see_left);
++                b = _mm256_and_si256(b, see_above);
++                c = _mm256_and_si256(c, see_corner);
++            }
++            // The predictor is the larger of a and b if it is at least twice as far above c as
++            // the smaller is below, the smaller if that is at least twice as far below, or else
++            // c. Of one that is on the other side of c the distance is 0.
++            let above = _mm256_subs_epu8(_mm256_max_epu8(a, b), c);
++            let below = _mm256_subs_epu8(c, _mm256_min_epu8(a, b));
++            let is_above = _mm256_subs_epu8(_mm256_adds_epu8(below, below), above);
++            let is_below = _mm256_subs_epu8(_mm256_adds_epu8(above, above), below);
++            let above = _mm256_and_si256(above, _mm256_cmpeq_epi8(is_above, zero));
++            let below = _mm256_and_si256(below, _mm256_cmpeq_epi8(is_below, zero));
++            let paeth = _mm256_sub_epi8(_mm256_add_epi8(_mm256_add_epi8(x[i], c), above), below);
++            out[i] = paeth;
++            if KIND == ANY {
++                // The instruction rounds up.
++                let odd = _mm256_and_si256(_mm256_xor_si256(a, b), one);
++                let mean = _mm256_sub_epi8(_mm256_avg_epu8(a, b), odd);
++                out[i] = _mm256_blendv_epi8(paeth, _mm256_add_epi8(x[i], mean), avg);
++            }
++            a = out[i];
++        }
++        transpose::<S>(out).map(|r| match N {
++            16 => r,
++            _ => _mm256_shuffle_epi8(r, pack),
++        })
++    };
++
++    let len = rowlen - 1;
++    let prev = &prev[..len];
++    let mut data = data.chunks_exact_mut(rowlen);
++    let mut rows: [&mut [u8]; K] = core::array::from_fn(|_| &mut data.next().unwrap()[1..][..len]);
++
++    // The first blocks of a row, which 16 bytes can be loaded from, are read and written where they
++    // are, the others in a copy of the row's end with zeros after it.
++    let whole = (len + N).saturating_sub(16) / N;
++    let blocks = len.div_ceil(N);
++    let rest = len - whole * N;
++    let end = |row: &[u8]| {
++        let mut end = [0; 64];
++        end[..rest].copy_from_slice(&row[whole * N..]);
++        end
++    };
++    let prev_end = end(prev);
++    let mut ends = rows.each_ref().map(|row| end(row));
++    let part = |row: &[u8], end: &[u8; 64], block: usize| -> [u8; 16] {
++        match block {
++            _ if block < whole => *row[block * N..].first_chunk().unwrap(),
++            _ if block < blocks => *end[(block - whole) * N..].first_chunk().unwrap(),
++            _ => [0; 16],
++        }
++    };
++
++    let mut before = [zero; S];
++    let mut t = 0;
++    while t < blocks + K - 1 {
++        if t == K && t < whole {
++            // Here all rows are inside. One slice of each, of the same length, so that there is
++            // one check of where the block is for all of them.
++            let size = (whole - t) * N;
++            let window = size - N + 16;
++            let up = &prev[t * N..][..window];
++            let mut j = 0;
++            let own = rows.each_mut().map(|row| {
++                j += 1;
++                &mut row[(t + 1 - j) * N - free..][..free + window]
++            });
++            for at in (0..size).step_by(N) {
++                let up = up[at..].first_chunk().unwrap();
++                let x = core::array::from_fn(|j| own[j][at..][free..].first_chunk().unwrap());
++                let blocks = step(up, x);
++                for j in 0..S {
++                    // Where bytes are free the block before is written once more. The next load
++                    // is of nothing that this writes then, and has not to wait for it.
++                    let v = match free {
++                        0 => blocks[j],
++                        _ => _mm256_blend_epi32::<0b0001_0001>(blocks[j], before[j]),
++                    };
++                    put::<N>(&mut own[j][at..], _mm256_castsi256_si128(v));
++                    put::<N>(&mut own[j + S][at..], _mm256_extracti128_si256::<1>(v));
++                }
++                before = blocks;
++            }
++            t = whole;
++            continue;
++        }
++        // Row j is at block t - j, which can be before the first one or after the last.
++        let x: [_; K] = core::array::from_fn(|j| part(rows[j], &ends[j], t.wrapping_sub(j)));
++        before = step(&part(prev, &prev_end, t), x.each_ref());
++        for j in 0..K {
++            let mut block = [0; 16];
++            let v = match j < S {
++                true => _mm256_castsi256_si128(before[j]),
++                false => _mm256_extracti128_si256::<1>(before[j - S]),
++            };
++            store(&mut block, v);
++            let at = t.wrapping_sub(j);
++            let to = match at {
++                _ if at < whole => &mut rows[j][at * N..][..N],
++                _ if at < blocks => &mut ends[j][(at - whole) * N..][..N],
++                _ => continue,
++            };
++            to.copy_from_slice(&block[free..][..N]);
++        }
++        t += 1;
++    }
++    for (end, row) in ends.iter().zip(&mut rows) {
++        row[whole * N..].copy_from_slice(&end[..rest]);
++    }
++}
++
++/// In each half of the registers, `S` of `S` lanes each: lane i of register j to lane j of i.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn transpose<const S: usize>(v: [__m256i; S]) -> [__m256i; S] {
++    let mut r = v;
++    if S == 4 {
++        let (low, low2) = (
++            _mm256_unpacklo_epi32(v[0], v[1]),
++            _mm256_unpacklo_epi32(v[2], v[3]),
++        );
++        let (high, high2) = (
++            _mm256_unpackhi_epi32(v[0], v[1]),
++            _mm256_unpackhi_epi32(v[2], v[3]),
++        );
++        r[0] = _mm256_unpacklo_epi64(low, low2);
++        r[1] = _mm256_unpackhi_epi64(low, low2);
++        r[2] = _mm256_unpacklo_epi64(high, high2);
++        r[3] = _mm256_unpackhi_epi64(high, high2);
++    } else {
++        r[0] = _mm256_unpacklo_epi64(v[0], v[1]);
++        r[1] = _mm256_unpackhi_epi64(v[0], v[1]);
++    }
++    r
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index 05ae4d7..1e54e2d 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
 @@ -59,7 +59,7 @@
  //! ```
  //!
  
 -#![forbid(unsafe_code)]
-+#![deny(unsafe_code)] // Allowed in a few places in `filter/neon.rs`.
++#![deny(unsafe_code)] // Allowed in a few places in `filter/neon.rs` and `filter/x86.rs`.
  // Silence certain clippy warnings until our MSRV is higher.
  //
  // The #[default] attribute was stabilized in Rust 1.62.0.
