@@ -4,8 +4,8 @@
 //! the engine's arithmetic cannot vectorise: `f32::round` is a `roundf`
 //! libcall per element, and the saturating float→int conversions stay
 //! scalar. A kernel written as a [`SimdKernel`] and run through [`dispatch`]
-//! is compiled twice — as written, and with AVX2 enabled for its whole body —
-//! and the AVX2 build runs when the CPU has it.
+//! is compiled twice — as written, and with AVX2 (and BMI2: [`has_avx2`]) enabled
+//! for its whole body — and the AVX2 build runs when the CPU has it.
 //!
 //! The whole body, not an inner loop: dispatching per row-sized loop measured
 //! *slower* than baseline, and a closure is a separate function that
@@ -60,6 +60,19 @@ pub(crate) trait IntrinsicKernel: Clone + Send {
     /// # Safety
     /// With `AVX2`, the CPU must support AVX2.
     unsafe fn run_build<const AVX2: bool>(self) -> Self::Output;
+}
+
+/// Whether the CPU has what the AVX2 build is compiled for: AVX2, and the bit
+/// instructions that came with it, whose shifts by a variable count take one
+/// operation, not three (a third of what an entropy coder does). Every CPU with
+/// AVX2 but a few early ones of VIA has them.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn has_avx2() -> bool {
+    std::arch::is_x86_feature_detected!("avx2")
+        && std::arch::is_x86_feature_detected!("bmi1")
+        && std::arch::is_x86_feature_detected!("bmi2")
+        && std::arch::is_x86_feature_detected!("lzcnt")
 }
 
 /// Whether that build is one with instructions to name: AVX2's, or any on
@@ -149,16 +162,15 @@ impl KernelOutput for ViewBuffer {
 pub(crate) fn dispatch<K: IntrinsicKernel>(kernel: K) -> K::Output {
     #[cfg(target_arch = "x86_64")]
     {
-        if std::arch::is_x86_feature_detected!("avx2") {
+        if has_avx2() {
             #[cfg(debug_assertions)]
             let check = kernel.clone();
-            // SAFETY: calling a `#[target_feature(enable = "avx2")]` function is
-            // sound only on a CPU with AVX2 (the instructions would otherwise
-            // be illegal). `std::arch::is_x86_feature_detected!("avx2")` is
-            // std's runtime check of exactly that (CPUID, plus the OS having
-            // enabled the AVX register state), and it returned true just above
-            // on this thread's CPU. The function's other obligations are the
-            // kernel's own, as in the portable build.
+            // SAFETY: calling a `#[target_feature]` function is sound only on a
+            // CPU with those features (the instructions would otherwise be
+            // illegal). [`has_avx2`] is std's runtime check of exactly these
+            // (CPUID, plus the OS having enabled the AVX register state), and
+            // it returned true just above on this thread's CPU. The function's
+            // other obligations are the kernel's own, as in the portable build.
             let out = unsafe { run_avx2(kernel) };
             #[cfg(debug_assertions)]
             {
@@ -222,7 +234,7 @@ pub(crate) trait SimdKernelMut<T: ViewType>: Sync {
 pub(crate) fn dispatch_mut<T: ViewType, K: SimdKernelMut<T>>(kernel: &K, data: &mut [T]) {
     #[cfg(target_arch = "x86_64")]
     {
-        if std::arch::is_x86_feature_detected!("avx2") {
+        if has_avx2() {
             #[cfg(debug_assertions)]
             let portable = {
                 let input: &[T] = data;
@@ -237,13 +249,12 @@ pub(crate) fn dispatch_mut<T: ViewType, K: SimdKernelMut<T>>(kernel: &K, data: &
                 })
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
             };
-            // SAFETY: calling a `#[target_feature(enable = "avx2")]` function is
-            // sound only on a CPU with AVX2 (the instructions would otherwise
-            // be illegal). `std::arch::is_x86_feature_detected!("avx2")` is
-            // std's runtime check of exactly that (CPUID, plus the OS having
-            // enabled the AVX register state), and it returned true just above
-            // on this thread's CPU. The function's other obligations are the
-            // kernel's own, as in the portable build.
+            // SAFETY: calling a `#[target_feature]` function is sound only on a
+            // CPU with those features (the instructions would otherwise be
+            // illegal). [`has_avx2`] is std's runtime check of exactly these
+            // (CPUID, plus the OS having enabled the AVX register state), and
+            // it returned true just above on this thread's CPU. The function's
+            // other obligations are the kernel's own, as in the portable build.
             unsafe { run_mut_avx2(kernel, data) };
             #[cfg(debug_assertions)]
             {
@@ -277,14 +288,14 @@ pub(crate) unsafe trait SimdKernelInto {
 pub(crate) fn dispatch_into<K: SimdKernelInto>(kernel: &K, dst: &mut [MaybeUninit<u8>]) {
     #[cfg(target_arch = "x86_64")]
     {
-        if std::arch::is_x86_feature_detected!("avx2") {
+        if has_avx2() {
             let run = |dst: &mut [MaybeUninit<u8>]| {
-                // SAFETY: calling a `#[target_feature(enable = "avx2")]` function is
-                // sound only on a CPU with AVX2 (the instructions would otherwise
-                // be illegal). `std::arch::is_x86_feature_detected!("avx2")` is
-                // std's runtime check of exactly that (CPUID, plus the OS having
-                // enabled the AVX register state), and it returned true just above
-                // on this thread's CPU. The function's other obligations are the
+                // SAFETY: calling a `#[target_feature]` function is sound only
+                // on a CPU with those features (the instructions would
+                // otherwise be illegal). [`has_avx2`] is std's runtime check of
+                // exactly these (CPUID, plus the OS having enabled the AVX
+                // register state), and it returned true just above on this
+                // thread's CPU. The function's other obligations are the
                 // kernel's own, as in the portable build.
                 unsafe { run_into_avx2(kernel, dst) }
             };
@@ -301,9 +312,9 @@ pub(crate) fn dispatch_into<K: SimdKernelInto>(kernel: &K, dst: &mut [MaybeUnini
 /// [`SimdKernelInto::run_into`] compiled with AVX2 enabled.
 ///
 /// # Safety
-/// The caller must have checked that the CPU supports AVX2.
+/// The caller must have checked [`has_avx2`].
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt")]
 unsafe fn run_into_avx2<K: SimdKernelInto>(kernel: &K, dst: &mut [MaybeUninit<u8>]) {
     #[cfg(test)]
     tests::AVX2_RUNS.with(|n| n.set(n.get() + 1));
@@ -313,9 +324,9 @@ unsafe fn run_into_avx2<K: SimdKernelInto>(kernel: &K, dst: &mut [MaybeUninit<u8
 /// [`SimdKernelMut::run_mut`] compiled with AVX2 enabled.
 ///
 /// # Safety
-/// The caller must have checked that the CPU supports AVX2.
+/// The caller must have checked [`has_avx2`].
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt")]
 unsafe fn run_mut_avx2<T: ViewType, K: SimdKernelMut<T>>(kernel: &K, data: &mut [T]) {
     #[cfg(test)]
     tests::AVX2_RUNS.with(|n| n.set(n.get() + 1));
@@ -325,9 +336,9 @@ unsafe fn run_mut_avx2<T: ViewType, K: SimdKernelMut<T>>(kernel: &K, data: &mut 
 /// [`IntrinsicKernel::run_build`] compiled with AVX2 enabled.
 ///
 /// # Safety
-/// The caller must have checked that the CPU supports AVX2.
+/// The caller must have checked [`has_avx2`].
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt")]
 unsafe fn run_avx2<K: IntrinsicKernel>(kernel: K) -> K::Output {
     #[cfg(test)]
     tests::AVX2_RUNS.with(|n| n.set(n.get() + 1));
@@ -437,7 +448,7 @@ pub(crate) mod tests {
         let expected: Vec<f32> = input.iter().map(|&x| x * 2.0 + 1.0).collect();
         assert_eq!(out, expected);
         #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
+        if has_avx2() {
             assert_eq!(
                 AVX2_RUNS.with(Cell::get),
                 before + 1,
@@ -460,7 +471,7 @@ pub(crate) mod tests {
     #[test]
     fn a_kernel_is_told_which_build_is_running() {
         #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
+        if has_avx2() {
             // SAFETY: the CPU supports AVX2.
             assert_eq!(unsafe { run_avx2(ToldItsBuild) }, [1]);
             return;
@@ -488,7 +499,7 @@ pub(crate) mod tests {
         let expected: Vec<f32> = (0..41).map(|i| i as f32 * 0.5).collect();
         assert_eq!(data, expected);
         #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
+        if has_avx2() {
             assert_eq!(
                 AVX2_RUNS.with(Cell::get),
                 before + 1,
@@ -521,7 +532,7 @@ pub(crate) mod tests {
         // SAFETY: the kernel wrote all 41 bytes.
         assert_eq!(out.map(|x| unsafe { x.assume_init() }), expected[..]);
         #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
+        if has_avx2() {
             assert_eq!(
                 AVX2_RUNS.with(Cell::get),
                 before + 1,
