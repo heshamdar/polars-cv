@@ -121,39 +121,45 @@ which the test suite runs.
 
 | You want | Sink |
 |----------|------|
-| One array for the whole column (a batch), every row the same shape | `array` |
-| Rows of different shapes, kept as Polars values | `list` |
-| A tensor per row for a data loader | `tensor` |
+| Images or arrays, for NumPy, a model or a data loader | `tensor` |
 | To write tensors to Parquet or IPC and read them back | `tensor` with `compact=True` |
 | To write images | `png` (lossless, 8- or 16-bit), `jpeg`, `webp`, or `tiff` (floats too) |
-| To hand the result to another pipeline | `blob`, or `tensor` |
+| To hand the result to another pipeline | `tensor`, or `blob` |
 | A number or a list per row (after a reduction) | `sink()`, its own type |
+| A plain Polars column, for Polars itself or a tool that takes no other | `array` (every row the same shape) or `list` (any shapes) |
 
-**A batch.** `array` gives a fixed-shape `Array` column, which `to_numpy()`
-turns into one `(n, H, W, C)` array without visiting rows in Python. The shape
-must be known when the query is planned; a decoded image's channel count is
-not, so give the sink its shape.
-
-```python
---8<-- "examples/14_choosing_a_sink.py:array"
-```
-
-**Ragged rows.** `list` nests one `List` level per axis and takes any shape
-per row. It is the slowest sink to build and to read back: use it when Polars
-itself will work on the values, not as a way to reach NumPy.
-
-```python
---8<-- "examples/14_choosing_a_sink.py:list"
-```
-
-**A tensor per row.** `tensor` hands each row's buffer over without copying
-it; `numpy_from_struct` reads a row and `numpy_from_column` the column. The
+**Tensors.** `tensor` is the sink for pixels. It hands each row's buffer over
+without copying it, whatever its shape or layout, and `numpy_from_column` reads the
+column as one NumPy view per row (`numpy_from_struct` reads a single row). The
 column is typed `polars_cv.ndarray`, so it says what it holds after a round
 trip; Polars' struct operations need `.ext.storage()` first
 ([Extension Types](extension-types.md)).
 
 ```python
 --8<-- "examples/14_choosing_a_sink.py:tensor"
+```
+
+**A batch.** Where a model takes one array, stack the views: that is the one copy.
+
+```python
+--8<-- "examples/14_choosing_a_sink.py:batch"
+```
+
+**Plain Polars types.** `array` and `list` are there so that Polars, or a tool that
+knows no extension type, can read the values. They are not a way to reach NumPy:
+each row is copied into the column, and `to_numpy()` on a column that was streamed
+copies it once more, on one core. `array` needs a shape that is known when the query
+is planned; a decoded image's channel count is not, so give the sink its shape.
+
+```python
+--8<-- "examples/14_choosing_a_sink.py:array"
+```
+
+`list` nests one `List` level per axis and takes any shape per row. It is the
+slowest sink to build and to read back.
+
+```python
+--8<-- "examples/14_choosing_a_sink.py:list"
 ```
 
 **Tensors that persist.** The same sink with `compact=True` (above), so each

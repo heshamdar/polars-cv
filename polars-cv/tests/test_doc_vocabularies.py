@@ -98,9 +98,9 @@ def test_auto_source_table_names_real_source_formats() -> None:
 
 
 #: Names called in a doc example that belong to neither us nor Polars, with the
-#: reason each is allowed. Only polars-eval's: the migration guides of the
+#: reason each is allowed. Mostly polars-eval's: the migration guides of the
 #: releases that shipped the metrics here call them, and those pages stay as
-#: they were. Nothing else belongs here.
+#: they were. The others are what an example does with its files and arrays.
 #:
 #: This began as a 34-name set, which was an escape hatch rather than a
 #: contract: a stale method name is by definition not one of ours, so anything
@@ -119,6 +119,7 @@ _FOREIGN_METHODS: "dict[str, str]" = {
     "ci": "polars-eval's DetectionReport.ci (migration-0.33.md)",
     "glob": "pathlib's Path.glob, listing the photos (composition/cutout.md)",
     "match": "polars-eval's Matcher.match (migration-0.37.md)",
+    "stack": "NumPy's np.stack, one array from a batch's views (concepts/streaming.md)",
 }
 
 #: Every class a documented method may belong to: the builder, its lazy twin,

@@ -266,8 +266,10 @@ def _polars_cv(workload: str, source: str, m: pl.DataFrame, library: str) -> Job
             .resize(height=SIZE, width=SIZE, filter=resize_filter)
             .grayscale()
         )
-        expr = src.cv.pipe(pipe).sink("array", shape=[SIZE, SIZE, 1])
-        return lambda: run(lambda lf: lf.select(x=expr))["x"].to_numpy()
+        expr = src.cv.pipe(pipe).sink("tensor")
+        return lambda: np.stack(
+            numpy_from_column(run(lambda lf: lf.select(x=expr))["x"])
+        )
 
     if workload == "w2":
         # One header read for both sides.
