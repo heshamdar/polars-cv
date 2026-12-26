@@ -295,9 +295,7 @@ def _polars_cv(workload: str, source: str, m: pl.DataFrame, library: str) -> Job
             .grayscale()
         )
         expr = src.cv.pipe(pipe).sink("tensor")
-        return lambda: np.stack(
-            numpy_from_column(run(lambda lf: lf.select(x=expr))["x"])
-        )
+        return lambda: prep.one_array(run(lambda lf: lf.select(x=expr))["x"])
 
     if workload == "w2":
         # One header read for both sides.

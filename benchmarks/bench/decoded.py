@@ -28,9 +28,9 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from bench import cuda, harness
+from bench import cuda, harness, mps
 from bench.data import DATA
-from bench.prep import MEAN, STD
+from bench.prep import MEAN, STD, one_array
 from bench.workloads import cpu_count
 
 COUNT, SIDE, SMALL, RUNS = 1000, 448, 224, 5
@@ -122,7 +122,7 @@ def implementations(x: Any, pcv: Callable, tv: Callable, threads: int) -> dict:
 
     def polars() -> np.ndarray:
         out = query.collect(engine=streaming)["o"]
-        return np.stack(polars_cv.numpy_from_column(out))
+        return one_array(out)
 
     def cpu_threads() -> np.ndarray:
         torch.set_num_threads(1)
@@ -133,13 +133,20 @@ def implementations(x: Any, pcv: Callable, tv: Callable, threads: int) -> dict:
         torch.set_num_threads(threads)
         return torch.cat([tv(b) for b in x.split(BATCH)]).numpy()
 
+    where = cuda.gpu() if GPU == "cuda" else mps.MPS
+
     def gpu() -> np.ndarray:
-        return torch.cat([tv(b.to(GPU)) for b in x.split(BATCH)]).cpu().numpy()
+        if GPU == "mps":  # its memory is the CPU's: one copy of all is best
+            return torch.cat([tv(b.to(GPU)) for b in x.split(BATCH)]).cpu().numpy()
+        where.expect(len(x))
+        parts = [where.out(tv(b.to(GPU))) for b in x.split(BATCH)]
+        where.land()
+        return where.done(where.cat(parts))
 
     def gpu_resident() -> None:
         for b in on_gpu.split(BATCH):
             tv(b)
-        getattr(torch, GPU).synchronize()
+        where.synchronize()
 
     return {
         "polars-cv": polars,
