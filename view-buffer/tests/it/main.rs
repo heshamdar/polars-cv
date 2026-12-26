@@ -54,4 +54,5 @@ mod stride_contract_fixes;
 mod strided_ops;
 mod tensor_view;
 mod validation;
+mod webp_lossy;
 mod zero_copy;

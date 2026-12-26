@@ -51,7 +51,7 @@ fn samples(random: &mut Random, row: usize, height: usize) -> Vec<u8> {
 }
 
 /// FNV-1a.
-fn checksum(hash: u64, bytes: &[u8]) -> u64 {
+pub fn checksum(hash: u64, bytes: &[u8]) -> u64 {
     let step = |hash: u64, &byte: &u8| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3);
     bytes.iter().fold(hash, step)
 }

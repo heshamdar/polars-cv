@@ -31,13 +31,13 @@ impl<T> BitResult<T> {
 #[cfg_attr(test, derive(Debug))]
 pub(crate) struct ArithmeticDecoder {
     /// The data and, for the loads at its end, `PADDING` zeros or more.
-    chunks: Box<[[u8; 4]]>,
+    pub(super) chunks: Box<[[u8; 4]]>,
     /// The length of the data in bits.
     end: usize,
     /// From how many bits on the data are to be read by a `Reader` that watches
     /// for their end.
-    unwatched: usize,
-    state: State,
+    pub(super) unwatched: usize,
+    pub(super) state: State,
     past_eof: bool,
 }
 
@@ -61,19 +61,19 @@ pub(crate) struct HeaderProbs {
 /// move runs beside the multiplication and not after it.
 #[cfg_attr(test, derive(Debug))]
 #[derive(Clone, Copy)]
-struct State {
+pub(super) struct State {
     /// The number of bytes loaded into `value`.
-    index: usize,
+    pub(super) index: usize,
     /// Less than `range` (but see `init`). Its data reach down to bit 0.
-    value: u64,
+    pub(super) value: u64,
     /// Eight bits from the highest one set, and zeros below them.
-    range: u64,
+    pub(super) range: u64,
 }
 
 impl State {
     /// The number of bits of data that lie above the eight of the range.
     #[inline(always)]
-    fn consumed(&self) -> usize {
+    pub(super) fn consumed(&self) -> usize {
         8 * self.index + self.range.leading_zeros() as usize - 64
     }
 }
@@ -202,7 +202,8 @@ impl ArithmeticDecoder {
     // read again.
 
     /// See [`Reader::read_macroblock_header`].
-    #[inline]
+    #[cfg_attr(not(target_arch = "x86_64"), inline)]
+    #[cfg_attr(target_arch = "x86_64", inline(always))]
     pub(crate) fn read_macroblock_header(
         &mut self,
         probs: HeaderProbs,
@@ -220,7 +221,8 @@ impl ArithmeticDecoder {
     }
 
     /// See [`Reader::read_residue`].
-    #[inline]
+    #[cfg_attr(not(target_arch = "x86_64"), inline)]
+    #[cfg_attr(target_arch = "x86_64", inline(always))]
     pub(crate) fn read_residue(
         &mut self,
         blocks: &mut [i32; 384],

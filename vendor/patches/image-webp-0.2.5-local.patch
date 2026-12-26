@@ -1,6 +1,7 @@
-diff -ruN a/Cargo.toml b/Cargo.toml
---- a/Cargo.toml	2006-07-24 10:21:28
-+++ b/Cargo.toml	2026-12-25 10:05:55
+diff --git a/Cargo.toml b/Cargo.toml
+index 5c42f3a..9def6a8 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
 @@ -1,3 +1,5 @@
 +# Vendored from crates.io image-webp 0.2.5 (MIT OR Apache-2.0).
 +# Dev-dependencies are not vendored (see VENDORED.md).
@@ -29,7 +30,7 @@ diff -ruN a/Cargo.toml b/Cargo.toml
      "/src",
      "LICENSE-APACHE",
      "LICENSE-MIT",
-@@ -49,15 +58,3 @@
+@@ -49,15 +58,3 @@ version = "0.1.0"
  
  [dependencies.quick-error]
  version = "2.0.1"
@@ -45,22 +46,12 @@ diff -ruN a/Cargo.toml b/Cargo.toml
 -
 -[dev-dependencies.webp]
 -version = "0.3.0"
-diff -ruN a/src/alpha_blending.rs b/src/alpha_blending.rs
---- a/src/alpha_blending.rs	2006-07-24 10:21:28
-+++ b/src/alpha_blending.rs	2026-12-27 16:28:08
-@@ -20,7 +20,7 @@
-     let dst_channel = ((dst >> shift) & 0xff) as u8;
-     let blend_unscaled =
-         (u32::from(src_channel) * u32::from(src_a)) + (u32::from(dst_channel) * u32::from(dst_a));
--    debug_assert!(u64::from(blend_unscaled) < (1u64 << 32) / u64::from(scale));
-+    debug_assert!(u64::from(blend_unscaled) * u64::from(scale) < 1u64 << 32);
-     ((blend_unscaled * scale) >> channel_shift(3)) as u8
- }
- 
-diff -ruN a/VENDORED.md b/VENDORED.md
---- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-27 16:28:08
-@@ -0,0 +1,64 @@
+diff --git a/b/VENDORED.md b/VENDORED.md
+new file mode 100644
+index 0000000..bbb7ec9
+--- /dev/null
++++ b/VENDORED.md
+@@ -0,0 +1,87 @@
 +# Vendored `image-webp` 0.2.5
 +
 +Source: crates.io `image-webp` 0.2.5 (MIT OR Apache-2.0, both licence files
@@ -69,13 +60,13 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +
 +## Local changes
 +
-+All in decoding lossy (VP8) images, all without `unsafe`, which the crate forbids.
-+None changes a pixel, or which files are refused. These equal the decodes of the
-+copy before the latest changes, whose 49,000 equalled the release's: 2,660 of
-+intact files (every filter, segment and quality setting `cwebp` has, 1 to 8
-+partitions, alpha), 200,000 of files with bytes changed or cut off, and over a
-+million of frames written at random with extremes in every field (still, with
-+alpha and animated, most of them damaged). Guarded by
++All in decoding lossy (VP8) images, and all but the last without `unsafe`, which
++the crate forbids elsewhere. None changes a pixel, or which files are refused.
++These but the last equal the decodes of the copy before them, whose 49,000 equalled
++the release's: 2,660 of intact files (every filter, segment and quality setting
++`cwebp` has, 1 to 8 partitions, alpha), 200,000 of files with bytes changed or cut
++off, and over a million of frames written at random with extremes in every field
++(still, with alpha and animated, most of them damaged). Guarded by
 +`polars-cv/tests/test_webp_decode.py`, which holds the decode to libwebp's.
 +
 +A lossy photo decodes in about 8.8 ns/px, not 16.9 (libwebp 1.6: 8.4; Apple M4
@@ -100,6 +91,29 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +  first, then 16 pixels at a time are converted, in 16 bits.
 +- **Alpha** (`fill_alpha` in `src/extended.rs`): the filter of a still image's
 +  alpha is undone a row at a time.
++- **x86-64 processors with AVX2** (`src/lossy/avx2/`; its `is_supported` asks the
++  processor at run time, and any other one has the code above): the same steps once
++  more, in 11.7 ns/px, not 22.9 (libwebp 1.5: 15.5; one core of a Xeon Gold 6240, 60
++  COCO photos at quality 80). Its `unsafe` enters the functions that are compiled
++  for these processors, and loads and stores arrays. Four parts:
++  - *Coefficients*: half of the time went to wrong guesses of what a bit is. So no
++    bit is branched on: conditional moves pick its part of the range and the next
++    node of a table, made from the image's token probabilities, that has the token
++    tree of each coefficient with the levels up to 10. An image of fewer than 16
++    macroblocks, for which that table does not pay, coefficients near the end of
++    the data and very large ones are left to the reader above.
++  - *Inverse DCT and prediction*: four blocks at a time, in 16 bits. A 4x4 block is
++    predicted by the same byte shuffles in any mode, without a branch either.
++  - *Loop filter*: all edges of a macroblock while it is in registers, each row of
++    macroblocks as soon as it is decoded.
++  - *Colour conversion*: 32 pixels at a time.
++
++  With the path and with it switched off, 771,000 files gave the pixels, or the
++  error, that they gave before it: 30,800 written by libwebp with every setting,
++  219,100 such ones damaged or cut short, 455,300 random frames and 66,200
++  animations. A debug build does every frame both ways and compares them, and
++  `view-buffer/tests/it/webp_lossy.rs` holds random frames to checksums of what
++  they decoded to before.
 +
 +The manifest drops the dev-dependencies and declares an empty `[workspace]`.
 +
@@ -125,10 +139,24 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +- **An assertion** (`blend_channel_nonpremult` in `src/alpha_blending.rs`) that is false
 +  for an alpha of 1 over one of 0 with a channel of 255, where the result is right. It
 +  stopped builds with debug assertions. Not reported upstream.
-diff -ruN a/src/decoder.rs b/src/decoder.rs
---- a/src/decoder.rs	2006-07-24 10:21:28
-+++ b/src/decoder.rs	2026-12-27 16:28:08
-@@ -6,7 +6,7 @@
+diff --git a/src/alpha_blending.rs b/src/alpha_blending.rs
+index e9e8128..e1409a4 100644
+--- a/src/alpha_blending.rs
++++ b/src/alpha_blending.rs
+@@ -20,7 +20,7 @@ fn blend_channel_nonpremult(
+     let dst_channel = ((dst >> shift) & 0xff) as u8;
+     let blend_unscaled =
+         (u32::from(src_channel) * u32::from(src_a)) + (u32::from(dst_channel) * u32::from(dst_a));
+-    debug_assert!(u64::from(blend_unscaled) < (1u64 << 32) / u64::from(scale));
++    debug_assert!(u64::from(blend_unscaled) * u64::from(scale) < 1u64 << 32);
+     ((blend_unscaled * scale) >> channel_shift(3)) as u8
+ }
+ 
+diff --git a/src/decoder.rs b/src/decoder.rs
+index 0d66356..526eeee 100644
+--- a/src/decoder.rs
++++ b/src/decoder.rs
+@@ -6,7 +6,7 @@ use std::io::{self, BufRead, Cursor, Read, Seek};
  use std::num::NonZeroU16;
  use std::ops::Range;
  
@@ -137,7 +165,7 @@ diff -ruN a/src/decoder.rs b/src/decoder.rs
  
  use super::lossless::LosslessDecoder;
  use super::lossy::Vp8Decoder;
-@@ -631,8 +631,13 @@
+@@ -631,8 +631,13 @@ impl<R: BufRead + Seek> WebPDecoder<R> {
                  }
  
                  self.r.seek(io::SeekFrom::Start(range.start))?;
@@ -153,7 +181,7 @@ diff -ruN a/src/decoder.rs b/src/decoder.rs
                  Ok(Some(data))
              }
              None => Ok(None),
-@@ -715,23 +720,7 @@
+@@ -715,23 +720,7 @@ impl<R: BufRead + Seek> WebPDecoder<R> {
                      self.height as u16,
                  )?;
  
@@ -178,7 +206,7 @@ diff -ruN a/src/decoder.rs b/src/decoder.rs
              } else {
                  frame.fill_rgb(buf, self.webp_decode_options.lossy_upsampling);
              }
-@@ -830,28 +819,14 @@
+@@ -830,28 +819,14 @@ impl<R: BufRead + Seek> WebPDecoder<R> {
                  }
  
                  let frame = Vp8Decoder::decode_frame((&mut self.r).take(next_chunk_size))?;
@@ -212,10 +240,11 @@ diff -ruN a/src/decoder.rs b/src/decoder.rs
  
                  (rgba_frame, true)
              }
-diff -ruN a/src/extended.rs b/src/extended.rs
---- a/src/extended.rs	2006-07-24 10:21:28
-+++ b/src/extended.rs	2026-12-25 10:04:54
-@@ -128,65 +128,32 @@
+diff --git a/src/extended.rs b/src/extended.rs
+index df9f339..fbcd826 100644
+--- a/src/extended.rs
++++ b/src/extended.rs
+@@ -128,65 +128,32 @@ pub(crate) fn composite_frame(
      }
  }
  
@@ -257,6 +286,21 @@ diff -ruN a/src/extended.rs b/src/extended.rs
 -                    let above_index = (y - 1) * width + x;
 -                    let val = image_slice[above_index * 4 + 3];
 -                    (val, val, val)
+-                }
+-                (x, 0) => {
+-                    let before_index = y * width + x - 1;
+-                    let val = image_slice[before_index * 4 + 3];
+-                    (val, val, val)
+-                }
+-                (x, y) => {
+-                    let left_index = y * width + x - 1;
+-                    let left = image_slice[left_index * 4 + 3];
+-                    let top_index = (y - 1) * width + x;
+-                    let top = image_slice[top_index * 4 + 3];
+-                    let top_left_index = (y - 1) * width + x - 1;
+-                    let top_left = image_slice[top_left_index * 4 + 3];
+-
+-                    (left, top, top_left)
 +/// Undoes the filter of `alpha`, of which `rgba` has the size, and writes it
 +/// there, a row at a time.
 +pub(crate) fn fill_alpha(rgba: &mut [u8], width: usize, mut alpha: AlphaChunk) {
@@ -274,21 +318,6 @@ diff -ruN a/src/extended.rs b/src/extended.rs
 +                    let gradient = i16::from(left) + i16::from(top) - i16::from(above[x - 1]);
 +                    gradient.clamp(0, 255) as u8
                  }
--                (x, 0) => {
--                    let before_index = y * width + x - 1;
--                    let val = image_slice[before_index * 4 + 3];
--                    (val, val, val)
--                }
--                (x, y) => {
--                    let left_index = y * width + x - 1;
--                    let left = image_slice[left_index * 4 + 3];
--                    let top_index = (y - 1) * width + x;
--                    let top = image_slice[top_index * 4 + 3];
--                    let top_left_index = (y - 1) * width + x - 1;
--                    let top_left = image_slice[top_left_index * 4 + 3];
--
--                    (left, top, top_left)
--                }
 +                _ => left,
              };
 -
@@ -296,18 +325,33 @@ diff -ruN a/src/extended.rs b/src/extended.rs
 -            i16::clamp(combination, 0, 255).try_into().unwrap()
 +            left = row[x].wrapping_add(predictor);
 +            row[x] = left;
-         }
++        }
 +        for (pixel, &value) in rgba.chunks_exact_mut(4).zip(&*row) {
 +            pixel[3] = value;
-+        }
+         }
 +        above = row;
      }
  }
  
-diff -ruN a/src/lossless/decoder/mod.rs b/src/lossless/decoder/mod.rs
---- a/src/lossless/decoder/mod.rs	2006-07-24 10:21:28
-+++ b/src/lossless/decoder/mod.rs	2026-12-27 16:28:07
-@@ -538,6 +538,10 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index bb01adb..038fd10 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,6 +1,8 @@
+ //! Decoding and Encoding of WebP Images
+ 
+-#![forbid(unsafe_code)]
++// Only `lossy::avx2` has any.
++#![cfg_attr(not(target_arch = "x86_64"), forbid(unsafe_code))]
++#![cfg_attr(target_arch = "x86_64", deny(unsafe_code))]
+ #![deny(missing_docs)]
+ // Increase recursion limit for the `quick_error!` macro.
+ #![recursion_limit = "256"]
+diff --git a/src/lossless/decoder/mod.rs b/src/lossless/decoder/mod.rs
+index 676783e..4e87d55 100644
+--- a/src/lossless/decoder/mod.rs
++++ b/src/lossless/decoder/mod.rs
+@@ -538,6 +538,10 @@ impl<R: BufRead> LosslessDecoder<R> {
                  let length_symbol = code - 256;
                  let length = Self::get_copy_distance(&mut self.bit_reader, length_symbol)?;
  
@@ -318,9 +362,10 @@ diff -ruN a/src/lossless/decoder/mod.rs b/src/lossless/decoder/mod.rs
                  let dist_symbol = tree[DIST].read_symbol(&mut self.bit_reader)?;
                  let dist_code = Self::get_copy_distance(&mut self.bit_reader, dist_symbol)?;
                  let dist = Self::plane_code_to_distance(width, dist_code);
-diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
---- a/src/lossy/arithmetic_decoder.rs	2006-07-24 10:21:28
-+++ b/src/lossy/arithmetic_decoder.rs	2026-12-25 01:57:04
+diff --git a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
+index 50db0f5..e8edc8a 100644
+--- a/src/lossy/arithmetic_decoder.rs
++++ b/src/lossy/arithmetic_decoder.rs
 @@ -1,6 +1,7 @@
  use crate::decoder::DecodingError;
  
@@ -330,7 +375,7 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
  
  #[must_use]
  #[repr(transparent)]
-@@ -27,85 +28,110 @@
+@@ -27,85 +28,110 @@ impl<T> BitResult<T> {
      }
  }
  
@@ -344,60 +389,64 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 -
  #[cfg_attr(test, derive(Debug))]
  pub(crate) struct ArithmeticDecoder {
+-    chunks: Box<[[u8; 4]]>,
+-    state: State,
+-    final_bytes: [u8; 3],
+-    final_bytes_remaining: i8,
 +    /// The data and, for the loads at its end, `PADDING` zeros or more.
-     chunks: Box<[[u8; 4]]>,
++    pub(super) chunks: Box<[[u8; 4]]>,
 +    /// The length of the data in bits.
 +    end: usize,
 +    /// From how many bits on the data are to be read by a `Reader` that watches
 +    /// for their end.
-+    unwatched: usize,
-     state: State,
--    final_bytes: [u8; 3],
--    final_bytes_remaining: i8,
++    pub(super) unwatched: usize,
++    pub(super) state: State,
 +    past_eof: bool,
  }
  
+-#[cfg_attr(test, derive(Debug))]
 +/// The probabilities of a plane's tokens, by the position of the coefficient
 +/// (and not by its band) and by context.
 +pub(crate) type TokenProbs = [[[Prob; NUM_DCT_TOKENS - 1]; 3]; 16];
 +
 +/// The probabilities in a macroblock's header that differ between images.
-+#[derive(Clone, Copy)]
+ #[derive(Clone, Copy)]
+-struct State {
+-    chunk_index: usize,
+-    value: u64,
+-    range: u32,
+-    bit_count: i32,
 +pub(crate) struct HeaderProbs {
 +    /// Those of the segment's number, if there is one.
 +    pub(crate) segment: Option<[Prob; 3]>,
 +    /// That of the flag that no coefficients follow, if there is one.
 +    pub(crate) skip_false: Option<Prob>,
-+}
-+
+ }
+ 
 +/// How far a partition is read. `value` and `range` are those of section 7.3,
 +/// but `range` is not moved up to 128..=255 after a bit: it stays where its
 +/// bits stand in `value`, and what is added to it moves down instead. Each bit
 +/// waits for the range the last one left, and this way finding out how far to
 +/// move runs beside the multiplication and not after it.
  #[cfg_attr(test, derive(Debug))]
- #[derive(Clone, Copy)]
- struct State {
--    chunk_index: usize,
-+    /// The number of bytes loaded into `value`.
-+    index: usize,
-+    /// Less than `range` (but see `init`). Its data reach down to bit 0.
-     value: u64,
--    range: u32,
--    bit_count: i32,
-+    /// Eight bits from the highest one set, and zeros below them.
-+    range: u64,
- }
- 
--#[cfg_attr(test, derive(Debug))]
 -struct FastDecoder<'a> {
 -    chunks: &'a [[u8; 4]],
 -    uncommitted_state: State,
 -    save_state: &'a mut State,
++#[derive(Clone, Copy)]
++pub(super) struct State {
++    /// The number of bytes loaded into `value`.
++    pub(super) index: usize,
++    /// Less than `range` (but see `init`). Its data reach down to bit 0.
++    pub(super) value: u64,
++    /// Eight bits from the highest one set, and zeros below them.
++    pub(super) range: u64,
++}
++
 +impl State {
 +    /// The number of bits of data that lie above the eight of the range.
 +    #[inline(always)]
-+    fn consumed(&self) -> usize {
++    pub(super) fn consumed(&self) -> usize {
 +        8 * self.index + self.range.leading_zeros() as usize - 64
 +    }
  }
@@ -467,7 +516,7 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 +                range: 255 << 24,
              }
 -            num_bytes_popped as i8
-         };
+-        };
 -
 -        let chunks = buf.into_boxed_slice();
 -        let state = State {
@@ -475,7 +524,7 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 -            value: 0,
 -            range: 255,
 -            bit_count: -8,
--        };
+         };
 +        // No encoder starts on this byte: it is not below the range, nor is the
 +        // value ever after, until its highest bits are lost in a shift. Only
 +        // where the bits are loaded as they always were does that not change
@@ -493,7 +542,7 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
          };
          Ok(())
      }
-@@ -136,495 +162,447 @@
+@@ -136,495 +162,449 @@ impl ArithmeticDecoder {
          // Instead we check whether we have read past the end of the file.
          let BitResultAccumulator = acc;
  
@@ -597,7 +646,8 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 -    #[inline(never)]
 -    pub(crate) fn read_with_tree_with_first_node(
 +    /// See [`Reader::read_macroblock_header`].
-+    #[inline]
++    #[cfg_attr(not(target_arch = "x86_64"), inline)]
++    #[cfg_attr(target_arch = "x86_64", inline(always))]
 +    pub(crate) fn read_macroblock_header(
          &mut self,
 -        tree: &[TreeNode],
@@ -605,22 +655,11 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 -    ) -> BitResult<i8> {
 -        if let Some(v) = self.fast().read_with_tree(tree, first_node) {
 -            return BitResult::ok(v);
-+        probs: HeaderProbs,
-+        above: [IntraMode; 4],
-+        left: [IntraMode; 4],
-+    ) -> BitResult<(MacroBlock, [IntraMode; 4])> {
-+        let mut reader = self.reader::<false>();
-+        let read = reader.read_macroblock_header(probs, above, left);
-+        let state = reader.state;
-+        if state.consumed() >= self.unwatched {
-+            return self.read_at_end(|r| r.read_macroblock_header(probs, above, left));
-         }
+-        }
 -
 -        self.cold_read_with_tree(tree, usize::from(first_node.index))
-+        self.state = state;
-+        BitResult::ok(read)
-     }
- 
+-    }
+-
 -    // As a similar (but different) speedup to BitResult, the FastDecoder reads
 -    // bits under an assumption and validates it at the end.
 -    //
@@ -638,28 +677,15 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 -            chunks: &self.chunks,
 -            uncommitted_state: self.state,
 -            save_state: &mut self.state,
-+    /// See [`Reader::read_residue`].
-+    #[inline]
-+    pub(crate) fn read_residue(
-+        &mut self,
-+        blocks: &mut [i32; 384],
-+        mut y2: Option<&mut [i32; 16]>,
-+        probs: &[TokenProbs; 4],
-+        quantizers: [[i32; 2]; 3],
-+        contexts: [[u8; 9]; 2],
-+    ) -> BitResult<(u32, [[u8; 9]; 2])> {
++        probs: HeaderProbs,
++        above: [IntraMode; 4],
++        left: [IntraMode; 4],
++    ) -> BitResult<(MacroBlock, [IntraMode; 4])> {
 +        let mut reader = self.reader::<false>();
-+        let read = reader.read_residue(blocks, y2.as_deref_mut(), probs, quantizers, contexts);
++        let read = reader.read_macroblock_header(probs, above, left);
 +        let state = reader.state;
 +        if state.consumed() >= self.unwatched {
-+            return self.read_at_end(|r| {
-+                // Data that are out of range may have been read differently.
-+                blocks.fill(0);
-+                if let Some(y2) = y2.as_deref_mut() {
-+                    y2.fill(0);
-+                }
-+                r.read_residue(blocks, y2, probs, quantizers, contexts)
-+            });
++            return self.read_at_end(|r| r.read_macroblock_header(probs, above, left));
          }
 +        self.state = state;
 +        BitResult::ok(read)
@@ -687,16 +713,9 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 -            _ => {
 -                self.final_bytes_remaining = Self::FINAL_BYTES_REMAINING_EOF;
 -            }
-+    #[inline(always)]
-+    fn reader<const AT_END: bool>(&self) -> Reader<'_, AT_END> {
-+        Reader {
-+            data: self.chunks.as_flattened(),
-+            state: self.state,
-+            end: self.end,
-+            past_eof: self.past_eof,
-         }
-     }
- 
+-        }
+-    }
+-
 -    fn is_past_eof(&self) -> bool {
 -        self.final_bytes_remaining == Self::FINAL_BYTES_REMAINING_EOF
 -    }
@@ -713,9 +732,31 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 -                self.load_from_final_bytes();
 -                if self.is_past_eof() {
 -                    return BitResult::err();
--                }
++    /// See [`Reader::read_residue`].
++    #[cfg_attr(not(target_arch = "x86_64"), inline)]
++    #[cfg_attr(target_arch = "x86_64", inline(always))]
++    pub(crate) fn read_residue(
++        &mut self,
++        blocks: &mut [i32; 384],
++        mut y2: Option<&mut [i32; 16]>,
++        probs: &[TokenProbs; 4],
++        quantizers: [[i32; 2]; 3],
++        contexts: [[u8; 9]; 2],
++    ) -> BitResult<(u32, [[u8; 9]; 2])> {
++        let mut reader = self.reader::<false>();
++        let read = reader.read_residue(blocks, y2.as_deref_mut(), probs, quantizers, contexts);
++        let state = reader.state;
++        if state.consumed() >= self.unwatched {
++            return self.read_at_end(|r| {
++                // Data that are out of range may have been read differently.
++                blocks.fill(0);
++                if let Some(y2) = y2.as_deref_mut() {
++                    y2.fill(0);
+                 }
 -            }
--        }
++                r.read_residue(blocks, y2, probs, quantizers, contexts)
++            });
+         }
 -        debug_assert!(self.state.bit_count >= 0);
 -
 -        let probability = u32::from(probability);
@@ -743,12 +784,28 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 -        debug_assert!(self.state.range >= 128);
 -
 -        BitResult::ok(retval)
--    }
--
++        self.state = state;
++        BitResult::ok(read)
+     }
+ 
 -    #[cold]
-     #[inline(never)]
+-    #[inline(never)]
 -    fn cold_read_bool(&mut self, probability: u8) -> BitResult<bool> {
 -        self.cold_read_bit(probability)
++    #[inline(always)]
++    fn reader<const AT_END: bool>(&self) -> Reader<'_, AT_END> {
++        Reader {
++            data: self.chunks.as_flattened(),
++            state: self.state,
++            end: self.end,
++            past_eof: self.past_eof,
++        }
+     }
+ 
+-    #[cold]
+     #[inline(never)]
+-    fn cold_read_flag(&mut self) -> BitResult<bool> {
+-        self.cold_read_bit(128)
 +    fn read_at_end<T>(&mut self, read: impl FnOnce(&mut Reader<'_, true>) -> T) -> BitResult<T> {
 +        let mut reader = self.reader();
 +        let value = read(&mut reader);
@@ -759,9 +816,9 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
  
 -    #[cold]
 -    #[inline(never)]
--    fn cold_read_flag(&mut self) -> BitResult<bool> {
--        self.cold_read_bit(128)
--    }
+-    fn cold_read_literal(&mut self, n: u8) -> BitResult<u8> {
+-        let mut v = 0u8;
+-        let mut res = self.start_accumulated_result();
 +/// Reads symbols from a copy of the state, which stays in registers.
 +struct Reader<'a, const AT_END: bool> {
 +    data: &'a [u8],
@@ -771,12 +828,6 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 +    past_eof: bool,
 +}
  
--    #[cold]
--    #[inline(never)]
--    fn cold_read_literal(&mut self, n: u8) -> BitResult<u8> {
--        let mut v = 0u8;
--        let mut res = self.start_accumulated_result();
--
 -        for _ in 0..n {
 -            let b = self.cold_read_flag().or_accumulate(&mut res);
 -            v = (v << 1) + u8::from(b);
@@ -825,32 +876,13 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
          }
 -        let magnitude = self.cold_read_literal(n).or_accumulate(&mut res);
 -        let sign = self.cold_read_flag().or_accumulate(&mut res);
-+    }
- 
+-
 -        let value = if sign {
 -            -i32::from(magnitude)
 -        } else {
 -            i32::from(magnitude)
 -        };
 -        self.keep_accumulating(res, value)
-+    /// The part of the range that stands for a zero bit:
-+    /// `1 + (((range - 1) * probability) >> 8)`, which is
-+    /// `(range * probability + 256 - probability) >> 8`, all of it as far up as
-+    /// the range is.
-+    #[inline(always)]
-+    fn split(&mut self, probability: Prob) -> u64 {
-+        if AT_END {
-+            self.watch_end();
-+        }
-+        let range = self.state.range;
-+        debug_assert!((1 << 7..1 << 56).contains(&range));
-+        let shift = range.leading_zeros();
-+        let probability = u64::from(probability);
-+        // Both are moved to where the range's bits are, the first by rotations
-+        // as a shift would need the bits below the range counted first.
-+        let rounding = (256 - probability).rotate_right(8).rotate_right(shift);
-+        let bits_in_use = ((-1_i64 << 56) >> shift) as u64;
-+        ((range * probability + rounding) >> 8) & bits_in_use
      }
  
 -    #[cold]
@@ -858,10 +890,7 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 -    fn cold_read_with_tree(&mut self, tree: &[TreeNode], start: usize) -> BitResult<i8> {
 -        let mut index = start;
 -        let mut res = self.start_accumulated_result();
-+    // For a bit that the code branches on, `split`, a branch on `is_above`, and
-+    // `take_above` or `take_below` in its two arms: the next range is then a
-+    // prediction and not a selection that waits for `value`.
- 
+-
 -        loop {
 -            let node = tree[index];
 -            let prob = node.prob;
@@ -874,7 +903,30 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 -                let value = TreeNode::value_from_branch(t);
 -                return self.keep_accumulating(res, value);
 -            }
--        }
++    /// The part of the range that stands for a zero bit:
++    /// `1 + (((range - 1) * probability) >> 8)`, which is
++    /// `(range * probability + 256 - probability) >> 8`, all of it as far up as
++    /// the range is.
++    #[inline(always)]
++    fn split(&mut self, probability: Prob) -> u64 {
++        if AT_END {
++            self.watch_end();
+         }
++        let range = self.state.range;
++        debug_assert!((1 << 7..1 << 56).contains(&range));
++        let shift = range.leading_zeros();
++        let probability = u64::from(probability);
++        // Both are moved to where the range's bits are, the first by rotations
++        // as a shift would need the bits below the range counted first.
++        let rounding = (256 - probability).rotate_right(8).rotate_right(shift);
++        let bits_in_use = ((-1_i64 << 56) >> shift) as u64;
++        ((range * probability + rounding) >> 8) & bits_in_use
++    }
++
++    // For a bit that the code branches on, `split`, a branch on `is_above`, and
++    // `take_above` or `take_below` in its two arms: the next range is then a
++    // prediction and not a selection that waits for `value`.
++
 +    /// Whether the bit is a one.
 +    #[inline(always)]
 +    fn is_above(&self, split: u64) -> bool {
@@ -972,6 +1024,33 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 -            i32::from(magnitude)
 -        };
 -        self.commit_if_valid(value)
+-    }
+-
+-    fn read_with_tree(mut self, tree: &[TreeNode], first_node: TreeNode) -> Option<i8> {
+-        let value = self.fast_read_with_tree(tree, first_node);
+-        self.commit_if_valid(value)
+-    }
+-
+-    fn fast_read_bit(&mut self, probability: u8) -> bool {
+-        let State {
+-            mut chunk_index,
+-            mut value,
+-            mut range,
+-            mut bit_count,
+-        } = self.uncommitted_state;
+-
+-        if bit_count < 0 {
+-            let chunk = self.chunks.get(chunk_index).copied();
+-            // We ignore invalid data inside the `fast_` functions,
+-            // but we increase `chunk_index` below, so we can check
+-            // whether we read invalid data in `commit_if_valid`.
+-            let chunk = chunk.unwrap_or_default();
+-
+-            let v = u32::from_be_bytes(chunk);
+-            chunk_index += 1;
+-            value <<= 32;
+-            value |= u64::from(v);
+-            bit_count += 32;
 +        let first_coeff = usize::from(plane == Plane::YCoeff1);
 +        let mut has_coefficients = 0;
 +        for (k, block) in blocks.chunks_exact_mut(16).enumerate() {
@@ -990,13 +1069,15 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 +            let read = self.read_coefficients(block, probs, first_coeff, context, quantizers);
 +            (above[x], left[y]) = (read.into(), read.into());
 +            has_coefficients |= u32::from(read) << k;
-+        }
+         }
+-        debug_assert!(bit_count >= 0);
 +        (has_coefficients, [above, left])
-     }
++    }
  
--    fn read_with_tree(mut self, tree: &[TreeNode], first_node: TreeNode) -> Option<i8> {
--        let value = self.fast_read_with_tree(tree, first_node);
--        self.commit_if_valid(value)
+-        debug_assert!((128..=255).contains(&range));
+-        let probability = u32::from(probability);
+-        let split = 1 + (((range - 1) * probability) >> 8);
+-        let bigsplit = u64::from(split) << bit_count;
 +    /// The tokens of section 13, without the token tree: the branches of
 +    /// `DCT_TOKEN_TREE` are the branches here, so that each is predicted from
 +    /// its own history.
@@ -1052,28 +1133,12 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 +            }
 +            nodes = &probs[i][complexity];
 +        }
-     }
++    }
  
--    fn fast_read_bit(&mut self, probability: u8) -> bool {
--        let State {
--            mut chunk_index,
--            mut value,
--            mut range,
--            mut bit_count,
--        } = self.uncommitted_state;
--
--        if bit_count < 0 {
--            let chunk = self.chunks.get(chunk_index).copied();
--            // We ignore invalid data inside the `fast_` functions,
--            // but we increase `chunk_index` below, so we can check
--            // whether we read invalid data in `commit_if_valid`.
--            let chunk = chunk.unwrap_or_default();
--
--            let v = u32::from_be_bytes(chunk);
--            chunk_index += 1;
--            value <<= 32;
--            value |= u64::from(v);
--            bit_count += 32;
+-        let retval = if let Some(new_value) = value.checked_sub(bigsplit) {
+-            range -= split;
+-            value = new_value;
+-            true
 +    /// The magnitude of a coefficient above 1, with data for a sign after it.
 +    #[inline(always)]
 +    fn read_large_value(&mut self, nodes: &[Prob; NUM_DCT_TOKENS - 1]) -> i32 {
@@ -1088,18 +1153,7 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 +            }
 +            self.take_above(two);
 +            return 3 + i32::from(self.select_bit(nodes[5]));
-         }
--        debug_assert!(bit_count >= 0);
--
--        debug_assert!((128..=255).contains(&range));
--        let probability = u32::from(probability);
--        let split = 1 + (((range - 1) * probability) >> 8);
--        let bigsplit = u64::from(split) << bit_count;
--
--        let retval = if let Some(new_value) = value.checked_sub(bigsplit) {
--            range -= split;
--            value = new_value;
--            true
++        }
 +        self.take_above(category);
 +        let category = if self.select_bit(nodes[6]) {
 +            let high = usize::from(self.select_bit(nodes[8]));
@@ -1107,8 +1161,7 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
          } else {
 -            range = split;
 -            false
-+            usize::from(self.select_bit(nodes[7]))
-         };
+-        };
 -
 -        // Compute shift required to satisfy `range >= 128`.
 -        // Apply that shift to `range` and `self.bitcount`.
@@ -1126,16 +1179,11 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 -            value,
 -            range,
 -            bit_count,
--        };
++            usize::from(self.select_bit(nodes[7]))
+         };
 -        retval
-+        let mut extra = 0;
-+        for &prob in PROB_DCT_CAT[category].iter().take_while(|&&prob| prob != 0) {
-+            self.prepare(2);
-+            extra = 2 * extra + i32::from(self.select_bit(prob));
-+        }
-+        i32::from(DCT_CAT_BASE[category]) + extra
-     }
- 
+-    }
+-
 -    fn fast_read_flag(&mut self) -> bool {
 -        let State {
 -            mut chunk_index,
@@ -1156,6 +1204,24 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 -            value <<= 32;
 -            value |= u64::from(v);
 -            bit_count += 32;
++        let mut extra = 0;
++        for &prob in PROB_DCT_CAT[category].iter().take_while(|&&prob| prob != 0) {
++            self.prepare(2);
++            extra = 2 * extra + i32::from(self.select_bit(prob));
+         }
+-        debug_assert!(bit_count >= 0);
+-
+-        debug_assert!((128..=255).contains(&range));
+-        let half_range = range / 2;
+-        let split = range - half_range;
+-        let bigsplit = u64::from(split) << bit_count;
++        i32::from(DCT_CAT_BASE[category]) + extra
++    }
+ 
+-        let retval = if let Some(new_value) = value.checked_sub(bigsplit) {
+-            range = half_range;
+-            value = new_value;
+-            true
 +    /// The modes of a macroblock, and those of its four right subblocks, from
 +    /// those of the subblocks above and to the left. The trees of section 11.2
 +    /// to 11.4 are the branches here.
@@ -1171,19 +1237,9 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 +            let high = self.read_bit(probs[0]);
 +            mb.segmentid =
 +                2 * u8::from(high) + u8::from(self.read_bit(probs[1 + usize::from(high)]));
-         }
--        debug_assert!(bit_count >= 0);
++        }
 +        mb.coeffs_skipped = probs.skip_false.is_some_and(|prob| self.read_bit(prob));
- 
--        debug_assert!((128..=255).contains(&range));
--        let half_range = range / 2;
--        let split = range - half_range;
--        let bigsplit = u64::from(split) << bit_count;
--
--        let retval = if let Some(new_value) = value.checked_sub(bigsplit) {
--            range = half_range;
--            value = new_value;
--            true
++
 +        let [p0, p1, p2, p3] = KEYFRAME_YMODE_PROBS;
 +        mb.luma_mode = if !self.branch(p0) {
 +            LumaMode::B
@@ -1354,10 +1410,1613 @@ diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
          }
      }
  }
-diff -ruN a/src/lossy/common.rs b/src/lossy/common.rs
---- a/src/lossy/common.rs	2006-07-24 10:21:28
-+++ b/src/lossy/common.rs	2026-12-25 01:57:04
-@@ -60,17 +60,6 @@
+diff --git a/b/src/lossy/avx2/colour.rs b/src/lossy/avx2/colour.rs
+new file mode 100644
+index 0000000..0d74466
+--- /dev/null
++++ b/src/lossy/avx2/colour.rs
+@@ -0,0 +1,179 @@
++//! A row of pixels to RGB, with the chroma of `upsample_row_fancy`.
++use core::arch::x86_64::*;
++
++use super::super::yuv::{self, get_fancy_chroma_value, set_pixel};
++use super::load;
++
++/// Rows of fewer pixels are left to the portable code: the first pixel, 32 more and maybe a last one.
++const MIN_WIDTH: usize = 34;
++
++/// Fills a row from its luma and, for each chroma plane, the nearer and the farther row. Returns false,
++/// having done nothing, if the CPU cannot do it or the row is too short. The alpha of RGBA is 0 until
++/// `fill_alpha` sets it.
++pub(in super::super) fn fill_row<const BPP: usize>(
++    rgb: &mut [u8],
++    y: &[u8],
++    u: [&[u8]; 2],
++    v: [&[u8]; 2],
++) -> bool {
++    if y.len() < MIN_WIDTH || !super::is_supported() {
++        return false;
++    }
++    // SAFETY: the CPU has the instructions that the function is compiled with.
++    #[allow(unsafe_code)]
++    unsafe {
++        fill_row_avx2::<BPP>(rgb, y, u, v);
++    }
++
++    #[cfg(debug_assertions)]
++    {
++        let [u, v] = [u, v].map(|[near, far]| {
++            let mut row = vec![0; y.len()];
++            yuv::upsample_row_fancy(&mut row, near, far);
++            row
++        });
++        let mut portable = vec![0; rgb.len()];
++        yuv::fill_row::<BPP>(&mut portable, y, &u, &v);
++        let (pixels, portable) = (rgb.as_chunks::<BPP>().0, portable.as_chunks::<BPP>().0);
++        assert!(
++            pixels.iter().zip(portable).all(|(a, b)| a[..3] == b[..3]),
++            "other colours than the portable conversion's"
++        );
++    }
++    true
++}
++
++#[target_feature(enable = "avx2")]
++fn fill_row_avx2<const BPP: usize>(rgb: &mut [u8], y: &[u8], u: [&[u8]; 2], v: [&[u8]; 2]) {
++    let mut lone = |x: usize| {
++        let [u, v] = [u, v].map(|[near, far]| {
++            let (near, far) = (near[x / 2], far[x / 2]);
++            get_fancy_chroma_value(near, near, far, far)
++        });
++        set_pixel(&mut rgb[BPP * x..][..BPP], y[x], u, v);
++    };
++    // The pixels between two chroma samples, 16 pairs at a time, the last of them maybe once more.
++    lone(0);
++    let end = y.len() - 1 + y.len() % 2;
++    if end < y.len() {
++        lone(end);
++    }
++    for x in (1..end).step_by(32).map(|x| x.min(end - 32)) {
++        let [u, v] = [u, v].map(|rows| upsample(rows.map(|row| &row[x / 2..][..17])));
++        let y = y[x..x + 32].try_into().unwrap();
++        fill_32::<BPP>(&mut rgb[BPP * x..][..BPP * 32], y, u, v);
++    }
++}
++
++/// 32 values between 17 samples of the nearer row and 17 of the farther, times 2^8, in the order of the
++/// bytes that `_mm256_unpacklo_epi8` and `_mm256_unpackhi_epi8` take.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn upsample([near, far]: [&[u8]; 2]) -> [__m256i; 2] {
++    // Two values lie between two samples, so each pair of them is there twice. The second half is loaded
++    // from the second sample on.
++    let pairs = [
++        _mm256_setr_epi8(
++            0, 1, 0, 1, 1, 2, 1, 2, 2, 3, 2, 3, 3, 4, 3, 4, //
++            8, 9, 8, 9, 9, 10, 9, 10, 10, 11, 10, 11, 11, 12, 11, 12,
++        ),
++        _mm256_setr_epi8(
++            3, 4, 3, 4, 4, 5, 4, 5, 5, 6, 5, 6, 6, 7, 6, 7, //
++            11, 12, 11, 12, 12, 13, 12, 13, 13, 14, 13, 14, 14, 15, 14, 15,
++        ),
++    ];
++    [0, 1].map(|half| {
++        let weighted = |row: &[u8], weights| {
++            let samples = load::<u8, 16>(row[half..half + 16].try_into().unwrap());
++            let samples = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(samples), pairs[half]);
++            _mm256_maddubs_epi16(samples, weights)
++        };
++        let near = weighted(near, _mm256_set1_epi32(i32::from_le_bytes([9, 3, 3, 9])));
++        let far = weighted(far, _mm256_set1_epi32(i32::from_le_bytes([3, 1, 1, 3])));
++        let sum = _mm256_add_epi16(_mm256_add_epi16(near, far), _mm256_set1_epi16(8));
++        // The 4 fraction bits are dropped, for the 8 that are to be there.
++        _mm256_and_si256(_mm256_slli_epi16::<4>(sum), _mm256_set1_epi16(!0xff))
++    })
++}
++
++/// Converts 32 pixels, by the formulas of `yuv_to_r` and the others.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn fill_32<const BPP: usize>(rgb: &mut [u8], y: &[u8; 32], u: [__m256i; 2], v: [__m256i; 2]) {
++    let zero = _mm256_setzero_si256();
++    let set = |value: u16| _mm256_set1_epi16(value as i16);
++    let times = |v, by| _mm256_mulhi_epu16(v, set(by));
++    // SAFETY: reads the 32 bytes that `y` borrows.
++    #[allow(unsafe_code)]
++    let y = unsafe { _mm256_loadu_si256(y.as_ptr().cast()) };
++    let y = [_mm256_unpacklo_epi8(zero, y), _mm256_unpackhi_epi8(zero, y)];
++
++    let [lo, hi] = [0, 1].map(|half| {
++        let (y, u, v) = (times(y[half], 19077), u[half], v[half]);
++        let r = _mm256_subs_epu16(_mm256_add_epi16(y, times(v, 26149)), set(14234));
++        let g = _mm256_subs_epu16(
++            _mm256_add_epi16(y, set(8708)),
++            _mm256_add_epi16(times(u, 6419), times(v, 13320)),
++        );
++        let b = _mm256_subs_epu16(_mm256_add_epi16(y, times(u, 33050)), set(17685));
++        [r, g, b].map(|v| _mm256_srli_epi16::<6>(v))
++    });
++    let [r, g, b] = [0, 1, 2].map(|c| _mm256_packus_epi16(lo[c], hi[c]));
++
++    let out: [__m256i; 4] = if BPP == 3 {
++        // Where the bytes of a colour are to be, each third of them, and from which of the two others the
++        // rest are.
++        let place = |v, first: __m128i| _mm256_shuffle_epi8(v, _mm256_broadcastsi128_si256(first));
++        let r = place(
++            r,
++            _mm_setr_epi8(0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10, 5),
++        );
++        let g = place(
++            g,
++            _mm_setr_epi8(5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10),
++        );
++        let b = place(
++            b,
++            _mm_setr_epi8(10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15),
++        );
++        let third = |at: i8| {
++            let mut mask = [0; 16];
++            let mut i = at as usize;
++            while i < 16 {
++                mask[i] = -1;
++                i += 3;
++            }
++            _mm256_broadcastsi128_si256(load::<i8, 16>(&mask))
++        };
++        let (second, last) = (third(1), third(2));
++        let mix = |a, b, c| _mm256_blendv_epi8(_mm256_blendv_epi8(a, b, second), c, last);
++        let (p, q, s) = (mix(r, g, b), mix(g, b, r), mix(b, r, g));
++        [
++            _mm256_permute2x128_si256::<0x20>(p, q),
++            _mm256_permute2x128_si256::<0x30>(s, p),
++            _mm256_permute2x128_si256::<0x31>(q, s),
++            zero,
++        ]
++    } else {
++        let (rg, rg_after) = (_mm256_unpacklo_epi8(r, g), _mm256_unpackhi_epi8(r, g));
++        let (b, b_after) = (_mm256_unpacklo_epi8(b, zero), _mm256_unpackhi_epi8(b, zero));
++        let (p, q) = (_mm256_unpacklo_epi16(rg, b), _mm256_unpackhi_epi16(rg, b));
++        let (s, t) = (
++            _mm256_unpacklo_epi16(rg_after, b_after),
++            _mm256_unpackhi_epi16(rg_after, b_after),
++        );
++        [
++            _mm256_permute2x128_si256::<0x20>(p, q),
++            _mm256_permute2x128_si256::<0x20>(s, t),
++            _mm256_permute2x128_si256::<0x31>(p, q),
++            _mm256_permute2x128_si256::<0x31>(s, t),
++        ]
++    };
++    for (rgb, v) in rgb.as_chunks_mut::<32>().0.iter_mut().zip(out) {
++        // SAFETY: writes the 32 bytes that `rgb` borrows.
++        #[allow(unsafe_code)]
++        unsafe {
++            _mm256_storeu_si256(rgb.as_mut_ptr().cast(), v);
++        }
++    }
++}
+diff --git a/b/src/lossy/avx2/loop_filter.rs b/src/lossy/avx2/loop_filter.rs
+new file mode 100644
+index 0000000..b4775b1
+--- /dev/null
++++ b/src/lossy/avx2/loop_filter.rs
+@@ -0,0 +1,367 @@
++//! The loop filter: all edges of a macroblock, luma and chroma, in registers.
++//!
++//! Sections 15.2 and 15.3 of the specification, as in the `loop_filter` beside this module, on 32
++//! positions along an edge at a time. An edge between macroblocks has 16 of luma and 8 of each of the
++//! chroma planes, and so has the first edge between subblocks; the two after that have luma alone.
++use core::arch::x86_64::*;
++use std::io::Read;
++
++use super::super::common::LumaMode;
++use super::super::loop_filter::Limits;
++use super::super::Vp8Decoder;
++use super::{load, load4, load8, store, store8};
++
++/// The samples across an edge, `p3 p2 p1 p0 | q0 q1 q2 q3`, one in each byte for the positions along it.
++type Edge = [__m256i; 8];
++
++#[inline]
++#[target_feature(enable = "avx2")]
++fn splat(v: i8) -> __m256i {
++    _mm256_set1_epi8(v)
++}
++
++/// Unsigned samples to signed, and back.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn flip<const N: usize>(v: [__m256i; N]) -> [__m256i; N] {
++    v.map(|v| _mm256_xor_si256(v, splat(-128)))
++}
++
++#[inline]
++#[target_feature(enable = "avx2")]
++fn abs_diff(a: __m256i, b: __m256i) -> __m256i {
++    _mm256_or_si256(_mm256_subs_epu8(a, b), _mm256_subs_epu8(b, a))
++}
++
++/// All ones where `a` is not above `limit`.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn at_most(a: __m256i, limit: u8) -> __m256i {
++    _mm256_cmpeq_epi8(
++        _mm256_subs_epu8(a, splat(limit as i8)),
++        _mm256_setzero_si256(),
++    )
++}
++
++/// The simple filter's threshold, which the normal filter applies too.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn within_edge_limit(&[_, _, p1, p0, q0, q1, _, _]: &Edge, limit: u8) -> __m256i {
++    let step = abs_diff(p0, q0);
++    let half = _mm256_and_si256(_mm256_srli_epi16::<1>(abs_diff(p1, q1)), splat(0x7f));
++    at_most(_mm256_adds_epu8(_mm256_adds_epu8(step, step), half), limit)
++}
++
++/// Where the normal filter applies, and where the variance at the edge is not high.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn normal_masks(edge: &Edge, limits: Limits) -> (__m256i, __m256i) {
++    let &[p3, p2, p1, p0, q0, q1, q2, q3] = edge;
++    let inner = _mm256_max_epu8(abs_diff(p1, p0), abs_diff(q1, q0));
++    let outer = _mm256_max_epu8(
++        _mm256_max_epu8(abs_diff(p3, p2), abs_diff(p2, p1)),
++        _mm256_max_epu8(abs_diff(q3, q2), abs_diff(q2, q1)),
++    );
++    let on = _mm256_and_si256(
++        within_edge_limit(edge, limits.edge_limit),
++        at_most(_mm256_max_epu8(inner, outer), limits.interior_limit),
++    );
++    (on, at_most(inner, limits.hev_threshold))
++}
++
++/// `c(outer + 3 * (q0 - p0))`, by saturating steps.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn filter_value(outer: __m256i, p0: __m256i, q0: __m256i) -> __m256i {
++    let step = _mm256_subs_epi8(q0, p0);
++    _mm256_adds_epi8(_mm256_adds_epi8(_mm256_adds_epi8(outer, step), step), step)
++}
++
++/// `c(w + bias) >> 3`, plus 16 so that it can be shifted as an unsigned number.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn eighth_plus_16(w: __m256i, bias: i8) -> __m256i {
++    let v = _mm256_adds_epu8(_mm256_xor_si256(w, splat(-128)), splat(bias));
++    _mm256_and_si256(_mm256_srli_epi16::<3>(v), splat(0x1f))
++}
++
++#[inline]
++#[target_feature(enable = "avx2")]
++fn eighth(w: __m256i, bias: i8) -> __m256i {
++    _mm256_sub_epi8(eighth_plus_16(w, bias), splat(16))
++}
++
++/// The simple filter, where `lanes` has ones.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn simple(edge: &mut Edge, limits: Limits, lanes: __m256i) {
++    let on = _mm256_and_si256(within_edge_limit(edge, limits.edge_limit), lanes);
++    let [_, _, p1, p0, q0, q1, _, _] = flip(*edge);
++    let w = _mm256_and_si256(filter_value(_mm256_subs_epi8(p1, q1), p0, q0), on);
++    [edge[3], edge[4]] = flip([
++        _mm256_adds_epi8(p0, eighth(w, 3)),
++        _mm256_subs_epi8(q0, eighth(w, 4)),
++    ]);
++}
++
++/// The normal filter at an edge between subblocks, where `lanes` has ones.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn subblock(edge: &mut Edge, limits: Limits, lanes: __m256i) {
++    let (on, flat) = normal_masks(edge, limits);
++    let on = _mm256_and_si256(on, lanes);
++    let [_, _, p1, p0, q0, q1, _, _] = flip(*edge);
++    let outer = _mm256_andnot_si256(flat, _mm256_subs_epi8(p1, q1));
++    let w = _mm256_and_si256(filter_value(outer, p0, q0), on);
++    let a = eighth_plus_16(w, 4);
++    // (a + 1) >> 1
++    let half = _mm256_sub_epi8(_mm256_avg_epu8(a, _mm256_setzero_si256()), splat(8));
++    let half = _mm256_and_si256(half, flat);
++    [edge[2], edge[3], edge[4], edge[5]] = flip([
++        _mm256_adds_epi8(p1, half),
++        _mm256_adds_epi8(p0, eighth(w, 3)),
++        _mm256_subs_epi8(q0, _mm256_sub_epi8(a, splat(16))),
++        _mm256_subs_epi8(q1, half),
++    ]);
++}
++
++/// The normal filter at an edge between macroblocks.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn macroblock(edge: &mut Edge, limits: Limits) {
++    let (on, flat) = normal_masks(edge, limits);
++    let [_, p2, p1, p0, q0, q1, q2, _] = flip(*edge);
++    let w = _mm256_and_si256(filter_value(_mm256_subs_epi8(p1, q1), p0, q0), on);
++
++    // Of these two filters one has the value and the other nothing.
++    let sharp = _mm256_andnot_si256(flat, w);
++    let flat = _mm256_and_si256(flat, w);
++
++    // (9 * w + 63) >> 7, and the same for 18 and 27, in 16 bits.
++    let zero = _mm256_setzero_si256();
++    let nine = [
++        _mm256_unpacklo_epi8(zero, flat),
++        _mm256_unpackhi_epi8(zero, flat),
++    ]
++    .map(|v| _mm256_mulhi_epi16(v, _mm256_set1_epi16(9 << 8)));
++    let plus_nine = |v: [__m256i; 2]| {
++        [
++            _mm256_add_epi16(v[0], nine[0]),
++            _mm256_add_epi16(v[1], nine[1]),
++        ]
++    };
++    let far = plus_nine([_mm256_set1_epi16(63); 2]);
++    let middle = plus_nine(far);
++    let near = plus_nine(middle);
++    let [far, middle, near] = [far, middle, near]
++        .map(|[lo, hi]| _mm256_packs_epi16(_mm256_srai_epi16::<7>(lo), _mm256_srai_epi16::<7>(hi)));
++
++    let p0_change = _mm256_add_epi8(near, eighth(sharp, 3));
++    let q0_change = _mm256_add_epi8(near, eighth(sharp, 4));
++    [edge[1], edge[2], edge[3], edge[4], edge[5], edge[6]] = flip([
++        _mm256_adds_epi8(p2, far),
++        _mm256_adds_epi8(p1, middle),
++        _mm256_adds_epi8(p0, p0_change),
++        _mm256_subs_epi8(q0, q0_change),
++        _mm256_subs_epi8(q1, middle),
++        _mm256_subs_epi8(q2, far),
++    ]);
++}
++
++/// Transposes the 16x16 bytes in each lane.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn transpose(mut v: [__m256i; 16]) -> [__m256i; 16] {
++    // Interleaving the two halves moves the top bit of a byte's index to its bottom.
++    for _ in 0..4 {
++        let from = v;
++        for i in 0..8 {
++            v[2 * i] = _mm256_unpacklo_epi8(from[i], from[i + 8]);
++            v[2 * i + 1] = _mm256_unpackhi_epi8(from[i], from[i + 8]);
++        }
++    }
++    v
++}
++
++/// How a macroblock is filtered.
++struct Filter {
++    simple: bool,
++    between_macroblocks: Limits,
++    /// None if the edges between subblocks are left alone.
++    between_subblocks: Option<Limits>,
++}
++
++impl Filter {
++    /// Filters the edge between the first four registers and the next four, that of a macroblock.
++    /// `luma` has ones in the lane with luma, the only plane that the simple filter is for.
++    #[inline]
++    #[target_feature(enable = "avx2")]
++    fn outer(&self, v: &mut [__m256i], luma: __m256i) {
++        let edge: &mut Edge = v.try_into().unwrap();
++        if self.simple {
++            simple(edge, self.between_macroblocks, luma);
++        } else {
++            macroblock(edge, self.between_macroblocks);
++        }
++    }
++
++    /// The same for an edge between subblocks, which is there in both lanes or only in luma's.
++    #[inline]
++    #[target_feature(enable = "avx2")]
++    fn inner(&self, limits: Limits, v: &mut [__m256i], luma: __m256i, both: bool) {
++        let edge: &mut Edge = v.try_into().unwrap();
++        if self.simple {
++            simple(edge, limits, luma);
++        } else {
++            subblock(edge, limits, if both { splat(-1) } else { luma });
++        }
++    }
++
++    /// Filters a macroblock of the rows that `y`, `u` and `v` begin with, or, if there is one above
++    /// (`top`), whose last four rows of pixels they begin with. `x` is its first column in `u` and `v`,
++    /// and `stride` the length of their rows.
++    #[target_feature(enable = "avx2")]
++    fn run(&self, y: &mut [u8], u: &mut [u8], v: &mut [u8], x: usize, stride: usize, top: bool) {
++        let first = if top { 4 * stride } else { 0 };
++        assert!(x + 8 <= stride);
++
++        // The vertical edges. A register has a row, 16 pixels of luma and 8 of the one or the other
++        // chroma plane, with the 4 before them. For the first two edges to be at the same place in both
++        // lanes, the last 4 pixels of luma are where chroma leaves space:
++        //     lower lane: chroma -4..8, luma 12..16      upper lane: luma -4..12
++        let mut rows = [_mm256_setzero_si256(); 16];
++        let mut lumas = y[2 * first..].chunks_exact(2 * stride);
++        for (rows, plane) in rows.as_chunks_mut::<8>().0.iter_mut().zip([&*u, &*v]) {
++            let chromas = plane[first..].chunks_exact(stride);
++            for ((row, luma), chroma) in rows.iter_mut().zip(&mut lumas).zip(chromas) {
++                let luma: [u8; 20] = with_left(luma, 2 * x);
++                let chroma: [u8; 12] = with_left(chroma, x);
++                let lower = _mm_insert_epi32::<2>(load8(&chroma), load4(&chroma[8..]));
++                let lower = _mm_insert_epi32::<3>(lower, load4(&luma[16..]));
++                *row = _mm256_set_m128i(load::<u8, 16>(luma[..16].try_into().unwrap()), lower);
++            }
++        }
++        if x > 0 || self.between_subblocks.is_some() {
++            let mut columns = transpose(rows);
++            let luma = _mm256_setr_epi64x(0, 0, -1, -1);
++            if x > 0 {
++                self.outer(&mut columns[..8], luma);
++            }
++            if let Some(limits) = self.between_subblocks {
++                self.inner(limits, &mut columns[4..12], luma, true);
++                self.inner(limits, &mut columns[8..16], luma, false);
++                // The last edge is between the two lanes: 8..12 are the upper ones, 12..16 the lower.
++                let swap = |v| _mm256_permute2x128_si256::<0x01>(v, v);
++                let [a, b, c, d] = [columns[12], columns[13], columns[14], columns[15]];
++                let mut edge = [swap(a), swap(b), swap(c), swap(d), a, b, c, d];
++                self.inner(limits, &mut edge, _mm256_setr_epi64x(-1, -1, 0, 0), false);
++                columns[12] = edge[4];
++                columns[13] = edge[5];
++                columns[14] = _mm256_blend_epi32::<0xf0>(c, swap(edge[2]));
++                columns[15] = _mm256_blend_epi32::<0xf0>(d, swap(edge[3]));
++            }
++            rows = transpose(columns);
++        }
++        if x > 0 {
++            // The pixels before the macroblock are done. Those after them are written once more below.
++            let mut lumas = y[2 * first..].chunks_exact_mut(2 * stride);
++            for (rows, plane) in rows.as_chunks::<8>().0.iter().zip([&mut *u, &mut *v]) {
++                let chromas = plane[first..].chunks_exact_mut(stride);
++                for ((&row, luma), chroma) in rows.iter().zip(&mut lumas).zip(chromas) {
++                    let luma = (&mut luma[2 * x - 4..2 * x + 12]).try_into().unwrap();
++                    store(luma, _mm256_extracti128_si256::<1>(row));
++                    store8(&mut chroma[x - 4..x + 4], _mm256_castsi256_si128(row));
++                }
++            }
++        }
++
++        // The horizontal edges. A register has a row again, but now all of luma in the lower lane, and
++        // in the upper one the same row of both chroma planes. Before them, four rows of the macroblock
++        // above.
++        let mut lines = [_mm256_setzero_si256(); 20];
++        let order = _mm256_setr_epi32(5, 6, 7, 3, 1, 2, 1, 2);
++        for (line, &row) in lines[4..].iter_mut().zip(&rows) {
++            *line = _mm256_permutevar8x32_epi32(row, order);
++        }
++        for i in 4..12 {
++            lines[i] = _mm256_blend_epi32::<0xc0>(lines[i], lines[i + 8]);
++        }
++        let luma = _mm256_setr_epi64x(-1, -1, 0, 0);
++        if top {
++            let lumas = y.chunks_exact(2 * stride);
++            let chromas = u.chunks_exact(stride).zip(v.chunks_exact(stride));
++            for ((line, luma), (u, v)) in lines[..4].iter_mut().zip(lumas).zip(chromas) {
++                let chroma = _mm_unpacklo_epi64(load8(&u[x..x + 8]), load8(&v[x..x + 8]));
++                let luma: &[u8; 16] = luma[2 * x..2 * x + 16].try_into().unwrap();
++                *line = _mm256_set_m128i(chroma, load(luma));
++            }
++            self.outer(&mut lines[..8], luma);
++        }
++        if let Some(limits) = self.between_subblocks {
++            self.inner(limits, &mut lines[4..12], luma, true);
++            self.inner(limits, &mut lines[8..16], luma, false);
++            self.inner(limits, &mut lines[12..20], luma, false);
++        }
++        let lines = &lines[if top { 0 } else { 4 }..];
++        for (&line, luma) in lines.iter().zip(y.chunks_exact_mut(2 * stride)) {
++            let luma = (&mut luma[2 * x..2 * x + 16]).try_into().unwrap();
++            store(luma, _mm256_castsi256_si128(line));
++        }
++        let chromas = u.chunks_exact_mut(stride).zip(v.chunks_exact_mut(stride));
++        for (&line, (u, v)) in lines[..lines.len() - 8].iter().zip(chromas) {
++            let chroma = _mm256_extracti128_si256::<1>(line);
++            store8(&mut u[x..x + 8], chroma);
++            store8(&mut v[x..x + 8], _mm_unpackhi_epi64(chroma, chroma));
++        }
++    }
++}
++
++/// `N` pixels of a row, beginning 4 before column `x`, or with zeros where that is outside the image.
++#[inline(always)]
++fn with_left<const N: usize>(row: &[u8], x: usize) -> [u8; N] {
++    if x > 0 {
++        row[x - 4..x - 4 + N].try_into().unwrap()
++    } else {
++        let mut out = [0; N];
++        out[4..].copy_from_slice(&row[..N - 4]);
++        out
++    }
++}
++
++impl<R: Read> Vp8Decoder<R> {
++    /// [`Vp8Decoder::loop_filter`] for the macroblocks of a row.
++    #[target_feature(enable = "avx2")]
++    pub(super) fn filter_row(&mut self, mby: usize) {
++        let (width, stride) = (usize::from(self.mbwidth), 8 * usize::from(self.mbwidth));
++        // The edges above a macroblock reach four rows of pixels into the one there.
++        let above = if mby > 0 { 4 } else { 0 };
++        let (start_luma, start) = ((16 * mby - above) * 2 * stride, (8 * mby - above) * stride);
++        for mbx in 0..width {
++            let mb = &self.macroblocks[mby * width + mbx];
++            let (level, interior_limit, hev_threshold) = self.calculate_filter_parameters(mb);
++            if level == 0 {
++                continue;
++            }
++            let limits = |edge_limit| Limits {
++                hev_threshold,
++                interior_limit,
++                edge_limit,
++            };
++            let has_inner_edges =
++                mb.luma_mode == LumaMode::B || (!mb.coeffs_skipped && mb.non_zero_dct);
++            let filter = Filter {
++                simple: self.frame.filter_type,
++                between_macroblocks: limits((level + 2) * 2 + interior_limit),
++                between_subblocks: has_inner_edges.then(|| limits(level * 2 + interior_limit)),
++            };
++            filter.run(
++                &mut self.frame.ybuf[start_luma..],
++                &mut self.frame.ubuf[start..],
++                &mut self.frame.vbuf[start..],
++                8 * mbx,
++                stride,
++                mby > 0,
++            );
++        }
++    }
++}
+diff --git a/b/src/lossy/avx2/mod.rs b/src/lossy/avx2/mod.rs
+new file mode 100644
+index 0000000..0836683
+--- /dev/null
++++ b/src/lossy/avx2/mod.rs
+@@ -0,0 +1,222 @@
++//! Decoding lossy images on x86-64 CPUs that have AVX2.
++//!
++//! The steps are those of the modules beside this one, and so are the results: a debug build does
++//! everything both ways and compares them. They are written anew where the compiler does not find
++//! these CPUs' instructions for portable code, or where another way suits them better, and the rest is
++//! compiled for them. A wheel is for every x86-64 CPU, so [`is_supported`] is asked while it runs.
++//!
++//! * [`tokens`]: the coefficients of a macroblock.
++//! * [`reconstruct`]: their inverse DCT, and the prediction it is added to.
++//! * [`loop_filter`]: all edges of a macroblock.
++//! * [`colour`]: a row of pixels to RGB.
++//!
++//! All loads and stores go through slices, so there is no unchecked access. `unsafe` is needed to call
++//! a function that is compiled for these CPUs, and to load and store an array.
++use core::arch::x86_64::*;
++use std::io::Read;
++
++use super::common::LumaMode;
++use super::transform::iwht4x4;
++use super::{Frame, MacroBlock, PreviousMacroBlock, Vp8Decoder};
++use crate::decoder::DecodingError;
++use reconstruct::Residue;
++use tokens::{Nodes, MAX_LEVEL};
++
++pub(super) mod colour;
++mod loop_filter;
++mod reconstruct;
++mod tokens;
++
++/// In a smaller image, making the [`Nodes`] takes longer than they save.
++const MIN_MACROBLOCKS: usize = 16;
++
++/// Whether the CPU has all that this module is compiled for. BMI and LZCNT came with AVX2, but a
++/// virtual machine may hide them.
++pub(super) fn is_supported() -> bool {
++    is_x86_feature_detected!("avx2")
++        && is_x86_feature_detected!("bmi1")
++        && is_x86_feature_detected!("bmi2")
++        && is_x86_feature_detected!("lzcnt")
++}
++
++/// [`Vp8Decoder::decode_frame`] on a CPU that [`is_supported`].
++pub(super) fn decode_frame<R: Read>(r: R) -> Result<Frame, DecodingError> {
++    #[cfg(debug_assertions)]
++    let (r, data) = {
++        let (mut r, mut data) = (r, Vec::new());
++        r.read_to_end(&mut data)?;
++        (std::io::Cursor::new(data.clone()), data)
++    };
++
++    // SAFETY: the CPU has the instructions, as the caller asked.
++    #[allow(unsafe_code)]
++    let frame = unsafe { Vp8Decoder::new(r).decode_frame_avx2() };
++
++    #[cfg(debug_assertions)]
++    match (&frame, &Vp8Decoder::new(&data[..]).decode_frame_()) {
++        (Ok(frame), Ok(portable)) => assert!(
++            [&frame.ybuf, &frame.ubuf, &frame.vbuf]
++                == [&portable.ybuf, &portable.ubuf, &portable.vbuf],
++            "other pixels than the portable decoder's"
++        ),
++        (frame, portable) => assert_eq!(
++            frame.as_ref().err().map(ToString::to_string),
++            portable.as_ref().err().map(ToString::to_string)
++        ),
++    }
++    frame
++}
++
++impl<R: Read> Vp8Decoder<R> {
++    /// [`Vp8Decoder::decode_frame_`] for these CPUs. Each row of macroblocks is filtered when it is
++    /// decoded, and not the image at the end, to find it in the cache: the next row is predicted from
++    /// copies of this one's last pixels.
++    #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt")]
++    fn decode_frame_avx2(mut self) -> Result<Frame, DecodingError> {
++        self.read_frame_header()?;
++        let (width, height) = (usize::from(self.mbwidth), usize::from(self.mbheight));
++        let nodes = (width * height >= MIN_MACROBLOCKS).then(|| Nodes::new(&self.token_probs));
++
++        let mut residue = Residue::NONE;
++        for mby in 0..height {
++            let p = mby % usize::from(self.num_partitions);
++            self.left = PreviousMacroBlock::default();
++            self.left_border_y.fill(129);
++            self.left_border_u.fill(129);
++            self.left_border_v.fill(129);
++
++            for mbx in 0..width {
++                let mut mb = self.read_macroblock_header(mbx)?;
++                if mb.coeffs_skipped {
++                    for complexity in [&mut self.top[mbx].complexity, &mut self.left.complexity] {
++                        // Without a Y2 block, the context of the next one is that of the last one.
++                        let of_y2 = if mb.luma_mode == LumaMode::B {
++                            complexity[0]
++                        } else {
++                            0
++                        };
++                        *complexity = [of_y2, 0, 0, 0, 0, 0, 0, 0, 0];
++                    }
++                    self.reconstruct(mbx, mby, &mb, &Residue::NONE);
++                } else if nodes
++                    .as_ref()
++                    .is_some_and(|nodes| self.read_residue(nodes, &mut residue, &mut mb, mbx, p))
++                {
++                    self.reconstruct(mbx, mby, &mb, &residue);
++                } else {
++                    let mut coefficients = self.read_residual_data(&mut mb, mbx, p)?;
++                    if residue.set_from(&coefficients.blocks) {
++                        self.reconstruct(mbx, mby, &mb, &residue);
++                    } else {
++                        // No encoder writes coefficients as large as these.
++                        self.intra_predict_luma(mbx, mby, &mb, &mut coefficients);
++                        self.intra_predict_chroma(mbx, mby, &mb, &mut coefficients);
++                    }
++                }
++                self.macroblocks.push(mb);
++            }
++            self.filter_row(mby);
++        }
++        Ok(self.frame)
++    }
++
++    /// `read_residual_data` by the [`Nodes`], with the inverse DCT. Returns false, having read nothing,
++    /// if the end of the data may be near or a product of a level and its quantizer too large for
++    /// [`Residue::set`].
++    #[inline]
++    #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt")]
++    fn read_residue(
++        &mut self,
++        nodes: &Nodes,
++        residue: &mut Residue,
++        mb: &mut MacroBlock,
++        mbx: usize,
++        p: usize,
++    ) -> bool {
++        let segment = &self.segment[usize::from(mb.segmentid)];
++        let mut luma = [segment.ydc, segment.yac];
++        let chroma = [segment.uvdc, segment.uvac];
++        // The largest level of which all products lie in -2048..2048.
++        let limits = [luma, chroma].map(|[dc, ac]| 2047 / dc.max(ac));
++        if limits.into_iter().any(|limit| limit < MAX_LEVEL) {
++            return false;
++        }
++
++        let mut levels = [[0; 16]; 25];
++        let has_y2 = mb.luma_mode != LumaMode::B;
++        let contexts = [self.top[mbx].complexity, self.left.complexity];
++        let read = self.partitions[p].read_levels(
++            nodes,
++            &self.token_probs,
++            &mut levels,
++            has_y2,
++            limits,
++            contexts,
++        );
++        let Some((mut not_zero, [above, left], state)) = read else {
++            return false;
++        };
++        if has_y2 {
++            let mut y2 = levels[24].map(|level| i32::from(level) * i32::from(segment.y2ac));
++            y2[0] = i32::from(levels[24][0]) * i32::from(segment.y2dc);
++            iwht4x4(&mut y2);
++            if y2.iter().any(|dc| !(-2048..2048).contains(dc)) {
++                return false;
++            }
++            for (k, dc) in y2.into_iter().enumerate() {
++                levels[k][0] = dc as i16;
++                not_zero |= u32::from(dc != 0) << k;
++            }
++            luma[0] = 1;
++        }
++        self.partitions[p].state = state;
++        self.top[mbx].complexity = above;
++        self.left.complexity = left;
++        mb.non_zero_dct = not_zero != 0;
++        residue.set(&levels, [luma, chroma]);
++        true
++    }
++}
++
++/// The 16 bytes of an array.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn load<T: Copy, const N: usize>(from: &[T; N]) -> __m128i {
++    const { assert!(size_of::<[T; N]>() == 16) };
++    // SAFETY: reads the 16 bytes that `from` borrows.
++    #[allow(unsafe_code)]
++    unsafe {
++        _mm_loadu_si128(from.as_ptr().cast())
++    }
++}
++
++#[inline]
++#[target_feature(enable = "avx2")]
++fn store(to: &mut [u8; 16], v: __m128i) {
++    // SAFETY: writes the 16 bytes that `to` borrows.
++    #[allow(unsafe_code)]
++    unsafe {
++        _mm_storeu_si128(to.as_mut_ptr().cast(), v)
++    }
++}
++
++/// The first 8 bytes of a slice, then zeros.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn load8(from: &[u8]) -> __m128i {
++    _mm_cvtsi64_si128(i64::from_le_bytes(from[..8].try_into().unwrap()))
++}
++
++#[inline]
++#[target_feature(enable = "avx2")]
++fn store8(to: &mut [u8], v: __m128i) {
++    to[..8].copy_from_slice(&_mm_cvtsi128_si64(v).to_le_bytes());
++}
++
++#[inline]
++fn load4(from: &[u8]) -> i32 {
++    i32::from_le_bytes(from[..4].try_into().unwrap())
++}
++
++/// In place of the number of a byte, `_mm_shuffle_epi8` writes a zero for this.
++const Z: i8 = -128;
+diff --git a/b/src/lossy/avx2/reconstruct.rs b/src/lossy/avx2/reconstruct.rs
+new file mode 100644
+index 0000000..6d90ff5
+--- /dev/null
++++ b/src/lossy/avx2/reconstruct.rs
+@@ -0,0 +1,476 @@
++//! The inverse DCT of a macroblock, and its prediction, to which that is added.
++//!
++//! Blocks of 4x4 pixels stay in a register each, rows one after another, until four of them beside each
++//! other are written to the image.
++use core::arch::x86_64::*;
++use std::io::Read;
++
++use super::super::common::*;
++use super::super::{MacroBlock, Vp8Decoder};
++use super::tokens::Levels;
++use super::{load, load4, load8, store, store8, Z};
++
++/// What the coefficients of a macroblock change its pixels by, for each of its 24 blocks: what to add
++/// and what to subtract, both limited to 255. One of the two is 0 for every pixel, so that bytes will
++/// do for adding them to a prediction.
++pub(super) struct Residue {
++    add: [[u8; 16]; 24],
++    subtract: [[u8; 16]; 24],
++}
++
++impl Residue {
++    pub(super) const NONE: Self = Self {
++        add: [[0; 16]; 24],
++        subtract: [[0; 16]; 24],
++    };
++
++    /// The inverse DCT of `transform::idct4x4`, in 16 bits and four blocks at a time, of `levels` times
++    /// the quantizers of luma and of chroma: that of a block's first coefficient and that of the
++    /// others. These products must lie in -2048..2048. The first pass sums at most 3.85 of them, and
++    /// the second one as much of its results, which stays below 2^15.
++    #[inline]
++    #[target_feature(enable = "avx2")]
++    pub(super) fn set(&mut self, levels: &Levels, quantizers: [[i16; 2]; 2]) {
++        for four in 0..6 {
++            let [dc, ac] = quantizers[usize::from(four >= 4)];
++            let first_rows = _mm_setr_epi16(dc, ac, ac, ac, ac, ac, ac, ac);
++            let quantizers = [
++                _mm256_broadcastsi128_si256(first_rows),
++                _mm256_set1_epi16(ac),
++            ];
++            // A register has the same row of all four, of the first two in its lower lane.
++            let two_rows = |half: usize| {
++                let of_block = |i: usize| {
++                    let rows: &[[i16; 8]; 2] =
++                        levels[4 * four + i].as_chunks().0.try_into().unwrap();
++                    load(&rows[half])
++                };
++                let product = |lower, upper| {
++                    let levels = _mm256_set_m128i(of_block(upper), of_block(lower));
++                    _mm256_mullo_epi16(levels, quantizers[half])
++                };
++                let (a, b) = (product(0, 2), product(1, 3));
++                [_mm256_unpacklo_epi64(a, b), _mm256_unpackhi_epi64(a, b)]
++            };
++            let ([r0, r1], [r2, r3]) = (two_rows(0), two_rows(1));
++
++            let [a, b, c, d] = transpose(idct_pass([r0, r1, r2, r3]));
++            let bias = _mm256_set1_epi16(4);
++            let rows = transpose(idct_pass([
++                _mm256_add_epi16(_mm256_unpacklo_epi64(a, c), bias),
++                _mm256_unpackhi_epi64(a, c),
++                _mm256_unpacklo_epi64(b, d),
++                _mm256_unpackhi_epi64(b, d),
++            ]))
++            .map(|v| _mm256_srai_epi16::<3>(v));
++
++            for (i, [upper, lower]) in [[rows[0], rows[1]], [rows[2], rows[3]]]
++                .into_iter()
++                .enumerate()
++            {
++                let minus = |v| _mm256_sub_epi16(_mm256_setzero_si256(), v);
++                let add = _mm256_packus_epi16(upper, lower);
++                let subtract = _mm256_packus_epi16(minus(upper), minus(lower));
++                let at = 4 * four + i;
++                store(&mut self.add[at], _mm256_castsi256_si128(add));
++                store(&mut self.add[at + 2], _mm256_extracti128_si256::<1>(add));
++                store(&mut self.subtract[at], _mm256_castsi256_si128(subtract));
++                store(
++                    &mut self.subtract[at + 2],
++                    _mm256_extracti128_si256::<1>(subtract),
++                );
++            }
++        }
++    }
++
++    /// The same of coefficients, or false if one of them does not lie in that range.
++    #[inline]
++    #[target_feature(enable = "avx2")]
++    pub(super) fn set_from(&mut self, coefficients: &[i32; 384]) -> bool {
++        let (mut levels, mut fit) = ([[0; 16]; 25], true);
++        for (level, coefficient) in levels.as_flattened_mut().iter_mut().zip(coefficients) {
++            *level = *coefficient as i16;
++            fit &= (-2048..2048).contains(coefficient);
++        }
++        if fit {
++            self.set(&levels, [[1; 2]; 2]);
++        }
++        fit
++    }
++
++    /// Changes the prediction of a block.
++    #[inline]
++    #[target_feature(enable = "avx2")]
++    fn apply(&self, block: usize, prediction: __m128i) -> __m128i {
++        let sum = _mm_adds_epu8(prediction, load(&self.add[block]));
++        _mm_subs_epu8(sum, load(&self.subtract[block]))
++    }
++}
++
++/// One pass over columns, given and returned as the rows of the blocks.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn idct_pass([v0, v1, v2, v3]: [__m256i; 4]) -> [__m256i; 4] {
++    // The upper halves of the products with 2^16 times 1.31 and 0.54, as in the portable module. As an
++    // i16 the one constant lacks its whole part and the other one is negative: both by 2^16, so that
++    // the value has to be added once.
++    let scaled = |v, by| _mm256_add_epi16(v, _mm256_mulhi_epi16(v, _mm256_set1_epi16(by)));
++    let scaled1 = |v| scaled(v, 20091);
++    let scaled2 = |v| scaled(v, 35468_u16 as i16);
++    let a = _mm256_add_epi16(v0, v2);
++    let b = _mm256_sub_epi16(v0, v2);
++    let c = _mm256_sub_epi16(scaled2(v1), scaled1(v3));
++    let d = _mm256_add_epi16(scaled1(v1), scaled2(v3));
++    [
++        _mm256_add_epi16(a, d),
++        _mm256_add_epi16(b, c),
++        _mm256_sub_epi16(b, c),
++        _mm256_sub_epi16(a, d),
++    ]
++}
++
++/// Transposes the two blocks in each lane: gives rows 0 and 1, and then 2 and 3, of the first, and the
++/// same of the second.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn transpose([v0, v1, v2, v3]: [__m256i; 4]) -> [__m256i; 4] {
++    let (a, b) = (_mm256_unpacklo_epi16(v0, v1), _mm256_unpacklo_epi16(v2, v3));
++    let (c, d) = (_mm256_unpackhi_epi16(v0, v1), _mm256_unpackhi_epi16(v2, v3));
++    [
++        _mm256_unpacklo_epi32(a, b),
++        _mm256_unpackhi_epi32(a, b),
++        _mm256_unpacklo_epi32(c, d),
++        _mm256_unpackhi_epi32(c, d),
++    ]
++}
++
++/// Predicts a block in any mode by the same instructions, as the mode can hardly be guessed. `edge` has
++/// the pixels around it: from byte 1 on the four on the left upwards, the corner and the eight above.
++/// Bytes 0 and 14 repeat the ones beside them.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn predict_subblock(edge: __m128i, mode: IntraMode) -> __m128i {
++    let from = &MODES[mode as usize];
++    let pick = |v, by: &[i8; 16]| _mm_shuffle_epi8(v, load(by));
++
++    // The means of two neighbours and of three, (a + 2 * b + c + 2) / 4. For the latter the mean of `a`
++    // and `c` has to be rounded down.
++    let (b, c) = (_mm_srli_si128::<1>(edge), _mm_srli_si128::<2>(edge));
++    let two = _mm_avg_epu8(edge, b);
++    let odd = _mm_and_si128(_mm_xor_si128(edge, c), _mm_set1_epi8(1));
++    let three = _mm_avg_epu8(_mm_sub_epi8(_mm_avg_epu8(edge, c), odd), b);
++
++    let sum = _mm_sad_epu8(pick(edge, &from.averaged), _mm_setzero_si128());
++    let mean = _mm_srli_epi16::<3>(_mm_add_epi16(sum, _mm_set1_epi16(4)));
++
++    let gradient = gradient(
++        pick(edge, &from.above),
++        pick(edge, &from.left),
++        pick(edge, &from.corner),
++    );
++    // Of these, all but the one of the mode are zero.
++    let directional = _mm_or_si128(pick(three, &from.three), pick(two, &from.two));
++    _mm_or_si128(
++        directional,
++        _mm_or_si128(_mm_broadcastb_epi8(mean), gradient),
++    )
++}
++
++/// `above + left - corner`, limited to a byte.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn gradient(above: __m128i, left: __m128i, corner: __m128i) -> __m128i {
++    let up = _mm_adds_epu8(above, _mm_subs_epu8(left, corner));
++    _mm_subs_epu8(up, _mm_subs_epu8(corner, left))
++}
++
++/// What each pixel of a block is made of in a mode, as numbers of bytes in the edge or [`Z`] for nothing.
++struct Mode {
++    /// The mean of the three from this one on.
++    three: [i8; 16],
++    /// The mean of the two from this one on.
++    two: [i8; 16],
++    /// The pixels that the whole block is the mean of.
++    averaged: [i8; 16],
++    /// The terms of [`gradient`].
++    above: [i8; 16],
++    left: [i8; 16],
++    corner: [i8; 16],
++}
++
++/// The formulas of section 12.3, in the order of [`IntraMode`].
++#[rustfmt::skip]
++static MODES: [Mode; 10] = {
++    const NONE: Mode = Mode {
++        three: [Z; 16], two: [Z; 16], averaged: [Z; 16], above: [Z; 16], left: [Z; 16], corner: [Z; 16],
++    };
++    /// Below this, a mean of three; from it on, of two.
++    const M: i8 = 16;
++    const fn directional(means: [i8; 16]) -> Mode {
++        let mut block = NONE;
++        let mut i = 0;
++        while i < 16 {
++            if means[i] < M {
++                block.three[i] = means[i];
++            } else {
++                block.two[i] = means[i] - M;
++            }
++            i += 1;
++        }
++        block
++    }
++    [
++        // DC
++        Mode { averaged: [1, 2, 3, 4, 6, 7, 8, 9, Z, Z, Z, Z, Z, Z, Z, Z], ..NONE },
++        // TM
++        Mode {
++            above: [6, 7, 8, 9, 6, 7, 8, 9, 6, 7, 8, 9, 6, 7, 8, 9],
++            left: [4, 4, 4, 4, 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1],
++            corner: [5; 16],
++            ..NONE
++        },
++        // VE, HE
++        directional([5, 6, 7, 8,  5, 6, 7, 8,  5, 6, 7, 8,  5, 6, 7, 8]),
++        directional([3, 3, 3, 3,  2, 2, 2, 2,  1, 1, 1, 1,  0, 0, 0, 0]),
++        // LD, RD
++        directional([6, 7, 8, 9,  7, 8, 9, 10,  8, 9, 10, 11,  9, 10, 11, 12]),
++        directional([4, 5, 6, 7,  3, 4, 5, 6,  2, 3, 4, 5,  1, 2, 3, 4]),
++        // VR, VL
++        directional([M + 5, M + 6, M + 7, M + 8,  4, 5, 6, 7,  3, M + 5, M + 6, M + 7,  2, 4, 5, 6]),
++        directional([M + 6, M + 7, M + 8, M + 9,  6, 7, 8, 9,  M + 7, M + 8, M + 9, 10,  7, 8, 9, 11]),
++        // HD, HU
++        directional([M + 4, 4, 5, 6,  M + 3, 3, M + 4, 4,  M + 2, 2, M + 3, 3,  M + 1, 1, M + 2, 2]),
++        directional([M + 3, 2, M + 2, 1,  M + 2, 1, M + 1, 0,  M + 1, 0, M, M,  M, M, M, M]),
++    ]
++};
++
++/// A block of a macroblock that is predicted as a whole, from the pixels of its edge that lie above
++/// and left of this block. Chroma has the first four of these modes.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn predict_part(
++    mode: LumaMode,
++    above: __m128i,
++    left: __m128i,
++    corner: __m128i,
++    mean: __m128i,
++) -> __m128i {
++    match mode {
++        LumaMode::V => above,
++        LumaMode::H => left,
++        LumaMode::TM => gradient(above, left, corner),
++        LumaMode::DC | LumaMode::B => mean,
++    }
++}
++
++/// The mean of the sides that lie inside the image, of 1 << `log2` pixels each.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn mean(sides: [Option<__m128i>; 2], log2: i32) -> __m128i {
++    let (mut sum, mut count) = (_mm_setzero_si128(), 0);
++    for side in sides.into_iter().flatten() {
++        let halves = _mm_sad_epu8(side, _mm_setzero_si128());
++        sum = _mm_add_epi32(
++            sum,
++            _mm_add_epi32(halves, _mm_unpackhi_epi64(halves, halves)),
++        );
++        count += 1;
++    }
++    let sum = _mm_cvtsi128_si32(sum);
++    _mm_set1_epi8(match count {
++        0 => 128_u8 as i8,
++        _ => {
++            let shift = log2 + count - 1;
++            ((sum + (1 << shift >> 1)) >> shift) as i8
++        }
++    })
++}
++
++/// Four blocks beside each other as four rows of pixels.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn rows_of([a, b, c, d]: [__m128i; 4]) -> [__m128i; 4] {
++    let (ab, cd) = (_mm_unpacklo_epi32(a, b), _mm_unpacklo_epi32(c, d));
++    let (ab_below, cd_below) = (_mm_unpackhi_epi32(a, b), _mm_unpackhi_epi32(c, d));
++    [
++        _mm_unpacklo_epi64(ab, cd),
++        _mm_unpackhi_epi64(ab, cd),
++        _mm_unpacklo_epi64(ab_below, cd_below),
++        _mm_unpackhi_epi64(ab_below, cd_below),
++    ]
++}
++
++/// The last column of a block.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn last_column(block: __m128i) -> [u8; 4] {
++    let last = _mm_setr_epi8(3, 7, 11, 15, Z, Z, Z, Z, Z, Z, Z, Z, Z, Z, Z, Z);
++    _mm_cvtsi128_si32(_mm_shuffle_epi8(block, last)).to_le_bytes()
++}
++
++impl<R: Read> Vp8Decoder<R> {
++    /// `intra_predict_luma` and `intra_predict_chroma`, with the residue of a macroblock.
++    #[inline]
++    #[target_feature(enable = "avx2")]
++    pub(super) fn reconstruct(
++        &mut self,
++        mbx: usize,
++        mby: usize,
++        mb: &MacroBlock,
++        residue: &Residue,
++    ) {
++        self.reconstruct_luma(mbx, mby, mb, residue);
++        self.reconstruct_chroma(mbx, mby, mb, residue);
++    }
++
++    #[inline]
++    #[target_feature(enable = "avx2")]
++    fn reconstruct_luma(&mut self, mbx: usize, mby: usize, mb: &MacroBlock, residue: &Residue) {
++        let (x, stride) = (16 * mbx, 16 * usize::from(self.mbwidth));
++        let (top, after) = self.top_border_y[x..].split_at_mut(16);
++        let top: &mut [u8; 16] = top.try_into().unwrap();
++        let right = if x + 16 == stride {
++            [top[15]; 4]
++        } else {
++            after[..4].try_into().unwrap()
++        };
++
++        // The corner and the pixels below it, and what is loaded with the last of them.
++        let mut left = [0; 24];
++        left[..17].copy_from_slice(&self.left_border_y);
++        left[0] = corner(mbx, mby, left[0]);
++        self.left_border_y[0] = top[15];
++
++        let whole = load(top);
++        let corner = _mm_set1_epi8(left[0] as i8);
++        let mean = if mb.luma_mode == LumaMode::DC {
++            let beside = load::<u8, 16>(left[1..17].try_into().unwrap());
++            mean([(mby > 0).then_some(whole), (mbx > 0).then_some(beside)], 4)
++        } else {
++            _mm_setzero_si128()
++        };
++        let parts = [
++            _mm_shuffle_epi32::<0x00>(whole),
++            _mm_shuffle_epi32::<0x55>(whole),
++            _mm_shuffle_epi32::<0xaa>(whole),
++            _mm_shuffle_epi32::<0xff>(whole),
++        ];
++        // The last of the pixels above and to the right end the edge of the last subblock of each row.
++        let right = _mm_shuffle_epi8(
++            _mm_cvtsi32_si128(i32::from_le_bytes(right)),
++            _mm_setr_epi8(Z, Z, Z, Z, Z, Z, Z, Z, Z, Z, 0, 1, 2, 3, 3, Z),
++        );
++
++        let mut above = whole;
++        let mut out = self.frame.ybuf[16 * mby * stride..][..16 * stride].chunks_exact_mut(stride);
++        assert!(x + 16 <= stride);
++        for y in 0..4 {
++            let k = 4 * y;
++            let beside = load8(&left[k..]);
++            let blocks = if mb.luma_mode == LumaMode::B {
++                // The edges, from the subblock before and from the row above.
++                let first = _mm_setr_epi8(4, 4, 3, 2, 1, 0, Z, Z, Z, Z, Z, Z, Z, Z, Z, Z);
++                let next = _mm_setr_epi8(15, 15, 11, 7, 3, Z, Z, Z, Z, Z, Z, Z, Z, Z, Z, Z);
++                let from_above = [
++                    _mm_setr_epi8(Z, Z, Z, Z, Z, Z, 0, 1, 2, 3, 4, 5, 6, 7, 7, Z),
++                    _mm_setr_epi8(Z, Z, Z, Z, Z, 3, 4, 5, 6, 7, 8, 9, 10, 11, 11, Z),
++                    _mm_setr_epi8(Z, Z, Z, Z, Z, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15, Z),
++                    _mm_setr_epi8(Z, Z, Z, Z, Z, 11, 12, 13, 14, 15, Z, Z, Z, Z, Z, Z),
++                ];
++                let mut before = _mm_shuffle_epi8(beside, first);
++                [0, 1, 2, 3].map(|x| {
++                    let mut edge = _mm_or_si128(before, _mm_shuffle_epi8(above, from_above[x]));
++                    if x == 3 {
++                        edge = _mm_or_si128(edge, right);
++                    }
++                    let block = residue.apply(k + x, predict_subblock(edge, mb.bpred[k + x]));
++                    before = _mm_shuffle_epi8(block, next);
++                    block
++                })
++            } else {
++                let rows = _mm_setr_epi8(1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4);
++                let beside = _mm_shuffle_epi8(beside, rows);
++                [0, 1, 2, 3].map(|x| {
++                    let part = predict_part(mb.luma_mode, parts[x], beside, corner, mean);
++                    residue.apply(k + x, part)
++                })
++            };
++            let rows = rows_of(blocks);
++            for (row, out) in rows.into_iter().zip(&mut out) {
++                store((&mut out[x..x + 16]).try_into().unwrap(), row);
++            }
++            above = rows[3];
++            self.left_border_y[1 + k..][..4].copy_from_slice(&last_column(blocks[3]));
++        }
++        store(top, above);
++    }
++
++    #[inline]
++    #[target_feature(enable = "avx2")]
++    fn reconstruct_chroma(&mut self, mbx: usize, mby: usize, mb: &MacroBlock, residue: &Residue) {
++        let (x, stride) = (8 * mbx, 8 * usize::from(self.mbwidth));
++        let mode = match mb.chroma_mode {
++            ChromaMode::DC => LumaMode::DC,
++            ChromaMode::V => LumaMode::V,
++            ChromaMode::H => LumaMode::H,
++            ChromaMode::TM => LumaMode::TM,
++        };
++        let tops = [&mut self.top_border_u, &mut self.top_border_v].map(|top| &mut top[x..x + 8]);
++        let lefts = [&mut self.left_border_u, &mut self.left_border_v];
++
++        // Two blocks beside each other of the one plane, and two of the other.
++        let zero = _mm_setzero_si128();
++        let (mut parts, mut corners, mut means) = ([zero; 4], [zero; 2], [zero; 2]);
++        let mut sides = [[0; 8]; 2];
++        for p in 0..2 {
++            let above = load8(tops[p]);
++            parts[2 * p] = _mm_shuffle_epi32::<0x00>(above);
++            parts[2 * p + 1] = _mm_shuffle_epi32::<0x55>(above);
++            corners[p] = _mm_set1_epi8(corner(mbx, mby, lefts[p][0]) as i8);
++            sides[p].copy_from_slice(&lefts[p][1..9]);
++            if mode == LumaMode::DC {
++                let beside = load8(&sides[p]);
++                means[p] = mean([(mby > 0).then_some(above), (mbx > 0).then_some(beside)], 3);
++            }
++            lefts[p][0] = tops[p][7];
++        }
++
++        let start = 8 * mby * stride;
++        let mut out = [&mut self.frame.ubuf, &mut self.frame.vbuf]
++            .map(|plane| plane[start..][..8 * stride].chunks_exact_mut(stride));
++        assert!(x + 8 <= stride);
++        for y in 0..2 {
++            let rows = _mm_setr_epi8(0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3);
++            let besides = [0, 1]
++                .map(|p| _mm_shuffle_epi8(_mm_cvtsi32_si128(load4(&sides[p][4 * y..])), rows));
++            let blocks = [0, 1, 2, 3].map(|i| {
++                let p = i / 2;
++                let part = predict_part(mode, parts[i], besides[p], corners[p], means[p]);
++                residue.apply(16 + 4 * p + 2 * y + i % 2, part)
++            });
++            let rows = rows_of(blocks);
++            let [out_u, out_v] = &mut out;
++            for ((row, u), v) in rows.into_iter().zip(out_u).zip(out_v) {
++                store8(&mut u[x..x + 8], row);
++                store8(&mut v[x..x + 8], _mm_unpackhi_epi64(row, row));
++            }
++            for p in 0..2 {
++                lefts[p][1 + 4 * y..][..4].copy_from_slice(&last_column(blocks[2 * p + 1]));
++            }
++            if y == 1 {
++                store8(tops[0], rows[3]);
++                store8(tops[1], _mm_unpackhi_epi64(rows[3], rows[3]));
++            }
++        }
++    }
++}
++
++/// The pixel above and to the left of a macroblock, which is `inside` unless it lies outside the image.
++#[inline]
++fn corner(mbx: usize, mby: usize, inside: u8) -> u8 {
++    match (mbx, mby) {
++        (_, 0) => 127,
++        (0, _) => 129,
++        _ => inside,
++    }
++}
+diff --git a/b/src/lossy/avx2/tokens.rs b/src/lossy/avx2/tokens.rs
+new file mode 100644
+index 0000000..8c04f13
+--- /dev/null
++++ b/src/lossy/avx2/tokens.rs
+@@ -0,0 +1,328 @@
++//! The coefficients of a macroblock, read without branching on what a bit is.
++//!
++//! What the bits of a token are can hardly be guessed. The portable reader branches on each of them,
++//! and spends half of its time on wrong guesses. Here all bits are read by the same loop. A step of it
++//! splits the range and picks, by conditional moves, the part that the bit stands for and the *node*
++//! that it leads to: a place in the token tree (section 13) of one coefficient, with the probability of
++//! the next bit. Such a step takes longer than a branch that was guessed right, but the loop only ends
++//! with the block, or at a level that there are no nodes for.
++use std::hint::select_unpredictable;
++
++use super::super::arithmetic_decoder::{ArithmeticDecoder, State, TokenProbs};
++use super::super::common::*;
++
++/// The levels of a macroblock, which are its coefficients before they are multiplied by the quantizers:
++/// those of the blocks of luma and of the two chroma planes, and those of the Y2 block.
++pub(super) type Levels = [[i16; 16]; 25];
++
++/// The largest level that there are nodes for.
++pub(super) const MAX_LEVEL: i16 = 10;
++
++/// Where a bit leads to, all in one word:
++/// * bits 0..8: the probability of the node there, and 56..64: 256 less that;
++/// * bits 12..24: the node;
++/// * bits 32..48: the level that the bit ended, or 0;
++/// * bits 48..52: where that is to be written. If no level ended, a place that is still 0;
++/// * [`STOP`], [`LARGE`] and [`READ`].
++type Step = u64;
++
++/// To no node: the block has ended, or a [`LARGE`] level follows.
++const STOP: Step = 1 << 31;
++/// A level above [`MAX_LEVEL`] follows. In place of a level is the coefficient, times 3, plus its
++/// context.
++const LARGE: Step = 1 << 30;
++/// The block has ended, and any level was read, be it a 0.
++const READ: Step = 1 << 25;
++
++/// The nodes for an image's token probabilities.
++pub(super) struct Nodes {
++    /// What a zero and a one lead to.
++    steps: Box<[[Step; 2]; 4096]>,
++    /// The first node of a block, by plane and context.
++    first: [[Step; 4]; 4],
++    /// The node after a [`LARGE`] level, by plane and coefficient.
++    after_large: [[Step; 16]; 4],
++}
++
++/// The question that the bit of a node answers. A coefficient has the first eight for each context, and
++/// their numbers are those of their probabilities.
++#[derive(Clone, Copy)]
++enum Question {
++    GoesOn,
++    IsNotZero,
++    IsAboveOne,
++    IsAboveFour,
++    IsAboveTwo,
++    IsFour,
++    IsAboveTen,
++    IsAboveSix,
++    IsSix = 24,
++    IsAboveEight,
++    IsEight,
++    IsTen,
++    /// Of the level 1. The nodes of the others follow.
++    IsNegative,
++}
++
++/// The nodes of a coefficient.
++const NODES: usize = 40;
++
++fn step(node: usize, prob: Prob, i: usize, level: i16) -> Step {
++    // A probability of 0 splits the range as 1 does.
++    let prob = u64::from(prob.max(1));
++    (256 - prob) << 56
++        | u64::from(ZIGZAG[i]) << 48
++        | u64::from(level as u16) << 32
++        | (node as u64) << 12
++        | prob
++}
++
++impl Nodes {
++    pub(super) fn new(probs: &[TokenProbs; 4]) -> Self {
++        use Question::*;
++        let mut nodes = Self {
++            steps: vec![[0; 2]; 4096].into_boxed_slice().try_into().unwrap(),
++            first: [[0; 4]; 4],
++            after_large: [[0; 16]; 4],
++        };
++        let [[five_or_six, ..], [above_eight, second, ..], ..] = PROB_DCT_CAT;
++        for (plane, probs) in probs.iter().enumerate() {
++            let node =
++                |i, context, question| NODES * (16 * plane + i) + 8 * context + question as usize;
++            // To a node of coefficient `i`.
++            let to = |i: usize, context: usize, question| {
++                let prob = probs[i][context][question as usize];
++                step(node(i, context, question), prob, i, 0)
++            };
++            // To the coefficient after `i`, whose level has just ended.
++            let after = |i: usize, level: i16| {
++                if i == 15 {
++                    return STOP | READ | step(0, 0, i, level);
++                }
++                let context = if level.abs() == 1 { 1 } else { 2 };
++                let prob = probs[i + 1][context][GoesOn as usize];
++                step(node(i + 1, context, GoesOn), prob, i, level)
++            };
++            let begin = usize::from(plane == Plane::YCoeff1 as usize);
++            for i in 0..16 {
++                let sign = |level| step(node(i, 0, IsNegative) + level - 1, 128, i, 0);
++                let of_all = |question, prob| step(node(i, 0, question), prob, i, 0);
++                let end = STOP | if i > begin { READ } else { 0 } | step(0, 0, i, 0);
++                let after_zero = if i < 15 {
++                    to(i + 1, 0, IsNotZero)
++                } else {
++                    after(i, 0)
++                };
++                for context in 0..3 {
++                    let to = |question| to(i, context, question);
++                    let large = STOP | LARGE | step(0, 0, i, (3 * i + context) as i16);
++                    for (question, steps) in [
++                        (GoesOn, [end, to(IsNotZero)]),
++                        (IsNotZero, [after_zero, to(IsAboveOne)]),
++                        (IsAboveOne, [sign(1), to(IsAboveFour)]),
++                        (IsAboveFour, [to(IsAboveTwo), to(IsAboveTen)]),
++                        (IsAboveTwo, [sign(2), to(IsFour)]),
++                        (IsFour, [sign(3), sign(4)]),
++                        (IsAboveTen, [to(IsAboveSix), large]),
++                        (
++                            IsAboveSix,
++                            [
++                                of_all(IsSix, five_or_six),
++                                of_all(IsAboveEight, above_eight),
++                            ],
++                        ),
++                    ] {
++                        nodes.steps[node(i, context, question)] = steps;
++                    }
++                }
++                for (question, steps) in [
++                    (IsSix, [sign(5), sign(6)]),
++                    (
++                        IsAboveEight,
++                        [of_all(IsEight, second), of_all(IsTen, second)],
++                    ),
++                    (IsEight, [sign(7), sign(8)]),
++                    (IsTen, [sign(9), sign(10)]),
++                ] {
++                    nodes.steps[node(i, 0, question)] = steps;
++                }
++                for level in 1..=MAX_LEVEL {
++                    let node = node(i, 0, IsNegative) + usize::from(level.unsigned_abs()) - 1;
++                    nodes.steps[node] = [after(i, level), after(i, -level)];
++                }
++                nodes.after_large[plane][i] = after(i, MAX_LEVEL);
++            }
++            nodes.first[plane][..3]
++                .copy_from_slice(&[0, 1, 2].map(|context| to(begin, context, GoesOn)));
++        }
++        nodes
++    }
++}
++
++impl ArithmeticDecoder {
++    /// Reads the levels of a macroblock into `levels`, which are 0. Like
++    /// [`ArithmeticDecoder::read_residue`] it gives a bit for each block that has any, and the contexts
++    /// for the next macroblocks, but it leaves it to the caller to go on at the state after them.
++    /// `None` if that may lie past the end of the data, or if a level is above the limit of its plane,
++    /// luma or chroma.
++    #[inline]
++    #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt")]
++    pub(super) fn read_levels(
++        &self,
++        nodes: &Nodes,
++        probs: &[TokenProbs; 4],
++        levels: &mut Levels,
++        has_y2: bool,
++        [luma_limit, chroma_limit]: [i16; 2],
++        [mut above, mut left]: [[u8; 9]; 2],
++    ) -> Option<(u32, [[u8; 9]; 2], State)> {
++        let reader = Reader {
++            data: self.chunks.as_flattened(),
++            nodes,
++            probs,
++        };
++        let (mut state, mut fit) = (self.state, true);
++        let mut luma = Plane::YCoeff0;
++        if has_y2 {
++            let context = above[0] + left[0];
++            let (y2, limit) = (&mut levels[24], i16::MAX);
++            let read = reader.read_block(&mut state, y2, Plane::Y2, context, limit, &mut fit);
++            (above[0], left[0]) = (read, read);
++            luma = Plane::YCoeff1;
++        }
++        let (mut has_levels, mut k) = (0, 0);
++        for (first, size, plane, limit) in [
++            (1, 4, luma, luma_limit),
++            (5, 2, Plane::Chroma, chroma_limit),
++            (7, 2, Plane::Chroma, chroma_limit),
++        ] {
++            for left in &mut left[first..first + size] {
++                for above in &mut above[first..first + size] {
++                    let (block, context) = (&mut levels[k], *above + *left);
++                    let read =
++                        reader.read_block(&mut state, block, plane, context, limit, &mut fit);
++                    (*above, *left) = (read, read);
++                    has_levels |= u32::from(read) << k;
++                    k += 1;
++                }
++            }
++        }
++        (state.consumed() < self.unwatched && fit).then_some((has_levels, [above, left], state))
++    }
++}
++
++struct Reader<'a> {
++    data: &'a [u8],
++    nodes: &'a Nodes,
++    probs: &'a [TokenProbs; 4],
++}
++
++impl Reader<'_> {
++    /// Returns whether the block has any levels, and clears `fit` if one is above the limit.
++    #[inline]
++    #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt")]
++    fn read_block(
++        &self,
++        state: &mut State,
++        levels: &mut [i16; 16],
++        plane: Plane,
++        context: u8,
++        limit: i16,
++        fit: &mut bool,
++    ) -> u8 {
++        let mut step = self.nodes.first[plane as usize][usize::from(context) % 4];
++        loop {
++            (*state, step) = self.follow(*state, step, levels);
++            if step & LARGE == 0 {
++                break;
++            }
++            let at = usize::from((step >> 32) as u16);
++            let (i, context) = (at / 3 % 16, at % 3);
++            let level;
++            (*state, level) = self.read_large(*state, &self.probs[plane as usize][i][context]);
++            *fit &= level.abs() <= limit;
++            levels[usize::from(ZIGZAG[i])] = level;
++            step = self.nodes.after_large[plane as usize][i];
++            if step & STOP != 0 {
++                break;
++            }
++        }
++        u8::from(step & READ != 0)
++    }
++
++    /// Reads bits from a node on until a step stops, which it returns.
++    #[inline]
++    #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt")]
++    fn follow(&self, mut state: State, mut step: Step, levels: &mut [i16; 16]) -> (State, Step) {
++        let nodes = &*self.nodes.steps;
++        // Both steps from a node are loaded long before it is known which one it will be.
++        let mut next = nodes[(step >> 12) as usize % 4096];
++        loop {
++            state.load_if_short(self.data);
++            // The split of `Reader::split` in the portable module. Of a step only the top byte counts
++            // here: the bits after it are worth less than one of the range, and so are dropped.
++            let zeros = state.range.leading_zeros() % 64;
++            let split = state.split(step & 0xff, step, zeros);
++
++            let is_zero = state.value < split;
++            step = select_unpredictable(is_zero, next[0], next[1]);
++            state.range = select_unpredictable(is_zero, split, state.range - split);
++            state.value -= select_unpredictable(is_zero, 0, split);
++
++            next = nodes[(step >> 12) as usize % 4096];
++            levels[(step >> 48) as usize % 16] = (step >> 32) as i16;
++            if step & STOP != 0 {
++                return (state, step);
++            }
++        }
++    }
++
++    /// A [`LARGE`] level with its sign.
++    #[inline(never)]
++    #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt")]
++    fn read_large(&self, mut state: State, probs: &[Prob; NUM_DCT_TOKENS - 1]) -> (State, i16) {
++        let mut bit = |prob| state.read_bit(self.data, prob);
++        let high = usize::from(bit(probs[8]));
++        let category = 2 + 2 * high + usize::from(bit(probs[9 + high]));
++        let extra = PROB_DCT_CAT[category].iter().take_while(|&&prob| prob != 0);
++        let extra = extra.fold(0, |extra, &prob| 2 * extra + i16::from(bit(prob)));
++        let level = i16::from(DCT_CAT_BASE[category]) + extra;
++        let level = if bit(128) { -level } else { level };
++        (state, level)
++    }
++}
++
++impl State {
++    /// Loads 6 bytes if none may be left for the next bit.
++    #[inline(always)]
++    fn load_if_short(&mut self, data: &[u8]) {
++        if self.range < 1 << 7 {
++            let next = data.get(self.index..self.index + 8);
++            // Past the padding too, all is zero.
++            let next = next.map_or(0, |next| u64::from_be_bytes(next.try_into().unwrap()));
++            self.value = self.value << 48 | next >> 16;
++            self.range <<= 48;
++            self.index += 6;
++        }
++    }
++
++    /// The part of the range for a zero, given its leading zeros, the probability, and 256 less that in
++    /// the top byte of `rounding`.
++    #[inline(always)]
++    fn split(&self, prob: u64, rounding: u64, zeros: u32) -> u64 {
++        let product = self.range * prob + (rounding >> zeros);
++        (product >> 8) & ((-1_i64 << 56) >> zeros) as u64
++    }
++
++    /// One bit, by the steps of [`Reader::follow`].
++    #[inline(always)]
++    fn read_bit(&mut self, data: &[u8], prob: Prob) -> bool {
++        self.load_if_short(data);
++        let prob = u64::from(prob.max(1));
++        let split = self.split(prob, (256 - prob) << 56, self.range.leading_zeros() % 64);
++        let bit = self.value >= split;
++        self.value -= select_unpredictable(bit, split, 0);
++        self.range = select_unpredictable(bit, self.range - split, split);
++        bit
++    }
++}
+diff --git a/src/lossy/common.rs b/src/lossy/common.rs
+index 2ce74d5..301ddba 100644
+--- a/src/lossy/common.rs
++++ b/src/lossy/common.rs
+@@ -60,17 +60,6 @@ pub(crate) enum LumaMode {
  }
  
  impl LumaMode {
@@ -1375,7 +3034,7 @@ diff -ruN a/src/lossy/common.rs b/src/lossy/common.rs
      pub(crate) const fn into_intra(self) -> Option<IntraMode> {
          Some(match self {
              Self::DC => IntraMode::DC,
-@@ -99,18 +88,6 @@
+@@ -99,18 +88,6 @@ pub(crate) enum ChromaMode {
      TM = TM_PRED,
  }
  
@@ -1394,7 +3053,7 @@ diff -ruN a/src/lossy/common.rs b/src/lossy/common.rs
  #[repr(i8)]
  #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
  pub(crate) enum IntraMode {
-@@ -127,28 +104,8 @@
+@@ -127,29 +104,9 @@ pub(crate) enum IntraMode {
      HU = B_HU_PRED,
  }
  
@@ -1418,62 +3077,41 @@ diff -ruN a/src/lossy/common.rs b/src/lossy/common.rs
 -
  /// The probability used in the arithmetic coder is a u8 for each byte
  pub(crate) type Prob = u8;
--
--pub(crate) const SEGMENT_ID_TREE: [i8; 6] = [2, 4, -0, -1, -2, -3];
  
+-pub(crate) const SEGMENT_ID_TREE: [i8; 6] = [2, 4, -0, -1, -2, -3];
+-
  // Section 11.2
  // Tree for determining the keyframe luma intra prediction modes:
-diff -ruN a/src/lossy/loop_filter.rs b/src/lossy/loop_filter.rs
---- a/src/lossy/loop_filter.rs	2006-07-24 10:21:28
-+++ b/src/lossy/loop_filter.rs	2026-12-25 01:57:04
+ pub(crate) const KEYFRAME_YMODE_TREE: [i8; 8] =
+diff --git a/src/lossy/loop_filter.rs b/src/lossy/loop_filter.rs
+index 36b9cf1..f3fed51 100644
+--- a/src/lossy/loop_filter.rs
++++ b/src/lossy/loop_filter.rs
 @@ -1,437 +1,218 @@
  //! Does loop filtering on webp lossy images
-+//!
-+//! An edge is filtered whole, 16 luma or 8 chroma samples at a time: no sample
-+//! along an edge depends on another, so every step is a loop over the edge that
-+//! compiles to vector instructions. All values fit 8 bits with saturation, as
-+//! the specification has it.
- 
+-
 -#[inline]
 -fn c(val: i32) -> i32 {
 -    val.clamp(-128, 127)
 -}
-+/// The eight samples across an edge, `p3 p2 p1 p0 | q0 q1 q2 q3`, for each of
-+/// 16 positions along it.
-+type Edge = [[u8; 16]; 8];
- 
+-
 -//unsigned to signed
 -#[inline]
 -fn u2s(val: u8) -> i32 {
 -    i32::from(val) - 128
-+/// What decides, at each position along an edge, whether and how to filter
-+/// (section 15.2 and 15.3 of the specification).
-+#[derive(Clone, Copy)]
-+pub(crate) struct Limits {
-+    pub(crate) hev_threshold: u8,
-+    pub(crate) interior_limit: u8,
-+    pub(crate) edge_limit: u8,
- }
- 
+-}
+-
 -//signed to unsigned
 -#[inline]
 -fn s2u(val: i32) -> u8 {
 -    (c(val) + 128) as u8
-+/// Unsigned sample to signed
-+#[inline(always)]
-+fn u2s(val: u8) -> i8 {
-+    (val ^ 0x80) as i8
- }
- 
+-}
+-
 -#[inline]
 -const fn diff(val1: u8, val2: u8) -> u8 {
 -    u8::abs_diff(val1, val2)
-+/// Signed sample to unsigned
-+#[inline(always)]
-+fn s2u(val: i8) -> u8 {
-+    val as u8 ^ 0x80
- }
- 
+-}
+-
 -/// Used in both the simple and normal filters described in 15.2 and 15.3
 -///
 -/// Adjusts the 2 middle pixels in a vertical loop filter
@@ -1501,12 +3139,8 @@ diff -ruN a/src/lossy/loop_filter.rs b/src/lossy/loop_filter.rs
 -    pixels[point - stride] = s2u(p0 + b);
 -
 -    a
-+/// All ones where `keep`, for masking a filter value.
-+#[inline(always)]
-+fn mask(keep: bool) -> i8 {
-+    -i8::from(keep)
- }
- 
+-}
+-
 -/// Used in both the simple and normal filters described in 15.2 and 15.3
 -///
 -/// Adjusts the 2 middle pixels in a horizontal loop filter
@@ -1529,16 +3163,8 @@ diff -ruN a/src/lossy/loop_filter.rs b/src/lossy/loop_filter.rs
 -    pixels[3] = s2u(p0 + b);
 -
 -    a
-+/// The simple filter's threshold, which the normal filter applies too.
-+#[inline(always)]
-+fn within_edge_limit([p1, p0, q0, q1]: [u8; 4], edge_limit: u8) -> bool {
-+    // A sum past 255 is past every limit, which are at most 193.
-+    let step = p0.abs_diff(q0);
-+    step.saturating_add(step)
-+        .saturating_add(p1.abs_diff(q1) / 2)
-+        <= edge_limit
- }
- 
+-}
+-
 -#[inline]
 -fn simple_threshold_vertical(
 -    filter_limit: i32,
@@ -1549,38 +3175,15 @@ diff -ruN a/src/lossy/loop_filter.rs b/src/lossy/loop_filter.rs
 -    i32::from(diff(pixels[point - stride], pixels[point])) * 2
 -        + i32::from(diff(pixels[point - 2 * stride], pixels[point + stride])) / 2
 -        <= filter_limit
-+/// `c(c(p1 - q1) + 3 * (q0 - p0))`, `outer` being the first term. Adding the
-+/// saturated step three times over saturates where the exact sum does.
-+#[inline(always)]
-+fn filter_value(outer: i8, p0: i8, q0: i8) -> i8 {
-+    let step = q0.saturating_sub(p0);
-+    outer
-+        .saturating_add(step)
-+        .saturating_add(step)
-+        .saturating_add(step)
- }
- 
+-}
+-
 -#[inline]
 -fn simple_threshold_horizontal(filter_limit: i32, pixels: &[u8]) -> bool {
 -    assert!(pixels.len() >= 6); // one bounds check up front eliminates all subsequent checks in this function
 -    i32::from(diff(pixels[3], pixels[4])) * 2 + i32::from(diff(pixels[2], pixels[5])) / 2
 -        <= filter_limit
-+/// The simple filter of section 15.2: adjusts the two samples at the edge.
-+#[inline(always)]
-+pub(crate) fn simple(edge: &mut Edge, limits: Limits) {
-+    let [_, _, p1s, p0s, q0s, q1s, _, _] = edge;
-+    for i in 0..16 {
-+        let on = mask(within_edge_limit(
-+            [p1s[i], p0s[i], q0s[i], q1s[i]],
-+            limits.edge_limit,
-+        ));
-+        let [p1, p0, q0, q1] = [p1s[i], p0s[i], q0s[i], q1s[i]].map(u2s);
-+        let w = filter_value(p1.saturating_sub(q1), p0, q0) & on;
-+        q0s[i] = s2u(q0.saturating_sub(w.saturating_add(4) >> 3));
-+        p0s[i] = s2u(p0.saturating_add(w.saturating_add(3) >> 3));
-+    }
- }
- 
+-}
+-
 -fn should_filter_vertical(
 -    interior_limit: u8,
 -    edge_limit: u8,
@@ -1598,6 +3201,103 @@ diff -ruN a/src/lossy/loop_filter.rs b/src/lossy/loop_filter.rs
 -        && diff(pixels[point + 3 * stride], pixels[point + 2 * stride]) <= interior_limit
 -        && diff(pixels[point + 2 * stride], pixels[point + stride]) <= interior_limit
 -        && diff(pixels[point + stride], pixels[point]) <= interior_limit
+-}
+-
+-fn should_filter_horizontal(interior_limit: u8, edge_limit: u8, pixels: &[u8]) -> bool {
+-    assert!(pixels.len() >= 8); // one bounds check up front eliminates all subsequent checks in this function
+-    simple_threshold_horizontal(i32::from(edge_limit), pixels)
+-        // this looks like an erroneous way to compute differences between 8 points, but isn't:
+-        // there are actually only 6 diff comparisons required as per the spec:
+-        // https://www.rfc-editor.org/rfc/rfc6386#section-20.6
+-        && diff(pixels[0], pixels[1]) <= interior_limit
+-        && diff(pixels[1], pixels[2]) <= interior_limit
+-        && diff(pixels[2], pixels[3]) <= interior_limit
+-        && diff(pixels[7], pixels[6]) <= interior_limit
+-        && diff(pixels[6], pixels[5]) <= interior_limit
+-        && diff(pixels[5], pixels[4]) <= interior_limit
+-}
+-
+-#[inline]
+-fn high_edge_variance_vertical(threshold: u8, pixels: &[u8], point: usize, stride: usize) -> bool {
+-    diff(pixels[point - 2 * stride], pixels[point - stride]) > threshold
+-        || diff(pixels[point + stride], pixels[point]) > threshold
++//!
++//! An edge is filtered whole, 16 luma or 8 chroma samples at a time: no sample
++//! along an edge depends on another, so every step is a loop over the edge that
++//! compiles to vector instructions. All values fit 8 bits with saturation, as
++//! the specification has it.
++
++/// The eight samples across an edge, `p3 p2 p1 p0 | q0 q1 q2 q3`, for each of
++/// 16 positions along it.
++type Edge = [[u8; 16]; 8];
++
++/// What decides, at each position along an edge, whether and how to filter
++/// (section 15.2 and 15.3 of the specification).
++#[derive(Clone, Copy)]
++pub(crate) struct Limits {
++    pub(crate) hev_threshold: u8,
++    pub(crate) interior_limit: u8,
++    pub(crate) edge_limit: u8,
++}
++
++/// Unsigned sample to signed
++#[inline(always)]
++fn u2s(val: u8) -> i8 {
++    (val ^ 0x80) as i8
++}
++
++/// Signed sample to unsigned
++#[inline(always)]
++fn s2u(val: i8) -> u8 {
++    val as u8 ^ 0x80
++}
++
++/// All ones where `keep`, for masking a filter value.
++#[inline(always)]
++fn mask(keep: bool) -> i8 {
++    -i8::from(keep)
++}
++
++/// The simple filter's threshold, which the normal filter applies too.
++#[inline(always)]
++fn within_edge_limit([p1, p0, q0, q1]: [u8; 4], edge_limit: u8) -> bool {
++    // A sum past 255 is past every limit, which are at most 193.
++    let step = p0.abs_diff(q0);
++    step.saturating_add(step)
++        .saturating_add(p1.abs_diff(q1) / 2)
++        <= edge_limit
++}
++
++/// `c(c(p1 - q1) + 3 * (q0 - p0))`, `outer` being the first term. Adding the
++/// saturated step three times over saturates where the exact sum does.
++#[inline(always)]
++fn filter_value(outer: i8, p0: i8, q0: i8) -> i8 {
++    let step = q0.saturating_sub(p0);
++    outer
++        .saturating_add(step)
++        .saturating_add(step)
++        .saturating_add(step)
++}
++
++/// The simple filter of section 15.2: adjusts the two samples at the edge.
++#[inline(always)]
++pub(crate) fn simple(edge: &mut Edge, limits: Limits) {
++    let [_, _, p1s, p0s, q0s, q1s, _, _] = edge;
++    for i in 0..16 {
++        let on = mask(within_edge_limit(
++            [p1s[i], p0s[i], q0s[i], q1s[i]],
++            limits.edge_limit,
++        ));
++        let [p1, p0, q0, q1] = [p1s[i], p0s[i], q0s[i], q1s[i]].map(u2s);
++        let w = filter_value(p1.saturating_sub(q1), p0, q0) & on;
++        q0s[i] = s2u(q0.saturating_sub(w.saturating_add(4) >> 3));
++        p0s[i] = s2u(p0.saturating_add(w.saturating_add(3) >> 3));
++    }
+ }
+ 
+-#[inline]
+-fn high_edge_variance_horizontal(threshold: u8, pixels: &[u8]) -> bool {
+-    diff(pixels[2], pixels[3]) > threshold || diff(pixels[5], pixels[4]) > threshold
 +/// Where the normal filter applies, and where the variance at the edge is high.
 +#[inline(always)]
 +fn normal_masks(edge: &Edge, limits: Limits) -> ([i8; 16], [i8; 16]) {
@@ -1615,20 +3315,8 @@ diff -ruN a/src/lossy/loop_filter.rs b/src/lossy/loop_filter.rs
 +        high_variance[i] = mask(inner > limits.hev_threshold);
 +    }
 +    (on, high_variance)
- }
- 
--fn should_filter_horizontal(interior_limit: u8, edge_limit: u8, pixels: &[u8]) -> bool {
--    assert!(pixels.len() >= 8); // one bounds check up front eliminates all subsequent checks in this function
--    simple_threshold_horizontal(i32::from(edge_limit), pixels)
--        // this looks like an erroneous way to compute differences between 8 points, but isn't:
--        // there are actually only 6 diff comparisons required as per the spec:
--        // https://www.rfc-editor.org/rfc/rfc6386#section-20.6
--        && diff(pixels[0], pixels[1]) <= interior_limit
--        && diff(pixels[1], pixels[2]) <= interior_limit
--        && diff(pixels[2], pixels[3]) <= interior_limit
--        && diff(pixels[7], pixels[6]) <= interior_limit
--        && diff(pixels[6], pixels[5]) <= interior_limit
--        && diff(pixels[5], pixels[4]) <= interior_limit
++}
++
 +/// The normal filter of section 15.3 at an edge between subblocks.
 +#[inline(always)]
 +pub(crate) fn subblock(edge: &mut Edge, limits: Limits) {
@@ -1647,30 +3335,6 @@ diff -ruN a/src/lossy/loop_filter.rs b/src/lossy/loop_filter.rs
 +    }
  }
  
--#[inline]
--fn high_edge_variance_vertical(threshold: u8, pixels: &[u8], point: usize, stride: usize) -> bool {
--    diff(pixels[point - 2 * stride], pixels[point - stride]) > threshold
--        || diff(pixels[point + stride], pixels[point]) > threshold
--}
-+/// The normal filter of section 15.3 at an edge between macroblocks.
-+#[inline(always)]
-+pub(crate) fn macroblock(edge: &mut Edge, limits: Limits) {
-+    let (on, high_variance) = normal_masks(edge, limits);
-+    let [_, p2s, p1s, p0s, q0s, q1s, q2s, _] = edge;
-+    for i in 0..16 {
-+        let [p2, p1, p0] = [p2s[i], p1s[i], p0s[i]].map(u2s);
-+        let [q0, q1, q2] = [q0s[i], q1s[i], q2s[i]].map(u2s);
-+        let w = filter_value(p1.saturating_sub(q1), p0, q0) & on[i];
- 
--#[inline]
--fn high_edge_variance_horizontal(threshold: u8, pixels: &[u8]) -> bool {
--    diff(pixels[2], pixels[3]) > threshold || diff(pixels[5], pixels[4]) > threshold
--}
-+        // Of these two filters one has the value and the other nothing.
-+        let sharp = w & high_variance[i];
-+        let flat = i16::from(w & !high_variance[i]);
-+        let taps = |weight: i16| ((weight * flat + 63) >> 7) as i8;
- 
 -/// Part of the simple filter described in 15.2 in the specification
 -///
 -/// Affects 4 pixels on an edge(2 each side)
@@ -1682,6 +3346,21 @@ diff -ruN a/src/lossy/loop_filter.rs b/src/lossy/loop_filter.rs
 -) {
 -    if simple_threshold_vertical(i32::from(edge_limit), pixels, point, stride) {
 -        common_adjust_vertical(true, pixels, point, stride);
++/// The normal filter of section 15.3 at an edge between macroblocks.
++#[inline(always)]
++pub(crate) fn macroblock(edge: &mut Edge, limits: Limits) {
++    let (on, high_variance) = normal_masks(edge, limits);
++    let [_, p2s, p1s, p0s, q0s, q1s, q2s, _] = edge;
++    for i in 0..16 {
++        let [p2, p1, p0] = [p2s[i], p1s[i], p0s[i]].map(u2s);
++        let [q0, q1, q2] = [q0s[i], q1s[i], q2s[i]].map(u2s);
++        let w = filter_value(p1.saturating_sub(q1), p0, q0) & on[i];
++
++        // Of these two filters one has the value and the other nothing.
++        let sharp = w & high_variance[i];
++        let flat = i16::from(w & !high_variance[i]);
++        let taps = |weight: i16| ((weight * flat + 63) >> 7) as i8;
++
 +        let near = taps(27);
 +        q0s[i] = s2u(q0.saturating_sub(near + (sharp.saturating_add(4) >> 3)));
 +        p0s[i] = s2u(p0.saturating_add(near + (sharp.saturating_add(3) >> 3)));
@@ -1713,30 +3392,10 @@ diff -ruN a/src/lossy/loop_filter.rs b/src/lossy/loop_filter.rs
 +        .zip(from.as_flattened().chunks_exact(2))
 +    {
 +        (*even, *odd) = (pair[0], pair[1]);
-     }
++    }
 +    to
- }
- 
--/// Part of the normal filter described in 15.3 in the specification
--///
--/// Filters on the 8 pixels on the edges between subblocks inside a macroblock
--pub(crate) fn subblock_filter_vertical(
--    hev_threshold: u8,
--    interior_limit: u8,
--    edge_limit: u8,
--    pixels: &mut [u8],
--    point: usize,
--    stride: usize,
--) {
--    if should_filter_vertical(interior_limit, edge_limit, pixels, point, stride) {
--        let hv = high_edge_variance_vertical(hev_threshold, pixels, point, stride);
--
--        let a = (common_adjust_vertical(hv, pixels, point, stride) + 1) >> 1;
--
--        if !hv {
--            pixels[point + stride] = s2u(u2s(pixels[point + stride]) - a);
--            pixels[point - 2 * stride] = s2u(u2s(pixels[point - 2 * stride]) + a);
--        }
++}
++
 +/// Undoes [`unzip`].
 +#[inline(always)]
 +fn zip(from: &Edge) -> Edge {
@@ -1755,20 +3414,47 @@ diff -ruN a/src/lossy/loop_filter.rs b/src/lossy/loop_filter.rs
 -/// Part of the normal filter described in 15.3 in the specification
 -///
 -/// Filters on the 8 pixels on the edges between subblocks inside a macroblock
--pub(crate) fn subblock_filter_horizontal(
+-pub(crate) fn subblock_filter_vertical(
 -    hev_threshold: u8,
 -    interior_limit: u8,
 -    edge_limit: u8,
 -    pixels: &mut [u8],
+-    point: usize,
 +/// Filters the vertical edge left of the 16 samples that start at `at` and lie
 +/// `stride` apart, in one plane or half of them in each of two.
 +#[inline(always)]
 +pub(crate) fn vertical_edge<const PLANES: usize>(
 +    planes: [&mut [u8]; PLANES],
 +    at: usize,
-+    stride: usize,
+     stride: usize,
 +    filter: impl FnOnce(&mut Edge),
  ) {
+-    if should_filter_vertical(interior_limit, edge_limit, pixels, point, stride) {
+-        let hv = high_edge_variance_vertical(hev_threshold, pixels, point, stride);
+-
+-        let a = (common_adjust_vertical(hv, pixels, point, stride) + 1) >> 1;
+-
+-        if !hv {
+-            pixels[point + stride] = s2u(u2s(pixels[point + stride]) - a);
+-            pixels[point - 2 * stride] = s2u(u2s(pixels[point - 2 * stride]) + a);
+-        }
++    let height = 16 / PLANES;
++    let across = planes.map(|plane| &mut plane[at - 4..][..(height - 1) * stride + 8]);
++    let mut rows = [[0; 16]; 8];
++    for (i, row) in rows.as_flattened_mut().chunks_exact_mut(8).enumerate() {
++        row.copy_from_slice(&across[i / height][i % height * stride..][..8]);
+     }
+-}
+-
+-/// Part of the normal filter described in 15.3 in the specification
+-///
+-/// Filters on the 8 pixels on the edges between subblocks inside a macroblock
+-pub(crate) fn subblock_filter_horizontal(
+-    hev_threshold: u8,
+-    interior_limit: u8,
+-    edge_limit: u8,
+-    pixels: &mut [u8],
+-) {
 -    if should_filter_horizontal(interior_limit, edge_limit, pixels) {
 -        let hv = high_edge_variance_horizontal(hev_threshold, pixels);
 -
@@ -1778,18 +3464,12 @@ diff -ruN a/src/lossy/loop_filter.rs b/src/lossy/loop_filter.rs
 -            pixels[5] = s2u(u2s(pixels[5]) - a);
 -            pixels[2] = s2u(u2s(pixels[2]) + a);
 -        }
-+    let height = 16 / PLANES;
-+    let across = planes.map(|plane| &mut plane[at - 4..][..(height - 1) * stride + 8]);
-+    let mut rows = [[0; 16]; 8];
-+    for (i, row) in rows.as_flattened_mut().chunks_exact_mut(8).enumerate() {
-+        row.copy_from_slice(&across[i / height][i % height * stride..][..8]);
-     }
 +    let mut edge = unzip(&unzip(&unzip(&rows)));
 +    filter(&mut edge);
 +    let rows = zip(&zip(&zip(&edge)));
 +    for (i, row) in rows.as_flattened().chunks_exact(8).enumerate() {
 +        across[i / height][i % height * stride..][..8].copy_from_slice(row);
-+    }
+     }
  }
  
 -/// Part of the normal filter described in 15.3 in the specification
@@ -1895,8 +3575,8 @@ diff -ruN a/src/lossy/loop_filter.rs b/src/lossy/loop_filter.rs
 +        for (samples, plane) in samples.chunks_exact(width).zip(&mut across) {
 +            plane[i * stride..][..width].copy_from_slice(samples);
          }
--    }
--}
+     }
+ }
 -
 -#[cfg(all(test, feature = "_benchmarks"))]
 -mod benches {
@@ -2037,12 +3717,13 @@ diff -ruN a/src/lossy/loop_filter.rs b/src/lossy/loop_filter.rs
 -                ))
 -            }
 -        });
-     }
- }
-diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
---- a/src/lossy/mod.rs	2006-07-24 10:21:28
-+++ b/src/lossy/mod.rs	2026-12-25 01:57:04
-@@ -6,7 +6,7 @@
+-    }
+-}
+diff --git a/src/lossy/mod.rs b/src/lossy/mod.rs
+index 2e79d7e..280a835 100644
+--- a/src/lossy/mod.rs
++++ b/src/lossy/mod.rs
+@@ -6,10 +6,12 @@ use crate::decoder::{DecodingError, UpsamplingMethod};
  use common::*;
  use prediction::*;
  
@@ -2051,7 +3732,12 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
  
  mod arithmetic_decoder;
  mod arithmetic_encoder;
-@@ -17,98 +17,6 @@
++#[cfg(target_arch = "x86_64")]
++mod avx2;
+ mod common;
+ pub(crate) mod encoder;
+ mod loop_filter;
+@@ -17,98 +19,6 @@ mod prediction;
  mod transform;
  mod yuv;
  
@@ -2150,7 +3836,7 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
  #[derive(Default, Clone, Copy)]
  struct MacroBlock {
      bpred: [IntraMode; 16],
-@@ -270,8 +178,8 @@
+@@ -270,8 +180,8 @@ pub struct Vp8Decoder<R> {
      partitions: [ArithmeticDecoder; 8],
      num_partitions: u8,
  
@@ -2161,7 +3847,7 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
  
      // Section 9.11
      prob_skip_false: Option<Prob>,
-@@ -329,8 +237,8 @@
+@@ -329,8 +239,8 @@ impl<R: Read> Vp8Decoder<R> {
  
              num_partitions: 1,
  
@@ -2172,7 +3858,7 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
  
              // Section 9.11
              prob_skip_false: None,
-@@ -351,18 +259,22 @@
+@@ -351,18 +261,22 @@ impl<R: Read> Vp8Decoder<R> {
  
      fn update_token_probabilities(&mut self) -> Result<(), DecodingError> {
          let mut res = self.b.start_accumulated_result();
@@ -2196,7 +3882,7 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
          self.b.check(res, ())
      }
  
-@@ -377,7 +289,7 @@
+@@ -377,7 +291,7 @@ impl<R: Read> Vp8Decoder<R> {
                      .expect("Reading from &[u8] can't fail and the chunk is complete");
  
                  let size = size as usize;
@@ -2205,7 +3891,7 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
                  let bytes: &mut [u8] = buf.as_mut_slice().as_flattened_mut();
                  self.r.read_exact(&mut bytes[..size])?;
                  self.partitions[i].init(buf, size)?;
-@@ -387,7 +299,7 @@
+@@ -387,7 +301,7 @@ impl<R: Read> Vp8Decoder<R> {
          let mut buf = Vec::new();
          self.r.read_to_end(&mut buf)?;
          let size = buf.len();
@@ -2214,7 +3900,7 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
          chunks.as_mut_slice().as_flattened_mut()[..size].copy_from_slice(&buf);
          self.partitions[n - 1].init(chunks, size)?;
  
-@@ -500,7 +412,7 @@
+@@ -500,7 +414,7 @@ impl<R: Read> Vp8Decoder<R> {
                  } else {
                      255
                  };
@@ -2223,7 +3909,7 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
              }
          }
  
-@@ -559,7 +471,7 @@
+@@ -559,7 +473,7 @@ impl<R: Read> Vp8Decoder<R> {
          self.left_border_v = vec![129u8; 1 + 8];
  
          let size = first_partition_size as usize;
@@ -2232,9 +3918,11 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
          let bytes: &mut [u8] = buf.as_mut_slice().as_flattened_mut();
          self.r.read_exact(&mut bytes[..size])?;
  
-@@ -613,64 +525,30 @@
+@@ -612,65 +526,32 @@ impl<R: Read> Vp8Decoder<R> {
+         Ok(())
      }
  
++    #[cfg_attr(target_arch = "x86_64", inline(always))]
      fn read_macroblock_header(&mut self, mbx: usize) -> Result<MacroBlock, DecodingError> {
 -        let mut mb = MacroBlock::default();
 -        let mut res = self.b.start_accumulated_result();
@@ -2242,18 +3930,18 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
 -        if self.segments_enabled && self.segments_update_map {
 -            mb.segmentid =
 -                (self.b.read_with_tree(&self.segment_tree_nodes)).or_accumulate(&mut res) as u8;
+-        };
+-
+-        mb.coeffs_skipped = if let Some(prob) = self.prob_skip_false {
+-            self.b.read_bool(prob).or_accumulate(&mut res)
+-        } else {
+-            false
 +        let probs = HeaderProbs {
 +            segment: (self.segments_enabled && self.segments_update_map)
 +                .then_some(self.segment_probs),
 +            skip_false: self.prob_skip_false,
          };
  
--        mb.coeffs_skipped = if let Some(prob) = self.prob_skip_false {
--            self.b.read_bool(prob).or_accumulate(&mut res)
--        } else {
--            false
--        };
--
 -        // intra prediction
 -        let luma = (self.b.read_with_tree(&KEYFRAME_YMODE_NODES)).or_accumulate(&mut res);
 -        mb.luma_mode =
@@ -2313,7 +4001,7 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
          let stride = 1usize + 16 + 4;
          let mw = self.mbwidth as usize;
          let mut ws = create_border_luma(mbx, mby, mw, &self.top_border_y, &self.left_border_y);
-@@ -680,19 +558,17 @@
+@@ -680,19 +561,17 @@ impl<R: Read> Vp8Decoder<R> {
              LumaMode::H => predict_hpred(&mut ws, 16, 1, 1, stride),
              LumaMode::TM => predict_tmpred(&mut ws, 16, 1, 1, stride),
              LumaMode::DC => predict_dcpred(&mut ws, 16, stride, mby != 0, mbx != 0),
@@ -2335,7 +4023,7 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
                  }
              }
          }
-@@ -720,7 +596,13 @@
+@@ -720,7 +599,13 @@ impl<R: Read> Vp8Decoder<R> {
          }
      }
  
@@ -2350,7 +4038,7 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
          let stride = 1usize + 8;
  
          let mw = self.mbwidth as usize;
-@@ -751,15 +633,10 @@
+@@ -751,15 +636,10 @@ impl<R: Read> Vp8Decoder<R> {
          for y in 0usize..2 {
              for x in 0usize..2 {
                  let i = x + y * 2;
@@ -2368,7 +4056,7 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
              }
          }
  
-@@ -782,409 +659,151 @@
+@@ -782,409 +662,152 @@ impl<R: Read> Vp8Decoder<R> {
          }
      }
  
@@ -2461,6 +4149,7 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
 -        decoder.check(res, has_coefficients)
 -    }
 -
++    #[cfg_attr(target_arch = "x86_64", inline(always))]
      fn read_residual_data(
          &mut self,
          mb: &mut MacroBlock,
@@ -2475,6 +4164,18 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
 -        } else {
 -            Plane::Y2
 -        };
+-
+-        if plane == Plane::Y2 {
+-            let complexity = self.top[mbx].complexity[0] + self.left.complexity[0];
+-            let mut block = [0i32; 16];
+-            let dcq = self.segment[sindex].y2dc;
+-            let acq = self.segment[sindex].y2ac;
+-            let n = self.read_coefficients(&mut block, p, plane, complexity as usize, dcq, acq)?;
+-
+-            self.left.complexity[0] = if n { 1 } else { 0 };
+-            self.top[mbx].complexity[0] = if n { 1 } else { 0 };
+-
+-            transform::iwht4x4(&mut block);
 +        let segment = &self.segment[usize::from(mb.segmentid)];
 +        let quantizers = [
 +            [segment.y2dc, segment.y2ac],
@@ -2485,42 +4186,12 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
 +        let has_y2 = mb.luma_mode != LumaMode::B;
 +        let mut y2 = [0i32; 16];
  
--        if plane == Plane::Y2 {
--            let complexity = self.top[mbx].complexity[0] + self.left.complexity[0];
--            let mut block = [0i32; 16];
--            let dcq = self.segment[sindex].y2dc;
--            let acq = self.segment[sindex].y2ac;
--            let n = self.read_coefficients(&mut block, p, plane, complexity as usize, dcq, acq)?;
-+        let decoder = &mut self.partitions[p];
-+        let mut res = decoder.start_accumulated_result();
-+        let read = decoder.read_residue(
-+            &mut blocks,
-+            has_y2.then_some(&mut y2),
-+            &self.token_probs,
-+            quantizers,
-+            [self.top[mbx].complexity, self.left.complexity],
-+        );
-+        let (mut not_zero, [above, left]) = read.or_accumulate(&mut res);
-+        self.top[mbx].complexity = above;
-+        self.left.complexity = left;
-+        decoder.check(res, ())?;
- 
--            self.left.complexity[0] = if n { 1 } else { 0 };
--            self.top[mbx].complexity[0] = if n { 1 } else { 0 };
--
--            transform::iwht4x4(&mut block);
--
 -            for k in 0usize..16 {
 -                blocks[16 * k] = block[k];
-+        if has_y2 {
-+            transform::iwht4x4(&mut y2);
-+            for (k, dc) in y2.into_iter().enumerate() {
-+                blocks[16 * k] = dc;
-+                not_zero |= u32::from(dc != 0) << k;
-             }
+-            }
 -
 -            plane = Plane::YCoeff1;
-         }
+-        }
 -
 -        for y in 0usize..4 {
 -            let mut left = self.left.complexity[y + 1];
@@ -2578,6 +4249,27 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
 -        }
 -
 -        Ok(blocks)
++        let decoder = &mut self.partitions[p];
++        let mut res = decoder.start_accumulated_result();
++        let read = decoder.read_residue(
++            &mut blocks,
++            has_y2.then_some(&mut y2),
++            &self.token_probs,
++            quantizers,
++            [self.top[mbx].complexity, self.left.complexity],
++        );
++        let (mut not_zero, [above, left]) = read.or_accumulate(&mut res);
++        self.top[mbx].complexity = above;
++        self.left.complexity = left;
++        decoder.check(res, ())?;
++
++        if has_y2 {
++            transform::iwht4x4(&mut y2);
++            for (k, dc) in y2.into_iter().enumerate() {
++                blocks[16 * k] = dc;
++                not_zero |= u32::from(dc != 0) << k;
++            }
++        }
 +        mb.non_zero_dct = not_zero != 0;
 +        Ok(Residue { blocks, not_zero })
      }
@@ -2792,11 +4484,7 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
 -                        for x in 0..16 {
 -                            let y0 = mby * 16 + y;
 -                            let x0 = mbx * 16 + x;
-+        let chroma_w = self.mbwidth as usize * 8;
-+        let chroma = (mby * chroma_w + mbx) * 8;
-+        // The two chroma planes are filtered alike, so as one.
-+        let (ubuf, vbuf) = (&mut self.frame.ubuf[..], &mut self.frame.vbuf[..]);
- 
+-
 -                            loop_filter::simple_segment_vertical(
 -                                sub_bedge_limit,
 -                                &mut self.frame.ybuf[..],
@@ -2821,7 +4509,11 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
 -                            );
 -                        }
 -                    }
--
++        let chroma_w = self.mbwidth as usize * 8;
++        let chroma = (mby * chroma_w + mbx) * 8;
++        // The two chroma planes are filtered alike, so as one.
++        let (ubuf, vbuf) = (&mut self.frame.ubuf[..], &mut self.frame.vbuf[..]);
+ 
 -                    for x in 0..8 {
 -                        let y0 = mby * 8 + 4;
 -                        let x0 = mbx * 8 + x;
@@ -2855,8 +4547,8 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
 +                vertical_edge([&mut *ybuf], luma + x, luma_w, |e| {
 +                    subblock(e, between_subblocks)
 +                });
-             }
-         }
++            }
++        }
 +        if mby > 0 {
 +            horizontal_edge([&mut *ybuf], luma, luma_w, |e| {
 +                macroblock(e, between_macroblocks)
@@ -2866,8 +4558,8 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
 +            for y in [4, 8, 12] {
 +                let at = luma + y * luma_w;
 +                horizontal_edge([&mut *ybuf], at, luma_w, |e| subblock(e, between_subblocks));
-+            }
-+        }
+             }
+         }
 +        if mbx > 0 {
 +            vertical_edge([&mut *ubuf, &mut *vbuf], chroma, chroma_w, |e| {
 +                macroblock(e, between_macroblocks)
@@ -2892,7 +4584,18 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
      }
  
      //return values are the filter level, interior limit and hev threshold
-@@ -1258,7 +877,7 @@
+@@ -1245,6 +868,10 @@ impl<R: Read> Vp8Decoder<R> {
+ 
+     /// Decodes the current frame
+     pub fn decode_frame(r: R) -> Result<Frame, DecodingError> {
++        #[cfg(target_arch = "x86_64")]
++        if avx2::is_supported() {
++            return avx2::decode_frame(r);
++        }
+         let decoder = Self::new(r);
+         decoder.decode_frame_()
+     }
+@@ -1258,7 +885,7 @@ impl<R: Read> Vp8Decoder<R> {
  
              for mbx in 0..self.mbwidth as usize {
                  let mut mb = self.read_macroblock_header(mbx)?;
@@ -2901,7 +4604,7 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
                      self.read_residual_data(&mut mb, mbx, p)?
                  } else {
                      if mb.luma_mode != LumaMode::B {
-@@ -1271,11 +890,14 @@
+@@ -1271,11 +898,14 @@ impl<R: Read> Vp8Decoder<R> {
                          self.top[mbx].complexity[i] = 0;
                      }
  
@@ -2919,9 +4622,10 @@ diff -ruN a/src/lossy/mod.rs b/src/lossy/mod.rs
  
                  self.macroblocks.push(mb);
              }
-diff -ruN a/src/lossy/prediction.rs b/src/lossy/prediction.rs
---- a/src/lossy/prediction.rs	2006-07-24 10:21:28
-+++ b/src/lossy/prediction.rs	2026-12-25 01:57:04
+diff --git a/src/lossy/prediction.rs b/src/lossy/prediction.rs
+index f41a6af..858c0e5 100644
+--- a/src/lossy/prediction.rs
++++ b/src/lossy/prediction.rs
 @@ -3,6 +3,7 @@
  //! Functions for doing prediction and for setting up buffers for prediction
  
@@ -2930,7 +4634,7 @@ diff -ruN a/src/lossy/prediction.rs b/src/lossy/prediction.rs
  
  /// Luma prediction block includes the 1 pixel border to the left and on top
  /// as well as 4 pixels to the top right of the block
-@@ -146,6 +147,33 @@
+@@ -146,6 +147,33 @@ pub(crate) fn add_residue(
      }
  }
  
@@ -2964,7 +4668,7 @@ diff -ruN a/src/lossy/prediction.rs b/src/lossy/prediction.rs
  fn avg3(left: u8, this: u8, right: u8) -> u8 {
      let avg = (u16::from(left) + 2 * u16::from(this) + u16::from(right) + 2) >> 2;
      avg as u8
-@@ -156,7 +184,12 @@
+@@ -156,7 +184,12 @@ fn avg2(this: u8, right: u8) -> u8 {
      avg as u8
  }
  
@@ -2978,7 +4682,7 @@ diff -ruN a/src/lossy/prediction.rs b/src/lossy/prediction.rs
      for sby in 0usize..4 {
          for sbx in 0usize..4 {
              let i = sbx + sby * 4;
-@@ -176,8 +209,7 @@
+@@ -176,8 +209,7 @@ pub(crate) fn predict_4x4(ws: &mut [u8], stride: usize, modes: &[IntraMode], res
                  IntraMode::HU => predict_bhupred(ws, x0, y0, stride),
              }
  
@@ -2988,7 +4692,7 @@ diff -ruN a/src/lossy/prediction.rs b/src/lossy/prediction.rs
          }
      }
  }
-@@ -523,7 +555,10 @@
+@@ -523,7 +555,10 @@ mod benches {
      fn bench_predict_4x4(b: &mut Bencher) {
          let mut v = black_box(make_sample_image());
  
@@ -3000,7 +4704,7 @@ diff -ruN a/src/lossy/prediction.rs b/src/lossy/prediction.rs
          let modes = [
              IntraMode::TM,
              IntraMode::VE,
-@@ -544,7 +579,7 @@
+@@ -544,7 +579,7 @@ mod benches {
          ];
  
          b.iter(|| {
@@ -3009,9 +4713,10 @@ diff -ruN a/src/lossy/prediction.rs b/src/lossy/prediction.rs
          });
      }
  
-diff -ruN a/src/lossy/transform.rs b/src/lossy/transform.rs
---- a/src/lossy/transform.rs	2006-07-24 10:21:28
-+++ b/src/lossy/transform.rs	2026-12-25 00:34:27
+diff --git a/src/lossy/transform.rs b/src/lossy/transform.rs
+index 0f3e2e3..99b3cc8 100644
+--- a/src/lossy/transform.rs
++++ b/src/lossy/transform.rs
 @@ -1,52 +1,62 @@
 +use std::ops::{Add, Mul, Shr, Sub};
 +
@@ -3067,6 +4772,19 @@ diff -ruN a/src/lossy/transform.rs b/src/lossy/transform.rs
 -    for i in 0usize..4 {
 -        let a1 = fetch(block, 4 * i) + fetch(block, 4 * i + 2);
 -        let b1 = fetch(block, 4 * i) - fetch(block, 4 * i + 2);
+-
+-        let t1 = (fetch(block, 4 * i + 1) * CONST2) >> 16;
+-        let t2 = fetch(block, 4 * i + 3) + ((fetch(block, 4 * i + 3) * CONST1) >> 16);
+-        let c1 = t1 - t2;
+-
+-        let t1 = fetch(block, 4 * i + 1) + ((fetch(block, 4 * i + 1) * CONST1) >> 16);
+-        let t2 = (fetch(block, 4 * i + 3) * CONST2) >> 16;
+-        let d1 = t1 + t2;
+-
+-        block[4 * i] = ((a1 + d1 + 4) >> 3) as i32;
+-        block[4 * i + 3] = ((a1 - d1 + 4) >> 3) as i32;
+-        block[4 * i + 1] = ((b1 + c1 + 4) >> 3) as i32;
+-        block[4 * i + 2] = ((b1 - c1 + 4) >> 3) as i32;
 +/// [`idct4x4`] with its intermediate values in a `T`.
 +#[inline(always)]
 +fn idct4x4_in<T>(block: &mut [i32; 16])
@@ -3092,19 +4810,7 @@ diff -ruN a/src/lossy/transform.rs b/src/lossy/transform.rs
 +        out
 +    };
 +    let transposed = |m: [[T; 4]; 4]| [0, 1, 2, 3].map(|i| [m[0][i], m[1][i], m[2][i], m[3][i]]);
- 
--        let t1 = (fetch(block, 4 * i + 1) * CONST2) >> 16;
--        let t2 = fetch(block, 4 * i + 3) + ((fetch(block, 4 * i + 3) * CONST1) >> 16);
--        let c1 = t1 - t2;
--
--        let t1 = fetch(block, 4 * i + 1) + ((fetch(block, 4 * i + 1) * CONST1) >> 16);
--        let t2 = (fetch(block, 4 * i + 3) * CONST2) >> 16;
--        let d1 = t1 + t2;
--
--        block[4 * i] = ((a1 + d1 + 4) >> 3) as i32;
--        block[4 * i + 3] = ((a1 - d1 + 4) >> 3) as i32;
--        block[4 * i + 1] = ((b1 + c1 + 4) >> 3) as i32;
--        block[4 * i + 2] = ((b1 - c1 + 4) >> 3) as i32;
++
 +    let rows = [0, 4, 8, 12].map(|i| [block[i], block[i + 1], block[i + 2], block[i + 3]].map(T::from));
 +    let columns = transposed(pass(rows, T::from(0)));
 +    let rows = transposed(pass(columns, T::from(4)));
@@ -3115,9 +4821,10 @@ diff -ruN a/src/lossy/transform.rs b/src/lossy/transform.rs
      }
  }
  
-diff -ruN a/src/lossy/yuv.rs b/src/lossy/yuv.rs
---- a/src/lossy/yuv.rs	2006-07-24 10:21:28
-+++ b/src/lossy/yuv.rs	2026-12-25 00:34:27
+diff --git a/src/lossy/yuv.rs b/src/lossy/yuv.rs
+index 71177b4..eb04d20 100644
+--- a/src/lossy/yuv.rs
++++ b/src/lossy/yuv.rs
 @@ -26,48 +26,36 @@
  //! would be (9*u0 + 3*u1 + 3*u2 + u3 + 8) / 16 and similar for the other pixels
  //! The edges are mirrored, so for the pixel 1 down and 0 from the left it uses (9*u0 + 3*u2 + 3*u0 + u2 + 8) / 16
@@ -3183,7 +4890,7 @@ diff -ruN a/src/lossy/yuv.rs b/src/lossy/yuv.rs
  }
  
  /// Fills an rgb buffer with the image from the yuv buffers
-@@ -85,190 +73,76 @@
+@@ -85,195 +73,90 @@ pub(crate) fn fill_rgb_buffer_fancy<const BPP: usize>(
      // buffer width is always even so don't need to do div_ceil
      let chroma_buffer_width = buffer_width / 2;
      let chroma_width = width.div_ceil(2);
@@ -3232,24 +4939,7 @@ diff -ruN a/src/lossy/yuv.rs b/src/lossy/yuv.rs
 -            &v_row_2[..chroma_width],
 -            &v_row_1[..chroma_width],
 -        );
-+    let (mut u_row, mut v_row) = (vec![0; width], vec![0; width]);
-+    let rows = buffer
-+        .chunks_exact_mut(width * BPP)
-+        .zip(y_buffer.chunks_exact(buffer_width));
-+    for (row, (rgb, y_row)) in rows.enumerate() {
-+        // A row lies nearer to one chroma row than to the next one, below an
-+        // odd row and above an even one. The edge rows are repeated.
-+        let near = row / 2;
-+        let far = match row % 2 {
-+            0 => near.saturating_sub(1),
-+            _ => (near + 1).min(last_chroma_row),
-+        };
-+        for (out, plane) in [(&mut u_row, u_buffer), (&mut v_row, v_buffer)] {
-+            let chroma_row = |row| &plane[row * chroma_buffer_width..][..chroma_width];
-+            upsample_row_fancy(out, chroma_row(near), chroma_row(far));
-+        }
-+        fill_row::<BPP>(rgb, &y_row[..width], &u_row, &v_row);
-     }
+-    }
 -
 -    let final_row_buffer = main_row_chunks.into_remainder();
 -
@@ -3269,8 +4959,8 @@ diff -ruN a/src/lossy/yuv.rs b/src/lossy/yuv.rs
 -            &final_v_row[..chroma_width],
 -        );
 -    }
- }
- 
+-}
+-
 -/// Fills a row with the fancy interpolation as detailed
 -fn fill_row_fancy_with_2_uv_rows<const BPP: usize>(
 -    row_buffer: &mut [u8],
@@ -3288,16 +4978,7 @@ diff -ruN a/src/lossy/yuv.rs b/src/lossy/yuv.rs
 -        let u_value = get_fancy_chroma_value(u_row_1[0], u_row_1[0], u_row_2[0], u_row_2[0]);
 -        let v_value = get_fancy_chroma_value(v_row_1[0], v_row_1[0], v_row_2[0], v_row_2[0]);
 -        set_pixel(rgb1, y_value, u_value, v_value);
-+/// Upsamples a chroma row with the fancy interpolation as detailed
-+fn upsample_row_fancy(out: &mut [u8], near: &[u8], far: &[u8]) {
-+    // the first sample, and the last one of an even row, have no neighbor to
-+    // the side
-+    let edge = |i: usize| get_fancy_chroma_value(near[i], near[i], far[i], far[i]);
-+    let last = near.len() - 1;
-+    out[0] = edge(0);
-+    if out.len() % 2 == 0 {
-+        out[2 * last + 1] = edge(last);
-     }
+-    }
 -
 -    let rest_row_buffer = &mut row_buffer[BPP..];
 -    let rest_y_row = &y_row[1..];
@@ -3312,29 +4993,45 @@ diff -ruN a/src/lossy/yuv.rs b/src/lossy/yuv.rs
 -        .zip(u_row_2.windows(2))
 -        .zip(v_row_1.windows(2))
 -        .zip(v_row_2.windows(2))
-+    for ((out, near), far) in out[1..]
-+        .chunks_exact_mut(2)
-+        .zip(near.windows(2))
-+        .zip(far.windows(2))
-     {
--        {
+-    {
++    let (mut u_row, mut v_row) = (vec![0; width], vec![0; width]);
++    let rows = buffer
++        .chunks_exact_mut(width * BPP)
++        .zip(y_buffer.chunks_exact(buffer_width));
++    for (row, (rgb, y_row)) in rows.enumerate() {
++        // A row lies nearer to one chroma row than to the next one, below an
++        // odd row and above an even one. The edge rows are repeated.
++        let near = row / 2;
++        let far = match row % 2 {
++            0 => near.saturating_sub(1),
++            _ => (near + 1).min(last_chroma_row),
++        };
++        #[cfg(target_arch = "x86_64")]
+         {
 -            let rgb1 = &mut rgb[0..3];
 -            let y_value = y_val[0];
 -            // first pixel uses the first u/v as the main one
 -            let u_value = get_fancy_chroma_value(u_val_1[0], u_val_1[1], u_val_2[0], u_val_2[1]);
 -            let v_value = get_fancy_chroma_value(v_val_1[0], v_val_1[1], v_val_2[0], v_val_2[1]);
 -            set_pixel(rgb1, y_value, u_value, v_value);
--        }
++            let [u, v] = [u_buffer, v_buffer].map(|plane| {
++                [near, far].map(|row| &plane[row * chroma_buffer_width..][..chroma_width])
++            });
++            if super::avx2::colour::fill_row::<BPP>(rgb, &y_row[..width], u, v) {
++                continue;
++            }
+         }
 -        {
 -            let rgb2 = &mut rgb[BPP..];
 -            let y_value = y_val[1];
 -            let u_value = get_fancy_chroma_value(u_val_1[1], u_val_1[0], u_val_2[1], u_val_2[0]);
 -            let v_value = get_fancy_chroma_value(v_val_1[1], v_val_1[0], v_val_2[1], v_val_2[0]);
 -            set_pixel(rgb2, y_value, u_value, v_value);
--        }
-+        out[0] = get_fancy_chroma_value(near[0], near[1], far[0], far[1]);
-+        out[1] = get_fancy_chroma_value(near[1], near[0], far[1], far[0]);
-     }
++        for (out, plane) in [(&mut u_row, u_buffer), (&mut v_row, v_buffer)] {
++            let chroma_row = |row| &plane[row * chroma_buffer_width..][..chroma_width];
++            upsample_row_fancy(out, chroma_row(near), chroma_row(far));
+         }
+-    }
 -
 -    let final_pixel = main_row_chunks.into_remainder();
 -    let final_y = main_y_chunks.remainder();
@@ -3351,7 +5048,8 @@ diff -ruN a/src/lossy/yuv.rs b/src/lossy/yuv.rs
 -        let u_value = get_fancy_chroma_value(final_u_1, final_u_1, final_u_2, final_u_2);
 -        let v_value = get_fancy_chroma_value(final_v_1, final_v_1, final_v_2, final_v_2);
 -        set_pixel(rgb1, *y_value, u_value, v_value);
--    }
++        fill_row::<BPP>(rgb, &y_row[..width], &u_row, &v_row);
+     }
  }
  
 -fn fill_row_fancy_with_1_uv_row<const BPP: usize>(
@@ -3361,8 +5059,42 @@ diff -ruN a/src/lossy/yuv.rs b/src/lossy/yuv.rs
 -    v_row: &[u8],
 -) {
 -    // doing left pixel first
++/// Upsamples a chroma row with the fancy interpolation as detailed
++pub(super) fn upsample_row_fancy(out: &mut [u8], near: &[u8], far: &[u8]) {
++    // the first sample, and the last one of an even row, have no neighbor to
++    // the side
++    let edge = |i: usize| get_fancy_chroma_value(near[i], near[i], far[i], far[i]);
++    let last = near.len() - 1;
++    out[0] = edge(0);
++    if out.len() % 2 == 0 {
++        out[2 * last + 1] = edge(last);
++    }
++    for ((out, near), far) in out[1..]
++        .chunks_exact_mut(2)
++        .zip(near.windows(2))
++        .zip(far.windows(2))
+     {
+-        let rgb1 = &mut row_buffer[0..3];
+-        let y_value = y_row[0];
+-
+-        let u_value = u_row[0];
+-        let v_value = v_row[0];
+-        set_pixel(rgb1, y_value, u_value, v_value);
++        out[0] = get_fancy_chroma_value(near[0], near[1], far[0], far[1]);
++        out[1] = get_fancy_chroma_value(near[1], near[0], far[1], far[0]);
+     }
++}
+ 
+-    // two pixels at a time since they share the same u/v value
+-    let mut main_row_chunks = row_buffer[BPP..].chunks_exact_mut(BPP * 2);
+-    let mut main_y_row_chunks = y_row[1..].chunks_exact(2);
+-
+-    for (((rgb, y_val), u_val), v_val) in (&mut main_row_chunks)
+-        .zip(&mut main_y_row_chunks)
+-        .zip(u_row.windows(2))
+-        .zip(v_row.windows(2))
 +/// Converts a row with as many u and v values as it has pixels
-+fn fill_row<const BPP: usize>(rgb: &mut [u8], y_row: &[u8], u_row: &[u8], v_row: &[u8]) {
++pub(super) fn fill_row<const BPP: usize>(rgb: &mut [u8], y_row: &[u8], u_row: &[u8], v_row: &[u8]) {
 +    const LANES: usize = 16;
 +    let mut chunks = rgb.chunks_exact_mut(BPP * LANES);
 +    let mut y_chunks = y_row.chunks_exact(LANES);
@@ -3373,23 +5105,6 @@ diff -ruN a/src/lossy/yuv.rs b/src/lossy/yuv.rs
 +        .zip(&mut u_chunks)
 +        .zip(&mut v_chunks)
      {
--        let rgb1 = &mut row_buffer[0..3];
--        let y_value = y_row[0];
--
--        let u_value = u_row[0];
--        let v_value = v_row[0];
--        set_pixel(rgb1, y_value, u_value, v_value);
--    }
--
--    // two pixels at a time since they share the same u/v value
--    let mut main_row_chunks = row_buffer[BPP..].chunks_exact_mut(BPP * 2);
--    let mut main_y_row_chunks = y_row[1..].chunks_exact(2);
--
--    for (((rgb, y_val), u_val), v_val) in (&mut main_row_chunks)
--        .zip(&mut main_y_row_chunks)
--        .zip(u_row.windows(2))
--        .zip(v_row.windows(2))
--    {
 -        {
 -            let rgb1 = &mut rgb[0..3];
 -            let y_value = y_val[0];
@@ -3431,3 +5146,18 @@ diff -ruN a/src/lossy/yuv.rs b/src/lossy/yuv.rs
      }
  }
  
+ #[inline]
+-fn get_fancy_chroma_value(main: u8, secondary1: u8, secondary2: u8, tertiary: u8) -> u8 {
++pub(super) fn get_fancy_chroma_value(main: u8, secondary1: u8, secondary2: u8, tertiary: u8) -> u8 {
+     let val0 = u16::from(main);
+     let val1 = u16::from(secondary1);
+     let val2 = u16::from(secondary2);
+@@ -282,7 +165,7 @@ fn get_fancy_chroma_value(main: u8, secondary1: u8, secondary2: u8, tertiary: u8
+ }
+ 
+ #[inline]
+-fn set_pixel(rgb: &mut [u8], y: u8, u: u8, v: u8) {
++pub(super) fn set_pixel(rgb: &mut [u8], y: u8, u: u8, v: u8) {
+     rgb[0] = yuv_to_r(y, v);
+     rgb[1] = yuv_to_g(y, u, v);
+     rgb[2] = yuv_to_b(y, u);

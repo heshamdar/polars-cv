@@ -87,6 +87,15 @@ pub(crate) fn fill_rgb_buffer_fancy<const BPP: usize>(
             0 => near.saturating_sub(1),
             _ => (near + 1).min(last_chroma_row),
         };
+        #[cfg(target_arch = "x86_64")]
+        {
+            let [u, v] = [u_buffer, v_buffer].map(|plane| {
+                [near, far].map(|row| &plane[row * chroma_buffer_width..][..chroma_width])
+            });
+            if super::avx2::colour::fill_row::<BPP>(rgb, &y_row[..width], u, v) {
+                continue;
+            }
+        }
         for (out, plane) in [(&mut u_row, u_buffer), (&mut v_row, v_buffer)] {
             let chroma_row = |row| &plane[row * chroma_buffer_width..][..chroma_width];
             upsample_row_fancy(out, chroma_row(near), chroma_row(far));
@@ -96,7 +105,7 @@ pub(crate) fn fill_rgb_buffer_fancy<const BPP: usize>(
 }
 
 /// Upsamples a chroma row with the fancy interpolation as detailed
-fn upsample_row_fancy(out: &mut [u8], near: &[u8], far: &[u8]) {
+pub(super) fn upsample_row_fancy(out: &mut [u8], near: &[u8], far: &[u8]) {
     // the first sample, and the last one of an even row, have no neighbor to
     // the side
     let edge = |i: usize| get_fancy_chroma_value(near[i], near[i], far[i], far[i]);
@@ -116,7 +125,7 @@ fn upsample_row_fancy(out: &mut [u8], near: &[u8], far: &[u8]) {
 }
 
 /// Converts a row with as many u and v values as it has pixels
-fn fill_row<const BPP: usize>(rgb: &mut [u8], y_row: &[u8], u_row: &[u8], v_row: &[u8]) {
+pub(super) fn fill_row<const BPP: usize>(rgb: &mut [u8], y_row: &[u8], u_row: &[u8], v_row: &[u8]) {
     const LANES: usize = 16;
     let mut chunks = rgb.chunks_exact_mut(BPP * LANES);
     let mut y_chunks = y_row.chunks_exact(LANES);
@@ -147,7 +156,7 @@ fn fill_row<const BPP: usize>(rgb: &mut [u8], y_row: &[u8], u_row: &[u8], v_row:
 }
 
 #[inline]
-fn get_fancy_chroma_value(main: u8, secondary1: u8, secondary2: u8, tertiary: u8) -> u8 {
+pub(super) fn get_fancy_chroma_value(main: u8, secondary1: u8, secondary2: u8, tertiary: u8) -> u8 {
     let val0 = u16::from(main);
     let val1 = u16::from(secondary1);
     let val2 = u16::from(secondary2);
@@ -156,7 +165,7 @@ fn get_fancy_chroma_value(main: u8, secondary1: u8, secondary2: u8, tertiary: u8
 }
 
 #[inline]
-fn set_pixel(rgb: &mut [u8], y: u8, u: u8, v: u8) {
+pub(super) fn set_pixel(rgb: &mut [u8], y: u8, u: u8, v: u8) {
     rgb[0] = yuv_to_r(y, v);
     rgb[1] = yuv_to_g(y, u, v);
     rgb[2] = yuv_to_b(y, u);

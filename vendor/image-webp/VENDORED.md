@@ -6,13 +6,13 @@ kept), wired in by the workspace's `[patch.crates-io]`: it is the WebP codec
 
 ## Local changes
 
-All in decoding lossy (VP8) images, all without `unsafe`, which the crate forbids.
-None changes a pixel, or which files are refused. These equal the decodes of the
-copy before the latest changes, whose 49,000 equalled the release's: 2,660 of
-intact files (every filter, segment and quality setting `cwebp` has, 1 to 8
-partitions, alpha), 200,000 of files with bytes changed or cut off, and over a
-million of frames written at random with extremes in every field (still, with
-alpha and animated, most of them damaged). Guarded by
+All in decoding lossy (VP8) images, and all but the last without `unsafe`, which
+the crate forbids elsewhere. None changes a pixel, or which files are refused.
+These but the last equal the decodes of the copy before them, whose 49,000 equalled
+the release's: 2,660 of intact files (every filter, segment and quality setting
+`cwebp` has, 1 to 8 partitions, alpha), 200,000 of files with bytes changed or cut
+off, and over a million of frames written at random with extremes in every field
+(still, with alpha and animated, most of them damaged). Guarded by
 `polars-cv/tests/test_webp_decode.py`, which holds the decode to libwebp's.
 
 A lossy photo decodes in about 8.8 ns/px, not 16.9 (libwebp 1.6: 8.4; Apple M4
@@ -37,6 +37,29 @@ Max, one thread, 20 COCO photos at quality 80). By part:
   first, then 16 pixels at a time are converted, in 16 bits.
 - **Alpha** (`fill_alpha` in `src/extended.rs`): the filter of a still image's
   alpha is undone a row at a time.
+- **x86-64 processors with AVX2** (`src/lossy/avx2/`; its `is_supported` asks the
+  processor at run time, and any other one has the code above): the same steps once
+  more, in 11.7 ns/px, not 22.9 (libwebp 1.5: 15.5; one core of a Xeon Gold 6240, 60
+  COCO photos at quality 80). Its `unsafe` enters the functions that are compiled
+  for these processors, and loads and stores arrays. Four parts:
+  - *Coefficients*: half of the time went to wrong guesses of what a bit is. So no
+    bit is branched on: conditional moves pick its part of the range and the next
+    node of a table, made from the image's token probabilities, that has the token
+    tree of each coefficient with the levels up to 10. An image of fewer than 16
+    macroblocks, for which that table does not pay, coefficients near the end of
+    the data and very large ones are left to the reader above.
+  - *Inverse DCT and prediction*: four blocks at a time, in 16 bits. A 4x4 block is
+    predicted by the same byte shuffles in any mode, without a branch either.
+  - *Loop filter*: all edges of a macroblock while it is in registers, each row of
+    macroblocks as soon as it is decoded.
+  - *Colour conversion*: 32 pixels at a time.
+
+  With the path and with it switched off, 771,000 files gave the pixels, or the
+  error, that they gave before it: 30,800 written by libwebp with every setting,
+  219,100 such ones damaged or cut short, 455,300 random frames and 66,200
+  animations. A debug build does every frame both ways and compares them, and
+  `view-buffer/tests/it/webp_lossy.rs` holds random frames to checksums of what
+  they decoded to before.
 
 The manifest drops the dev-dependencies and declares an empty `[workspace]`.
 
