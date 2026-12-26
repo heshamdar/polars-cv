@@ -38,21 +38,21 @@ PIL's output before anything is timed. Mean / worst difference from PIL:
 | Workload (40 COCO images) | Unit | polars-cv | polars-cv, linear resize | OpenCV | torchvision | Daft |
 |---|---|---:|---:|---:|---:|---:|
 | decode → bilinear 224² → gray | levels | 0.15 / 2 | 4.17 / 127 | 4.19 / 126 | 0.66 / 2 | 1.19 / 23 |
-| thumbnail → JPEG, re-decoded | levels | 2.00 / 4.32 | 6.11 / 12.17 | 5.71 / 12.27 | 0.03 / 0.44 | n/a |
+| thumbnail → JPEG, re-decoded | levels | 1.13 / 1.60 | 5.60 / 12.15 | 5.71 / 12.27 | 0.03 / 0.44 | n/a |
 | 64-bit pHash | bits | 0.15 / 2 |  | 33.62 / 44 | n/a | 0.50 / 2 |
-| per-row crop + bilinear resize | levels | 0.15 / 2 | 4.78 / 136 | 4.79 / 136 | 0.02 / 1 | n/a |
+| per-row crop + bilinear resize | levels | 0.15 / 1 | 4.78 / 136 | 4.79 / 136 | 0.02 / 1 | n/a |
 
 Where the differences come from (from `benchmarks/bench/parity.py`):
 
-- **JPEG decoding.** PIL, OpenCV and torchvision use libjpeg-turbo. Daft's
-  pure-Rust decoder is a level or two off at chroma edges, as was polars-cv's
-  up to 0.44.0 (these figures are from 0.43.0). Versions after it give
-  libjpeg-turbo's own pixels.
+- **JPEG decoding.** PIL, OpenCV and torchvision use libjpeg-turbo, and
+  polars-cv gives its pixels: these figures are from the development version
+  after 0.44.0. Daft's pure-Rust decoder is a level or two off at chroma edges,
+  as was polars-cv's up to 0.44.0.
 - **Resize.** PIL, torchvision, polars-cv and Daft widen the bilinear filter
   when downscaling. OpenCV's `INTER_LINEAR` doesn't, so it aliases on a 640 to
   224 downscale.
-- **Thumbnails** are re-encoded JPEGs, so both sides are lossy. polars-cv's
-  0.43.0 stores colour in full resolution, the others at half (now `chroma="half"`).
+- **Thumbnails** are re-encoded JPEGs, so both sides are lossy. All store
+  colour at half the resolution (in polars-cv `chroma="half"`).
 - **pHash.** polars-cv follows imagehash's algorithm; its grayscale and
   Lanczos resize round differently from Pillow's, so a few bits move. OpenCV's
   `img_hash` is another variant, so its bits are not comparable, but every
