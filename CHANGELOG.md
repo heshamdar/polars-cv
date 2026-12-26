@@ -152,15 +152,14 @@ is in the git history of this file.
   34x on 14 cores, where they were slower than on one.
 - `.bbox` accessors with a result per box are 2.5x to 19x as fast, and `.point`
   accessors 2.5x to 4x.
-- JPEG decoding is 1.5x as fast on photos, 1.7x to 2x with
-  `decode_max_size`, and up to 7x for a progressive JPEG at 1/8 scale. On Apple
-  silicon it is 2.3x to 2.7x, 4x to 5x and 15x, and 4x for a progressive JPEG at
-  full size.
-- On Apple silicon idle threads share the decode of a JPEG of over about a
-  megapixel: one of 11 megapixels takes 7 ms on 14 cores, not 26.
-- On Apple silicon a pipeline that starts with a crop, literal or per row,
-  decodes only the part of a JPEG that the crop reads: random resized crops of
-  photos are 1.3x to 1.4x as fast again, a 128-pixel crop of 11 megapixels 30x.
+- JPEG decoding is 1.9x as fast on photos on x86-64 (with AVX2), 2.4x with
+  `decode_max_size` and 3x for progressive files; on Apple silicon 2.3x to 2.7x,
+  4x to 5x and 4x. Other processors gain less.
+- On Apple silicon and x86-64 idle threads share the decode of a JPEG of over
+  about a megapixel: one of 11 megapixels takes 7 ms on 14 cores, not 26.
+- On Apple silicon and x86-64 a pipeline that starts with a crop, literal or per
+  row, decodes only the part of a JPEG that the crop reads: random resized crops of
+  photos are 1.3x to 1.6x as fast again, a 128-pixel crop of 11 megapixels 30x.
 - PNG decoding is 1.8x to 2.4x as fast on Apple silicon, less on other ARM
   processors.
 - Lossy WebP decoding is 1.8x as fast.

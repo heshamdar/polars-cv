@@ -344,6 +344,20 @@ pub use crate::decoder::{
     ScanlineDecodeSession, ScanlineReadStatus, ScanlineStatus
 };
 pub use crate::marker::Marker;
+#[cfg(all(
+    feature = "std",
+    feature = "scaled",
+    any(
+        all(
+            feature = "neon",
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        all(feature = "x86", target_arch = "x86_64", target_feature = "sse2")
+    )
+))]
+pub use crate::sound::has_kernels as has_sound_kernels;
 pub use crate::team::Team;
 pub use zune_core::options::JpegScale;
 mod ac_pairs;
@@ -378,10 +392,15 @@ mod scaled;
 #[cfg(all(
     feature = "std",
     feature = "scaled",
-    feature = "neon",
-    target_arch = "aarch64",
-    target_feature = "neon",
-    target_endian = "little"
+    any(
+        all(
+            feature = "neon",
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        all(feature = "x86", target_arch = "x86_64", target_feature = "sse2")
+    )
 ))]
 mod sound;
 mod team;

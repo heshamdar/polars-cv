@@ -1,4 +1,5 @@
-//! The inverse DCT to 4x4, 2x2 and 1x1 samples a block (polars-cv vendoring).
+//! The inverse DCT to 4x4 and 2x2 samples a block for ARM's NEON (polars-cv
+//! vendoring).
 //!
 //! What [`idct_scaled_4x4`](crate::idct::scalar::idct_scaled_4x4) and its like give,
 //! to the bit, for the blocks [`idct`](super::idct) hands out. As there
@@ -11,7 +12,8 @@
 use core::arch::aarch64::*;
 use core::hint::black_box;
 
-use super::idct::{load, load_bytes, Factors, Place, Work};
+use super::idct::kernels::{load, load_bytes, Factors};
+use super::idct::{Place, Work};
 use crate::idct::scalar::{HALF_WEIGHTS, QUARTER_WEIGHTS};
 use crate::misc::UN_ZIGZAG;
 
@@ -67,7 +69,7 @@ pub(super) unsafe fn half<const REACH: usize, const COLUMNS: usize>(
     for (place, dc) in list {
         let (block, component) = (work.block(place), place.component as usize);
         let (stride, plane) = (work.strides[component], &mut work.planes[component]);
-        let Factors::Half(quantizers) = &plane.factors else {
+        let Factors::Half(quantizers) = plane.factors.kernel() else {
             unreachable!("a plane is made for what its blocks become")
         };
 
@@ -215,7 +217,7 @@ pub(super) unsafe fn quarter(places: &[Place], work: &mut Work) {
         let (block, component) = (work.block(place), place.component as usize);
         let (stride, plane) = (work.strides[component], &mut work.planes[component]);
         let dc = plane.next_dc(block[0]);
-        let Factors::Quarter(Products(products)) = &plane.factors else {
+        let Factors::Quarter(Products(products)) = plane.factors.kernel() else {
             unreachable!("a plane is made for what its blocks become")
         };
 
@@ -266,24 +268,4 @@ pub(super) unsafe fn quarter(places: &[Place], work: &mut Work) {
             out.add(stride).cast::<i32>().write_unaligned(vgetq_lane_s32::<1>(samples));
         }
     }
-}
-
-/// Transform blocks of one component to a sample: their mean, which is the DC
-/// value.
-pub(super) fn average(places: &[Place], work: &mut Work) {
-    let Some(first) = places.first() else { return };
-    let plane = &mut work.planes[first.component as usize];
-    let Factors::Eighth(repeat) = plane.factors else { return };
-    // In locals, or they are read from memory for every block.
-    let (samples, mut prediction) = (plane.samples.as_mut_slice(), plane.prediction);
-    for &place in places {
-        let difference = work.blocks[place.block as usize - work.first][0];
-        prediction = prediction.wrapping_add(i32::from(difference));
-        let sample = (prediction.wrapping_mul(plane.quantizer).wrapping_add(4) >> 3) + 128;
-        let start = place.start as usize;
-        for at in [start, start + repeat] {
-            samples[at] = sample.clamp(0, 255) as i16;
-        }
-    }
-    plane.prediction = prediction;
 }

@@ -1761,8 +1761,8 @@ fn a_leading_crop_says_what_it_reads() {
     }
 }
 
-/// A JPEG's decode makes what the leading crops read and nothing else, on
-/// Apple silicon: it never holds an image's worth of pixels.
+/// A JPEG's decode makes what the leading crops read and nothing else, where the
+/// processor has the kernels for it: it never holds an image's worth of pixels.
 #[test]
 fn a_leading_crop_of_a_jpeg_is_decoded_alone() {
     let (height, width) = (1000, 1200);
@@ -1781,7 +1781,7 @@ fn a_leading_crop_of_a_jpeg_is_decoded_alone() {
         assert_eq!(out.null_count(), 0);
         count
     };
-    let makes_parts = view_buffer::Jpeg::DECODES_WINDOWS;
+    let makes_parts = view_buffer::Jpeg::decodes_windows();
     let literal = r#"[{"op": "crop", "top": 90, "left": 40, "height": 300, "width": 500}]"#;
     let per_row = r#"[{"op": "crop_clip", "top": {"$slot": 1}, "left": 900}, {"op": "invert"}]"#;
     let padded = r#"[{"op": "crop_pad", "top": -5, "left": 1100, "height": 224, "width": 224}]"#;

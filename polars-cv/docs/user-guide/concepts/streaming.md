@@ -36,11 +36,11 @@ on what is running at that moment:
 - **A large call beside small ones** (a big Parquet row group next to a small
   one) picks up the threads the small calls free as they finish.
 - **A call of a few huge images** has threads its rows cannot use. They share
-  the decode of each JPEG of a megapixel or more, on Apple silicon: 11
-  megapixels take 2 ms on 14 cores, not 9 on one. That holds the image's
-  coefficients meanwhile, some 40 MB for 11 megapixels, or 80 where chroma is at
-  full size. An image whose coefficients take over 256 MB is not shared, nor is a
-  decode of reduced size (`decode_max_size`). If the helpers come late, as other
+  the decode of each JPEG of a megapixel or more, on Apple silicon and on x86-64
+  with AVX2: on an M4 Max 11 megapixels take 2 ms on 14 cores, not 9 on one. That
+  holds the image's coefficients meanwhile, some 40 MB for 11 megapixels, or 80
+  where chroma is at full size. An image whose coefficients take over 256 MB is not
+  shared, nor is a decode of reduced size (`decode_max_size`). If the helpers come late, as other
   processes have the cores, the next images are decoded on one thread.
   Every other step of a row runs on one thread, as does the decode of a
   progressive JPEG.

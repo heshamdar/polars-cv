@@ -16,7 +16,8 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
 `view-buffer/tests/it/jpeg_scaled.rs`.
 
 - **`JpegDecoder::decode_sound`** (new module `src/sound.rs` with all in
-  `src/sound/`, 64-bit ARM only, and the trait in `src/team.rs`): a second decode beside the release's, for
+  `src/sound/`, for 64-bit ARM and for x86-64 with AVX2, BMI1, BMI2 and LZCNT, and the
+  trait in `src/team.rs`): a second decode beside the release's, for
   undamaged files, baseline in one scan or progressive, with 4:4:4, 4:2:2, 4:4:0
   or 4:2:0 chroma or none: most photos. It gives `decode`'s pixels, or `None`
   and leaves the decoder as it was, so a file it gives up on is the release's to
@@ -26,17 +27,21 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
   17,600 to 9,000). Asked for a window of the image, it gives the pixels in that
   alone, in less time still (random resized crops of COCO photos, 42% of the image
   on average: 448 to 330). Six parts:
-  - *The scan* is decoded by five lanes in one loop on one core, each in its own
-    part, which fill each other's waits. A lane that starts in the middle
-    guesses where a block starts and is believed from where the lane before it
+  - *The scan* is decoded by five lanes (three on x86-64) in one loop on one core,
+    each in its own part, which fill each other's waits. A lane that starts in the
+    middle guesses where a block starts and is believed from where the lane before it
     meets it (Klein and Wiseman, "Parallel Huffman Decoding with Applications to
-    JPEG Files", 2003); restart intervals need no guess. No unsafe code.
+    JPEG Files", 2003); restart intervals need no guess. No unsafe code but
+    x86-64's.
   - *The inverse DCT* runs over a row of MCUs at a time, sorted by how many
     coefficients the blocks have, columns first from the file's own order: 42
     cycles a block where the kernels for one block take about 85. It has kernels
     for 8x8, 4x4, 2x2 and 1x1 samples a block, for the full size and a half, a
     quarter and an eighth of it.
-  - *Upsampling and colour* are the release's, a row of MCUs at a time.
+  - *Upsampling and colour* are the release's, a row of MCUs at a time. On x86-64
+    4:2:0 and 4:2:2 have kernels of their own that do both at once, as on ARM. The
+    output is cleared by the row too, just before it is written: cleared as a whole it
+    goes out to memory and comes back, which counts where all cores wait for the memory.
   - *Progressive files*: the scans go on together, 128 blocks at a time, each
     after those it refines, so that the blocks stay in the cache. Up to three of
     them run in one loop on one core. For a refinement it is counted beforehand
@@ -59,10 +64,20 @@ libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
     one, for the whole image, so there all scans but the last are read to their
     ends, and only that one stops at the window.
 
+  On **x86-64** the same loops run with other kernels, chosen when the program runs. What
+  differs, for a core with 16 registers and 32 KB of first-level cache: three lanes, not five,
+  with half as many blocks each, as two threads may share the second-level cache;
+  a table entry whose fields are bytes, each loaded by itself (`Found` in
+  `src/sound/lanes.rs`); and an inverse DCT that takes two blocks at a time, one to each half
+  of a register (`src/sound/idct/avx2.rs`), at full size and at a half and a quarter. One
+  core of a Xeon Gold 6240, us a file, 60 COCO photos of 640x480: 2440 to 1510, the same at
+  4:2:0 and quality 90 1440 to 1000, at half the size 1560 to 740, progressive 3800 to 2010.
+  Images of 96x96 pixels and more gain, smaller ones take as long as before.
+
   Left to `decode`, as they gain nothing: gray images up to 64x64 pixels, 4:2:0
   ones up to 80x80, or 112x112 if they have other tables than the last one, and
-  restart intervals of under four blocks. Where most lanes do not fall into step, as in a repeating pattern, the
-  first goes on alone for a while.
+  restart intervals of under four blocks. Where most lanes do not fall into step, as
+  in a repeating pattern, the first goes on alone for a while.
 
   Guarded by `view-buffer/tests/it/jpeg_sound.rs` and `jpeg_progressive.rs`:
   random files, extreme values and damaged files held to `decode`, at every size

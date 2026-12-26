@@ -11,7 +11,7 @@
 //! The same goes for a window of an image, whose pixels are those cut out of
 //! `decode`'s. It does not see all of a file, and so gives some of damaged ones
 //! too: every file here is asked for a few ([`check`]).
-#![cfg(target_arch = "aarch64")]
+#![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #![allow(
     clippy::disallowed_methods,
     reason = "holds the crate's two decodes to each other"
@@ -360,6 +360,12 @@ fn cut(pixels: &[u8], (width, height): (usize, usize), [rows, columns]: &Window)
         .collect()
 }
 
+/// Whether this processor has the kernels. An x86-64 one without AVX2 does not, and
+/// leaves every file to `decode`: see [`a_processor_without_kernels_leaves_every_file`].
+pub fn has_kernels() -> bool {
+    zune_jpeg::has_sound_kernels()
+}
+
 /// What came of asking for a file.
 pub struct Checked {
     /// Whether all of it was decoded without `decode`.
@@ -430,8 +436,31 @@ pub fn is_sound(bytes: &[u8], output: (ColorSpace, Option<JpegScale>), name: &st
     check(bytes, output, name).sound
 }
 
+/// The kernels are chosen when the program runs, so a file is not refused for want of
+/// them, but left.
+#[test]
+fn a_processor_without_kernels_leaves_every_file() {
+    if has_kernels() {
+        return;
+    }
+    let mut random = Random(9);
+    for at in 0..20 {
+        let bytes = random_file(&mut random, &ORDINARY).write();
+        for output in outputs() {
+            let checked = check(&bytes, output, &format!("file {at}"));
+            assert!(
+                !checked.sound && checked.windows == 0,
+                "file {at} {output:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_sound_file_has_the_pixels_of_decode() {
+    if !has_kernels() {
+        return;
+    }
     let mut random = Random(1);
     for at in 0..150 {
         let bytes = random_file(&mut random, &ORDINARY).write();
@@ -447,6 +476,9 @@ fn a_sound_file_has_the_pixels_of_decode() {
 /// Values the 16-bit transform cannot take, and DC values that overflow.
 #[test]
 fn extreme_values_have_the_pixels_of_decode() {
+    if !has_kernels() {
+        return;
+    }
     let mut random = Random(2);
     let mut sound = [0, 0];
     for at in 0..200 {
@@ -467,6 +499,9 @@ fn extreme_values_have_the_pixels_of_decode() {
 /// lost, markers in the scan.
 #[test]
 fn a_damaged_file_has_the_pixels_of_decode_or_is_left_to_it() {
+    if !has_kernels() {
+        return;
+    }
     let mut random = Random(3);
     let (mut sound, mut windows) = (0, 0);
     for _ in 0..40 {
@@ -500,6 +535,9 @@ fn a_damaged_file_has_the_pixels_of_decode_or_is_left_to_it() {
 /// A window that holds no pixel, or that reaches past the image.
 #[test]
 fn a_window_that_is_not_in_the_image_is_none() {
+    if !has_kernels() {
+        return;
+    }
     let mut random = Random(6);
     let bytes = random_file(&mut random, &ORDINARY).write();
     for output in outputs() {
@@ -534,6 +572,9 @@ fn a_window_that_is_not_in_the_image_is_none() {
 /// The files it is not for: `None`, and `decode` is as if never asked.
 #[test]
 fn other_files_are_left_to_decode() {
+    if !has_kernels() {
+        return;
+    }
     let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/it/jpeg_scaled/");
     let mut sound = Vec::new();
     for entry in std::fs::read_dir(fixtures).unwrap() {
@@ -595,6 +636,9 @@ impl Team for Threads {
 /// chroma columns the release needs for its filter: 3.
 #[test]
 fn a_narrow_image_has_the_pixels_of_decode() {
+    if !has_kernels() {
+        return;
+    }
     let mut random = Random(5);
     let mut sound = 0;
     for width in 3..=20 {
@@ -643,6 +687,9 @@ fn large_file(random: &mut Random, width: usize, count: usize) -> File {
 /// markers.
 #[test]
 fn threads_that_share_an_image_give_the_pixels_of_decode() {
+    if !has_kernels() {
+        return;
+    }
     let mut random = Random(4);
     let mut kinds = std::collections::HashSet::new();
     for at in 0..12 {
@@ -680,6 +727,9 @@ fn threads_that_share_an_image_give_the_pixels_of_decode() {
 /// near or too far: as it is here, where the blocks of one half are nearly empty.
 #[test]
 fn threads_that_share_a_window_give_the_pixels_of_decode() {
+    if !has_kernels() {
+        return;
+    }
     let mut random = Random(8);
     let mut shared = 0;
     for at in 0..8 {
@@ -737,6 +787,9 @@ impl Team for Noted {
 /// last interval, of a byte or two, is not lost.
 #[test]
 fn threads_share_a_scan_of_a_few_restart_intervals() {
+    if !has_kernels() {
+        return;
+    }
     let mut random = Random(10);
     let (mut together, mut windows) = (0, 0);
     for at in 0..8 {
@@ -788,6 +841,9 @@ fn threads_share_a_scan_of_a_few_restart_intervals() {
 /// takes: they do not come to the damage below it, and their work is of use.
 #[test]
 fn a_shared_window_ends_inside_a_restart_interval() {
+    if !has_kernels() {
+        return;
+    }
     let mut random = Random(11);
     for at in 0..4 {
         let mut file = large_file(&mut random, 1000 + at, 2 * LARGE);
@@ -819,6 +875,9 @@ fn a_shared_window_ends_inside_a_restart_interval() {
 /// bytes, as a plain sky does, the threads would hold many times as many.
 #[test]
 fn a_window_of_an_image_too_large_to_share_is_decoded_alone() {
+    if !has_kernels() {
+        return;
+    }
     // A row of MCUs over and over, with a restart marker after each.
     let mut file = large_file(&mut Random(12), 16_000, 1);
     let to_a_row = file.blocks.len();
@@ -856,6 +915,9 @@ fn a_window_of_an_image_too_large_to_share_is_decoded_alone() {
 /// left to that.
 #[test]
 fn a_damaged_file_that_is_shared_has_the_pixels_of_decode_or_is_left_to_it() {
+    if !has_kernels() {
+        return;
+    }
     let mut random = Random(21);
     let (mut sound, mut shared) = (0, 0);
     for at in 0..6 {
@@ -912,6 +974,9 @@ fn a_damaged_file_that_is_shared_has_the_pixels_of_decode_or_is_left_to_it() {
 /// decode. A block's DC value alone, times a quantizer of 8, is its samples.
 #[test]
 fn every_colour_is_converted_as_libjpeg_does() {
+    if !has_kernels() {
+        return;
+    }
     let mut random = Random(7);
     let side = 256;
     let mut file = random_file(&mut random, &ORDINARY);

@@ -528,6 +528,211 @@ pub unsafe fn ycbcr_h1v2_pair_avx2<const CHANNELS: usize, const SWAP_RB: bool>(
     }
 }
 
+/// `3 * row[x] + row[x - 1]` and `3 * row[x] + row[x + 1]` for eight `x` from `c` on, in
+/// either half of a register of another row. `FIRST` and `LAST` repeat the sample at the
+/// rows' edge.
+///
+/// # Safety
+/// Caller guarantees AVX2, and that the rows have the samples from `c - 1`, or from `c`
+/// if `FIRST`, to `c + 8`, or to `c + 7` if `LAST`.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn chroma_sums<const FIRST: bool, const LAST: bool>(
+    rows: [*const i16; 2], c: usize
+) -> (__m256i, __m256i) {
+    let load = |at: isize| {
+        let [one, other] = rows.map(|row| row.add(c).offset(at).cast::<__m128i>());
+        _mm256_inserti128_si256::<1>(
+            _mm256_castsi128_si256(_mm_loadu_si128(one)), _mm_loadu_si128(other)
+        )
+    };
+    let here = load(0);
+    let before = if FIRST {
+        _mm256_shuffle_epi8(here, _mm256_broadcastsi128_si256(
+            _mm_setr_epi8(0, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
+        ))
+    } else {
+        load(-1)
+    };
+    let after = if LAST {
+        _mm256_shuffle_epi8(here, _mm256_broadcastsi128_si256(
+            _mm_setr_epi8(2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 14, 15)
+        ))
+    } else {
+        load(1)
+    };
+    let three = _mm256_mullo_epi16(here, _mm256_set1_epi16(3));
+    (_mm256_add_epi16(three, before), _mm256_add_epi16(three, after))
+}
+
+/// Write 16 pixels of either half of the registers, or as many as there is room for.
+///
+/// # Safety
+/// Caller guarantees AVX2.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn store_halves([p0, p1, p2]: [__m256i; 3], outs: [Option<&mut [u8]>; 2]) {
+    let halves = [
+        [p0, p1, p2].map(|p| _mm256_castsi256_si128(p)),
+        [p0, p1, p2].map(|p| _mm256_extracti128_si256::<1>(p))
+    ];
+    for (parts, out) in halves.into_iter().zip(outs) {
+        let Some(out) = out else { continue };
+        let mut pixels = [0_u8; 48];
+        let whole = out.len() >= 48;
+        let to = if whole { out.as_mut_ptr() } else { pixels.as_mut_ptr() };
+        for (at, part) in parts.into_iter().enumerate() {
+            _mm_storeu_si128(to.add(at * 16).cast(), part);
+        }
+        if !whole {
+            out.copy_from_slice(&pixels[..out.len()]);
+        }
+    }
+}
+
+/// Fused h2v2 (4:2:0) fancy chroma upsampling and YCbCr to RGB conversion of a pair of
+/// rows, the upper one in the lower halves of the registers and the lower one in the
+/// upper halves. The chroma is a row of each component, the row above it and the row
+/// below (polars-cv vendoring).
+///
+/// Rows are read in whole blocks of 16 pixels: for `n = width.div_ceil(16)`, luma needs
+/// `16 * n` samples and chroma `8 * n`.
+///
+/// # Safety
+/// Caller guarantees AVX2 availability and all input samples in `0..=255`.
+#[target_feature(enable = "avx2")]
+pub unsafe fn ycbcr_h2v2_pair_avx2(
+    y: [&[i16]; 2], cb: [&[i16]; 3], cr: [&[i16]; 3], out: &mut [u8],
+    mut out_below: Option<&mut [u8]>, width: usize
+) {
+    let blocks = width.div_ceil(16);
+    assert!(y.iter().all(|row| row.len() >= blocks * 16));
+    assert!(cb.iter().chain(&cr).all(|row| row.len() >= blocks * 8));
+    let out = &mut out[..width * 3];
+    if let Some(out) = &mut out_below {
+        assert!(out.len() >= width * 3);
+    }
+
+    let uv_bias = _mm256_set1_epi16(128);
+    let r_cr_coeff = _mm256_set1_epi16(C_R_CR);
+    let b_cb_coeff = _mm256_set1_epi16(C_B_CB);
+    let g_coeff = _mm256_set1_epi32(G_COEF_PACKED);
+    let g_rnd = _mm256_set1_epi32(1 << 14);
+    let (three, even_bias, odd_bias) =
+        (_mm256_set1_epi16(3), _mm256_set1_epi16(8), _mm256_set1_epi16(7));
+    let (sh_r, sh_g, sh_b, m0, m1) = rgb_pack_consts();
+
+    macro_rules! block {
+        ($first:literal, $last:literal, $block:expr) => {{
+            let (x, c) = ($block * 16, $block * 8);
+            // Pixels 0 to 7 and 8 to 15 of both rows.
+            let upsample = |[row, above, below]: [&[i16]; 3]| {
+                let row = row.as_ptr();
+                let (even, odd) = chroma_sums::<$first, $last>([row, row], c);
+                let (even_near, odd_near) =
+                    chroma_sums::<$first, $last>([above.as_ptr(), below.as_ptr()], c);
+                let even = _mm256_add_epi16(_mm256_mullo_epi16(even, three), even_near);
+                let odd = _mm256_add_epi16(_mm256_mullo_epi16(odd, three), odd_near);
+                let even = _mm256_srli_epi16::<4>(_mm256_add_epi16(even, even_bias));
+                let odd = _mm256_srli_epi16::<4>(_mm256_add_epi16(odd, odd_bias));
+                [_mm256_unpacklo_epi16(even, odd), _mm256_unpackhi_epi16(even, odd)]
+            };
+            let (cb, cr) = (upsample(cb), upsample(cr));
+            let luma = |x: usize| {
+                let [upper, lower] = y.map(|row| _mm_loadu_si128(row.as_ptr().add(x).cast()));
+                _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(upper), lower)
+            };
+            let rgb = |half: usize| ycbcr_to_rgb_16_vecs_avx2(
+                luma(x + half * 8), cb[half], cr[half], uv_bias, r_cr_coeff, b_cb_coeff, g_coeff,
+                g_rnd
+            );
+            let ((r0, g0, b0), (r1, g1, b1)) = (rgb(0), rgb(1));
+            let r = _mm256_shuffle_epi8(_mm256_packus_epi16(r0, r1), sh_r);
+            let g = _mm256_shuffle_epi8(_mm256_packus_epi16(g0, g1), sh_g);
+            let b = _mm256_shuffle_epi8(_mm256_packus_epi16(b0, b1), sh_b);
+            let pixels = [
+                _mm256_blendv_epi8(_mm256_blendv_epi8(r, g, m0), b, m1),
+                _mm256_blendv_epi8(_mm256_blendv_epi8(g, b, m0), r, m1),
+                _mm256_blendv_epi8(_mm256_blendv_epi8(b, r, m0), g, m1)
+            ];
+            let own = x * 3..width.min(x + 16) * 3;
+            let below = out_below.as_mut().map(|out| &mut out[own.clone()]);
+            store_halves(pixels, [Some(&mut out[own]), below]);
+        }};
+    }
+    match blocks {
+        0 => {}
+        1 => block!(true, true, 0),
+        _ => {
+            block!(true, false, 0);
+            for block in 1..blocks - 1 {
+                block!(false, false, block);
+            }
+            block!(false, true, blocks - 1);
+        }
+    }
+}
+
+/// Fused h2v1 (4:2:2) fancy chroma upsampling and YCbCr to RGB conversion of a row
+/// (polars-cv vendoring). As for [`ycbcr_h2v2_pair_avx2`], rows are read in whole blocks
+/// of 16 pixels.
+///
+/// # Safety
+/// Caller guarantees AVX2 availability and all input samples in `0..=255`.
+#[target_feature(enable = "avx2")]
+pub unsafe fn ycbcr_h2v1_row_avx2(
+    y: &[i16], cb: &[i16], cr: &[i16], out: &mut [u8], width: usize
+) {
+    let blocks = width.div_ceil(16);
+    assert!(y.len() >= blocks * 16 && cb.len() >= blocks * 8 && cr.len() >= blocks * 8);
+    let out = &mut out[..width * 3];
+
+    let uv_bias = _mm256_set1_epi16(128);
+    let r_cr_coeff = _mm256_set1_epi16(C_R_CR);
+    let b_cb_coeff = _mm256_set1_epi16(C_B_CB);
+    let g_coeff = _mm256_set1_epi32(G_COEF_PACKED);
+    let g_rnd = _mm256_set1_epi32(1 << 14);
+    let (even_bias, odd_bias) = (_mm256_set1_epi16(1), _mm256_set1_epi16(2));
+    let (sh_r, sh_g, sh_b, m0, m1) = rgb_pack_consts();
+
+    macro_rules! block {
+        ($first:literal, $last:literal, $block:expr) => {{
+            let (x, c) = ($block * 16, $block * 8);
+            // Cb in the lower half, Cr in the upper one, then a register of each.
+            let (even, odd) = chroma_sums::<$first, $last>([cb.as_ptr(), cr.as_ptr()], c);
+            let even = _mm256_srli_epi16::<2>(_mm256_add_epi16(even, even_bias));
+            let odd = _mm256_srli_epi16::<2>(_mm256_add_epi16(odd, odd_bias));
+            let (near, far) = (_mm256_unpacklo_epi16(even, odd), _mm256_unpackhi_epi16(even, odd));
+            let cb = _mm256_permute2x128_si256::<0x20>(near, far);
+            let cr = _mm256_permute2x128_si256::<0x31>(near, far);
+            let (r, g, b) = ycbcr_to_rgb_16_vecs_avx2(
+                _mm256_loadu_si256(y.as_ptr().add(x).cast()), cb, cr, uv_bias, r_cr_coeff,
+                b_cb_coeff, g_coeff, g_rnd
+            );
+            let own = &mut out[x * 3..width.min(x + 16) * 3];
+            if own.len() == 48 {
+                store_rgb_16_avx2::<false>(r, g, b, sh_r, sh_g, sh_b, m0, m1, own.as_mut_ptr());
+            } else {
+                let mut pixels = [0; 48];
+                let to = pixels.as_mut_ptr();
+                store_rgb_16_avx2::<false>(r, g, b, sh_r, sh_g, sh_b, m0, m1, to);
+                own.copy_from_slice(&pixels[..own.len()]);
+            }
+        }};
+    }
+    match blocks {
+        0 => {}
+        1 => block!(true, true, 0),
+        _ => {
+            block!(true, false, 0);
+            for block in 1..blocks - 1 {
+                block!(false, false, block);
+            }
+            block!(false, true, blocks - 1);
+        }
+    }
+}
+
 //--------------------------------------------------------------------------------------------------
 // AVX conversion routines
 //--------------------------------------------------------------------------------------------------

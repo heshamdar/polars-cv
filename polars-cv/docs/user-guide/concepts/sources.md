@@ -97,8 +97,9 @@ resize, this is an opt-in (see [Scaled decode](../operations/image-ops.md#scaled
 
 ### Crops
 
-Put a crop first, right after the source. On Apple silicon a JPEG is then decoded
-only as far as the crop reads: the rows below it are left out, and the pixels
+Put a crop first, right after the source. On Apple silicon, and on x86-64 processors
+with AVX2 (nearly all since 2013), a JPEG is then decoded only as far as the crop
+reads: the rows below it are left out, and the pixels
 beside and above it are never made. Random resized crops of photos decode in about
 three quarters of the time, smaller crops in less, and only the crop is held in
 memory. This needs no option: `crop`, `crop_box`, `crop_clip` and `crop_pad` give the
