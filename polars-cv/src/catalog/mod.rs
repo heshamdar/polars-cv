@@ -247,7 +247,7 @@ impl TypedOp {
     pub fn min_inputs(&self) -> usize {
         let mut n = 0;
         self.visit_inputs(&mut |_, input| {
-            if let RowInput::Slot(slot) = input {
+            if let Some(slot) = input.slot() {
                 n = n.max(slot + 1);
             }
         });
@@ -886,8 +886,14 @@ mod tests {
         assert_eq!(
             seen,
             [
-                ("matrix", RowInput::Slot(3)),
-                ("output_size", RowInput::Slot(1))
+                (
+                    "matrix",
+                    RowInput::Value(3, view_buffer::naming::WireKind::Float)
+                ),
+                (
+                    "output_size",
+                    RowInput::Value(1, view_buffer::naming::WireKind::Int)
+                )
             ]
         );
         assert!(!op.is_static());

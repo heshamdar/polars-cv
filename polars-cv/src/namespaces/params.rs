@@ -21,7 +21,7 @@
 use crate::catalog::ParamExt as _;
 use polars::prelude::*;
 use serde::Deserialize;
-use view_buffer::mode::{RowInput, Wire, WireOps};
+use view_buffer::mode::{ColumnKind, RowInput, Wire, WireOps};
 use view_buffer::naming::WireScalar;
 use view_buffer::GeometryOp;
 
@@ -97,7 +97,7 @@ impl<'a> GeomParams<'a> {
         let mut bad: Option<(&'static str, usize)> = None;
         op.visit_inputs(&mut |field, input| {
             // A `this` field claims no input; resolving it finds no buffer.
-            if let RowInput::Slot(slot) = input {
+            if let Some(slot) = input.slot() {
                 if slot == 0 || slot >= inputs.len() {
                     bad.get_or_insert((field, slot));
                 }
@@ -236,7 +236,7 @@ impl<'a> GeomParams<'a> {
     }
 
     /// A data operand's input series.
-    pub fn column(&self, column: &ColumnRef) -> &'a Series {
+    pub fn column<K>(&self, column: &ColumnRef<K>) -> &'a Series {
         &self.inputs[column.0]
     }
 
@@ -245,15 +245,67 @@ impl<'a> GeomParams<'a> {
     /// operand no geometry reader reads (`correspond`'s `order`).
     ///
     /// [`ParamCol::at`]: crate::params::ParamCol::at
-    pub fn operand_value(&self, column: &ColumnRef, row: usize) -> PolarsResult<AnyValue<'a>> {
+    pub fn operand_value<K>(
+        &self,
+        column: &ColumnRef<K>,
+        row: usize,
+    ) -> PolarsResult<AnyValue<'a>> {
         let (series, idx) = self.ctx.col(column.0)?.at(row);
         series.get(idx)
     }
 
     /// An optional data operand's input series, when the caller gave one.
-    pub fn optional_column(&self, column: &Option<ColumnRef>) -> Option<&'a Series> {
+    pub fn optional_column<K>(&self, column: &Option<ColumnRef<K>>) -> Option<&'a Series> {
         column.as_ref().map(|c| self.column(c))
     }
+}
+
+/// A family of geometry functions.
+pub(crate) trait GeomFamily: WireOps {
+    /// What the family's own column, a call's input 0, holds.
+    const COLUMN: ColumnKind;
+}
+
+impl GeomFamily for GeometryOp<Wire> {
+    const COLUMN: ColumnKind = ColumnKind::Contours;
+}
+
+/// **The one output-type function of the geometry functions**, run as Polars
+/// plans a query: the output's field, named for the call's first column, of
+/// the type `dtype` gives from the inputs'.
+///
+/// Refuses first what no row could make right: arguments that are not the
+/// function's, an input column of a type its field cannot read
+/// ([`check_input_type`](crate::params::check_input_type)), and inputs `dtype`
+/// refuses together (a set on both sides).
+pub(crate) fn output_field<F: GeomFamily>(
+    fields: &[Field],
+    kwargs: GeomKwargs,
+    name: &str,
+    dtype: impl FnOnce(&[DataType]) -> PolarsResult<DataType>,
+) -> PolarsResult<Field> {
+    let empty: Vec<Series> = fields
+        .iter()
+        .map(|f| Series::new_empty(f.name().clone(), f.dtype()))
+        .collect();
+    let Some(own) = fields.first() else {
+        polars_bail!(ComputeError: "{name} takes a column");
+    };
+    let (op, _) = GeomParams::parse::<F>(&empty, kwargs, name)?;
+    let check = |input: RowInput, field: &Field| {
+        crate::params::check_input_type(input, field.dtype())
+            .map_err(|e| column_error(format!("{name}: column '{}': {e}", field.name())))
+    };
+    check(RowInput::Column(0, F::COLUMN), own)?;
+    let mut checked = Ok(());
+    op.visit_inputs(&mut |_, input| {
+        if let (Ok(()), Some(slot)) = (&checked, input.slot()) {
+            checked = check(input, &fields[slot]);
+        }
+    });
+    checked?;
+    let dtypes: Vec<DataType> = fields.iter().map(|f| f.dtype().clone()).collect();
+    Ok(Field::new(own.name().clone(), dtype(&dtypes)?))
 }
 
 /// An error about an operand **column** — an arity a function cannot take, a

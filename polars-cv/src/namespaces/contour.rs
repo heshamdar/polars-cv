@@ -23,10 +23,13 @@ use view_buffer::geometry::{
 use crate::catalog::{ColumnRef, Param};
 use crate::contour_accessor;
 use crate::namespaces::accessor::Form;
-use crate::namespaces::arity::{elementwise_field, Arity, ContourOutput};
+use crate::namespaces::arity::{elementwise_dtype, Arity, ContourOutput};
 use crate::namespaces::columns::{BBoxColumn, ContourColumn, PointColumn};
 use crate::namespaces::fns::ContourFn;
-use crate::namespaces::params::{check_range, parsed_as_another, GeomKwargs, GeomParams};
+use crate::namespaces::params::{
+    check_range, output_field, parsed_as_another, GeomFamily, GeomKwargs, GeomParams,
+};
+use view_buffer::mode::holds::{Numbers, OneBBox};
 use view_buffer::mode::Wire;
 
 // ============================================================================
@@ -141,15 +144,13 @@ fn build_pairwise_matrix_series(
     Series::from_any_values_and_dtype(name, &rows, &dtype, true)
 }
 
-pub(super) fn pairwise_iou_output_type(input_fields: &[Field]) -> PolarsResult<Field> {
-    let name = input_fields
-        .first()
-        .map(|f| f.name().clone())
-        .unwrap_or_else(|| PlSmallStr::from_static("pairwise_iou"));
-    Ok(Field::new(
-        name,
-        DataType::List(Box::new(DataType::List(Box::new(DataType::Float64)))),
-    ))
+pub(super) fn pairwise_iou_output_type<F: GeomFamily>(
+    fields: &[Field],
+    kwargs: GeomKwargs,
+    name: &str,
+) -> PolarsResult<Field> {
+    let matrix = DataType::List(Box::new(DataType::List(Box::new(DataType::Float64))));
+    output_field::<F>(fields, kwargs, name, |_| Ok(matrix))
 }
 
 fn optional_u32_list_anyvalue(values: &[Option<u32>], name: PlSmallStr) -> AnyValue<'static> {
@@ -181,12 +182,14 @@ fn correspondence_fields() -> Vec<Field> {
     ]
 }
 
-pub(super) fn correspondence_output_type(input_fields: &[Field]) -> PolarsResult<Field> {
-    let name = input_fields
-        .first()
-        .map(|f| f.name().clone())
-        .unwrap_or_else(|| PlSmallStr::from_static("correspond"));
-    Ok(Field::new(name, DataType::Struct(correspondence_fields())))
+pub(super) fn correspondence_output_type<F: GeomFamily>(
+    fields: &[Field],
+    kwargs: GeomKwargs,
+    name: &str,
+) -> PolarsResult<Field> {
+    output_field::<F>(fields, kwargs, name, |_| {
+        Ok(DataType::Struct(correspondence_fields()))
+    })
 }
 
 /// A row's correspondence, one entry per left member as stored. `result` is
@@ -297,7 +300,7 @@ type Sides<T> = (Option<Vec<Option<T>>>, Option<Vec<Option<T>>>);
 pub(super) fn correspond_rows<T>(
     inputs: &[Series],
     params: &GeomParams,
-    (threshold, order): (&Param<f64>, &Option<ColumnRef>),
+    (threshold, order): (&Param<f64>, &Option<ColumnRef<Numbers>>),
     sides: impl Fn(usize) -> PolarsResult<Sides<T>> + Sync,
     build_matrix: impl Fn(&GeomParams, usize, &[T], &[T]) -> PolarsResult<Vec<Vec<f64>>> + Sync,
 ) -> PolarsResult<Series> {
@@ -385,15 +388,10 @@ pub(super) fn pairwise_rows<T>(
     build_pairwise_matrix_series(inputs[0].name().clone(), rows)
 }
 
-fn label_reduce_output_type(input_fields: &[Field]) -> PolarsResult<Field> {
-    let name = input_fields
-        .first()
-        .map(|f| f.name().clone())
-        .unwrap_or_else(|| PlSmallStr::from_static("label_reduce"));
-    Ok(Field::new(
-        name,
-        DataType::List(Box::new(DataType::Float64)),
-    ))
+fn label_reduce_output_type(fields: &[Field], kwargs: GeomKwargs) -> PolarsResult<Field> {
+    output_field::<ContourFn<Wire>>(fields, kwargs, "contour_label_reduce", |_| {
+        Ok(DataType::List(Box::new(DataType::Float64)))
+    })
 }
 
 // ============================================================================
@@ -452,8 +450,10 @@ contour_accessor! {
 }
 
 /// Declared type of `contour_contains_point`: one bool per contour.
-fn contour_contains_point_output_type(input_fields: &[Field]) -> PolarsResult<Field> {
-    elementwise_field(input_fields, "contour_contains_point", DataType::Boolean)
+fn contour_contains_point_output_type(fields: &[Field], kwargs: GeomKwargs) -> PolarsResult<Field> {
+    output_field::<ContourFn<Wire>>(fields, kwargs, "contour_contains_point", |inputs| {
+        Ok(elementwise_dtype(inputs, DataType::Boolean))
+    })
 }
 
 /// Check if contour contains a specific point.
@@ -465,9 +465,9 @@ fn contour_contains_point_output_type(input_fields: &[Field]) -> PolarsResult<Fi
 /// does rather than each element.
 ///
 /// It still reads the arity through [`Arity::of`] and wraps through
-/// [`elementwise_field`] / [`ContourOutput`], so the *decision* and the *wrapping*
+/// [`elementwise_dtype`] / [`ContourOutput`], so the *decision* and the *wrapping*
 /// stay single-authority — only the loop is local.
-#[polars_expr(output_type_func=contour_contains_point_output_type)]
+#[polars_expr(output_type_func_with_kwargs=contour_contains_point_output_type)]
 fn contour_contains_point(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     const NAME: &str = "contour_contains_point";
     let (op, params) = GeomParams::parse::<ContourFn<Wire>>(inputs, kwargs, NAME)?;
@@ -505,8 +505,12 @@ fn contour_contains_point(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult
 // Contour Plugin Functions - Pairwise Comparisons
 // ============================================================================
 
+fn contour_pairwise_iou_type(fields: &[Field], kwargs: GeomKwargs) -> PolarsResult<Field> {
+    pairwise_iou_output_type::<ContourFn<Wire>>(fields, kwargs, "contour_pairwise_iou")
+}
+
 /// Compute full pairwise IoU matrix between two contour sets.
-#[polars_expr(output_type_func=pairwise_iou_output_type)]
+#[polars_expr(output_type_func_with_kwargs=contour_pairwise_iou_type)]
 fn contour_pairwise_iou(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     const NAME: &str = "contour_pairwise_iou";
     let (op, params) = GeomParams::parse::<ContourFn<Wire>>(inputs, kwargs, NAME)?;
@@ -525,17 +529,16 @@ fn contour_pairwise_iou(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<S
     )
 }
 
-fn contour_single_output_type(input_fields: &[Field]) -> PolarsResult<Field> {
-    let input = input_fields
-        .first()
-        .ok_or_else(|| polars_err!(ComputeError: "contour_single takes a contour column"))?;
-    Ok(Field::new(input.name().clone(), contour_struct_dtype()))
+fn contour_single_output_type(fields: &[Field], kwargs: GeomKwargs) -> PolarsResult<Field> {
+    output_field::<ContourFn<Wire>>(fields, kwargs, "contour_single", |_| {
+        Ok(contour_struct_dtype())
+    })
 }
 
 /// The one contour of each row's set; any other count fails the query.
 ///
 /// A single-contour column is a set of one, so it passes through unchanged.
-#[polars_expr(output_type_func=contour_single_output_type)]
+#[polars_expr(output_type_func_with_kwargs=contour_single_output_type)]
 fn contour_single(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     const NAME: &str = "contour_single";
     let (op, params) = GeomParams::parse::<ContourFn<Wire>>(inputs, kwargs, NAME)?;
@@ -569,13 +572,17 @@ fn contour_single(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series>
     )
 }
 
+fn contour_correspond_type(fields: &[Field], kwargs: GeomKwargs) -> PolarsResult<Field> {
+    correspondence_output_type::<ContourFn<Wire>>(fields, kwargs, "contour_correspond")
+}
+
 /// One-to-one correspondence between two contour sets by overlap.
 ///
 /// Generic by construction: it knows about contours and overlap, and nothing
 /// about detections, confidence or true positives. `order` is a permutation
 /// naming the visit sequence; supplying one derived from confidence is what
 /// makes this a detection matcher, and that derivation belongs to the caller.
-#[polars_expr(output_type_func=correspondence_output_type)]
+#[polars_expr(output_type_func_with_kwargs=contour_correspond_type)]
 fn contour_correspond(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     const NAME: &str = "contour_correspond";
     let (op, params) = GeomParams::parse::<ContourFn<Wire>>(inputs, kwargs, NAME)?;
@@ -600,8 +607,12 @@ fn contour_correspond(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Ser
     )
 }
 
+fn contour_coverage_type(fields: &[Field], kwargs: GeomKwargs) -> PolarsResult<Field> {
+    correspondence_output_type::<ContourFn<Wire>>(fields, kwargs, "contour_correspond_by_coverage")
+}
+
 /// One-to-one correspondence by coverage: line-shaped targets included.
-#[polars_expr(output_type_func=correspondence_output_type)]
+#[polars_expr(output_type_func_with_kwargs=contour_coverage_type)]
 fn contour_correspond_by_coverage(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     const NAME: &str = "contour_correspond_by_coverage";
     let (op, params) = GeomParams::parse::<ContourFn<Wire>>(inputs, kwargs, NAME)?;
@@ -654,7 +665,7 @@ fn contour_correspond_by_coverage(inputs: &[Series], kwargs: GeomKwargs) -> Pola
 /// Delegates to the engine's [`score_contours_on_buffer`] — the same function
 /// `Pipeline.label_reduce` reaches through the graph — so the two entry points
 /// share their region modes, their reductions and their empty-region fallback.
-#[polars_expr(output_type_func=label_reduce_output_type)]
+#[polars_expr(output_type_func_with_kwargs=label_reduce_output_type)]
 fn contour_label_reduce(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     const NAME: &str = "contour_label_reduce";
     let (op, params) = GeomParams::parse::<ContourFn<Wire>>(inputs, kwargs, NAME)?;
@@ -800,7 +811,7 @@ contour_accessor! {
 fn boundary_options(
     params: &GeomParams,
     sample_step: &Option<Param<f64>>,
-    frame: &Option<ColumnRef>,
+    frame: &Option<ColumnRef<OneBBox>>,
     row: usize,
 ) -> PolarsResult<Option<(Option<f64>, Option<BoundingBox>)>> {
     let step = match sample_step {
@@ -841,19 +852,17 @@ fn boundary_distances_anyvalue(d: Option<pairwise::BoundaryDistances>) -> AnyVal
     }
 }
 
-fn set_boundary_distances_output_type(input_fields: &[Field]) -> PolarsResult<Field> {
-    let name = input_fields
-        .first()
-        .map(|f| f.name().clone())
-        .unwrap_or_else(|| PlSmallStr::from_static("set_boundary_distances"));
-    Ok(Field::new(name, boundary_distances_dtype()))
+fn set_boundary_distances_output_type(fields: &[Field], kwargs: GeomKwargs) -> PolarsResult<Field> {
+    output_field::<ContourFn<Wire>>(fields, kwargs, "contour_set_boundary_distances", |_| {
+        Ok(boundary_distances_dtype())
+    })
 }
 
 /// Boundary distances between two contour sets, each read as one boundary
 /// (the union of its outlines). Set-level, like `pairwise_iou`: a
 /// single-contour column is a set of one, and the result is one struct per
 /// row whichever arity came in.
-#[polars_expr(output_type_func=set_boundary_distances_output_type)]
+#[polars_expr(output_type_func_with_kwargs=set_boundary_distances_output_type)]
 fn contour_set_boundary_distances(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     const NAME: &str = "contour_set_boundary_distances";
     let (op, params) = GeomParams::parse::<ContourFn<Wire>>(inputs, kwargs, NAME)?;
@@ -1005,9 +1014,9 @@ mod named_param_tests {
         name: &str,
         args: serde_json::Value,
     ) -> PolarsResult<(F, GeomParams<'a>)> {
-        let kwargs: GeomKwargs = serde_json::from_value(
-            serde_json::json!({"args": args, "on_null": "raise", "on_error": "raise"}),
-        )
+        let kwargs: GeomKwargs = serde_json::from_value(serde_json::json!({
+            "args": args, "on_null": "raise", "on_error": "raise"
+        }))
         .expect("the kwargs envelope parses");
         GeomParams::parse::<F>(inputs, kwargs, name)
     }

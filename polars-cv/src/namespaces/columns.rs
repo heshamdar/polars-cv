@@ -43,6 +43,7 @@ use polars_arrow::array::{Array, BooleanArray, ListArray, PrimitiveArray, Struct
 use view_buffer::geometry::contour::{Contour, Outline, Point};
 
 use view_buffer::geometry::contour::BoundingBox;
+use view_buffer::mode::ColumnKind;
 
 use crate::namespaces::arity::{is_point_dtype, Arity, ReadContour};
 use crate::namespaces::params::column_error;
@@ -172,23 +173,6 @@ impl<'a> ContourColumn<'a> {
             .map(Some)
     }
 
-    /// The column's own error, found without reading a row: a chunk whose
-    /// layout no row can be read through (no `exterior` field, a ring that
-    /// is not points) and that holds a non-null row. It is the column's
-    /// ([`column_error`]), raised under every `on_error` policy; a reader
-    /// that turns row errors into nulls checks this first, so a wrong column
-    /// is never a column of nulls.
-    pub(crate) fn check_layout(&self) -> PolarsResult<()> {
-        for (array, rows) in &self.chunks.chunks {
-            if let Err(msg) = rows {
-                if array.null_count() < array.len() {
-                    return Err(column_error(msg));
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Row `i`'s contours as outlines — closed regions and open polylines
     /// alike — or `None` for a null row. A null contour inside a set is
     /// `None` in its place, so a result lines up with the set it was computed
@@ -223,11 +207,7 @@ impl<'a> ContourColumn<'a> {
     ///
     /// Read as `T`: a region ([`Contour`]) or a boundary ([`Outline`]).
     pub(crate) fn single_as<T: ReadContour>(&self, i: usize) -> PolarsResult<Option<T>> {
-        if self.arity == Arity::Set {
-            return Err(column_error(
-                "expected one contour per row, got a contour set: .explode() it first",
-            ));
-        }
+        one_per_row(self.arity, "contour").map_err(column_error)?;
         Ok(T::read(self, i)?.and_then(|mut v| v.pop().flatten()))
     }
 }
@@ -391,14 +371,15 @@ fn contours<'a>(array: &'a dyn Array, dtype: &DataType) -> Result<Contours<'a>, 
     }
 }
 
-/// An array of rings of `point` structs. Fails only when `array` is not a
-/// list; a point layout it cannot read is kept for a ring that has points.
+/// An array of rings of `point` structs. Points of no type (a `List(Null)`,
+/// which Polars makes of `[]`) are an error only for a ring that has one.
 fn rings<'a>(array: &'a dyn Array, point: &DataType) -> Result<Rings<'a>, String> {
     let list = downcast::<ListArray<i64>>(array, "a point ring")?;
-    Ok(Rings {
-        list,
-        points: coordinates(list.values().as_ref(), point),
-    })
+    let points = coordinates(list.values().as_ref(), point);
+    match points {
+        Err(msg) if *point != DataType::Null => Err(msg),
+        points => Ok(Rings { list, points }),
+    }
 }
 
 /// The `x` and `y` arrays of an array of `point` structs, by field name.
@@ -415,7 +396,10 @@ fn named_f64<'a, const N: usize>(
     what: &str,
 ) -> Result<Fields<'a, N>, String> {
     let DataType::Struct(fields) = dtype else {
-        return Err(format!("Expected Struct for {}", what.to_lowercase()));
+        return Err(format!(
+            "Expected Struct for {}, got {dtype}",
+            what.to_lowercase()
+        ));
     };
     let st = downcast::<StructArray>(array, what)?;
     let arrays = spellings.map(|names| {
@@ -460,6 +444,63 @@ fn values<const N: usize>(
     Ok(out)
 }
 
+/// Refuse a column of `dtype` that holds no `kind` in any row, as its reader
+/// would refuse it on the first row with a value: asked of an empty column of
+/// that type, so there is no second list of the accepted forms.
+pub(crate) fn check_column_type(kind: ColumnKind, dtype: &DataType) -> Result<(), String> {
+    let empty = Series::new_empty(PlSmallStr::EMPTY, dtype);
+    match kind {
+        ColumnKind::Contours => ContourColumn::new(&empty).chunks.layout(),
+        ColumnKind::OneContour => {
+            one_per_row(Arity::of(dtype), "contour")?;
+            ContourColumn::new(&empty).chunks.layout()
+        }
+        ColumnKind::Points => PointColumn::new(&empty).chunks.layout(),
+        ColumnKind::OnePoint => {
+            one_per_row(Arity::of_points(dtype), "point")?;
+            PointColumn::new(&empty).chunks.layout()
+        }
+        ColumnKind::BBoxes => BBoxColumn::new(&empty).chunks.layout(),
+        ColumnKind::OneBBox => {
+            one_per_row(Arity::of_bboxes(dtype), "bbox")?;
+            BBoxColumn::new(&empty).chunks.layout()
+        }
+        ColumnKind::BBoxSet if Arity::of_bboxes(dtype) == Arity::Single => Err(format!(
+            "expected a set of boxes per row (List[BBOX_SCHEMA]), got {dtype}; \
+             group one box per row into lists first (`.implode()` over an \
+             image's rows)"
+        )),
+        ColumnKind::BBoxSet => BBoxColumn::new(&empty).chunks.layout(),
+        ColumnKind::Regions => match RegionColumn::new(&empty) {
+            RegionColumn::BBoxes(column) => column.chunks.layout(),
+            RegionColumn::Contours(column) => column.chunks.layout(),
+        },
+        ColumnKind::Grid => crate::graph::decode::check_grid_type(dtype, None),
+        ColumnKind::Numbers => match dtype {
+            DataType::List(inner) | DataType::Array(inner, _)
+                if inner.is_primitive_numeric() || **inner == DataType::Null =>
+            {
+                Ok(())
+            }
+            other => Err(format!(
+                "expected a column of lists of numbers, got {other}"
+            )),
+        },
+        ColumnKind::Text => Ok(()),
+    }
+}
+
+/// Refuse a set per row where one `what` per row is read: which of the set is
+/// meant has no default.
+fn one_per_row(arity: Arity, what: &str) -> Result<(), String> {
+    match arity {
+        Arity::Single => Ok(()),
+        Arity::Set => Err(format!(
+            "expected one {what} per row, got a {what} set: .explode() it first"
+        )),
+    }
+}
+
 /// A column's chunks, each with what its reader resolved from it, and the
 /// one way a row is located in them.
 ///
@@ -498,6 +539,15 @@ impl<'a, T> Chunks<'a, T> {
             i -= chunk.0.len();
         }
         polars_bail!(OutOfBounds: "internal: a geometry row past the column's end")
+    }
+}
+
+impl<T> Chunks<'_, Result<T, String>> {
+    /// Why no row of the column can be read, if none can.
+    fn layout(&self) -> Result<(), String> {
+        self.chunks
+            .iter()
+            .try_for_each(|(_, rows)| rows.as_ref().map(drop).map_err(String::clone))
     }
 }
 
@@ -565,9 +615,7 @@ impl<'a> PointColumn<'a> {
     /// Row `row`'s one point, or `None` for a null row, for an operand that
     /// is a single point (a rotation's origin). A point set is refused.
     pub(crate) fn get(&self, row: usize) -> PolarsResult<Option<Point>> {
-        if self.arity == Arity::Set {
-            return Err(column_error("expected one point per row, got a point set"));
-        }
+        one_per_row(self.arity, "point").map_err(column_error)?;
         Ok(self.row(row)?.and_then(|mut v| v.pop().flatten()))
     }
 }
@@ -650,11 +698,7 @@ impl<'a> BBoxColumn<'a> {
 
     /// Row `row`'s one bbox, or `None` for a null row. A set is refused.
     pub(crate) fn single(&self, row: usize) -> PolarsResult<Option<BoundingBox>> {
-        if self.arity == Arity::Set {
-            return Err(column_error(
-                "expected one bbox per row, got a list of them",
-            ));
-        }
+        one_per_row(self.arity, "bbox").map_err(column_error)?;
         Ok(self.row(row)?.and_then(|mut v| v.pop().flatten()))
     }
 }

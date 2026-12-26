@@ -135,6 +135,8 @@ Runs at Polars planning time (NOT execution time). Parses the graph JSON, resolv
 
 **Critical invariant:** The dtype returned here MUST match what `execute_graph` produces. Divergence causes Polars errors at collect time.
 
+An input column of a type its field could read from no row is refused here, for a source (`Source::check_column`) and for every per-row parameter and data operand (`params::check_input_type`).
+
 ## Contour/Bbox Plugin Functions
 
 `namespaces/point.rs` and `namespaces/contour.rs` expose direct plugin expression functions for `.point` / `.contour` / `.bbox` namespaces. These **bypass `vb_graph`** and operate on Struct/List columns directly. `image_metadata.rs` and `read_bytes.rs` bypass it the same way for the `.cv` namespace's non-pipeline methods.

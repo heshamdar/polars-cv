@@ -23,7 +23,7 @@
 //!
 //! - [`Arity::of`] reads it, using the same point-vs-contour test the value-level
 //!   parser uses, so the dispatch cannot admit something the parser then rejects.
-//! - [`elementwise_field`] / [`binary_field`] wrap the per-contour element type
+//! - [`elementwise_dtype`] / [`binary_dtype`] wrap the per-contour element type
 //!   for the declaration.
 //! - [`map_contours`] / [`zip_contours`] wrap the per-contour *results* with the
 //!   same [`Arity::wrap`], and are the only decode path the accessors use.
@@ -46,7 +46,7 @@ use polars::prelude::*;
 use view_buffer::geometry::contour::{Contour, Outline};
 
 use crate::namespaces::columns::ContourColumn;
-use crate::namespaces::params::GeomParams;
+use crate::namespaces::params::{column_error, GeomParams};
 use crate::namespaces::schema::{BBOX_FIELD_NAMES, POINT_FIELD_SPELLINGS};
 
 /// Whether a geometry column holds one contour per row or a set per row.
@@ -102,15 +102,28 @@ impl Arity {
         }
     }
 
-    /// The arity of a result computed from two operands.
+    /// The arity of a result computed from two operands holding `what`s.
     ///
     /// Broadcasting: a set on either side makes the result a set, so
-    /// `dets.iou(gt)` and `gt.iou(dets)` agree. Set × set is refused by
-    /// [`zip_contours`] before this is reached.
-    pub(crate) fn combine(self, other: Arity) -> Arity {
+    /// `dets.iou(gt)` and `gt.iou(dets)` agree. A set on **both** is refused:
+    /// the two readings (an N×M matrix, or an index-wise pairing) are both
+    /// plausible and mean different things, and guessing between them is the
+    /// kind of silent choice this crate's fallbacks have been removed for.
+    pub(crate) fn combine(self, other: Arity, what: &str) -> PolarsResult<Arity> {
         match (self, other) {
-            (Arity::Single, Arity::Single) => Arity::Single,
-            _ => Arity::Set,
+            (Arity::Single, Arity::Single) => Ok(Arity::Single),
+            (Arity::Set, Arity::Set) => {
+                let matrix = if what == "contour" {
+                    "use .contour.pairwise_iou() for the N x M matrix over both sets, or "
+                } else {
+                    ""
+                };
+                Err(column_error(format!(
+                    "a {what} set on both sides has two different meanings and no \
+                     default: {matrix}.explode() one side to pair them row by row"
+                )))
+            }
+            _ => Ok(Arity::Set),
         }
     }
 }
@@ -145,31 +158,14 @@ pub(crate) fn is_point_dtype(dtype: &DataType) -> bool {
 ///
 /// Pairs with [`map_contours`]: both call [`Arity::wrap`], so the declaration
 /// and the data cannot disagree about the nesting.
-pub(crate) fn elementwise_field(
-    input_fields: &[Field],
-    name: &'static str,
-    elem: DataType,
-) -> PolarsResult<Field> {
-    let input = input_fields
-        .first()
-        .ok_or_else(|| polars_err!(ComputeError: "{} takes a contour column", name))?;
-    Ok(Field::new(
-        input.name().clone(),
-        Arity::of(input.dtype()).wrap(elem),
-    ))
+pub(crate) fn elementwise_dtype(inputs: &[DataType], elem: DataType) -> DataType {
+    Arity::of(&inputs[0]).wrap(elem)
 }
 
 /// The declared output type of a two-operand accessor. See [`zip_contours`].
-pub(crate) fn binary_field(
-    input_fields: &[Field],
-    name: &'static str,
-    elem: DataType,
-) -> PolarsResult<Field> {
-    let [a, b, ..] = input_fields else {
-        polars_bail!(ComputeError: "{} takes two contour columns", name);
-    };
-    let arity = Arity::of(a.dtype()).combine(Arity::of(b.dtype()));
-    Ok(Field::new(a.name().clone(), arity.wrap(elem)))
+pub(crate) fn binary_dtype(inputs: &[DataType], elem: DataType) -> PolarsResult<DataType> {
+    let arity = Arity::of(&inputs[0]).combine(Arity::of(&inputs[1]), "contour")?;
+    Ok(arity.wrap(elem))
 }
 
 /// A per-contour result type, and how a column of them is assembled.
@@ -369,36 +365,17 @@ pub(crate) fn map_contours<T: ReadContour, R: ContourOutput + Send>(
     R::column(series.name().clone(), rows, column.arity(), &elem)
 }
 
-/// Run `compute` over two contour columns, broadcasting a single against a set.
-///
-/// `Set × Single` and `Single × Set` broadcast — one result per contour in the
-/// set — so `dets.iou(gt)` and `gt.iou(dets)` mean the same thing. `Set × Set`
-/// is **refused**: the two readings (an N×M matrix, or an index-wise pairing)
-/// are both plausible and mean different things, and `pairwise_iou` already
-/// provides the first. Guessing between them is the kind of silent choice this
-/// crate's fallbacks have been removed for.
-///
-/// The refusal reads dtypes, so it fires before any row is parsed rather than
-/// part-way through a batch.
+/// Run `compute` over two contour columns, broadcasting a single against a set
+/// ([`Arity::combine`], which refuses a set on both sides).
 pub(crate) fn zip_contours<T: ReadContour, R: ContourOutput + Send>(
     a: &Series,
     b: &Series,
     params: &GeomParams,
-    name: &'static str,
     elem: DataType,
     compute: impl Fn(&T, &T, &GeomParams, usize) -> PolarsResult<R> + Sync,
 ) -> PolarsResult<Series> {
     let (a_arity, b_arity) = (Arity::of(a.dtype()), Arity::of(b.dtype()));
-    if a_arity == Arity::Set && b_arity == Arity::Set {
-        polars_bail!(ComputeError:
-            "{} received a contour set on both sides, which has two different \
-             meanings and no default: use .contour.pairwise_iou() for the N x M \
-             matrix over both sets, or .explode() one side to pair them row by \
-             row. One side may be a set; both may not.",
-            name
-        );
-    }
-    let arity = a_arity.combine(b_arity);
+    let arity = a_arity.combine(b_arity, "contour")?;
     let (a_column, b_column) = (ContourColumn::new(a), ContourColumn::new(b));
     let row = |params: &GeomParams, i: usize| -> PolarsResult<Option<Vec<Option<R>>>> {
         let (Some(left), Some(right)) = (T::read(&a_column, i)?, T::read(&b_column, i)?) else {
@@ -433,8 +410,8 @@ pub(crate) fn zip_contours<T: ReadContour, R: ContourOutput + Send>(
 /// Declare a `.contour` accessor's output type and body from one statement.
 ///
 /// **The point of the macro is that `-> <elem>` is written once and used
-/// twice** — once to build the `output_type_func` via [`elementwise_field`] /
-/// [`binary_field`], once to drive [`map_contours`] / [`zip_contours`]. An
+/// twice** — once to build the `output_type_func` via [`elementwise_dtype`] /
+/// [`binary_dtype`], once to drive [`map_contours`] / [`zip_contours`]. An
 /// accessor therefore cannot publish one element type and produce another,
 /// which is the divergence `test_schema_parity_namespaces` exists to catch and
 /// which fifteen hand-written `#[polars_expr(output_type=...)]` attributes were
@@ -467,11 +444,16 @@ macro_rules! contour_accessor {
         parse $fam:ident :: $var:ident $({ $($field:ident),* })?;
         |$c:ident, $params:ident, $row:ident| $body:expr
     ) => {
-        fn $out_ty(input_fields: &[Field]) -> PolarsResult<Field> {
-            $crate::namespaces::arity::elementwise_field(input_fields, stringify!($name), $elem)
+        fn $out_ty(fields: &[Field], kwargs: $crate::namespaces::params::GeomKwargs) -> PolarsResult<Field> {
+            $crate::namespaces::params::output_field::<$fam<::view_buffer::mode::Wire>>(
+                fields,
+                kwargs,
+                stringify!($name),
+                |inputs| Ok($crate::namespaces::arity::elementwise_dtype(inputs, $elem)),
+            )
         }
         $(#[$meta])*
-        #[polars_expr(output_type_func=$out_ty)]
+        #[polars_expr(output_type_func_with_kwargs=$out_ty)]
         fn $name(inputs: &[Series], kwargs: $crate::namespaces::params::GeomKwargs) -> PolarsResult<Series> {
             let (op, geom_params) = $crate::namespaces::params::GeomParams::parse::<
                 $fam<::view_buffer::mode::Wire>,
@@ -495,11 +477,16 @@ macro_rules! contour_accessor {
         parse $fam:ident :: $var:ident { $other:ident $(, $field:ident)* };
         |$a:ident, $b:ident, $params:ident, $row:ident| $body:expr
     ) => {
-        fn $out_ty(input_fields: &[Field]) -> PolarsResult<Field> {
-            $crate::namespaces::arity::binary_field(input_fields, stringify!($name), $elem)
+        fn $out_ty(fields: &[Field], kwargs: $crate::namespaces::params::GeomKwargs) -> PolarsResult<Field> {
+            $crate::namespaces::params::output_field::<$fam<::view_buffer::mode::Wire>>(
+                fields,
+                kwargs,
+                stringify!($name),
+                |inputs| $crate::namespaces::arity::binary_dtype(inputs, $elem),
+            )
         }
         $(#[$meta])*
-        #[polars_expr(output_type_func=$out_ty)]
+        #[polars_expr(output_type_func_with_kwargs=$out_ty)]
         fn $name(inputs: &[Series], kwargs: $crate::namespaces::params::GeomKwargs) -> PolarsResult<Series> {
             let (op, params) = $crate::namespaces::params::GeomParams::parse::<
                 $fam<::view_buffer::mode::Wire>,
@@ -511,7 +498,6 @@ macro_rules! contour_accessor {
                 &inputs[0],
                 params.column($other),
                 &params,
-                stringify!($name),
                 $elem,
                 |$a, $b, $params, $row| $body,
             )
@@ -660,18 +646,12 @@ mod split_tests {
         let (a, b) = (&inputs[0], &inputs[1]);
         let params = params(&inputs[..1]);
         let rendezvous = Rendezvous::new(true);
-        let out = zip_contours::<Contour, _>(
-            a,
-            b,
-            &params,
-            "test",
-            DataType::Float64,
-            |l, r, _params, _| {
+        let out =
+            zip_contours::<Contour, _>(a, b, &params, DataType::Float64, |l, r, _params, _| {
                 rendezvous.visit();
                 Ok(AnyValue::Float64(l.exterior[0].x + r.exterior[0].x))
-            },
-        )
-        .unwrap();
+            })
+            .unwrap();
         let sums: Vec<f64> = out.f64().unwrap().into_no_null_iter().collect();
         assert_eq!(
             sums,

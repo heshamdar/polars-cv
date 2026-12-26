@@ -6,6 +6,7 @@
 use view_buffer::core::dtype::OutputDTypeRule;
 use view_buffer::geometry::label::LabelRegionMode;
 use view_buffer::geometry::transforms::RegionOp;
+use view_buffer::mode::holds::{Contours, Regions};
 use view_buffer::mode::{ColumnRef, Exec, Mode, NodeRef};
 use view_buffer::ops::{ComputeOp, Percent, Reduction};
 use view_buffer::ops::{Domain, OpShape, Refusal, SpatialDependency, Sym};
@@ -415,7 +416,7 @@ pub enum GraphOp<M: Mode = Exec> {
          sample = {"contours": {"$slot": 1}, "reduction": "mean", "region_mode": "bbox"})]
     LabelReduce {
         /// Contour-set expression (`List[Contour]`) to score.
-        contours: ColumnRef,
+        contours: ColumnRef<Contours>,
         /// Reduction over each region's pixel values: "sum", "mean", "min",
         /// "max" (default), "std", "sample_std", "median", "count", or a
         /// percentile "pNN" ("p90", "p62.5").
@@ -447,7 +448,7 @@ pub enum GraphOp<M: Mode = Exec> {
     Crops {
         /// The regions to crop: a bbox or contour expression, one or a list
         /// per row (``polars_cv.bbox``, ``polars_cv.contour``, or their sets).
-        regions: ColumnRef,
+        regions: ColumnRef<Regions>,
         /// Height of every crop.
         height: M::V<u32>,
         /// Width of every crop.
@@ -921,12 +922,12 @@ pub enum Role<'a, M: Mode> {
     },
     ExtractShape,
     LabelReduce {
-        contours: &'a ColumnRef,
+        contours: &'a ColumnRef<Contours>,
         reduction: &'a M::V<Reduction>,
         region_mode: &'a M::V<LabelRegionMode>,
     },
     Crops {
-        regions: &'a ColumnRef,
+        regions: &'a ColumnRef<Regions>,
         height: &'a M::V<u32>,
         width: &'a M::V<u32>,
         filter: &'a M::V<view_buffer::ops::FilterType>,

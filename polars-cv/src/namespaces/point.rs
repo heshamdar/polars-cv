@@ -19,8 +19,8 @@
 //! operand is one per row and broadcasts against the set. Two point columns
 //! broadcast either way, a set against a single point; a set on both sides is
 //! refused (an N x M matrix and an index-wise pairing are both plausible).
-//! The declared type reads the same arities ([`unary_field`],
-//! [`binary_field`]), so plan and execution cannot disagree.
+//! The declared type reads the same arities ([`per_point`],
+//! [`per_pair`]), so plan and execution cannot disagree.
 
 use polars::prelude::*;
 use pyo3_polars::derive::polars_expr;
@@ -32,7 +32,8 @@ use crate::catalog::ColumnRef;
 use crate::namespaces::arity::{Arity, ReadContour};
 use crate::namespaces::columns::{BBoxColumn, ContourColumn, PointColumn};
 use crate::namespaces::fns::PointFn;
-use crate::namespaces::params::{parsed_as_another, GeomKwargs, GeomParams};
+use crate::namespaces::params::{output_field, parsed_as_another, GeomKwargs, GeomParams};
+use view_buffer::mode::holds::{OneContour, Points};
 use view_buffer::mode::Wire;
 
 /// A per-point result of a point function, and the column of them.
@@ -150,44 +151,57 @@ pub(crate) fn assemble<T: PointOutput>(
 }
 
 /// The declared output of a function of the point column alone (any other
-/// operand is one per row): `elem`, per point.
-fn unary_field<T: PointOutput>(input_fields: &[Field]) -> PolarsResult<Field> {
-    let input = input_fields
-        .first()
-        .ok_or_else(|| polars_err!(ComputeError: "a point function takes a point column"))?;
-    Ok(Field::new(
-        input.name().clone(),
-        Arity::of_points(input.dtype()).wrap(T::dtype()),
-    ))
+/// operand is one per row): `T`, per point.
+fn per_point<T: PointOutput>(
+    fields: &[Field],
+    kwargs: GeomKwargs,
+    name: &str,
+) -> PolarsResult<Field> {
+    output_field::<PointFn<Wire>>(fields, kwargs, name, |inputs| {
+        Ok(Arity::of_points(&inputs[0]).wrap(T::dtype()))
+    })
 }
 
 /// The declared output of a function of two point columns, the second its
 /// `other` operand at input 1 ([`zip_points`] holds the call to that).
-fn binary_field<T: PointOutput>(input_fields: &[Field]) -> PolarsResult<Field> {
-    let [a, b, ..] = input_fields else {
-        polars_bail!(ComputeError: "a two-point function takes two point columns");
-    };
-    let arity = Arity::of_points(a.dtype()).combine(Arity::of_points(b.dtype()));
-    Ok(Field::new(a.name().clone(), arity.wrap(T::dtype())))
+fn per_pair<T: PointOutput>(
+    fields: &[Field],
+    kwargs: GeomKwargs,
+    name: &str,
+) -> PolarsResult<Field> {
+    output_field::<PointFn<Wire>>(fields, kwargs, name, |inputs| {
+        let arity = Arity::of_points(&inputs[0]).combine(Arity::of_points(&inputs[1]), "point")?;
+        Ok(arity.wrap(T::dtype()))
+    })
 }
 
-fn f64_output(f: &[Field]) -> PolarsResult<Field> {
-    unary_field::<f64>(f)
+/// Each function's declared output: its type per point, or per pair.
+macro_rules! output_types {
+    ($($out:ident: $name:ident => $plan:ident::<$elem:ty>;)*) => {$(
+        fn $out(fields: &[Field], kwargs: GeomKwargs) -> PolarsResult<Field> {
+            $plan::<$elem>(fields, kwargs, stringify!($name))
+        }
+    )*};
 }
-fn bool_output(f: &[Field]) -> PolarsResult<Field> {
-    unary_field::<bool>(f)
-}
-fn point_output(f: &[Field]) -> PolarsResult<Field> {
-    unary_field::<Point>(f)
-}
-fn pair_output(f: &[Field]) -> PolarsResult<Field> {
-    unary_field::<[f64; 2]>(f)
-}
-fn pair_f64_output(f: &[Field]) -> PolarsResult<Field> {
-    binary_field::<f64>(f)
-}
-fn pair_point_output(f: &[Field]) -> PolarsResult<Field> {
-    binary_field::<Point>(f)
+
+output_types! {
+    point_x_type: point_x => per_point::<f64>;
+    point_y_type: point_y => per_point::<f64>;
+    point_to_coords_type: point_to_coords => per_point::<[f64; 2]>;
+    point_normalize_type: point_normalize => per_point::<Point>;
+    point_to_absolute_type: point_to_absolute => per_point::<Point>;
+    point_translate_type: point_translate => per_point::<Point>;
+    point_scale_type: point_scale => per_point::<Point>;
+    point_rotate_type: point_rotate => per_point::<Point>;
+    point_distance_type: point_distance => per_pair::<f64>;
+    point_manhattan_distance_type: point_manhattan_distance => per_pair::<f64>;
+    point_angle_to_type: point_angle_to => per_pair::<f64>;
+    point_midpoint_type: point_midpoint => per_pair::<Point>;
+    point_interpolate_type: point_interpolate => per_pair::<Point>;
+    point_distance_to_contour_type: point_distance_to_contour => per_point::<f64>;
+    point_signed_distance_to_contour_type: point_signed_distance_to_contour => per_point::<f64>;
+    point_nearest_on_contour_type: point_nearest_on_contour => per_point::<Point>;
+    point_within_bbox_type: point_within_bbox => per_point::<bool>;
 }
 
 /// **The one row loop of the one-point-column functions.** Per row, `ctx`
@@ -222,7 +236,7 @@ fn map_points<C, T: PointOutput>(
 fn zip_points<T: PointOutput>(
     inputs: &[Series],
     params: &GeomParams,
-    other: &ColumnRef,
+    other: &ColumnRef<Points>,
     name: &'static str,
     f: impl Fn(&GeomParams, usize, Point, Point) -> PolarsResult<T> + Sync,
 ) -> PolarsResult<Series> {
@@ -236,14 +250,7 @@ fn zip_points<T: PointOutput>(
         PointColumn::new(&inputs[0]),
         PointColumn::new(params.column(other)),
     );
-    if a.arity() == Arity::Set && b.arity() == Arity::Set {
-        polars_bail!(ComputeError:
-            "{} received a point set on both sides, which has two different \
-             meanings and no default: .explode() one side to pair them row by \
-             row. One side may be a set; both may not.",
-            name
-        );
-    }
+    let arity = a.arity().combine(b.arity(), "point")?;
     let rows = params.map_rows(inputs[0].len(), |params, i| {
         let (Some(left), Some(right)) = (a.row(i)?, b.row(i)?) else {
             return Ok(None);
@@ -259,7 +266,7 @@ fn zip_points<T: PointOutput>(
         };
         results.map(Some)
     })?;
-    assemble(inputs[0].name().clone(), rows, a.arity().combine(b.arity()))
+    assemble(inputs[0].name().clone(), rows, arity)
 }
 
 /// The call's definition as `PointFn::$var`, or the function's error.
@@ -282,21 +289,21 @@ fn none(_: &GeomParams, _: usize) -> PolarsResult<Option<()>> {
 // ============================================================================
 
 /// The x coordinate.
-#[polars_expr(output_type_func=f64_output)]
+#[polars_expr(output_type_func_with_kwargs=point_x_type)]
 fn point_x(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(params = inputs, kwargs, "point_x", X);
     map_points(inputs, &params, none, |_, p| Ok(Some(p.x)))
 }
 
 /// The y coordinate.
-#[polars_expr(output_type_func=f64_output)]
+#[polars_expr(output_type_func_with_kwargs=point_y_type)]
 fn point_y(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(params = inputs, kwargs, "point_y", Y);
     map_points(inputs, &params, none, |_, p| Ok(Some(p.y)))
 }
 
 /// The point's coordinates as a pair, in `order`.
-#[polars_expr(output_type_func=pair_output)]
+#[polars_expr(output_type_func_with_kwargs=point_to_coords_type)]
 fn point_to_coords(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(
         params = inputs,
@@ -317,7 +324,7 @@ fn point_to_coords(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series
 // ============================================================================
 
 /// Normalize point coordinates to [0, 1] range.
-#[polars_expr(output_type_func=point_output)]
+#[polars_expr(output_type_func_with_kwargs=point_normalize_type)]
 fn point_normalize(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(
         params = inputs,
@@ -341,7 +348,7 @@ fn point_normalize(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series
 }
 
 /// Convert normalized coordinates to absolute pixel coordinates.
-#[polars_expr(output_type_func=point_output)]
+#[polars_expr(output_type_func_with_kwargs=point_to_absolute_type)]
 fn point_to_absolute(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(
         params = inputs,
@@ -358,7 +365,7 @@ fn point_to_absolute(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Seri
 }
 
 /// Translate point by offset.
-#[polars_expr(output_type_func=point_output)]
+#[polars_expr(output_type_func_with_kwargs=point_translate_type)]
 fn point_translate(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(
         params = inputs,
@@ -375,7 +382,7 @@ fn point_translate(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series
 }
 
 /// Scale point coordinates.
-#[polars_expr(output_type_func=point_output)]
+#[polars_expr(output_type_func_with_kwargs=point_scale_type)]
 fn point_scale(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(params = inputs, kwargs, "point_scale", Scale { sx, sy });
     map_points(
@@ -390,7 +397,7 @@ fn point_scale(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
 ///
 /// A null `origin` value nulls its row, as a null operand does everywhere; it
 /// used to rotate about `(0, 0)` instead. The origin is one point per row.
-#[polars_expr(output_type_func=point_output)]
+#[polars_expr(output_type_func_with_kwargs=point_rotate_type)]
 fn point_rotate(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(
         params = inputs,
@@ -429,7 +436,7 @@ fn point_rotate(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
 // ============================================================================
 
 /// Compute Euclidean distance between two points.
-#[polars_expr(output_type_func=pair_f64_output)]
+#[polars_expr(output_type_func_with_kwargs=point_distance_type)]
 fn point_distance(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(
         params = inputs,
@@ -443,7 +450,7 @@ fn point_distance(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series>
 }
 
 /// Compute Manhattan (L1) distance between two points.
-#[polars_expr(output_type_func=pair_f64_output)]
+#[polars_expr(output_type_func_with_kwargs=point_manhattan_distance_type)]
 fn point_manhattan_distance(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(
         params = inputs,
@@ -461,7 +468,7 @@ fn point_manhattan_distance(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResu
 }
 
 /// Compute angle from this point to another in radians.
-#[polars_expr(output_type_func=pair_f64_output)]
+#[polars_expr(output_type_func_with_kwargs=point_angle_to_type)]
 fn point_angle_to(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(params = inputs, kwargs, "point_angle_to", AngleTo { other });
     zip_points(inputs, &params, other, "point_angle_to", |_, _, p, q| {
@@ -470,7 +477,7 @@ fn point_angle_to(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series>
 }
 
 /// Compute midpoint between two points.
-#[polars_expr(output_type_func=pair_point_output)]
+#[polars_expr(output_type_func_with_kwargs=point_midpoint_type)]
 fn point_midpoint(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(
         params = inputs,
@@ -484,7 +491,7 @@ fn point_midpoint(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series>
 }
 
 /// Linear interpolation between two points.
-#[polars_expr(output_type_func=pair_point_output)]
+#[polars_expr(output_type_func_with_kwargs=point_interpolate_type)]
 fn point_interpolate(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(
         params = inputs,
@@ -513,7 +520,7 @@ fn point_interpolate(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Seri
 fn with_contour<C: ReadContour, T: PointOutput>(
     inputs: &[Series],
     params: &GeomParams,
-    contour: &ColumnRef,
+    contour: &ColumnRef<OneContour>,
     f: impl Fn(Point, &C) -> Option<T> + Sync,
 ) -> PolarsResult<Series> {
     let contours = ContourColumn::new(params.column(contour));
@@ -526,7 +533,7 @@ fn with_contour<C: ReadContour, T: PointOutput>(
 }
 
 /// Compute minimum distance from point to contour boundary.
-#[polars_expr(output_type_func=f64_output)]
+#[polars_expr(output_type_func_with_kwargs=point_distance_to_contour_type)]
 fn point_distance_to_contour(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(
         params = inputs,
@@ -542,7 +549,7 @@ fn point_distance_to_contour(inputs: &[Series], kwargs: GeomKwargs) -> PolarsRes
 
 /// Compute signed distance from point to contour boundary.
 /// Negative if inside, positive if outside.
-#[polars_expr(output_type_func=f64_output)]
+#[polars_expr(output_type_func_with_kwargs=point_signed_distance_to_contour_type)]
 fn point_signed_distance_to_contour(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(
         params = inputs,
@@ -562,7 +569,7 @@ fn point_signed_distance_to_contour(inputs: &[Series], kwargs: GeomKwargs) -> Po
 }
 
 /// Find nearest point on contour boundary.
-#[polars_expr(output_type_func=point_output)]
+#[polars_expr(output_type_func_with_kwargs=point_nearest_on_contour_type)]
 fn point_nearest_on_contour(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(
         params = inputs,
@@ -576,7 +583,7 @@ fn point_nearest_on_contour(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResu
 }
 
 /// Check if point is within bounding box.
-#[polars_expr(output_type_func=bool_output)]
+#[polars_expr(output_type_func_with_kwargs=point_within_bbox_type)]
 fn point_within_bbox(inputs: &[Series], kwargs: GeomKwargs) -> PolarsResult<Series> {
     parse_as!(
         params = inputs,

@@ -112,7 +112,8 @@ Point and contour namespace operations go through `_GeomNamespace._call` → `_p
 Each plugin function is described the way an op is: a variant of a
 mode-generic family in `polars-cv/src/namespaces/fns.rs` (`ContourFn`, `PointFn`,
 `BBoxFn`) with the wire's fields — `M::V<T>` for a value that may be per-row,
-`ColumnRef` / `Option<ColumnRef>` for a data operand — its doc comment as the
+`ColumnRef<K>` / `Option<ColumnRef<K>>` for a data operand, `K` saying what
+its column holds (`OneContour`, `Points`, …) — its doc comment as the
 Python docstring, and its defaults declared once with `#[param(default = ...)]`.
 A function that is also a pipeline op (`.contour.area`, `translate`, `scale`,
 …) *is* that `GeometryOp` variant, and *runs* as that pipeline step
@@ -205,7 +206,9 @@ from it:
 
 - `Arity::of` reads it, using `is_point_dtype()` — the same field names the
   point parser reads, so the dispatch cannot admit a struct the parser rejects.
-- `elementwise_field` / `binary_field` wrap the element type for the declaration.
+- `elementwise_dtype` / `binary_dtype` wrap the element type for the declaration,
+  through `params::output_field`: the one output-type function, which first
+  refuses an input column of a type its field cannot read.
 - `map_contours` / `zip_contours` wrap the results
   with the same `Arity::wrap`, and are the only decode path the accessors use.
 - `contour_accessor!` emits both halves from a single `-> <elem>` declaration.
@@ -231,7 +234,7 @@ one-row operand to every row, as `ParamCol` does for a parameter.
 `contour_contains_point` is the one accessor with its own loop: its second
 operand is a point, so neither the `map` arm (one operand) nor the `zip` arm
 (two contour operands) describes it. It still reads `Arity::of` and wraps
-through `elementwise_field`/`ContourOutput`, so only the loop is local.
+through `elementwise_dtype`/`ContourOutput`, so only the loop is local.
 
 ### Adding an accessor
 
@@ -247,7 +250,7 @@ a `List` of point structs is a set in a point column, one ring in a contour
 column). Every point function runs through `namespaces/point.rs`'s `map_points` (one
 point column; a contour/bbox operand broadcasts) or `zip_points` (two point
 columns, broadcast either way, set x set refused), and declares its type with
-`unary_field`/`binary_field` over the same arities. A null point inside a set
+`per_point`/`per_pair` over the same arities. A null point inside a set
 gives a null in its place, so results stay aligned with their input. `x()`/`y()`
 are `PointFn` variants like the rest (they read `X`/`Y` spellings too).
 `test_point_accessors_over_a_point_set` sweeps `POINT_CASES` over sets.
