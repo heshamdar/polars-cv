@@ -1,5 +1,5 @@
 """Pixels that are decoded already: polars-cv against torchvision on the CPU and on
-Apple's GPU.
+the GPU, Apple's or NVIDIA's.
 
     uv run python -m bench.decoded [--out results/decoded.json]
 
@@ -28,15 +28,17 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from bench import harness
+from bench import cuda, harness
 from bench.data import DATA
 from bench.prep import MEAN, STD
+from bench.workloads import cpu_count
 
 COUNT, SIDE, SMALL, RUNS = 1000, 448, 224, 5
 #: Outermost pixels that ``check`` leaves out.
 EDGE = 8
 #: Images that go to the GPU, or to torch's own threads, together.
 BATCH = 64
+GPU = "cuda" if cuda.HAS_CUDA else "mps"
 
 
 def photos(threads: int) -> Any:
@@ -113,10 +115,13 @@ def implementations(x: Any, pcv: Callable, tv: Callable, threads: int) -> dict:
     df = pl.DataFrame({"x": x.permute(0, 2, 3, 1).contiguous().numpy()})
     pipe = pcv(polars_cv.Pipeline().source("array", dtype="u8"))
     query = df.lazy().select(o=pl.col("x").cv.pipe(pipe).sink("tensor"))
-    on_gpu = x.to("mps")
+    on_gpu = x.to(GPU)
+
+    # 0.44.0 and earlier have no StreamingEngine.
+    streaming = getattr(polars_cv, "StreamingEngine", lambda: "streaming")()
 
     def polars() -> np.ndarray:
-        out = query.collect(engine=polars_cv.StreamingEngine())["o"]
+        out = query.collect(engine=streaming)["o"]
         return np.stack(polars_cv.numpy_from_column(out))
 
     def cpu_threads() -> np.ndarray:
@@ -129,19 +134,19 @@ def implementations(x: Any, pcv: Callable, tv: Callable, threads: int) -> dict:
         return torch.cat([tv(b) for b in x.split(BATCH)]).numpy()
 
     def gpu() -> np.ndarray:
-        return torch.cat([tv(b.to("mps")) for b in x.split(BATCH)]).cpu().numpy()
+        return torch.cat([tv(b.to(GPU)) for b in x.split(BATCH)]).cpu().numpy()
 
     def gpu_resident() -> None:
         for b in on_gpu.split(BATCH):
             tv(b)
-        torch.mps.synchronize()
+        getattr(torch, GPU).synchronize()
 
     return {
         "polars-cv": polars,
         "torchvision-threads": cpu_threads,
         "torchvision-batches": cpu_batches,
-        "torchvision-mps": gpu,
-        "torchvision-mps-resident": gpu_resident,
+        f"torchvision-{GPU}": gpu,
+        f"torchvision-{GPU}-resident": gpu_resident,
     }
 
 
@@ -164,7 +169,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--out", type=Path, default=harness.ROOT / "results/decoded.json")
     args = p.parse_args()
-    threads = harness.psutil.cpu_count()
+    threads = cpu_count()
     x = photos(threads)
     data = {"environment": harness.environment(), "images": len(x), "cells": []}
     for name, (pcv, tv) in operations().items():
