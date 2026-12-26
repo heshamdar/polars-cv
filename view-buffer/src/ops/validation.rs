@@ -145,6 +145,11 @@ pub fn check_output_size(
     input_shapes: &[&[usize]],
     input_dtypes: &[DType],
 ) -> Result<(), ValidationError> {
+    // As many elements as it is given, or no buffer at all: a contour
+    // transform keeps its points, and has no input here to read a size off.
+    if matches!(shape, crate::ops::shape_rule::OpShape::Preserve) {
+        return Ok(());
+    }
     let shapes: Vec<Vec<Dim>> = input_shapes.iter().map(|s| known_dims(s)).collect();
     let shapes: Vec<&[Dim]> = shapes.iter().map(Vec::as_slice).collect();
     let Some(out) = shape.dims(&shapes) else {
