@@ -17,7 +17,7 @@ import polars as pl
 import pytest
 from PIL import Image
 
-from polars_cv import Pipeline
+from polars_cv import CONTOUR_SCHEMA, Pipeline
 
 from .conftest import plugin_required
 
@@ -169,3 +169,30 @@ class TestTheLimitIsConfigurable:
             pl.exceptions.ComputeError, match="POLARS_CV_MAX_OUTPUT_BYTES"
         ):
             self._resize(64)
+
+    @pytest.mark.parametrize(
+        "step",
+        ["translate", "scale", "simplify", "convex_hull", "smooth", "densify"],
+    )
+    def test_a_contour_step_does_not_read_it(
+        self, monkeypatch: pytest.MonkeyPatch, step: str
+    ) -> None:
+        """A contour in, a contour out is no buffer to hold to a limit. Each
+        row used to read the variable all the same, behind the process's
+        environment lock, so these ran slower the more threads ran them. A
+        value that any read refuses shows that none is made."""
+        args = {
+            "translate": {"dx": 1.0, "dy": 2.0},
+            "scale": {"sx": 2.0, "sy": 2.0},
+            "simplify": {"tolerance": 0.5},
+            "smooth": {"iterations": 1},
+            "densify": {"max_segment_length": 1.0},
+        }.get(step, {})
+        ring = [{"x": 0.0, "y": 0.0}, {"x": 4.0, "y": 0.0}, {"x": 4.0, "y": 4.0}]
+        contours = pl.DataFrame(
+            {"c": [{"exterior": ring, "holes": [], "is_closed": True}]},
+            schema={"c": CONTOUR_SCHEMA},
+        )
+        monkeypatch.setenv("POLARS_CV_MAX_OUTPUT_BYTES", "not a number")
+        out = contours.select(o=getattr(pl.col("c").contour, step)(**args))
+        assert out["o"].null_count() == 0
