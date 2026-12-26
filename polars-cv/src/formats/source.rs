@@ -59,8 +59,8 @@ use crate::formats::Format as _;
 /// encodings, and an image with nothing to skip, decode exactly as with
 /// ``"off"`` (the default). It is refused beside ``decode_max_size``, which answers the same
 /// question. A JPEG needs no option before a crop: where a decode can leave out
-/// what the crop does (on Apple silicon), it gives the same pixels and fails the
-/// same rows.
+/// what the crop does (on Apple silicon, and on x86-64 with AVX2), it gives the same
+/// pixels and fails the same rows.
 ///
 /// ``orientation`` says which way up a decoded image is. A camera stores the
 /// sensor's pixels and tags how to turn them for display (EXIF

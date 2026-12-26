@@ -20,22 +20,22 @@
 //! tried.
 
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 use core::ops::Range;
 use std::sync::Mutex;
 
 use zune_core::bytestream::ZByteReaderTrait;
 use zune_core::colorspace::ColorSpace;
 
-use crate::color_convert::neon64::{
-    ycbcr_h1v2_pair_neon, ycbcr_h2v1_row_neon, ycbcr_h2v2_pair_neon, ycbcr_to_rgb_row_neon
-};
 use crate::color_convert::ycbcr_to_grayscale;
 use crate::components::Components;
 use crate::misc::SOFMarkers;
 use crate::team::Team;
 use crate::{JpegDecoder, JpegScale};
 
+mod colour;
 mod idct;
+#[cfg(target_arch = "aarch64")]
 mod idct_reduced;
 mod lanes;
 mod progressive;
@@ -112,6 +112,21 @@ struct Block {
     step: usize
 }
 
+/// Whether the processor has the instructions that the loops and the kernels of
+/// [`JpegDecoder::decode_sound`] are built for, without which it gives `None`: on x86-64
+/// AVX2, BMI1, BMI2 and LZCNT, as nearly all have since 2013 (Intel) and 2015 (AMD).
+#[must_use]
+pub fn has_kernels() -> bool {
+    // NEON is part of every ARM target this is built for.
+    #[cfg(target_arch = "aarch64")]
+    return true;
+    #[cfg(target_arch = "x86_64")]
+    return std::is_x86_feature_detected!("avx2")
+        && std::is_x86_feature_detected!("bmi1")
+        && std::is_x86_feature_detected!("bmi2")
+        && std::is_x86_feature_detected!("lzcnt");
+}
+
 impl<T: ZByteReaderTrait> JpegDecoder<T> {
     /// What [`decode`](Self::decode) gives, sooner, or `None` where that has to
     /// be asked: the file is damaged, or of a kind that is left to it, or its
@@ -125,7 +140,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         &mut self, window: Option<[Range<usize>; 2]>, team: &dyn Team
     ) -> Option<Vec<u8>> {
         // A decode leaves the stream and the tables at the last scan it came to.
-        if !self.headers_decoded || self.scan_decode_attempted {
+        let has_kernels = has_kernels() && (cfg!(target_arch = "aarch64") || self.options.use_avx2());
+        if !self.headers_decoded || self.scan_decode_attempted || !has_kernels {
             return None;
         }
         let frame = self.sound_frame(window)?;
@@ -375,25 +391,35 @@ impl Frame {
                 Sums::of_a_row(source, &owners)?.add_to(&mut prediction);
             }
         }
-        let mut pixels = alloc::vec![0; self.bytes_to_a_line() * self.lines.len()];
-        self.render(self.lines.clone(), source, &prediction, &mut pixels)?;
-        Some(pixels)
+        let bytes = self.bytes_to_a_line() * self.lines.len();
+        // SAFETY: `render` writes all of what it is given if it gives something.
+        unsafe {
+            written(bytes, |pixels| {
+                self.render(self.lines.clone(), source, &prediction, pixels)
+            })
+        }
     }
 
-    /// Write the pixels asked for of some lines. `source` gives blocks from the row of
-    /// MCUs on that [`Frame::first_row`] says, before which `prediction` are the DC
-    /// values.
+    /// Write the pixels asked for of some lines, which are all of `pixels` or it gives
+    /// `None`. `source` gives blocks from the row of MCUs on that [`Frame::first_row`]
+    /// says, before which `prediction` are the DC values.
+    ///
+    /// The pixels are cleared a row of MCUs at a time, and written while they are still in
+    /// the cache. Cleared all at once they go out to memory and come back, which costs
+    /// nothing on one core, but does where all are at work and wait for the memory.
     fn render(
         &self, lines: Range<usize>, source: &mut impl Source, prediction: &[i32; COMPONENTS],
-        mut pixels: &mut [u8]
+        mut pixels: &mut [MaybeUninit<u8>]
     ) -> Option<()> {
         let mut rows = Rows::new(self, lines, prediction)?;
         while !rows.left.is_empty() {
             let lines = rows.next(source)?;
             let own = pixels.split_off_mut(..self.bytes_to_a_line() * lines.len())?;
-            rows.write(lines, own);
+            own.fill(MaybeUninit::new(0));
+            // SAFETY: all of them were written just now.
+            rows.write(lines, unsafe { own.assume_init_mut() });
         }
-        Some(())
+        pixels.is_empty().then_some(())
     }
 
     /// Have `team` render a scan it has decoded.
@@ -417,18 +443,21 @@ impl Frame {
         let lines_to_a_row = self.components[0].lines;
         let each = self.lines.len().div_ceil(stored.pieces).next_multiple_of(lines_to_a_row);
         let bytes = self.bytes_to_a_line();
-        let mut pixels = alloc::vec![0; bytes * self.lines.len()];
-        let parts: Vec<_> = pixels.chunks_mut(bytes * each).map(Mutex::new).collect();
-        collect(team, parts.len(), |band| {
-            let start = self.lines.start + band * each;
-            let lines = start..self.lines.end.min(start + each);
-            let row = self.first_row(lines.start);
-            let mut source = stored.from(row * to_a_row);
-            let mut pixels = parts[band].lock().ok()?;
-            self.render(lines, &mut source, predictions.get(row)?, &mut pixels)
-        })?;
-        drop(parts);
-        Some(pixels)
+        let bands = |pixels: &mut [MaybeUninit<u8>]| {
+            let parts: Vec<_> = pixels.chunks_mut(bytes * each).map(Mutex::new).collect();
+            collect(team, parts.len(), |band| {
+                let start = self.lines.start + band * each;
+                let lines = start..self.lines.end.min(start + each);
+                let row = self.first_row(lines.start);
+                let mut source = stored.from(row * to_a_row);
+                let mut pixels = parts[band].lock().ok()?;
+                self.render(lines, &mut source, predictions.get(row)?, &mut pixels)
+            })?;
+            Some(())
+        };
+        // SAFETY: the parts are all there is, and `collect` gives something only if
+        // `render` did for each, which then has written all of it.
+        unsafe { written(bytes * self.lines.len(), bands) }
     }
 
     /// The component of each block of a row of MCUs.
@@ -439,6 +468,22 @@ impl Frame {
         });
         owners.collect()
     }
+}
+
+/// `len` bytes, as `write` writes them. `None` if that is what it gives.
+///
+/// # Safety
+///
+/// If `write` gives something it has to have written all of them.
+unsafe fn written(
+    len: usize, write: impl FnOnce(&mut [MaybeUninit<u8>]) -> Option<()>
+) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).ok()?;
+    write(bytes.spare_capacity_mut().get_mut(..len)?)?;
+    // SAFETY: there is room for `len`, and they are all written.
+    unsafe { bytes.set_len(len) };
+    Some(bytes)
 }
 
 /// What a row of MCUs does to the DC values: the sums of its differences, or of those
@@ -621,10 +666,10 @@ impl<'a> Rows<'a> {
         let (cb, cr) = (self.line(1, at), self.line(2, at));
         let near = |component| [at.saturating_sub(1), at + 1].map(|at| self.line(component, at));
         let pair = match components[1].pixels {
-            (1, 1) => return ycbcr_to_rgb_row_neon::<false>(self.line(0, at), cb, cr, top, width),
-            (_, 1) => return ycbcr_h2v1_row_neon::<3, false>(self.line(0, at), cb, cr, top, width),
-            (1, _) => ycbcr_h1v2_pair_neon::<3, false>,
-            _ => ycbcr_h2v2_pair_neon::<3, false>
+            (1, 1) => return colour::row(self.line(0, at), cb, cr, top, width),
+            (_, 1) => return colour::h2v1_row(self.line(0, at), cb, cr, top, width),
+            (1, _) => colour::h1v2_pair,
+            _ => colour::h2v2_pair
         };
         let ([cb_above, cb_below], [cr_above, cr_below]) = (near(1), near(2));
         let (luma, luma_below) = (self.line(0, at * 2), self.line(0, at * 2 + 1));

@@ -150,7 +150,7 @@ fn decode_jpeg_part(
     tag: Option<u8>,
     reads: Reads<'_>,
 ) -> Option<(ViewBuffer, Place)> {
-    if !Jpeg::DECODES_WINDOWS {
+    if !Jpeg::decodes_windows() {
         return None;
     }
     let scale = match rule {

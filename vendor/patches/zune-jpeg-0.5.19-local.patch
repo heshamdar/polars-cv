@@ -1,6 +1,6 @@
 diff -ruN a/Cargo.toml b/Cargo.toml
---- a/Cargo.toml	2006-07-24 10:21:28
-+++ b/Cargo.toml	2026-12-25 02:19:35
+--- a/Cargo.toml	2006-07-24 10:21:28.000000000 +0900
++++ b/Cargo.toml	2026-12-26 17:49:34.822489364 +0900
 @@ -1,3 +1,6 @@
 +# Vendored from crates.io zune-jpeg 0.5.19 (MIT OR Apache-2.0 OR Zlib).
 +# Tests, benches, examples and dev-dependencies are not vendored (see
@@ -25,7 +25,7 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  name = "zune-jpeg"
  version = "0.5.19"
  authors = ["caleb <etemesicaleb@gmail.com>"]
-@@ -59,15 +68,8 @@
+@@ -59,16 +68,9 @@
  name = "zune_jpeg"
  path = "src/lib.rs"
  
@@ -36,132 +36,15 @@ diff -ruN a/Cargo.toml b/Cargo.toml
 -
  [dependencies.zune-core]
  version = "^0.5.6"
--
--[dev-dependencies]
  
+-[dev-dependencies]
+-
  [lints.rust.unexpected_cfgs]
  level = "warn"
-diff -ruN a/VENDORED.md b/VENDORED.md
---- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-25 18:17:23
-@@ -0,0 +1,114 @@
-+# Vendored `zune-jpeg` 0.5.19
-+
-+Source: crates.io `zune-jpeg` 0.5.19 (MIT OR Apache-2.0 OR Zlib, all three
-+licence files kept), wired in by the workspace's `[patch.crates-io]`. It
-+replaces the 0.5.x zune-jpeg `image` decodes JPEGs with as well as the one
-+polars-cv calls directly.
-+
-+Only `src/`, the licences, README and Changelog are vendored. The manifest
-+drops the example and the (empty) dev-dependencies. Every feature `src` names
-+in `cfg`s is kept.
-+
-+## Local changes
-+
-+None changes a pixel of a valid file: the release's output is
-+libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
-+`view-buffer/tests/it/jpeg_scaled.rs`.
-+
-+- **`JpegDecoder::decode_sound`** (new module `src/sound.rs` with all in
-+  `src/sound/`, 64-bit ARM only, and the trait in `src/team.rs`): a second decode beside the release's, for
-+  undamaged files, baseline in one scan or progressive, with 4:4:4, 4:2:2, 4:4:0
-+  or 4:2:0 chroma or none: most photos. It gives `decode`'s pixels, or `None`
-+  and leaves the decoder as it was, so a file it gives up on is the release's to
-+  decode, damage and all. Two to three times as fast (one core of an Apple M4
-+  Max, us a file: COCO photos 931 to 424, 4:2:0 ones of the same size 550 to
-+  278, at half the size 508 to 211, progressive ones 1560 to 500, 11 megapixels
-+  17,600 to 9,000). Asked for a window of the image, it gives the pixels in that
-+  alone, in less time still (random resized crops of COCO photos, 42% of the image
-+  on average: 448 to 330). Six parts:
-+  - *The scan* is decoded by five lanes in one loop on one core, each in its own
-+    part, which fill each other's waits. A lane that starts in the middle
-+    guesses where a block starts and is believed from where the lane before it
-+    meets it (Klein and Wiseman, "Parallel Huffman Decoding with Applications to
-+    JPEG Files", 2003); restart intervals need no guess. No unsafe code.
-+  - *The inverse DCT* runs over a row of MCUs at a time, sorted by how many
-+    coefficients the blocks have, columns first from the file's own order: 42
-+    cycles a block where the kernels for one block take about 85. It has kernels
-+    for 8x8, 4x4, 2x2 and 1x1 samples a block, for the full size and a half, a
-+    quarter and an eighth of it.
-+  - *Upsampling and colour* are the release's, a row of MCUs at a time.
-+  - *Progressive files*: the scans go on together, 128 blocks at a time, each
-+    after those it refines, so that the blocks stay in the cache. Up to three of
-+    them run in one loop on one core. For a refinement it is counted beforehand
-+    how many coefficients come before each zero of a block, so that a symbol
-+    takes a lookup and no branch.
-+  - *A baseline file of a megapixel or more* is shared between the caller's
-+    threads (`Team`), if it has any idle: each decodes a stretch of the scan
-+    from a guess, the stretches are joined, and bands of rows are rendered. 11
-+    megapixels take 2.1 ms on 14 cores. A scan with restart markers is cut by its
-+    bytes too, and a stretch has the intervals that start in it. That holds the
-+    image's coefficients: as much memory as its pixels, or twice that where chroma
-+    is not subsampled. An image is not shared where they would take over 256 MB,
-+    nor for an output of reduced size.
-+  - *A window* takes the scan down to the last row of MCUs it needs, as near as the
-+    bytes of the rows so far tell where that ends, and transforms, upsamples and
-+    converts only the MCUs it shows; the DC values of the others are added up. The
-+    pixels are those of `decode` even if the file is damaged below the window:
-+    `decode` goes from top to bottom through a baseline scan, and changes nothing
-+    above the damage. Of a progressive file it leaves out all scans after a damaged
-+    one, for the whole image, so there all scans but the last are read to their
-+    ends, and only that one stops at the window.
-+
-+  Left to `decode`, as they gain nothing: gray images up to 64x64 pixels, 4:2:0
-+  ones up to 80x80, or 112x112 if they have other tables than the last one, and
-+  restart intervals of under four blocks. Where most lanes do not fall into step, as in a repeating pattern, the
-+  first goes on alone for a while.
-+
-+  Guarded by `view-buffer/tests/it/jpeg_sound.rs` and `jpeg_progressive.rs`:
-+  random files, extreme values and damaged files held to `decode`, at every size
-+  and shared or not, each as a whole and in a few windows. When they were written,
-+  a million damaged files gave no other pixel either, and nor did 1.7 million when
-+  windows came, 300,000 of these being of files that are not sound.
-+- **AC symbols two at a time** (new module `src/ac_pairs.rs`, one table a
-+  baseline AC Huffman table, read by `decode_mcu_block_fast`): one lookup of
-+  the 10-bit lookahead gives every whole symbol in it, up to two coefficients
-+  or a coefficient and the end of block, for one shift and one branch. About
-+  11% off a photo's whole decode (3.99 to 3.55 ns/px, Apple M4 Max, 100 COCO
-+  photos). Costs 8 KiB and about 2.5 us a table, so an image under 128x128
-+  pixels does without. Damaged data can come out differently: 5 of 94,500 decodes of
-+  cut, flipped and marker-injected files did, all of one file whose scan held
-+  a stray marker, where the release's own result hangs on how far its reader
-+  is ahead.
-+- **Unread progressive scans** (`scan_is_unread` in `src/mcu_prog.rs`): an AC
-+  scan of a component the output leaves out (chroma, for luma output), or
-+  that scaled output takes from its DC alone (1/8), is passed over, not
-+  Huffman-decoded: 4.5 to 1.0 ns/px for a progressive file at 1/8. Damage in
-+  such a scan, or a file cut inside one, no longer shows in the output. A
-+  strict decode reads every scan.
-+- **Luma of a 4:4:0 file** (`src/mcu.rs`, `src/mcu_prog.rs`): the release
-+  counts such a file's MCU rows twice over when only its luma is asked for.
-+  It reads past the image, so a strict decode fails with "Exhausted data in
-+  the image" and a scaled one with "scaled block outside component"; the
-+  full-size lenient decode is right, but slower. The count is left alone
-+  here. Not reported upstream when this was written (2026-12-24).
-+- **`first_component_is_full_size`** (`src/decoder.rs`): asks whether luma is
-+  the largest component. The release's luma-only output of a file whose luma is
-+  subsampled reads past its short rows: wrong pixels where the image is one MCU
-+  row high, "Missing samples" elsewhere. Such a file is decoded in full here.
-+  Not reported upstream when this was written (2026-12-24).
-+- **Huffman tables built faster, and once** (`make_derived_table` and `shared`
-+  in `src/huffman.rs`, `parse_huffman` in `src/headers.rs`): the AC table is
-+  filled a run of entries at a time, a finished table is moved once, not four
-+  times, and a file whose tables are those of the last ones on the thread, as
-+  most files' are (libjpeg's defaults), builds none. Parsing the headers takes
-+  0.8 us, or 4.2 with tables of the file's own, not 7.5: all of a metadata
-+  read, and up to a third of a 64x64 decode.
-+- **ARM colour conversion** (`src/color_convert/neon64.rs`, `post_process` in
-+  `src/mcu.rs`): 1.3 to 1.5 times as fast by fewer operations a pixel, in safe
-+  functions. The fused 4:2:0 kernel takes every width, not only multiples of
-+  16, and 4:2:2 has one too.
-+- The manifest declares an empty `[workspace]`, so the crate is its own
-+  workspace root wherever the checkout sits (see the comment there).
-+
-+Each is separate: drop one when upstream ships an equivalent, and the
-+directory with the last.
+ priority = 0
 diff -ruN a/src/ac_pairs.rs b/src/ac_pairs.rs
---- a/src/ac_pairs.rs	1970-01-01 09:00:00
-+++ b/src/ac_pairs.rs	2026-12-25 00:34:28
+--- a/src/ac_pairs.rs	1970-01-01 09:00:00.000000000 +0900
++++ b/src/ac_pairs.rs	2026-12-26 17:49:34.822489364 +0900
 @@ -0,0 +1,111 @@
 +//! AC symbols looked up two at a time (polars-cv vendoring).
 +//!
@@ -275,8 +158,8 @@ diff -ruN a/src/ac_pairs.rs b/src/ac_pairs.rs
 +    }
 +}
 diff -ruN a/src/bitstream.rs b/src/bitstream.rs
---- a/src/bitstream.rs	2006-07-24 10:21:28
-+++ b/src/bitstream.rs	2026-12-25 00:34:28
+--- a/src/bitstream.rs	2006-07-24 10:21:28.000000000 +0900
++++ b/src/bitstream.rs	2026-12-26 17:49:34.822489364 +0900
 @@ -1185,6 +1185,7 @@
          let Some(ac_lookup) = ac_table.ac_lookup.as_ref() else {
              return -1;
@@ -328,9 +211,224 @@ diff -ruN a/src/bitstream.rs b/src/bitstream.rs
              let fast_ac = ac_lookup[idx];
  
              if fast_ac != 0 {
+diff -ruN a/src/color_convert/avx.rs b/src/color_convert/avx.rs
+--- a/src/color_convert/avx.rs	2006-07-24 10:21:28.000000000 +0900
++++ b/src/color_convert/avx.rs	2026-12-26 17:59:24.651097731 +0900
+@@ -528,6 +528,211 @@
+     }
+ }
+ 
++/// `3 * row[x] + row[x - 1]` and `3 * row[x] + row[x + 1]` for eight `x` from `c` on, in
++/// either half of a register of another row. `FIRST` and `LAST` repeat the sample at the
++/// rows' edge.
++///
++/// # Safety
++/// Caller guarantees AVX2, and that the rows have the samples from `c - 1`, or from `c`
++/// if `FIRST`, to `c + 8`, or to `c + 7` if `LAST`.
++#[inline]
++#[target_feature(enable = "avx2")]
++unsafe fn chroma_sums<const FIRST: bool, const LAST: bool>(
++    rows: [*const i16; 2], c: usize
++) -> (__m256i, __m256i) {
++    let load = |at: isize| {
++        let [one, other] = rows.map(|row| row.add(c).offset(at).cast::<__m128i>());
++        _mm256_inserti128_si256::<1>(
++            _mm256_castsi128_si256(_mm_loadu_si128(one)), _mm_loadu_si128(other)
++        )
++    };
++    let here = load(0);
++    let before = if FIRST {
++        _mm256_shuffle_epi8(here, _mm256_broadcastsi128_si256(
++            _mm_setr_epi8(0, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
++        ))
++    } else {
++        load(-1)
++    };
++    let after = if LAST {
++        _mm256_shuffle_epi8(here, _mm256_broadcastsi128_si256(
++            _mm_setr_epi8(2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 14, 15)
++        ))
++    } else {
++        load(1)
++    };
++    let three = _mm256_mullo_epi16(here, _mm256_set1_epi16(3));
++    (_mm256_add_epi16(three, before), _mm256_add_epi16(three, after))
++}
++
++/// Write 16 pixels of either half of the registers, or as many as there is room for.
++///
++/// # Safety
++/// Caller guarantees AVX2.
++#[inline]
++#[target_feature(enable = "avx2")]
++unsafe fn store_halves([p0, p1, p2]: [__m256i; 3], outs: [Option<&mut [u8]>; 2]) {
++    let halves = [
++        [p0, p1, p2].map(|p| _mm256_castsi256_si128(p)),
++        [p0, p1, p2].map(|p| _mm256_extracti128_si256::<1>(p))
++    ];
++    for (parts, out) in halves.into_iter().zip(outs) {
++        let Some(out) = out else { continue };
++        let mut pixels = [0_u8; 48];
++        let whole = out.len() >= 48;
++        let to = if whole { out.as_mut_ptr() } else { pixels.as_mut_ptr() };
++        for (at, part) in parts.into_iter().enumerate() {
++            _mm_storeu_si128(to.add(at * 16).cast(), part);
++        }
++        if !whole {
++            out.copy_from_slice(&pixels[..out.len()]);
++        }
++    }
++}
++
++/// Fused h2v2 (4:2:0) fancy chroma upsampling and YCbCr to RGB conversion of a pair of
++/// rows, the upper one in the lower halves of the registers and the lower one in the
++/// upper halves. The chroma is a row of each component, the row above it and the row
++/// below (polars-cv vendoring).
++///
++/// Rows are read in whole blocks of 16 pixels: for `n = width.div_ceil(16)`, luma needs
++/// `16 * n` samples and chroma `8 * n`.
++///
++/// # Safety
++/// Caller guarantees AVX2 availability and all input samples in `0..=255`.
++#[target_feature(enable = "avx2")]
++pub unsafe fn ycbcr_h2v2_pair_avx2(
++    y: [&[i16]; 2], cb: [&[i16]; 3], cr: [&[i16]; 3], out: &mut [u8],
++    mut out_below: Option<&mut [u8]>, width: usize
++) {
++    let blocks = width.div_ceil(16);
++    assert!(y.iter().all(|row| row.len() >= blocks * 16));
++    assert!(cb.iter().chain(&cr).all(|row| row.len() >= blocks * 8));
++    let out = &mut out[..width * 3];
++    if let Some(out) = &mut out_below {
++        assert!(out.len() >= width * 3);
++    }
++
++    let uv_bias = _mm256_set1_epi16(128);
++    let r_cr_coeff = _mm256_set1_epi16(C_R_CR);
++    let b_cb_coeff = _mm256_set1_epi16(C_B_CB);
++    let g_coeff = _mm256_set1_epi32(G_COEF_PACKED);
++    let g_rnd = _mm256_set1_epi32(1 << 14);
++    let (three, even_bias, odd_bias) =
++        (_mm256_set1_epi16(3), _mm256_set1_epi16(8), _mm256_set1_epi16(7));
++    let (sh_r, sh_g, sh_b, m0, m1) = rgb_pack_consts();
++
++    macro_rules! block {
++        ($first:literal, $last:literal, $block:expr) => {{
++            let (x, c) = ($block * 16, $block * 8);
++            // Pixels 0 to 7 and 8 to 15 of both rows.
++            let upsample = |[row, above, below]: [&[i16]; 3]| {
++                let row = row.as_ptr();
++                let (even, odd) = chroma_sums::<$first, $last>([row, row], c);
++                let (even_near, odd_near) =
++                    chroma_sums::<$first, $last>([above.as_ptr(), below.as_ptr()], c);
++                let even = _mm256_add_epi16(_mm256_mullo_epi16(even, three), even_near);
++                let odd = _mm256_add_epi16(_mm256_mullo_epi16(odd, three), odd_near);
++                let even = _mm256_srli_epi16::<4>(_mm256_add_epi16(even, even_bias));
++                let odd = _mm256_srli_epi16::<4>(_mm256_add_epi16(odd, odd_bias));
++                [_mm256_unpacklo_epi16(even, odd), _mm256_unpackhi_epi16(even, odd)]
++            };
++            let (cb, cr) = (upsample(cb), upsample(cr));
++            let luma = |x: usize| {
++                let [upper, lower] = y.map(|row| _mm_loadu_si128(row.as_ptr().add(x).cast()));
++                _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(upper), lower)
++            };
++            let rgb = |half: usize| ycbcr_to_rgb_16_vecs_avx2(
++                luma(x + half * 8), cb[half], cr[half], uv_bias, r_cr_coeff, b_cb_coeff, g_coeff,
++                g_rnd
++            );
++            let ((r0, g0, b0), (r1, g1, b1)) = (rgb(0), rgb(1));
++            let r = _mm256_shuffle_epi8(_mm256_packus_epi16(r0, r1), sh_r);
++            let g = _mm256_shuffle_epi8(_mm256_packus_epi16(g0, g1), sh_g);
++            let b = _mm256_shuffle_epi8(_mm256_packus_epi16(b0, b1), sh_b);
++            let pixels = [
++                _mm256_blendv_epi8(_mm256_blendv_epi8(r, g, m0), b, m1),
++                _mm256_blendv_epi8(_mm256_blendv_epi8(g, b, m0), r, m1),
++                _mm256_blendv_epi8(_mm256_blendv_epi8(b, r, m0), g, m1)
++            ];
++            let own = x * 3..width.min(x + 16) * 3;
++            let below = out_below.as_mut().map(|out| &mut out[own.clone()]);
++            store_halves(pixels, [Some(&mut out[own]), below]);
++        }};
++    }
++    match blocks {
++        0 => {}
++        1 => block!(true, true, 0),
++        _ => {
++            block!(true, false, 0);
++            for block in 1..blocks - 1 {
++                block!(false, false, block);
++            }
++            block!(false, true, blocks - 1);
++        }
++    }
++}
++
++/// Fused h2v1 (4:2:2) fancy chroma upsampling and YCbCr to RGB conversion of a row
++/// (polars-cv vendoring). As for [`ycbcr_h2v2_pair_avx2`], rows are read in whole blocks
++/// of 16 pixels.
++///
++/// # Safety
++/// Caller guarantees AVX2 availability and all input samples in `0..=255`.
++#[target_feature(enable = "avx2")]
++pub unsafe fn ycbcr_h2v1_row_avx2(
++    y: &[i16], cb: &[i16], cr: &[i16], out: &mut [u8], width: usize
++) {
++    let blocks = width.div_ceil(16);
++    assert!(y.len() >= blocks * 16 && cb.len() >= blocks * 8 && cr.len() >= blocks * 8);
++    let out = &mut out[..width * 3];
++
++    let uv_bias = _mm256_set1_epi16(128);
++    let r_cr_coeff = _mm256_set1_epi16(C_R_CR);
++    let b_cb_coeff = _mm256_set1_epi16(C_B_CB);
++    let g_coeff = _mm256_set1_epi32(G_COEF_PACKED);
++    let g_rnd = _mm256_set1_epi32(1 << 14);
++    let (even_bias, odd_bias) = (_mm256_set1_epi16(1), _mm256_set1_epi16(2));
++    let (sh_r, sh_g, sh_b, m0, m1) = rgb_pack_consts();
++
++    macro_rules! block {
++        ($first:literal, $last:literal, $block:expr) => {{
++            let (x, c) = ($block * 16, $block * 8);
++            // Cb in the lower half, Cr in the upper one, then a register of each.
++            let (even, odd) = chroma_sums::<$first, $last>([cb.as_ptr(), cr.as_ptr()], c);
++            let even = _mm256_srli_epi16::<2>(_mm256_add_epi16(even, even_bias));
++            let odd = _mm256_srli_epi16::<2>(_mm256_add_epi16(odd, odd_bias));
++            let (near, far) = (_mm256_unpacklo_epi16(even, odd), _mm256_unpackhi_epi16(even, odd));
++            let cb = _mm256_permute2x128_si256::<0x20>(near, far);
++            let cr = _mm256_permute2x128_si256::<0x31>(near, far);
++            let (r, g, b) = ycbcr_to_rgb_16_vecs_avx2(
++                _mm256_loadu_si256(y.as_ptr().add(x).cast()), cb, cr, uv_bias, r_cr_coeff,
++                b_cb_coeff, g_coeff, g_rnd
++            );
++            let own = &mut out[x * 3..width.min(x + 16) * 3];
++            if own.len() == 48 {
++                store_rgb_16_avx2::<false>(r, g, b, sh_r, sh_g, sh_b, m0, m1, own.as_mut_ptr());
++            } else {
++                let mut pixels = [0; 48];
++                let to = pixels.as_mut_ptr();
++                store_rgb_16_avx2::<false>(r, g, b, sh_r, sh_g, sh_b, m0, m1, to);
++                own.copy_from_slice(&pixels[..own.len()]);
++            }
++        }};
++    }
++    match blocks {
++        0 => {}
++        1 => block!(true, true, 0),
++        _ => {
++            block!(true, false, 0);
++            for block in 1..blocks - 1 {
++                block!(false, false, block);
++            }
++            block!(false, true, blocks - 1);
++        }
++    }
++}
++
+ //--------------------------------------------------------------------------------------------------
+ // AVX conversion routines
+ //--------------------------------------------------------------------------------------------------
 diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
---- a/src/color_convert/neon64.rs	2006-07-24 10:21:28
-+++ b/src/color_convert/neon64.rs	2026-12-25 10:05:55
+--- a/src/color_convert/neon64.rs	2006-07-24 10:21:28.000000000 +0900
++++ b/src/color_convert/neon64.rs	2026-12-26 17:49:34.823489389 +0900
 @@ -11,695 +11,451 @@
  
  #![cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
@@ -375,9 +473,23 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -    C_B_CB.to_ne_bytes()[1]
 -]);
 -
- #[inline(always)]
+-#[inline(always)]
 -unsafe fn load_consts() -> int16x8_t {
 -    unsafe { vcombine_s16(vcreate_s16(CONSTS_LO), vcreate_s16(0)) }
+-}
+-
+ #[inline(always)]
+-unsafe fn ycbcr_to_rgb_16_ptr(
+-    y: *const i16, cb: *const i16, cr: *const i16, cb_cr_bias: int16x8_t, consts: int16x8_t
+-) -> (uint8x16_t, uint8x16_t, uint8x16_t) {
+-    // SAFETY: Caller guarantees at least 16 readable i16 elements at y, cb, cr
+-    // and AArch64 NEON availability.
+-    unsafe {
+-        let y0 = vld1q_s16(y);
+-        let y1 = vld1q_s16(y.add(8));
+-
+-        let cb0 = vsubq_s16(vld1q_s16(cb), cb_cr_bias);
+-        let cb1 = vsubq_s16(vld1q_s16(cb.add(8)), cb_cr_bias);
 +fn block<const CHANNELS: usize, const SWAP_RB: bool>(
 +    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
 +) {
@@ -387,34 +499,16 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 +        .expect("Slice to small cannot write");
 +    row::<CHANNELS, SWAP_RB>(y, cb, cr, out, 16);
 +    *offset += 16 * CHANNELS;
- }
++}
  
--#[inline(always)]
--unsafe fn ycbcr_to_rgb_16_ptr(
--    y: *const i16, cb: *const i16, cr: *const i16, cb_cr_bias: int16x8_t, consts: int16x8_t
--) -> (uint8x16_t, uint8x16_t, uint8x16_t) {
--    // SAFETY: Caller guarantees at least 16 readable i16 elements at y, cb, cr
--    // and AArch64 NEON availability.
--    unsafe {
--        let y0 = vld1q_s16(y);
--        let y1 = vld1q_s16(y.add(8));
+-        let cr0 = vsubq_s16(vld1q_s16(cr), cb_cr_bias);
+-        let cr1 = vsubq_s16(vld1q_s16(cr.add(8)), cb_cr_bias);
 +pub fn ycbcr_to_rgb_neon(
 +    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
 +) {
 +    block::<3, false>(y, cb, cr, out, offset);
 +}
  
--        let cb0 = vsubq_s16(vld1q_s16(cb), cb_cr_bias);
--        let cb1 = vsubq_s16(vld1q_s16(cb.add(8)), cb_cr_bias);
-+pub fn ycbcr_to_bgr_neon(
-+    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
-+) {
-+    block::<3, true>(y, cb, cr, out, offset);
-+}
- 
--        let cr0 = vsubq_s16(vld1q_s16(cr), cb_cr_bias);
--        let cr1 = vsubq_s16(vld1q_s16(cr.add(8)), cb_cr_bias);
--
 -        let g0_lo = vmlal_laneq_s16::<1>(
 -            vmull_laneq_s16::<0>(vget_low_s16(cb0), consts),
 -            vget_low_s16(cr0),
@@ -455,7 +549,12 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -        let r = vqmovun_high_s16(vqmovun_s16(r0), r1);
 -        let g = vqmovun_high_s16(vqmovun_s16(g0), g1);
 -        let b = vqmovun_high_s16(vqmovun_s16(b0), b1);
--
++pub fn ycbcr_to_bgr_neon(
++    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
++) {
++    block::<3, true>(y, cb, cr, out, offset);
++}
+ 
 -        (r, g, b)
 -    }
 +pub fn ycbcr_to_rgba_neon(
@@ -477,9 +576,7 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -        .unwrap();
 +    block::<4, true>(y, cb, cr, out, offset);
 +}
- 
--    // SAFETY: `out` is a validated 48-byte destination, and `vst3q_u8` writes
--    // exactly three interleaved 16-byte vectors.
++
 +/// The constants of [`rgb_16`] in registers.
 +///
 +/// Every constant here and in [`Filter`] goes through `black_box` once a row.
@@ -495,7 +592,9 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 +    /// -128 doubled
 +    minus: int16x8_t
 +}
-+
+ 
+-    // SAFETY: `out` is a validated 48-byte destination, and `vst3q_u8` writes
+-    // exactly three interleaved 16-byte vectors.
 +#[inline(always)]
 +fn weights() -> Weights {
 +    // SAFETY: NEON is part of the target; these build registers, one of them from
@@ -529,45 +628,23 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -        .expect("Slice to small cannot write")
 -        .try_into()
 -        .unwrap();
--
--    // SAFETY: `out` is a validated 48-byte destination, and `vst3q_u8` writes
--    // exactly three interleaved 16-byte vectors.
 +fn add_scaled<const LANE: i32>(y: int16x8_t, chroma: int16x8_t, mul: int16x8_t) -> int16x8_t {
 +    // SAFETY: the target has NEON, and RDM where its instruction is used. Neither
 +    // form can saturate: |y| <= 255 and the product is at most 227.
 +    #[cfg(target_feature = "rdm")]
-     unsafe {
--        let (r, g, b) = ycbcr_to_rgb_16_ptr(
--            y.as_ptr(),
--            cb.as_ptr(),
--            cr.as_ptr(),
--            vdupq_n_s16(128),
--            load_consts()
--        );
--        vst3q_u8(out.as_mut_ptr(), uint8x16x3_t(b, g, r));
++    unsafe {
 +        core::arch::aarch64::vqrdmlahq_laneq_s16::<LANE>(y, chroma, mul)
-     }
--    *offset += 48;
++    }
 +    #[cfg(not(target_feature = "rdm"))]
 +    unsafe {
 +        vaddq_s16(y, core::arch::aarch64::vqrdmulhq_laneq_s16::<LANE>(chroma, mul))
 +    }
- }
++}
  
+-    // SAFETY: `out` is a validated 48-byte destination, and `vst3q_u8` writes
+-    // exactly three interleaved 16-byte vectors.
 +/// Eight green samples not yet clamped, from chroma doubled and centred on 0.
- #[inline(always)]
--pub fn ycbcr_to_rgba_neon(
--    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
--) {
--    // check if we have enough space to write.
--    let out: &mut [u8; 64] = out
--        .get_mut(*offset..*offset + 64)
--        .expect("Slice to small cannot write")
--        .try_into()
--        .unwrap();
--
--    // SAFETY: `out` is a validated 64-byte destination, and `vst4q_u8` writes
--    // exactly four interleaved 16-byte vectors.
++#[inline(always)]
 +fn green_8(y: int16x8_t, cb: int16x8_t, cr: int16x8_t, w: &Weights) -> int16x8_t {
 +    // SAFETY: NEON is part of the target; no memory is touched.
      unsafe {
@@ -578,7 +655,7 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -            vdupq_n_s16(128),
 -            load_consts()
 -        );
--        vst4q_u8(out.as_mut_ptr(), uint8x16x4_t(r, g, b, vdupq_n_u8(255)));
+-        vst3q_u8(out.as_mut_ptr(), uint8x16x3_t(b, g, r));
 +        let lo = vmlal_laneq_s16::<0>(w.half, vget_low_s16(cb), w.mul);
 +        let lo = vmlal_laneq_s16::<1>(lo, vget_low_s16(cr), w.mul);
 +        let hi = vmlal_high_laneq_s16::<0>(w.half, cb, w.mul);
@@ -586,14 +663,15 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 +        // The upper halves are the sums shifted right by 16.
 +        vaddq_s16(y, vuzp2q_s16(vreinterpretq_s16_s32(lo), vreinterpretq_s16_s32(hi)))
      }
--    *offset += 64;
+-    *offset += 48;
  }
  
 +/// Sixteen pixels from luma in `0..=255` and chroma doubled and centred on 0.
  #[inline(always)]
--pub fn ycbcr_to_bgra_neon(
+-pub fn ycbcr_to_rgba_neon(
 -    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
 -) {
+-    // check if we have enough space to write.
 -    let out: &mut [u8; 64] = out
 -        .get_mut(*offset..*offset + 64)
 -        .expect("Slice to small cannot write")
@@ -625,7 +703,7 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -            vdupq_n_s16(128),
 -            load_consts()
 -        );
--        vst4q_u8(out.as_mut_ptr(), uint8x16x4_t(b, g, r, vdupq_n_u8(255)));
+-        vst4q_u8(out.as_mut_ptr(), uint8x16x4_t(r, g, b, vdupq_n_u8(255)));
 +        if CHANNELS == 4 {
 +            vst4q_u8(out.as_mut_ptr(), uint8x16x4_t(r, g, b, vdupq_n_u8(255)));
 +        } else {
@@ -637,21 +715,105 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
  
 +/// Write as many of 16 pixels as `out` has room for.
  #[inline(always)]
--unsafe fn ycbcr_to_rgb_16_vecs(
--    y0: int16x8_t, y1: int16x8_t, cb0: int16x8_t, cb1: int16x8_t, cr0: int16x8_t, cr1: int16x8_t,
--    cb_cr_bias: int16x8_t, consts: int16x8_t
--) -> (uint8x16_t, uint8x16_t, uint8x16_t) {
--    unsafe {
--        let cb0 = vsubq_s16(cb0, cb_cr_bias);
--        let cb1 = vsubq_s16(cb1, cb_cr_bias);
--        let cr0 = vsubq_s16(cr0, cb_cr_bias);
--        let cr1 = vsubq_s16(cr1, cb_cr_bias);
+-pub fn ycbcr_to_bgra_neon(
+-    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
+-) {
+-    let out: &mut [u8; 64] = out
+-        .get_mut(*offset..*offset + 64)
+-        .expect("Slice to small cannot write")
+-        .try_into()
+-        .unwrap();
 +fn store_part<const CHANNELS: usize, const SWAP_RB: bool>(p: uint8x16x3_t, out: &mut [u8]) {
 +    let mut pixels = [0; 64];
 +    store_16::<CHANNELS, SWAP_RB>(p, &mut pixels);
 +    out.copy_from_slice(&pixels[..out.len()]);
 +}
++
++/// Eight samples at `row[at..]`.
++#[inline(always)]
++fn load_8(row: &[i16], at: usize) -> int16x8_t {
++    let from = &row[at..at + 8];
++    // SAFETY: `from` is eight readable samples.
++    unsafe { vld1q_s16(from.as_ptr()) }
++}
  
+-    // SAFETY: `out` is a validated 64-byte destination, and `vst4q_u8` writes
+-    // exactly four interleaved 16-byte vectors.
++/// Chroma of 16 pixels, centred on 0, doubled and widened.
++#[inline(always)]
++fn double_16(c: int8x16_t) -> [int16x8_t; 2] {
++    // SAFETY: NEON is part of the target; no memory is touched.
++    unsafe { [vshll_n_s8::<1>(vget_low_s8(c)), vshll_high_n_s8::<1>(c)] }
++}
++
++/// The constants of the 4:2:0 filter, see [`Weights`] for why they are hidden.
++struct Filter {
++    /// 3, twice: with one register for both phases the product is shared
++    three: [int16x8_t; 2],
++    k16:   int16x8_t,
++    k48:   int16x8_t,
++    even:  int16x8_t,
++    odd:   int16x8_t
++}
++
++/// `3 * row[x] + row[x - 1]` and `3 * row[x] + row[x + 1]` for eight `x` from `c`.
++/// `FIRST` and `LAST` repeat the sample at the row's edge.
++#[inline(always)]
++fn sums<const FIRST: bool, const LAST: bool>(
++    row: &[i16], c: usize, three: [int16x8_t; 2]
++) -> (int16x8_t, int16x8_t) {
++    let cur = load_8(row, c);
++    // SAFETY: NEON is part of the target; no memory is touched.
+     unsafe {
+-        let (r, g, b) = ycbcr_to_rgb_16_ptr(
+-            y.as_ptr(),
+-            cb.as_ptr(),
+-            cr.as_ptr(),
+-            vdupq_n_s16(128),
+-            load_consts()
+-        );
+-        vst4q_u8(out.as_mut_ptr(), uint8x16x4_t(b, g, r, vdupq_n_u8(255)));
+-    }
+-    *offset += 64;
++        let prev = if FIRST {
++            vextq_s16::<7>(vdupq_laneq_s16::<0>(cur), cur)
++        } else {
++            load_8(row, c - 1)
++        };
++        let next = if LAST {
++            vextq_s16::<1>(cur, vdupq_laneq_s16::<7>(cur))
++        } else {
++            load_8(row, c + 1)
++        };
++        (vmlaq_s16(prev, cur, three[0]), vmlaq_s16(next, cur, three[1]))
++    }
+ }
+ 
++/// Chroma of 16 pixels in each of the two rows of a pair, centred on 0.
++///
++/// A sample is `(3 * (3a + b) + (3c + d) + 8) >> 4`, with 7 for 8 at odd `x`:
++/// `a` is the nearest sample, `b` its neighbour in the row, `c` and `d` the two
++/// under or over them. Computed 16 times as large it fills the upper byte of 16
++/// bits exactly (at most `16 * 4088 = 65408`), so one `trn2` shifts, narrows
++/// and interleaves. The bias holds the rounding and the -128.
+ #[inline(always)]
+-unsafe fn ycbcr_to_rgb_16_vecs(
+-    y0: int16x8_t, y1: int16x8_t, cb0: int16x8_t, cb1: int16x8_t, cr0: int16x8_t, cr1: int16x8_t,
+-    cb_cr_bias: int16x8_t, consts: int16x8_t
+-) -> (uint8x16_t, uint8x16_t, uint8x16_t) {
++fn upsample_16<const FIRST: bool, const LAST: bool>(
++    rows: &[&[i16]; 3], c: usize, f: &Filter
++) -> (int8x16_t, int8x16_t) {
++    let (in_e, in_o) = sums::<FIRST, LAST>(rows[0], c, f.three);
++    let (near_e, near_o) = sums::<FIRST, LAST>(rows[1], c, f.three);
++    let (far_e, far_o) = sums::<FIRST, LAST>(rows[2], c, f.three);
++    // SAFETY: NEON is part of the target; no memory is touched.
+     unsafe {
+-        let cb0 = vsubq_s16(cb0, cb_cr_bias);
+-        let cb1 = vsubq_s16(cb1, cb_cr_bias);
+-        let cr0 = vsubq_s16(cr0, cb_cr_bias);
+-        let cr1 = vsubq_s16(cr1, cb_cr_bias);
+-
 -        let g0_lo = vmlal_laneq_s16::<1>(
 -            vmull_laneq_s16::<0>(vget_low_s16(cb0), consts),
 -            vget_low_s16(cr0),
@@ -672,60 +834,16 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -            cr1,
 -            consts
 -        );
-+/// Eight samples at `row[at..]`.
-+#[inline(always)]
-+fn load_8(row: &[i16], at: usize) -> int16x8_t {
-+    let from = &row[at..at + 8];
-+    // SAFETY: `from` is eight readable samples.
-+    unsafe { vld1q_s16(from.as_ptr()) }
-+}
- 
+-
 -        let g_sub_y0 = vrshrn_high_n_s32::<15>(vrshrn_n_s32::<15>(g0_lo), g0_hi);
 -        let g_sub_y1 = vrshrn_high_n_s32::<15>(vrshrn_n_s32::<15>(g1_lo), g1_hi);
-+/// Chroma of 16 pixels, centred on 0, doubled and widened.
-+#[inline(always)]
-+fn double_16(c: int8x16_t) -> [int16x8_t; 2] {
-+    // SAFETY: NEON is part of the target; no memory is touched.
-+    unsafe { [vshll_n_s8::<1>(vget_low_s8(c)), vshll_high_n_s8::<1>(c)] }
-+}
- 
+-
 -        let r_sub_y0 = vqrdmulhq_laneq_s16::<2>(vshlq_n_s16::<1>(cr0), consts);
 -        let r_sub_y1 = vqrdmulhq_laneq_s16::<2>(vshlq_n_s16::<1>(cr1), consts);
-+/// The constants of the 4:2:0 filter, see [`Weights`] for why they are hidden.
-+struct Filter {
-+    /// 3, twice: with one register for both phases the product is shared
-+    three: [int16x8_t; 2],
-+    k16:   int16x8_t,
-+    k48:   int16x8_t,
-+    even:  int16x8_t,
-+    odd:   int16x8_t
-+}
- 
+-
 -        let b_sub_y0 = vqrdmulhq_laneq_s16::<3>(vshlq_n_s16::<1>(cb0), consts);
 -        let b_sub_y1 = vqrdmulhq_laneq_s16::<3>(vshlq_n_s16::<1>(cb1), consts);
-+/// `3 * row[x] + row[x - 1]` and `3 * row[x] + row[x + 1]` for eight `x` from `c`.
-+/// `FIRST` and `LAST` repeat the sample at the row's edge.
-+#[inline(always)]
-+fn sums<const FIRST: bool, const LAST: bool>(
-+    row: &[i16], c: usize, three: [int16x8_t; 2]
-+) -> (int16x8_t, int16x8_t) {
-+    let cur = load_8(row, c);
-+    // SAFETY: NEON is part of the target; no memory is touched.
-+    unsafe {
-+        let prev = if FIRST {
-+            vextq_s16::<7>(vdupq_laneq_s16::<0>(cur), cur)
-+        } else {
-+            load_8(row, c - 1)
-+        };
-+        let next = if LAST {
-+            vextq_s16::<1>(cur, vdupq_laneq_s16::<7>(cur))
-+        } else {
-+            load_8(row, c + 1)
-+        };
-+        (vmlaq_s16(prev, cur, three[0]), vmlaq_s16(next, cur, three[1]))
-+    }
-+}
- 
+-
 -        let r0 = vaddq_s16(y0, r_sub_y0);
 -        let r1 = vaddq_s16(y1, r_sub_y1);
 -        let g0 = vaddq_s16(y0, g_sub_y0);
@@ -738,22 +856,6 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -        let b = vqmovun_high_s16(vqmovun_s16(b0), b1);
 -
 -        (r, g, b)
-+/// Chroma of 16 pixels in each of the two rows of a pair, centred on 0.
-+///
-+/// A sample is `(3 * (3a + b) + (3c + d) + 8) >> 4`, with 7 for 8 at odd `x`:
-+/// `a` is the nearest sample, `b` its neighbour in the row, `c` and `d` the two
-+/// under or over them. Computed 16 times as large it fills the upper byte of 16
-+/// bits exactly (at most `16 * 4088 = 65408`), so one `trn2` shifts, narrows
-+/// and interleaves. The bias holds the rounding and the -128.
-+#[inline(always)]
-+fn upsample_16<const FIRST: bool, const LAST: bool>(
-+    rows: &[&[i16]; 3], c: usize, f: &Filter
-+) -> (int8x16_t, int8x16_t) {
-+    let (in_e, in_o) = sums::<FIRST, LAST>(rows[0], c, f.three);
-+    let (near_e, near_o) = sums::<FIRST, LAST>(rows[1], c, f.three);
-+    let (far_e, far_o) = sums::<FIRST, LAST>(rows[2], c, f.three);
-+    // SAFETY: NEON is part of the target; no memory is touched.
-+    unsafe {
 +        let even = vmlaq_s16(f.even, in_e, f.k48);
 +        let odd = vmlaq_s16(f.odd, in_o, f.k48);
 +        let join = |e, o| vtrn2q_s8(vreinterpretq_s8_s16(e), vreinterpretq_s8_s16(o));
@@ -799,17 +901,8 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -    );
 -    if let Some(ref bot) = out_bot {
 -        assert!(bot.len() / CHANNELS >= width);
-+    let blocks = width.div_ceil(16);
-+    if blocks == 0 {
-+        return;
-     }
-+    // Cut to length here, so that the checks in the loop are known to hold.
-+    let (y_top, y_bot) = (&y_top[..blocks * 16], &y_bot[..blocks * 16]);
-+    let cb = [cb_in, cb_near, cb_far].map(|row| &row[..blocks * 8]);
-+    let cr = [cr_in, cr_near, cr_far].map(|row| &row[..blocks * 8]);
-+    let out_top = &mut out_top[..width * CHANNELS];
-+    let mut out_bot = out_bot.map(|out| &mut out[..width * CHANNELS]);
- 
+-    }
+-
 -    let y_top_ptr = y_top.as_ptr();
 -    let y_bot_ptr = y_bot.as_ptr();
 -    let cb_in_ptr = cb_in.as_ptr();
@@ -820,18 +913,7 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -    let cr_far_ptr = cr_far.as_ptr();
 -    let out_top_ptr = out_top.as_mut_ptr();
 -    let out_bot_ptr = out_bot.map(|b| b.as_mut_ptr());
-+    let w = weights();
-+    // SAFETY: NEON is part of the target; these only build registers.
-+    let f = unsafe {
-+        Filter {
-+            three: [black_box(vdupq_n_s16(3)), black_box(vdupq_n_s16(3))],
-+            k16:   black_box(vdupq_n_s16(16)),
-+            k48:   black_box(vdupq_n_s16(48)),
-+            even:  black_box(vdupq_n_s16(i16::MIN + 16 * 8)),
-+            odd:   black_box(vdupq_n_s16(i16::MIN + 16 * 7))
-+        }
-+    };
- 
+-
 -    unsafe {
 -        let cb_cr_bias = vdupq_n_s16(128);
 -        let consts = load_consts();
@@ -871,6 +953,29 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -                        uint8x16x4_t(rt, gt, bt, alpha)
 -                    };
 -                    vst4q_u8(out_top_ptr.add(x * 4), out_vec);
++    let blocks = width.div_ceil(16);
++    if blocks == 0 {
++        return;
++    }
++    // Cut to length here, so that the checks in the loop are known to hold.
++    let (y_top, y_bot) = (&y_top[..blocks * 16], &y_bot[..blocks * 16]);
++    let cb = [cb_in, cb_near, cb_far].map(|row| &row[..blocks * 8]);
++    let cr = [cr_in, cr_near, cr_far].map(|row| &row[..blocks * 8]);
++    let out_top = &mut out_top[..width * CHANNELS];
++    let mut out_bot = out_bot.map(|out| &mut out[..width * CHANNELS]);
++
++    let w = weights();
++    // SAFETY: NEON is part of the target; these only build registers.
++    let f = unsafe {
++        Filter {
++            three: [black_box(vdupq_n_s16(3)), black_box(vdupq_n_s16(3))],
++            k16:   black_box(vdupq_n_s16(16)),
++            k48:   black_box(vdupq_n_s16(48)),
++            even:  black_box(vdupq_n_s16(i16::MIN + 16 * 8)),
++            odd:   black_box(vdupq_n_s16(i16::MIN + 16 * 7))
++        }
++    };
++
 +    macro_rules! block {
 +        ($first:literal, $last:literal, $block:expr) => {{
 +            let x = $block * 16;
@@ -985,14 +1090,7 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -            while x + 16 <= width {
 -                process_16!(x, Some(bot_ptr));
 -                x += 16;
-+            };
-+            let (cb, cr) = (upsample(cb), upsample(cr));
-+            let p = rgb_16([load_8(y, x), load_8(y, x + 8)], double_16(cb), double_16(cr), &w);
-+            if $last && x + 16 > width {
-+                store_part::<CHANNELS, SWAP_RB>(p, &mut out[x * CHANNELS..]);
-+            } else {
-+                store_16::<CHANNELS, SWAP_RB>(p, &mut out[x * CHANNELS..(x + 16) * CHANNELS]);
-             }
+-            }
 -            if x < width {
 -                process_16!(width - 16, Some(bot_ptr));
 -            }
@@ -1003,14 +1101,21 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -            }
 -            if x < width {
 -                process_16!(width - 16, Option::<*mut u8>::None);
--            }
++            };
++            let (cb, cr) = (upsample(cb), upsample(cr));
++            let p = rgb_16([load_8(y, x), load_8(y, x + 8)], double_16(cb), double_16(cr), &w);
++            if $last && x + 16 > width {
++                store_part::<CHANNELS, SWAP_RB>(p, &mut out[x * CHANNELS..]);
++            } else {
++                store_16::<CHANNELS, SWAP_RB>(p, &mut out[x * CHANNELS..(x + 16) * CHANNELS]);
+             }
 -        }
 +        }};
-     }
++    }
 +    if blocks == 1 {
 +        block!(true, true, 0);
 +        return;
-+    }
+     }
 +    block!(true, false, 0);
 +    for block in 1..blocks - 1 {
 +        block!(false, false, block);
@@ -1055,13 +1160,8 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -    );
 -    if let Some(ref bot) = out_bot {
 -        assert!(bot.len() / CHANNELS >= width);
-+    // Rounded with 1 in the upper row of the pair and with 2 in the lower.
-+    v2_row::<CHANNELS, SWAP_RB>(y_top, [cb_in, cb_near], [cr_in, cr_near], out_top, 1, width);
-+    if let Some(out_bot) = out_bot {
-+        v2_row::<CHANNELS, SWAP_RB>(y_bot, [cb_in, cb_far], [cr_in, cr_far], out_bot, 2, width);
-     }
-+}
- 
+-    }
+-
 -    let y_top_ptr = y_top.as_ptr();
 -    let y_bot_ptr = y_bot.as_ptr();
 -    let cb_in_ptr = cb_in.as_ptr();
@@ -1083,6 +1183,25 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 -        #[inline(always)]
 -        unsafe fn load_vert(
 -            in_p: *const i16, near_p: *const i16, far_p: *const i16
+-        ) -> (int16x8_t, int16x8_t) {
+-            unsafe {
+-                let v = vld1q_s16(in_p);
+-                let n = vld1q_s16(near_p);
+-                let f = vld1q_s16(far_p);
+-                let c = vaddq_s16(v, vshlq_n_s16::<1>(v));
+-                (vaddq_s16(c, n), vaddq_s16(c, f))
+-            }
+-        }
++    // Rounded with 1 in the upper row of the pair and with 2 in the lower.
++    v2_row::<CHANNELS, SWAP_RB>(y_top, [cb_in, cb_near], [cr_in, cr_near], out_top, 1, width);
++    if let Some(out_bot) = out_bot {
++        v2_row::<CHANNELS, SWAP_RB>(y_bot, [cb_in, cb_far], [cr_in, cr_far], out_bot, 2, width);
++    }
++}
+ 
+-        #[inline(always)]
+-        unsafe fn horiz_pair(
+-            prev: int16x8_t, cur: int16x8_t, next: int16x8_t, v_even: int16x8_t, v_odd: int16x8_t
 -        ) -> (int16x8_t, int16x8_t) {
 +fn v2_row<const CHANNELS: usize, const SWAP_RB: bool>(
 +    y: &[i16], cb: [&[i16]; 2], cr: [&[i16]; 2], out: &mut [u8], round: i16, width: usize
@@ -1108,30 +1227,17 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
 +            let (b0, b1) = (load_8(other, x), load_8(other, x + 8));
 +            // SAFETY: NEON is part of the target; no memory is touched.
              unsafe {
--                let v = vld1q_s16(in_p);
--                let n = vld1q_s16(near_p);
--                let f = vld1q_s16(far_p);
--                let c = vaddq_s16(v, vshlq_n_s16::<1>(v));
--                (vaddq_s16(c, n), vaddq_s16(c, f))
-+                vuzp2q_s8(
-+                    vreinterpretq_s8_s16(vmlaq_s16(bias, vmlaq_s16(b0, a0, three), k64)),
-+                    vreinterpretq_s8_s16(vmlaq_s16(bias, vmlaq_s16(b1, a1, three), k64))
-+                )
-             }
--        }
--
--        #[inline(always)]
--        unsafe fn horiz_pair(
--            prev: int16x8_t, cur: int16x8_t, next: int16x8_t, v_even: int16x8_t, v_odd: int16x8_t
--        ) -> (int16x8_t, int16x8_t) {
--            unsafe {
 -                let p = vextq_s16::<7>(prev, cur);
 -                let n = vextq_s16::<1>(cur, next);
 -                let common = vaddq_s16(cur, vshlq_n_s16::<1>(cur));
 -                let even = vshrq_n_s16::<4>(vaddq_s16(vaddq_s16(common, p), v_even));
 -                let odd = vshrq_n_s16::<4>(vaddq_s16(vaddq_s16(common, n), v_odd));
 -                (vzip1q_s16(even, odd), vzip2q_s16(even, odd))
--            }
++                vuzp2q_s8(
++                    vreinterpretq_s8_s16(vmlaq_s16(bias, vmlaq_s16(b0, a0, three), k64)),
++                    vreinterpretq_s8_s16(vmlaq_s16(bias, vmlaq_s16(b1, a1, three), k64))
++                )
+             }
 -        }
 -
 -        macro_rules! emit_16 {
@@ -1381,8 +1487,8 @@ diff -ruN a/src/color_convert/neon64.rs b/src/color_convert/neon64.rs
      }
  }
 diff -ruN a/src/color_convert.rs b/src/color_convert.rs
---- a/src/color_convert.rs	2006-07-24 10:21:28
-+++ b/src/color_convert.rs	2026-12-25 01:56:49
+--- a/src/color_convert.rs	2006-07-24 10:21:28.000000000 +0900
++++ b/src/color_convert.rs	2026-12-26 17:49:34.823489389 +0900
 @@ -100,18 +100,10 @@
      if options.use_neon() {
          use crate::color_convert::neon64::{ycbcr_to_rgb_row_neon, ycbcr_to_rgba_row_neon};
@@ -1439,8 +1545,8 @@ diff -ruN a/src/color_convert.rs b/src/color_convert.rs
              assert_eq!(got1, exp1, "h2v2 bottom row mismatch width={width}");
          }
 diff -ruN a/src/decoder.rs b/src/decoder.rs
---- a/src/decoder.rs	2006-07-24 10:21:28
-+++ b/src/decoder.rs	2026-12-25 05:47:05
+--- a/src/decoder.rs	2006-07-24 10:21:28.000000000 +0900
++++ b/src/decoder.rs	2026-12-26 17:49:34.824489415 +0900
 @@ -474,7 +474,7 @@
      /// after an explicit `decode_headers` call. This flag tracks the narrower
      /// condition needed for default checkpoint gating: a previous
@@ -1466,12 +1572,10 @@ diff -ruN a/src/decoder.rs b/src/decoder.rs
      pub(crate) fn pixels_mut(&mut self) -> Option<&mut [u8]> {
          match self {
              Self::Pixels(pixels) => Some(pixels),
-@@ -2508,6 +2517,20 @@
-             return None;
-         }
+@@ -2510,6 +2519,20 @@
          Some(self.must_buffer_all_coefficients())
-+    }
-+
+     }
+ 
 +    /// Whether the first component (the luma of a YCbCr file) is stored at
 +    /// the image's full size: no other has a larger sampling factor.
 +    ///
@@ -1484,12 +1588,14 @@ diff -ruN a/src/decoder.rs b/src/decoder.rs
 +            other.horizontal_sampling_factor <= first.horizontal_sampling_factor
 +                && other.vertical_sampling_factor <= first.vertical_sampling_factor
 +        }))
-     }
- 
++    }
++
      /// Return the number of output bytes currently holding a progressive
+     /// preview image.
+     ///
 diff -ruN a/src/headers.rs b/src/headers.rs
---- a/src/headers.rs	2006-07-24 10:21:28
-+++ b/src/headers.rs	2026-12-25 01:29:33
+--- a/src/headers.rs	2006-07-24 10:21:28.000000000 +0900
++++ b/src/headers.rs	2026-12-26 17:49:34.824489415 +0900
 @@ -144,11 +144,10 @@
  where
  {
@@ -1532,8 +1638,8 @@ diff -ruN a/src/headers.rs b/src/headers.rs
                  decoder.entropy_tables.dc_huffman[index] = Some(table);
              } else {
 diff -ruN a/src/huffman.rs b/src/huffman.rs
---- a/src/huffman.rs	2006-07-24 10:21:28
-+++ b/src/huffman.rs	2026-12-25 01:38:18
+--- a/src/huffman.rs	2006-07-24 10:21:28.000000000 +0900
++++ b/src/huffman.rs	2026-12-26 17:49:34.824489415 +0900
 @@ -10,8 +10,11 @@
  //! stores Huffman tables needed during `BitStream` decoding.
  #![allow(clippy::similar_names, clippy::module_name_repetitions)]
@@ -1546,7 +1652,7 @@ diff -ruN a/src/huffman.rs b/src/huffman.rs
  use crate::errors::DecodeErrors;
  
  /// Determines how many bits of lookahead we have for our bitstream decoder.
-@@ -39,14 +42,38 @@
+@@ -39,12 +42,36 @@
      /// do an equivalent of receive_extend
      pub(crate) ac_lookup: Option<[i16; 1 << HUFF_LOOKAHEAD]>,
  
@@ -1565,8 +1671,8 @@ diff -ruN a/src/huffman.rs b/src/huffman.rs
 +
 +    /// With `values`, all that the table is made of (polars-cv vendoring).
 +    pub(crate) definition: Definition
- }
- 
++}
++
 +/// What [`HuffmanTable::shared`] tells tables apart by, besides their values
 +/// (polars-cv vendoring).
 +#[derive(Clone, Copy, PartialEq, Eq)]
@@ -1581,11 +1687,9 @@ diff -ruN a/src/huffman.rs b/src/huffman.rs
 +    /// The tables of the last files (polars-cv vendoring).
 +    static RECENT: core::cell::RefCell<alloc::collections::VecDeque<Arc<HuffmanTable>>> =
 +        const { core::cell::RefCell::new(alloc::collections::VecDeque::new()) };
-+}
-+
+ }
+ 
  impl HuffmanTable {
-     pub fn new(
-         codes: &[u8; 17], values: [u8; 256], is_dc: bool, is_progressive: bool
 @@ -54,12 +81,6 @@
          Self::new_with_dc_symbol_limit(codes, values, is_dc, is_progressive, 15)
      }
@@ -1724,8 +1828,8 @@ diff -ruN a/src/huffman.rs b/src/huffman.rs
                  }
              }
 diff -ruN a/src/idct/scalar.rs b/src/idct/scalar.rs
---- a/src/idct/scalar.rs	2006-07-24 10:21:28
-+++ b/src/idct/scalar.rs	2026-12-25 10:05:12
+--- a/src/idct/scalar.rs	2006-07-24 10:21:28.000000000 +0900
++++ b/src/idct/scalar.rs	2026-12-26 17:49:34.825489440 +0900
 @@ -46,13 +46,13 @@
  // frequencies vanish at quarter scale. Sample n - 1 - i shares the even weights
  // of sample i and negates the odd ones, so only the first half is stored.
@@ -1743,38 +1847,145 @@ diff -ruN a/src/idct/scalar.rs b/src/idct/scalar.rs
  #[cfg(feature = "scaled")]
  #[inline(always)]
 diff -ruN a/src/lib.rs b/src/lib.rs
---- a/src/lib.rs	2006-07-24 10:21:28
-+++ b/src/lib.rs	2026-12-25 10:05:12
-@@ -344,7 +344,9 @@
+--- a/src/lib.rs	2006-07-24 10:21:28.000000000 +0900
++++ b/src/lib.rs	2026-12-26 18:22:41.258892526 +0900
+@@ -344,7 +344,23 @@
      ScanlineDecodeSession, ScanlineReadStatus, ScanlineStatus
  };
  pub use crate::marker::Marker;
++#[cfg(all(
++    feature = "std",
++    feature = "scaled",
++    any(
++        all(
++            feature = "neon",
++            target_arch = "aarch64",
++            target_feature = "neon",
++            target_endian = "little"
++        ),
++        all(feature = "x86", target_arch = "x86_64", target_feature = "sse2")
++    )
++))]
++pub use crate::sound::has_kernels as has_sound_kernels;
 +pub use crate::team::Team;
  pub use zune_core::options::JpegScale;
 +mod ac_pairs;
  mod alloc_util;
  mod bitstream;
  #[cfg(feature = "arith")]
-@@ -373,6 +375,16 @@
+@@ -373,6 +389,21 @@
  mod recovery_tests;
  #[cfg(feature = "scaled")]
  mod scaled;
 +#[cfg(all(
 +    feature = "std",
 +    feature = "scaled",
-+    feature = "neon",
-+    target_arch = "aarch64",
-+    target_feature = "neon",
-+    target_endian = "little"
++    any(
++        all(
++            feature = "neon",
++            target_arch = "aarch64",
++            target_feature = "neon",
++            target_endian = "little"
++        ),
++        all(feature = "x86", target_arch = "x86_64", target_feature = "sse2")
++    )
 +))]
 +mod sound;
 +mod team;
  mod unsafe_utils;
  mod unsafe_utils_avx2;
  mod unsafe_utils_neon;
+diff -ruN a/src/mcu_prog.rs b/src/mcu_prog.rs
+--- a/src/mcu_prog.rs	2006-07-24 10:21:28.000000000 +0900
++++ b/src/mcu_prog.rs	2026-12-26 17:49:34.826489464 +0900
+@@ -349,7 +349,7 @@
+         scan_block: &mut [ProgressiveCoefficients; MAX_COMPONENTS], upsampler_scratch: &mut Vec<i16>
+     ) -> Result<(), DecodeErrors> {
+         setup_component_params(self)?;
+-        let mut mcu_height;
++        let mcu_height;
+         let mcu_width;
+ 
+         if self.input_colorspace == ColorSpace::Luma && self.is_interleaved {
+@@ -375,19 +375,12 @@
+                 || self.info.sample_ratio == SampleRatios::HV)
+         {
+             // For a specific set of images, e.g interleaved,
+-            // when converting from YcbCr to grayscale, we need to
+-            // take into account mcu height since the MCU decoding needs to take
+-            // it into account for padding purposes and the post processor
++            // when converting from YcbCr to grayscale, the post processor
+             // parses two rows per mcu width.
+             //
+             // set coeff to be 2 to ensure that we increment two rows
+-            // for every mcu processed also
+-            mcu_height = mcu_height
+-                .checked_mul(self.v_max)
+-                .map(|height| height / self.h_max)
+-                .ok_or(DecodeErrors::FormatStatic(
+-                    "Progressive coefficient buffer size overflow"
+-                ))?;
++            // for every mcu processed also (polars-cv vendoring: and leave
++            // the MCU rows as many as they are, as mcu.rs does)
+             self.coeff = 2;
+         }
+ 
+@@ -553,7 +546,12 @@
+         if !use_scratch_coefficients {
+             // The default first decode attempt takes this path and updates the
+             // existing progressive buffers directly without cloning them.
+-            let result = self.decode_progressive_scan_direct(stream, block, output.is_raw());
++            let result = self.decode_progressive_scan_direct(
++                stream,
++                block,
++                output.is_raw(),
++                self.scan_is_unread(output)
++            );
+             if result.is_err() {
+                 self.restore_progressive_dc_seen(dc_seen_before);
+             }
+@@ -677,10 +675,36 @@
+         Ok(true)
+     }
+ 
++    /// Whether the scan about to be read holds only AC coefficients that
++    /// `output` never reads, so its data need not be decoded: those of a
++    /// component the output's colorspace leaves out, or that scaled output
++    /// takes from its DC alone (polars-cv vendoring). A strict decode reads
++    /// every scan, to refuse damage in any of them.
++    fn scan_is_unread(&self, output: &McuDecodeOutput<'_, '_>) -> bool {
++        let k = self.z_order[0];
++        let left_out = !output.is_raw()
++            && k >= self.options.jpeg_get_out_colorspace().num_components()
++            && !matches!(self.input_colorspace, ColorSpace::YCCK | ColorSpace::CMYK);
++        !self.options.strict_mode()
++            && self.num_scans == 1
++            && self.spec_start != 0
++            && k < self.components.len()
++            && (left_out || output.reads_dc_only(k))
++    }
++
+     fn decode_progressive_scan_direct<B: BitStream>(
+-        &mut self, stream: &mut B, block: &mut [ProgressiveCoefficients; MAX_COMPONENTS], require_real_dc: bool
++        &mut self, stream: &mut B, block: &mut [ProgressiveCoefficients; MAX_COMPONENTS], require_real_dc: bool,
++        unread: bool
+     ) -> Result<bool, DecodeErrors> {
+-        let result = self.parse_entropy_coded_data(stream, block, None, require_real_dc);
++        let result = if unread {
++            // The search for the next marker passes over the scan's data. The
++            // rows the output reads are as good as before it.
++            self.reset_prog_params(stream);
++            self.progressive_scan_last_good_row = self.progressive_last_good_row;
++            Ok(())
++        } else {
++            self.parse_entropy_coded_data(stream, block, None, require_real_dc)
++        };
+ 
+         if let Err(e) = result {
+             if matches!(e, DecodeErrors::Cancelled) {
 diff -ruN a/src/mcu.rs b/src/mcu.rs
---- a/src/mcu.rs	2006-07-24 10:21:28
-+++ b/src/mcu.rs	2026-12-25 01:31:36
+--- a/src/mcu.rs	2006-07-24 10:21:28.000000000 +0900
++++ b/src/mcu.rs	2026-12-26 17:49:34.826489464 +0900
 @@ -7,6 +7,7 @@
   */
  
@@ -1902,13 +2113,10 @@ diff -ruN a/src/mcu.rs b/src/mcu.rs
                          px += if has_second { output_stride * 2 } else { output_stride };
                      }
                  }};
-@@ -3103,6 +3110,47 @@
-                     .copy_from_slice(&comps[2].raw_coeff[7 * cw..8 * cw]);
-             }
- 
-+            *pixels_written = px;
-+            return Ok(());
-+        }
+@@ -3106,6 +3113,47 @@
+             *pixels_written = px;
+             return Ok(());
+         }
 +
 +        #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
 +        if self.is_interleaved
@@ -1947,100 +2155,15 @@ diff -ruN a/src/mcu.rs b/src/mcu.rs
 +                convert(y, cb, cr, &mut out[..row_bytes], width);
 +                px += output_stride;
 +            }
-             *pixels_written = px;
-             return Ok(());
-         }
-diff -ruN a/src/mcu_prog.rs b/src/mcu_prog.rs
---- a/src/mcu_prog.rs	2006-07-24 10:21:28
-+++ b/src/mcu_prog.rs	2026-12-25 00:34:28
-@@ -349,7 +349,7 @@
-         scan_block: &mut [ProgressiveCoefficients; MAX_COMPONENTS], upsampler_scratch: &mut Vec<i16>
-     ) -> Result<(), DecodeErrors> {
-         setup_component_params(self)?;
--        let mut mcu_height;
-+        let mcu_height;
-         let mcu_width;
++            *pixels_written = px;
++            return Ok(());
++        }
  
-         if self.input_colorspace == ColorSpace::Luma && self.is_interleaved {
-@@ -375,19 +375,12 @@
-                 || self.info.sample_ratio == SampleRatios::HV)
-         {
-             // For a specific set of images, e.g interleaved,
--            // when converting from YcbCr to grayscale, we need to
--            // take into account mcu height since the MCU decoding needs to take
--            // it into account for padding purposes and the post processor
-+            // when converting from YcbCr to grayscale, the post processor
-             // parses two rows per mcu width.
-             //
-             // set coeff to be 2 to ensure that we increment two rows
--            // for every mcu processed also
--            mcu_height = mcu_height
--                .checked_mul(self.v_max)
--                .map(|height| height / self.h_max)
--                .ok_or(DecodeErrors::FormatStatic(
--                    "Progressive coefficient buffer size overflow"
--                ))?;
-+            // for every mcu processed also (polars-cv vendoring: and leave
-+            // the MCU rows as many as they are, as mcu.rs does)
-             self.coeff = 2;
-         }
- 
-@@ -553,7 +546,12 @@
-         if !use_scratch_coefficients {
-             // The default first decode attempt takes this path and updates the
-             // existing progressive buffers directly without cloning them.
--            let result = self.decode_progressive_scan_direct(stream, block, output.is_raw());
-+            let result = self.decode_progressive_scan_direct(
-+                stream,
-+                block,
-+                output.is_raw(),
-+                self.scan_is_unread(output)
-+            );
-             if result.is_err() {
-                 self.restore_progressive_dc_seen(dc_seen_before);
-             }
-@@ -677,10 +675,36 @@
-         Ok(true)
-     }
- 
-+    /// Whether the scan about to be read holds only AC coefficients that
-+    /// `output` never reads, so its data need not be decoded: those of a
-+    /// component the output's colorspace leaves out, or that scaled output
-+    /// takes from its DC alone (polars-cv vendoring). A strict decode reads
-+    /// every scan, to refuse damage in any of them.
-+    fn scan_is_unread(&self, output: &McuDecodeOutput<'_, '_>) -> bool {
-+        let k = self.z_order[0];
-+        let left_out = !output.is_raw()
-+            && k >= self.options.jpeg_get_out_colorspace().num_components()
-+            && !matches!(self.input_colorspace, ColorSpace::YCCK | ColorSpace::CMYK);
-+        !self.options.strict_mode()
-+            && self.num_scans == 1
-+            && self.spec_start != 0
-+            && k < self.components.len()
-+            && (left_out || output.reads_dc_only(k))
-+    }
-+
-     fn decode_progressive_scan_direct<B: BitStream>(
--        &mut self, stream: &mut B, block: &mut [ProgressiveCoefficients; MAX_COMPONENTS], require_real_dc: bool
-+        &mut self, stream: &mut B, block: &mut [ProgressiveCoefficients; MAX_COMPONENTS], require_real_dc: bool,
-+        unread: bool
-     ) -> Result<bool, DecodeErrors> {
--        let result = self.parse_entropy_coded_data(stream, block, None, require_real_dc);
-+        let result = if unread {
-+            // The search for the next marker passes over the scan's data. The
-+            // rows the output reads are as good as before it.
-+            self.reset_prog_params(stream);
-+            self.progressive_scan_last_good_row = self.progressive_last_good_row;
-+            Ok(())
-+        } else {
-+            self.parse_entropy_coded_data(stream, block, None, require_real_dc)
-+        };
- 
-         if let Err(e) = result {
-             if matches!(e, DecodeErrors::Cancelled) {
+         if self.is_interleaved && self.options.jpeg_get_out_colorspace() != ColorSpace::Luma {
+             for comp in comps.iter_mut() {
 diff -ruN a/src/scaled.rs b/src/scaled.rs
---- a/src/scaled.rs	2006-07-24 10:21:28
-+++ b/src/scaled.rs	2026-12-25 03:06:11
+--- a/src/scaled.rs	2006-07-24 10:21:28.000000000 +0900
++++ b/src/scaled.rs	2026-12-26 17:49:34.827489490 +0900
 @@ -272,6 +272,14 @@
          })
      }
@@ -2056,48 +2179,280 @@ diff -ruN a/src/scaled.rs b/src/scaled.rs
      pub(crate) fn write_block(
          &mut self, component: usize, x: usize, y: usize, coefficients: &mut [i32; 64],
          coefficient_count: u16
-diff -ruN a/src/sound/idct.rs b/src/sound/idct.rs
---- a/src/sound/idct.rs	1970-01-01 09:00:00
-+++ b/src/sound/idct.rs	2026-12-25 17:57:30
-@@ -0,0 +1,760 @@
-+//! The inverse DCT of the blocks of a row of MCUs (polars-cv vendoring).
+diff -ruN a/src/sound/colour.rs b/src/sound/colour.rs
+--- a/src/sound/colour.rs	1970-01-01 09:00:00.000000000 +0900
++++ b/src/sound/colour.rs	2026-12-26 17:59:24.651097731 +0900
+@@ -0,0 +1,96 @@
++//! Rows of samples to rows of RGB pixels, with the kernels of the processor (polars-cv
++//! vendoring).
 +//!
-+//! What [`idct_int`](crate::idct::scalar::idct_int) gives, to the bit, in half the
-+//! time of the kernels for a block at a time:
-+//!
-+//! - **No branch depends on a block.** Blocks are sorted by how far they reach
-+//!   in the file's (zigzag) order, then the kernel for each of [`REACHES`] runs
-+//!   over its own list. It leaves out what its reach says is zero.
-+//! - **The columns come first, from coefficients in the file's order.** Each is
-+//!   one lane of a register, multiplied by its weights in four lines of its
-+//!   column at once. That needs no reordering and no transpose. The other four
-+//!   lines are the even part less the odd part.
-+//! - **16 bits are enough** for coefficients up to [`MOST`] and a DC value up to
-+//!   [`MOST_DC`] (see [`run`]), and for larger ones while they are few (see
-+//!   [`fit_as_few`]): the hard edges of text and drawings. Any other block goes to
-+//!   the kernel for one.
-+//!
-+//! At a reduced size a block becomes fewer samples, for which the kernels are in
-+//! [`idct_reduced`](super::idct_reduced).
++//! A row is of at least 16 pixels, and is read in whole blocks of 16: its samples have
++//! to go on to the end of the last. A pair of rows has one of chroma, and of that the
++//! row above it and the row below. The lower row may be missing.
 +
-+use alloc::vec::Vec;
-+use core::arch::aarch64::*;
-+use core::hint::black_box;
-+use core::ops::Range;
++#[cfg(target_arch = "aarch64")]
++pub(super) use neon::*;
++#[cfg(target_arch = "x86_64")]
++pub(super) use x86::*;
 +
-+use super::idct_reduced::{average, half, quarter, Products};
-+use crate::idct::neon::idct_neon_nonzero;
++#[cfg(target_arch = "aarch64")]
++mod neon {
++    use crate::color_convert::neon64;
++
++    pub(in super::super) fn row(y: &[i16], cb: &[i16], cr: &[i16], out: &mut [u8], width: usize) {
++        neon64::ycbcr_to_rgb_row_neon::<false>(y, cb, cr, out, width);
++    }
++
++    pub(in super::super) fn h2v1_row(
++        y: &[i16], cb: &[i16], cr: &[i16], out: &mut [u8], width: usize
++    ) {
++        neon64::ycbcr_h2v1_row_neon::<3, false>(y, cb, cr, out, width);
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub(in super::super) fn h1v2_pair(
++        y: &[i16], y_below: &[i16], cb: &[i16], cb_above: &[i16], cb_below: &[i16], cr: &[i16],
++        cr_above: &[i16], cr_below: &[i16], out: &mut [u8], out_below: Option<&mut [u8]>,
++        width: usize
++    ) {
++        neon64::ycbcr_h1v2_pair_neon::<3, false>(
++            y, y_below, cb, cb_above, cb_below, cr, cr_above, cr_below, out, out_below, width
++        );
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub(in super::super) fn h2v2_pair(
++        y: &[i16], y_below: &[i16], cb: &[i16], cb_above: &[i16], cb_below: &[i16], cr: &[i16],
++        cr_above: &[i16], cr_below: &[i16], out: &mut [u8], out_below: Option<&mut [u8]>,
++        width: usize
++    ) {
++        neon64::ycbcr_h2v2_pair_neon::<3, false>(
++            y, y_below, cb, cb_above, cb_below, cr, cr_above, cr_below, out, out_below, width
++        );
++    }
++}
++
++/// All of these need AVX2: they are called by `decode_sound` alone, which goes on only
++/// where there is that. The samples are clamped to 0..=255 by the inverse DCT.
++#[cfg(target_arch = "x86_64")]
++mod x86 {
++    use crate::color_convert::avx;
++
++    pub(in super::super) fn row(y: &[i16], cb: &[i16], cr: &[i16], out: &mut [u8], width: usize) {
++        // SAFETY: see above.
++        unsafe { avx::ycbcr_to_rgb_row_avx2::<false>(y, cb, cr, out, width) };
++    }
++
++    pub(in super::super) fn h2v1_row(
++        y: &[i16], cb: &[i16], cr: &[i16], out: &mut [u8], width: usize
++    ) {
++        // SAFETY: see above.
++        unsafe { avx::ycbcr_h2v1_row_avx2(y, cb, cr, out, width) };
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub(in super::super) fn h1v2_pair(
++        y: &[i16], y_below: &[i16], cb: &[i16], cb_above: &[i16], cb_below: &[i16], cr: &[i16],
++        cr_above: &[i16], cr_below: &[i16], out: &mut [u8], out_below: Option<&mut [u8]>,
++        width: usize
++    ) {
++        // SAFETY: see above.
++        unsafe {
++            avx::ycbcr_h1v2_pair_avx2::<3, false>(
++                y, y_below, cb, cb_above, cb_below, cr, cr_above, cr_below, out, out_below, width
++            );
++        }
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub(in super::super) fn h2v2_pair(
++        y: &[i16], y_below: &[i16], cb: &[i16], cb_above: &[i16], cb_below: &[i16], cr: &[i16],
++        cr_above: &[i16], cr_below: &[i16], out: &mut [u8], out_below: Option<&mut [u8]>,
++        width: usize
++    ) {
++        // SAFETY: see above.
++        unsafe {
++            avx::ycbcr_h2v2_pair_avx2(
++                [y, y_below], [cb, cb_above, cb_below], [cr, cr_above, cr_below], out, out_below,
++                width
++            );
++        }
++    }
++}
+diff -ruN a/src/sound/idct/avx2.rs b/src/sound/idct/avx2.rs
+--- a/src/sound/idct/avx2.rs	1970-01-01 09:00:00.000000000 +0900
++++ b/src/sound/idct/avx2.rs	2026-12-26 19:12:07.193237224 +0900
+@@ -0,0 +1,501 @@
++//! The kernels for x86-64 with AVX2 (polars-cv vendoring).
++//!
++//! Two blocks at a time, one to each 128-bit half of a register, so that nothing
++//! crosses from one half to the other. A pass takes its input as **pairs**: rows (or
++//! columns) 0 and 4 in one register, 1 and 5, 2 and 6, 3 and 7 in the others, the two
++//! values that belong to one column next to each other. That is what the 16-bit
++//! multiply-add instruction takes, it leaves every sum in 32 bits, and between the
++//! passes only 32-bit pairs need to be transposed.
++//!
++//! The coefficients go from the file's order into such pairs directly
++//! ([`gather`]). Where a kind's reach says that a register of them has none that
++//! count, its lookups are left out.
++//!
++//! The same passes give blocks of 8x8, 4x4 and 2x2 samples: the last two have fewer
++//! lines and other weights.
++
++use core::arch::x86_64::*;
++use core::ptr;
++
++use super::super::scans::zeros;
++use super::{
++    fit_as_few, transform_one, Lists, Place, Quantization, Work, COMPONENTS, MOST_DC, REACHES
++};
++use crate::idct::avx2::idct_avx2_nonzero;
++use crate::idct::scalar::{idct_scaled_2x2, idct_scaled_4x4};
 +use crate::misc::UN_ZIGZAG;
 +
-+/// How many places of the file's order the blocks of each kind may use.
-+const REACHES: [usize; 8] = [1, 3, 10, 15, 21, 28, 43, 64];
-+/// The largest dequantized AC value, and DC value, that 16 bits do for.
-+const MOST: u32 = 540;
-+const MOST_DC: i32 = 4096;
-+/// Blocks sorted at a time, so that a count of them fits a byte.
-+const SORTED: usize = 255;
-+/// The most components of a frame.
-+pub(crate) const COMPONENTS: usize = 4;
++/// What a component's coefficients are multiplied by.
++pub(in super::super) struct Factors(Quantization);
++
++impl Factors {
++    /// For blocks that become `side` by `side` samples.
++    pub(super) fn new(side: usize, quantization: &[i32; 64]) -> Option<Factors> {
++        // A first pass's sums have 11 bits of fraction to lose, 12 or 13.
++        let bits = match side {
++            8 => 16 - 11,
++            4 => 16 - 12,
++            _ => 16 - 13
++        };
++        Some(Factors(Quantization::new(quantization, bits)))
++    }
++}
++
++/// The release's kernel for one block.
++pub(super) fn one<const SIDE: usize>(coefficients: &mut [i32; 64], samples: &mut [i16; 64]) {
++    match SIDE {
++        // SAFETY: the processor has AVX2, or `decode_sound` would not go on, and
++        // `samples` has the eight lines of eight that are written.
++        8 => unsafe { idct_avx2_nonzero(coefficients, samples, 8) },
++        4 => idct_scaled_4x4(coefficients, samples, 8),
++        _ => idct_scaled_2x2(coefficients, samples, 8)
++    }
++}
++
++/// The kind of a block by the last place of it that is not 0.
++static KINDS: [u8; 64] = {
++    let mut kinds = [0; 64];
++    let (mut place, mut kind) = (0, 0);
++    while place < 64 {
++        if place >= REACHES[kind] {
++            kind += 1;
++        }
++        kinds[place] = kind as u8;
++        place += 1;
++    }
++    kinds
++};
++
++/// How far a block's AC values reach, as an index into [`REACHES`].
++#[inline]
++#[target_feature(enable = "avx2,lzcnt")]
++pub(super) fn kind(block: &[i16; 64]) -> usize {
++    // The DC value's bit is set, whatever that is: it is kind 0's one place.
++    let last = 63 - (!zeros(block) | 1).leading_zeros();
++    usize::from(KINDS[last as usize & 63])
++}
++
++/// A pair of weights as [`_mm256_madd_epi16`] takes them.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn weights(first: i16, second: i16) -> __m256i {
++    _mm256_set1_epi32(i32::from(second) << 16 | i32::from(first) & 0xffff)
++}
++
++/// `first` of each pair's first value and `second` of its second.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn weigh(pairs: __m256i, first: i16, second: i16) -> __m256i {
++    _mm256_madd_epi16(pairs, weights(first, second))
++}
++
++/// Values 0 and 4, 1 and 5, 2 and 6, 3 and 7 of four lines in either half.
++type Pairs = [__m256i; 4];
++
++/// The sums of a pass that gives eight values, with 13 bits of fraction. `start` is
++/// added to each.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn eight([p04, p15, p26, p37]: Pairs, start: __m256i) -> [__m256i; 8] {
++    let add = |a, b| _mm256_add_epi32(a, b);
++    let sub = |a, b| _mm256_sub_epi32(a, b);
++    let (sum, difference) =
++        (add(weigh(p04, 8192, 8192), start), add(weigh(p04, 8192, -8192), start));
++    let (outer, inner) = (weigh(p26, 10703, 4433), weigh(p26, 4433, -10704));
++    let even = [add(sum, outer), add(difference, inner), sub(difference, inner), sub(sum, outer)];
++    let odd = [
++        add(weigh(p15, 11363, 6437), weigh(p37, 9633, 2260)),
++        add(weigh(p15, 9633, -11362), weigh(p37, -2259, -6436)),
++        add(weigh(p15, 6437, 2261), weigh(p37, -11362, 9633)),
++        add(weigh(p15, 2260, 9633), weigh(p37, -6436, -11363))
++    ];
++    [
++        add(even[0], odd[0]),
++        add(even[1], odd[1]),
++        add(even[2], odd[2]),
++        add(even[3], odd[3]),
++        sub(even[3], odd[3]),
++        sub(even[2], odd[2]),
++        sub(even[1], odd[1]),
++        sub(even[0], odd[0])
++    ]
++}
++
++/// The same for four values, with 14 bits of fraction: the weights are
++/// [`HALF_WEIGHTS`](crate::idct::scalar::HALF_WEIGHTS).
++#[inline]
++#[target_feature(enable = "avx2")]
++fn four([p04, p15, p26, p37]: Pairs, start: __m256i) -> [__m256i; 4] {
++    let add = |a, b| _mm256_add_epi32(a, b);
++    let sub = |a, b| _mm256_sub_epi32(a, b);
++    let (first, second) = (add(weigh(p04, 16384, 0), start), weigh(p26, 15137, -6270));
++    let (outer, inner) = (add(first, second), sub(first, second));
++    let odd_outer = add(weigh(p15, 20995, -4926), weigh(p37, 7373, -4176));
++    let odd_inner = add(weigh(p15, 8697, 11893), weigh(p37, -17799, -1730));
++    [add(outer, odd_outer), add(inner, odd_inner), sub(inner, odd_inner), sub(outer, odd_outer)]
++}
++
++/// The same for two values, with 15 bits of fraction: the weights are
++/// [`QUARTER_WEIGHTS`](crate::idct::scalar::QUARTER_WEIGHTS).
++#[inline]
++#[target_feature(enable = "avx2")]
++fn two([p04, p15, _, p37]: Pairs, start: __m256i) -> [__m256i; 2] {
++    // The first value times 2^15, which is one more than a weight can be.
++    let first = _mm256_srai_epi32::<1>(_mm256_slli_epi32::<16>(p04));
++    let even = _mm256_add_epi32(first, start);
++    let odd = _mm256_add_epi32(weigh(p15, 29692, 6967), weigh(p37, -10426, -5906));
++    [_mm256_add_epi32(even, odd), _mm256_sub_epi32(even, odd)]
++}
++
++/// The high halves of the sums of columns 0 to 3 and 4 to 7 of a line, as the pairs
++/// 0 and 4, 1 and 5, 2 and 6, 3 and 7.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn high(low: __m256i, high: __m256i) -> __m256i {
++    _mm256_blend_epi16::<0b1010_1010>(_mm256_srli_epi32::<16>(low), high)
++}
++
++/// Four lines of pairs as the [`Pairs`] of the pass across them.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn turn([a, b, c, d]: [__m256i; 4]) -> Pairs {
++    let (ab, cd) = (_mm256_unpacklo_epi32(a, b), _mm256_unpacklo_epi32(c, d));
++    let (ab_high, cd_high) = (_mm256_unpackhi_epi32(a, b), _mm256_unpackhi_epi32(c, d));
++    [
++        _mm256_unpacklo_epi64(ab, cd),
++        _mm256_unpackhi_epi64(ab, cd),
++        _mm256_unpacklo_epi64(ab_high, cd_high),
++        _mm256_unpackhi_epi64(ab_high, cd_high)
++    ]
++}
 +
 +/// The place in the file's order of each position in a block.
 +const PLACE: [usize; 64] = {
@@ -2110,372 +2465,420 @@ diff -ruN a/src/sound/idct.rs b/src/sound/idct.rs
 +    place
 +};
 +
-+/// A component's quantization table, as the 8x8 kernels want it.
-+#[repr(C, align(64))]
-+pub(super) struct Quantization {
-+    /// In the file's order, times 32: the high half of a sum of the first pass
-+    /// is then what the pass gives, a sum shifted right by 11.
-+    scaled: [i16; 64],
-+    /// In the file's order: `(c * limit + (1 << 14)) >> 15` is not 0 for any
-+    /// coefficient `c` that dequantizes to more than [`MOST`].
-+    limits: [i16; 64],
-+    natural: [i32; 64]
++/// The place of value `at` of register `register` of [`gather`]: of rows `register /
++/// 2` and four more, in columns 0 to 3 or, in an odd register, 4 to 7.
++const fn place(register: usize, at: usize) -> usize {
++    PLACE[(register / 2 + at % 2 * 4) * 8 + register % 2 * 4 + at / 2]
 +}
 +
-+impl Quantization {
-+    fn new(natural: &[i32; 64]) -> Quantization {
-+        let (mut scaled, mut limits) = ([0; 64], [0; 64]);
-+        for at in 1..64 {
-+            let value = natural[UN_ZIGZAG[at]];
-+            scaled[at] = value.wrapping_mul(32) as i16;
-+            if value != 0 {
-+                let first_over = MOST / value.unsigned_abs() + 1;
-+                limits[at] = ((1 << 14) / first_over + 1) as i16;
-+            }
++/// The lookups that take a register's values from each eight places of the file's
++/// order, in both halves alike.
++static GATHER: [[[u8; 32]; 8]; 8] = {
++    let mut gather = [[[0x80; 32]; 8]; 8];
++    let mut at = 0;
++    while at < 8 * 8 * 2 {
++        let (register, value, half) = (at / 16, at / 2 % 8, at % 2);
++        let place = place(register, value);
++        let to = half * 16 + value * 2;
++        gather[register][place / 8][to] = (place % 8 * 2) as u8;
++        gather[register][place / 8][to + 1] = (place % 8 * 2 + 1) as u8;
++        at += 1;
++    }
++    gather
++};
++
++/// Whether a register has a value of the eight places from `8 * source` on that is
++/// in reach. The DC value is not one: it comes another way.
++const fn takes(register: usize, source: usize, reach: usize) -> bool {
++    let mut at = 0;
++    while at < 8 {
++        let place = place(register, at);
++        if place / 8 == source && place < reach && place > 0 {
++            return true;
 +        }
-+        Quantization { scaled, limits, natural: *natural }
++        at += 1;
++    }
++    false
++}
++
++/// The coefficients, in the file's order, as the [`Pairs`] of columns 0 to 3 and of
++/// columns 4 to 7.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn gather<const REACH: usize>(values: &[__m256i; 8]) -> [Pairs; 2] {
++    macro_rules! register {
++        ($register:literal) => {{
++            let mut all = _mm256_setzero_si256();
++            macro_rules! add {
++                ($source:literal) => {
++                    if const { takes($register, $source, REACH) } {
++                        // SAFETY: a table of 32 bytes is read.
++                        let table = unsafe {
++                            _mm256_loadu_si256(GATHER[$register][$source].as_ptr().cast())
++                        };
++                        let own = _mm256_shuffle_epi8(values[$source], table);
++                        all = _mm256_or_si256(all, own);
++                    }
++                };
++            }
++            add!(0);
++            add!(1);
++            add!(2);
++            add!(3);
++            add!(4);
++            add!(5);
++            add!(6);
++            add!(7);
++            all
++        }};
++    }
++    [
++        [register!(0), register!(2), register!(4), register!(6)],
++        [register!(1), register!(3), register!(5), register!(7)]
++    ]
++}
++
++/// A block to transform: its coefficients, its DC value and where its samples go.
++#[derive(Clone, Copy)]
++struct Task<'a> {
++    block: &'a [i16; 64],
++    dc: i32,
++    quantization: *const Quantization,
++    out: *mut i16,
++    stride: usize
++}
++
++/// Eight values of one block and of another.
++#[inline]
++#[target_feature(enable = "avx2")]
++fn load([one, other]: [&[i16; 64]; 2], at: usize) -> __m256i {
++    let (one, other) = (&one[at..at + 8], &other[at..at + 8]);
++    // SAFETY: eight values are read of each, which it has.
++    unsafe {
++        let one = _mm256_castsi128_si256(_mm_loadu_si128(one.as_ptr().cast()));
++        _mm256_inserti128_si256::<1>(one, _mm_loadu_si128(other.as_ptr().cast()))
 +    }
 +}
 +
++/// Transform two blocks of a kind to `SIDE` by `SIDE` samples: 8, 4 or 2. `false`,
++/// and nothing done, if `CHECKED` and a value of either is too large for 16 bits.
++///
++/// Those that are not fit, as `run` of the ARM kernels explains: with `|AC| <= 540`
++/// and `|DC| <= 4096` no value between the passes is over 30365. The weights of
++/// smaller blocks come to less: 14.4 together for rows 1 to 7 with four lines, 6.5
++/// with two, and 4 for the DC value, so that it is at most 24146 there.
++///
++/// # Safety
++/// For either block `SIDE` lines of as many samples from `out` on, a stride apart,
++/// have to be there to be written, and its quantization to be read.
++#[inline]
++#[target_feature(enable = "avx2")]
++unsafe fn pair<const SIDE: usize, const REACH: usize, const CHECKED: bool>(
++    tasks: [Task; 2]
++) -> bool {
++    let blocks = tasks.map(|task| task.block);
++    // SAFETY: the caller says that they are there.
++    let quantization = tasks.map(|task| unsafe { &*task.quantization });
++
++    // The coefficients with the bits of fraction that make the first pass's result
++    // the high half of a sum, and whether one is over the limit.
++    let mut values = [_mm256_setzero_si256(); 8];
++    let mut over = _mm256_setzero_si256();
++    for (at, value) in values.iter_mut().enumerate().take(REACH.div_ceil(8)) {
++        let coefficients = load(blocks, at * 8);
++        if CHECKED {
++            let limits = load(quantization.map(|quantization| &quantization.limits), at * 8);
++            over = _mm256_or_si256(over, _mm256_mulhrs_epi16(coefficients, limits));
++        }
++        let scaled = load(quantization.map(|quantization| &quantization.scaled), at * 8);
++        *value = _mm256_mullo_epi16(coefficients, scaled);
++    }
++    if CHECKED {
++        let is_large = |dc: i32| dc.wrapping_add(MOST_DC) as u32 > 2 * MOST_DC as u32;
++        if _mm256_testz_si256(over, over) == 0 || is_large(tasks[0].dc) || is_large(tasks[1].dc) {
++            return false;
++        }
++    }
++
++    let [left, right] = gather::<REACH>(&values);
++    let round = _mm256_set1_epi32(1 << 15);
++    let dc = |task: Task| _mm_cvtsi32_si128(task.dc.wrapping_shl(18));
++    let dc =
++        _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(dc(tasks[0])), dc(tasks[1]));
++    let with_dc = _mm256_add_epi32(round, dc);
++    // 128, and the rounding of all the bits of fraction there are in the end.
++    let last = SHIFT[SIDE.ilog2() as usize];
++    let start = _mm256_set1_epi32((128 << (16 + last)) + (1 << (15 + last)));
++
++    let store = |line: usize, samples: __m256i| {
++        let (one, other) =
++            (_mm256_castsi256_si128(samples), _mm256_extracti128_si256::<1>(samples));
++        // SAFETY: a line of either block, says the caller.
++        unsafe {
++            let [one_out, other_out] = tasks.map(|task| task.out.add(line * task.stride));
++            match SIDE {
++                8 => {
++                    _mm_storeu_si128(one_out.cast(), one);
++                    _mm_storeu_si128(other_out.cast(), other);
++                }
++                4 => {
++                    _mm_storel_epi64(one_out.cast(), one);
++                    _mm_storel_epi64(other_out.cast(), other);
++                }
++                _ => {
++                    one_out.cast::<i32>().write_unaligned(_mm_cvtsi128_si32(one));
++                    other_out.cast::<i32>().write_unaligned(_mm_cvtsi128_si32(other));
++                }
++            }
++        }
++    };
++    let clamp = |values| {
++        let values = _mm256_max_epi16(values, _mm256_setzero_si256());
++        _mm256_min_epi16(values, _mm256_set1_epi16(255))
++    };
++    match SIDE {
++        8 => {
++            let (left, right) = (eight(left, with_dc), eight(right, round));
++            let line = |line: usize| high(left[line], right[line]);
++            let upper = eight(turn([line(0), line(1), line(2), line(3)]), start);
++            let lower = eight(turn([line(4), line(5), line(6), line(7)]), start);
++            // Column by column, lines 0 4 1 5 2 6 3 7, and two of them to a register
++            // as bytes.
++            let column = |at: usize| _mm256_srai_epi16::<2>(high(upper[at], lower[at]));
++            let columns = |a, b| _mm256_packus_epi16(column(a), column(b));
++            let (c04, c15, c26, c37) = (columns(0, 4), columns(1, 5), columns(2, 6), columns(3, 7));
++            let (c01, c45) = (_mm256_unpacklo_epi8(c04, c15), _mm256_unpackhi_epi8(c04, c15));
++            let (c23, c67) = (_mm256_unpacklo_epi8(c26, c37), _mm256_unpackhi_epi8(c26, c37));
++            let (c0123, c0123_on) =
++                (_mm256_unpacklo_epi16(c01, c23), _mm256_unpackhi_epi16(c01, c23));
++            let (c4567, c4567_on) =
++                (_mm256_unpacklo_epi16(c45, c67), _mm256_unpackhi_epi16(c45, c67));
++            let lines = [
++                _mm256_unpacklo_epi32(c0123, c4567),
++                _mm256_unpackhi_epi32(c0123, c4567),
++                _mm256_unpacklo_epi32(c0123_on, c4567_on),
++                _mm256_unpackhi_epi32(c0123_on, c4567_on)
++            ];
++            let zero = _mm256_setzero_si256();
++            for (line, samples) in lines.into_iter().enumerate() {
++                store(line, _mm256_unpacklo_epi8(samples, zero));
++                store(line + 4, _mm256_unpackhi_epi8(samples, zero));
++            }
++        }
++        4 => {
++            let (left, right) = (four(left, with_dc), four(right, round));
++            let line = |line: usize| high(left[line], right[line]);
++            let [a, b, c, d] = four(turn([line(0), line(1), line(2), line(3)]), start);
++            let (ab, cd) = (high(a, b), high(c, d));
++            for (at, two) in
++                [_mm256_unpacklo_epi32(ab, cd), _mm256_unpackhi_epi32(ab, cd)].into_iter().enumerate()
++            {
++                let samples = clamp(_mm256_srai_epi16::<3>(two));
++                store(at * 2, samples);
++                store(at * 2 + 1, _mm256_unpackhi_epi64(samples, samples));
++            }
++        }
++        _ => {
++            let (left, right) = (two(left, with_dc), two(right, round));
++            let line = |line: usize| high(left[line], right[line]);
++            let [a, b] = two(turn([line(0), line(1), line(0), line(1)]), start);
++            let samples = clamp(_mm256_srai_epi16::<4>(high(a, b)));
++            store(0, samples);
++            store(1, _mm256_srli_si256::<4>(samples));
++        }
++    }
++    true
++}
++
++/// How far the high halves of the second pass's sums are still to be shifted, for
++/// blocks of 1, 2, 4 and 8 samples to a side.
++const SHIFT: [u32; 4] = [0, 4, 3, 2];
++
++/// Transform a block with the release's kernel.
++///
++/// # Safety
++/// As for [`pair`].
++unsafe fn alone<const SIDE: usize>(Task { block, dc, quantization, out, stride }: Task) {
++    // SAFETY: the caller says that both are there.
++    unsafe {
++        let out = core::slice::from_raw_parts_mut(out, (SIDE - 1) * stride + SIDE);
++        transform_one::<SIDE>(block, dc, &*quantization, out, stride);
++    }
++}
++
++/// Transform the blocks of one kind, listed with their DC values, to `SIDE` by
++/// `SIDE` samples each.
++///
++/// # Safety
++/// For every block listed, `SIDE` lines of as many samples from its place on, a
++/// stride apart, have to lie inside its component's samples.
++#[inline(never)]
++#[target_feature(enable = "avx2")]
++pub(super) unsafe fn transform<const SIDE: usize, const REACH: usize, const COLUMNS: usize>(
++    mut list: impl Iterator<Item = (Place, i32)>, work: &mut Work
++) {
++    // Where each component's samples are and what it is multiplied by: once, so that no
++    // plane is borrowed anew while a block's pointers into it are in use.
++    let mut components = [(ptr::null_mut(), ptr::null(), 0); COMPONENTS];
++    for (component, (plane, &stride)) in
++        components.iter_mut().zip(work.planes.iter_mut().zip(work.strides))
++    {
++        let samples = plane.samples.as_mut_ptr();
++        if let super::Factors::Kernel(Factors(quantization)) = &plane.factors {
++            *component = (samples, ptr::from_ref(quantization), stride);
++        }
++    }
++    let (blocks, first) = (work.blocks, work.first);
++    let mut task = |(place, dc): (Place, i32)| {
++        let (samples, quantization, stride) = components[place.component as usize];
++        assert!(!quantization.is_null(), "a plane is made for what its blocks become");
++        let block = &blocks[place.block as usize - first];
++        // SAFETY: inside the samples, says the caller.
++        let out = unsafe { samples.add(place.start as usize) };
++        Task { block, dc, quantization, out, stride }
++    };
++    while let Some(one) = list.next().map(&mut task) {
++        if REACH == 1 {
++            // Beyond these the sums of the release's two passes, which are `dc << 15`
++            // for a side of 8 and twice that for half the side, wrap around.
++            let side = SIDE as i32;
++            if !(-8192 * side..=8192 * side - 1029).contains(&one.dc) {
++                // SAFETY: as below.
++                unsafe { alone::<SIDE>(one) };
++                continue;
++            }
++            let sample = (one.dc.wrapping_add(128 * 8 + 4) >> 3).clamp(0, 255) as i16;
++            for line in 0..SIDE {
++                // SAFETY: a line of the block, says the caller.
++                unsafe {
++                    let out = one.out.add(line * one.stride);
++                    core::slice::from_raw_parts_mut(out, SIDE).fill(sample);
++                }
++            }
++            continue;
++        }
++        // The last one of an odd number is done twice.
++        let tasks = [one, list.next().map_or(one, &mut task)];
++        // SAFETY: the caller's again. The quantizations are the planes', which are
++        // not changed here.
++        unsafe {
++            if pair::<SIDE, REACH, true>(tasks) {
++                continue;
++            }
++            for task in tasks {
++                if fit_as_few(task.block, task.dc, &*task.quantization) {
++                    pair::<SIDE, REACH, false>([task; 2]);
++                } else {
++                    alone::<SIDE>(task);
++                }
++            }
++        }
++    }
++}
++
++/// Transform blocks to 2x2 samples.
++///
++/// # Safety
++/// As for [`transform`].
++pub(super) unsafe fn quarter(places: &[Place], work: &mut Work, lists: &mut Lists) {
++    // SAFETY: the caller's. The kernels for so few samples are right for any DC value.
++    _ = unsafe { work.sorted::<2>(places, lists) };
++}
+diff -ruN a/src/sound/idct/neon.rs b/src/sound/idct/neon.rs
+--- a/src/sound/idct/neon.rs	1970-01-01 09:00:00.000000000 +0900
++++ b/src/sound/idct/neon.rs	2026-12-26 18:23:37.981226780 +0900
+@@ -0,0 +1,398 @@
++//! The kernels for ARM's NEON (polars-cv vendoring), those of the reduced sizes being
++//! in [`idct_reduced`](super::super::idct_reduced).
++//!
++//! **The columns come first, from coefficients in the file's order.** Each is one lane
++//! of a register, multiplied by its weights in four lines of its column at once. That
++//! needs no reordering and no transpose. The other four lines are the even part less
++//! the odd part.
++
++use core::arch::aarch64::*;
++use core::hint::black_box;
++
++use super::super::idct_reduced::{half, Products};
++use super::{fit_as_few, transform_one, Lists, Place, Quantization, Work, MOST_DC};
++use crate::idct::neon::idct_neon_nonzero;
++use crate::misc::UN_ZIGZAG;
++
 +/// What a component's coefficients are multiplied by, for what a block becomes.
-+pub(super) enum Factors {
++pub(in super::super) enum Factors {
 +    Full(Quantization),
 +    /// The quantizers in the file's order.
 +    Half([i16; 64]),
-+    Quarter(Products),
-+    /// A block is a single sample, which is repeated this far on.
-+    Eighth(usize)
++    Quarter(Products)
 +}
 +
-+/// The samples of a component, and what its blocks become them with.
-+pub(crate) struct Plane {
-+    pub(crate) samples: Vec<i16>,
-+    pub(super) factors: Factors,
-+    /// The quantizer of the DC values.
-+    pub(super) quantizer: i32,
-+    /// The DC value of the last block, before quantization.
-+    pub(crate) prediction: i32
-+}
-+
-+impl Plane {
-+    /// `quantization` is in natural order, `stride` how many samples there are to
-+    /// a line, and `prediction` the DC value of the block before the first. `None`
-+    /// for a quantizer over 32,767 at half the size, for which there is no kernel.
-+    pub(crate) fn new(
-+        samples: Vec<i16>, stride: usize, size: Size, quantization: &[i32; 64], prediction: i32
-+    ) -> Option<Plane> {
-+        let factors = match size {
-+            (8, 8) => Factors::Full(Quantization::new(quantization)),
-+            (4, 4) => {
++impl Factors {
++    /// For blocks that become `side` by `side` samples. `None` for a quantizer over
++    /// 32,767 at half the size, for which there is no kernel.
++    pub(super) fn new(side: usize, quantization: &[i32; 64]) -> Option<Factors> {
++        Some(match side {
++            8 => Factors::Full(Quantization::new(quantization, 5)),
++            4 => {
 +                let mut quantizers = [0; 64];
 +                for (quantizer, &from) in quantizers.iter_mut().zip(&UN_ZIGZAG) {
 +                    *quantizer = i16::try_from(quantization[from]).ok()?;
 +                }
 +                Factors::Half(quantizers)
 +            }
-+            (2, 2) => Factors::Quarter(Products::new(quantization)),
-+            (across, down) => Factors::Eighth(across - 1 + (down - 1) * stride)
-+        };
-+        Some(Plane { samples, factors, quantizer: quantization[0], prediction })
-+    }
-+
-+    /// The DC value of the component's next block, given what the file has: its
-+    /// difference to the last one's.
-+    #[inline(always)]
-+    pub(super) fn next_dc(&mut self, difference: i16) -> i32 {
-+        self.prediction = self.prediction.wrapping_add(i32::from(difference));
-+        self.prediction.wrapping_mul(self.quantizer)
++            _ => Factors::Quarter(Products::new(quantization))
++        })
 +    }
 +}
 +
-+/// How many samples a block becomes, across and down: (8, 8), (4, 4), (2, 2) or
-+/// (1, 1), or, where its one sample is repeated, (2, 1) or (1, 2).
-+pub(crate) type Size = (usize, usize);
-+
-+/// Whether a block of this size is only its mean, the DC value.
-+pub(crate) fn is_mean(size: Size) -> bool {
-+    size.0.min(size.1) == 1
++/// The release's kernel for one block.
++pub(super) fn one<const SIDE: usize>(coefficients: &mut [i32; 64], samples: &mut [i16; 64]) {
++    assert!(SIDE == 8, "the kernels for fewer samples are right for any block");
++    // SAFETY: NEON is part of every target this is built for, and `samples` has
++    // the eight lines of eight that are written.
++    unsafe { idct_neon_nonzero(coefficients, samples, 8) };
 +}
 +
-+/// Where the blocks go that come over and over in a [`Strip`]: a component, where in
-+/// its samples the first one wanted starts, and how far on the next one does.
-+#[derive(Clone, Copy)]
-+pub(crate) struct Spot {
-+    pub(crate) component: usize,
-+    pub(crate) size: Size,
-+    pub(crate) start: usize,
-+    pub(crate) step: usize
-+}
-+
-+/// Blocks that follow one another in a row of MCUs: the same few, over and over.
-+pub(crate) struct Strip<T> {
-+    pub(crate) blocks: Vec<T>,
-+    /// How many times they come, and which of these times are wanted.
-+    pub(crate) count: usize,
-+    pub(crate) wanted: Range<usize>
-+}
-+
-+/// Where a block goes: its number in the row of MCUs, the first of its samples
-+/// and its component.
-+#[derive(Clone, Copy)]
-+pub(super) struct Place {
-+    pub(super) block: u32,
-+    pub(super) start: u32,
-+    pub(super) component: u32
-+}
-+
-+/// Where all the blocks of a row of MCUs go. Rows are alike, so that this is
-+/// worked out once.
-+pub(crate) struct Layout {
-+    /// How many blocks there are.
-+    blocks: usize,
-+    /// What a kernel takes together: the size of the blocks and their places, in
-+    /// order. A block that is not wanted, or not needed, is in none.
-+    groups: Vec<(Size, Vec<Place>)>,
-+    /// All the blocks, in order.
-+    parts: Vec<Part>,
-+    /// Samples from one line of a component to the next.
-+    strides: [usize; COMPONENTS],
-+    /// How many samples of each component the blocks reach into.
-+    ends: [usize; COMPONENTS]
-+}
-+
-+/// Blocks that follow one another, up to one of a row of MCUs.
-+struct Part {
-+    end: usize,
-+    /// Those that have no place, but whose DC values the ones after them build
-+    /// on: every `every`th block from this one on, and its component.
-+    passed: Vec<(usize, usize)>,
-+    every: usize,
-+    /// Whether others have a place.
-+    has_places: bool
-+}
-+
-+impl Layout {
-+    /// The blocks of `strips`, one after another. `None` in them is one of a
-+    /// component that is not needed. Those of component `without` are not wanted.
-+    ///
-+    /// `None` if the samples are too many to count.
-+    pub(crate) fn new(
-+        strips: &[Strip<Option<Spot>>], strides: [usize; COMPONENTS], without: Option<usize>
-+    ) -> Option<Layout> {
-+        let (mut groups, mut parts, mut ends) = (Vec::new(), Vec::<Part>::new(), [0; COMPONENTS]);
-+        let mut blocks = 0_usize;
-+        for Strip { blocks: spots, count, wanted } in strips {
-+            let (first, every) = (blocks, spots.len());
-+            let has_place = |spot: &Spot| Some(spot.component) != without;
-+            // A group is of one size, and of one component if that is a sample.
-+            let group = |spot: &Option<Spot>| {
-+                let Spot { component, size, .. } = spot.filter(has_place)?;
-+                let kind = (size, is_mean(size).then_some(component));
-+                Some(groups.iter().position(|(other, _)| *other == kind).unwrap_or_else(|| {
-+                    groups.push((kind, Vec::new()));
-+                    groups.len() - 1
-+                }))
-+            };
-+            let into: Vec<_> = spots.iter().map(group).collect();
-+            for (turn, at) in wanted.clone().enumerate() {
-+                let own = first.checked_add(at.checked_mul(every)?)?;
-+                for ((block, spot), into) in (own..).zip(spots).zip(&into) {
-+                    let (Some(spot), Some(into)) = (spot, *into) else { continue };
-+                    let Spot { component, size, start, step } = *spot;
-+                    let start = turn.checked_mul(step)?.checked_add(start)?;
-+                    let last_line = strides.get(component)?.checked_mul(size.1 - 1)?;
-+                    let end = start.checked_add(last_line)?.checked_add(size.0)?;
-+                    ends[component] = end.max(ends[component]);
-+                    let (block, start) = (u32::try_from(block).ok()?, u32::try_from(start).ok()?);
-+                    groups[into].1.push(Place { block, start, component: component as u32 });
-+                }
-+            }
-+
-+            let turns = [(wanted.start, false), (wanted.end, true), (*count, false)];
-+            for (turn, is_wanted) in turns {
-+                let end = first.checked_add(turn.checked_mul(every)?)?;
-+                if end <= blocks {
-+                    continue;
-+                }
-+                let is_passed = |spot: &Spot| !(is_wanted && has_place(spot));
-+                let passed = (first..).zip(spots).filter_map(|(block, spot)| {
-+                    let spot = spot.filter(is_passed)?;
-+                    Some((block % every, spot.component))
-+                });
-+                let passed: Vec<_> = passed.collect();
-+                let has_places = is_wanted && into.iter().any(Option::is_some);
-+                match parts.last_mut() {
-+                    // With as many blocks as can be a kernel is at its best.
-+                    Some(last) if last.passed.is_empty() && passed.is_empty() => {
-+                        last.end = end;
-+                        last.has_places |= has_places;
-+                    }
-+                    _ => parts.push(Part { end, passed, every, has_places })
-+                }
-+                blocks = end;
-+            }
++/// Transform the blocks of one kind, listed with their DC values, to `SIDE` by
++/// `SIDE` samples each, 8 or 4.
++///
++/// # Safety
++/// As for [`run`] and [`half`].
++#[inline(always)]
++pub(super) unsafe fn transform<const SIDE: usize, const REACH: usize, const COLUMNS: usize>(
++    list: impl Iterator<Item = (Place, i32)>, work: &mut Work
++) {
++    // SAFETY: the caller's.
++    unsafe {
++        match SIDE {
++            8 => run::<REACH>(list, work),
++            _ => half::<REACH, COLUMNS>(list, work)
 +        }
-+        let groups = groups.into_iter().map(|((size, _), places)| (size, places)).collect();
-+        Some(Layout { blocks, groups, parts, strides, ends })
-+    }
-+
-+    /// How many blocks there are to a row.
-+    pub(crate) fn blocks(&self) -> usize {
-+        self.blocks
-+    }
-+
-+    /// Turn blocks of a row of MCUs, from its `first`th on, into samples. Their
-+    /// coefficients are in the file's order, the DC value less the last one's.
-+    ///
-+    /// `false` if a DC value is out of all reason. The 8x8 kernels for one block
-+    /// then differ in how they overflow, and which of them the release takes
-+    /// depends on how the block is coded: such a file is the release's.
-+    #[must_use]
-+    pub(crate) fn transform(
-+        &self, blocks: &[[i16; 64]], first: usize, planes: &mut [Plane], lists: &mut Lists
-+    ) -> bool {
-+        let (mut from, mut reasonable) = (first, true);
-+        for &Part { end, ref passed, every, has_places } in &self.parts {
-+            let to = end.min(first + blocks.len());
-+            if to <= from {
-+                continue;
-+            }
-+            let blocks = &blocks[from - first..to - first];
-+            for &(block, component) in passed {
-+                let next = (block + every - from % every) % every;
-+                let differences = blocks.iter().skip(next).step_by(every);
-+                let plane = &mut planes[component];
-+                plane.prediction = differences.fold(plane.prediction, |sum, block| {
-+                    sum.wrapping_add(i32::from(block[0]))
-+                });
-+            }
-+            if has_places {
-+                reasonable &= self.transform_part(blocks, from, planes, lists);
-+            }
-+            from = to;
-+        }
-+        reasonable
-+    }
-+
-+    /// The same for blocks of one part.
-+    fn transform_part(
-+        &self, blocks: &[[i16; 64]], first: usize, planes: &mut [Plane], lists: &mut Lists
-+    ) -> bool {
-+        for (plane, &end) in planes.iter().zip(&self.ends) {
-+            assert!(end <= plane.samples.len(), "blocks outside their plane");
-+        }
-+        // Of each group the places of these blocks, which most often are a row's.
-+        let before = |places: &[Place], block: usize| match block {
-+            0 => 0,
-+            _ if block == self.blocks => places.len(),
-+            _ => places.partition_point(|place| (place.block as usize) < block)
-+        };
-+        let mut work = Work { blocks, first, strides: &self.strides, planes };
-+        let mut reasonable = true;
-+        for (size, places) in &self.groups {
-+            let places = &places[before(places, first)..before(places, first + blocks.len())];
-+            match size {
-+                (8, 8) => reasonable &= work.sorted::<8>(places, lists),
-+                (4, 4) => _ = work.sorted::<4>(places, lists),
-+                // SAFETY: NEON is part of every target this is built for. The
-+                // planes were found to hold all that the places reach into.
-+                (2, 2) => unsafe { quarter(places, &mut work) },
-+                _ => average(places, &mut work)
-+            }
-+        }
-+        reasonable
 +    }
 +}
 +
-+/// The blocks to transform, and where their samples go.
-+pub(super) struct Work<'a> {
-+    pub(super) blocks: &'a [[i16; 64]],
-+    /// The number in its row of the first of them.
-+    pub(super) first: usize,
-+    pub(super) strides: &'a [usize; COMPONENTS],
-+    pub(super) planes: &'a mut [Plane]
++/// Transform blocks to 2x2 samples.
++///
++/// # Safety
++/// As for [`quarter`](super::super::idct_reduced::quarter).
++pub(super) unsafe fn quarter(places: &[Place], work: &mut Work, _: &mut Lists) {
++    // SAFETY: the caller's.
++    unsafe { super::super::idct_reduced::quarter(places, work) }
 +}
 +
-+impl<'a> Work<'a> {
-+    #[inline(always)]
-+    pub(super) fn block(&self, place: Place) -> &'a [i16; 64] {
-+        &self.blocks[place.block as usize - self.first]
++/// The place in the file's order of each position in a block.
++const PLACE: [usize; 64] = {
++    let mut place = [0; 64];
++    let mut at = 0;
++    while at < 64 {
++        place[UN_ZIGZAG[at]] = at;
++        at += 1;
 +    }
-+
-+    /// Transform blocks that become `SIDE` by `SIDE` samples, 8 or 4, sorted by
-+    /// their kind. `false` as [`Layout::transform`] has it.
-+    fn sorted<const SIDE: usize>(&mut self, places: &[Place], lists: &mut Lists) -> bool {
-+        let Work { blocks, first, .. } = *self;
-+        // Blocks that are all of this size are taken as they come.
-+        let all = places.len() == blocks.len();
-+        let mut reasonable = true;
-+        for (at, places) in places.chunks(SORTED).enumerate() {
-+            let counts = if all {
-+                lists.sort(blocks[at * SORTED..].iter().zip(places), self.planes)
-+            } else {
-+                let block = |place: &Place| &blocks[place.block as usize - first];
-+                lists.sort(places.iter().map(block).zip(places), self.planes)
-+            };
-+            let Lists { kinds, dc } = &*lists;
-+            // The 4x4 kernels are right for any.
-+            reasonable &= SIDE == 4 || dc[..places.len()].iter().fold(true, |all, dc| {
-+                all & (-65536..=64507).contains(dc)
-+            });
-+            macro_rules! run {
-+                ($($kind:literal: $reach:literal, $columns:literal;)+) => {$(
-+                    const { assert!(REACHES[$kind] == $reach) };
-+                    let list = &kinds[$kind][..(counts >> (8 * $kind)) as u8 as usize];
-+                    let list = list.iter().map(|&at| (places[at as usize], dc[at as usize]));
-+                    // SAFETY: NEON as in `Layout::transform_part`, which also found the
-+                    // planes to hold what the places reach into.
-+                    unsafe {
-+                        match SIDE {
-+                            8 => run::<$reach>(list, self),
-+                            _ => half::<$reach, $columns>(list, self)
-+                        }
-+                    };
-+                )+};
-+            }
-+            run! {
-+                0: 1, 1; 1: 3, 2; 2: 10, 4; 3: 15, 5; 4: 21, 6; 5: 28, 7; 6: 43, 8; 7: 64, 8;
-+            }
-+        }
-+        reasonable
-+    }
-+}
-+
-+/// Room to list blocks by their kind, and for their DC values.
-+pub(crate) struct Lists {
-+    kinds: [[u8; SORTED + 1]; REACHES.len()],
-+    dc: [i32; SORTED + 1]
-+}
-+
-+impl Lists {
-+    pub(crate) fn new() -> Lists {
-+        Lists { kinds: [[0; SORTED + 1]; REACHES.len()], dc: [0; SORTED + 1] }
-+    }
-+
-+    /// List blocks by their kind, no more than [`SORTED`] of them, and work out
-+    /// their DC values. How many there are of each kind is eight bits of what
-+    /// this gives.
-+    #[inline(always)]
-+    fn sort<'a>(
-+        &mut self, blocks: impl Iterator<Item = (&'a [i16; 64], &'a Place)>,
-+        planes: &mut [Plane]
-+    ) -> u64 {
-+        // In one register: counters in memory would tie each block to the last.
-+        let mut counts = 0_u64;
-+        for (at, (block, place)) in blocks.enumerate() {
-+            self.dc[at & SORTED] = planes[place.component as usize].next_dc(block[0]);
-+            // SAFETY: NEON is part of every target this is built for.
-+            let kind = unsafe { kind(block) } % REACHES.len();
-+            self.kinds[kind][(counts >> (8 * kind)) as u8 as usize] = at as u8;
-+            counts += 1 << (8 * kind);
-+        }
-+        counts
-+    }
-+}
++    place
++};
 +
 +/// Eight values from `at` on.
 +#[inline]
-+pub(crate) fn load(values: &[i16; 64], at: usize) -> int16x8_t {
++pub(in super::super) fn load(values: &[i16; 64], at: usize) -> int16x8_t {
 +    let values = &values[at..at + 8];
 +    // SAFETY: eight values are read, which `values` has.
 +    unsafe { vld1q_s16(values.as_ptr()) }
@@ -2488,7 +2891,7 @@ diff -ruN a/src/sound/idct.rs b/src/sound/idct.rs
 +}
 +
 +#[inline]
-+pub(crate) fn load_bytes(values: &[u8; 16]) -> uint8x16_t {
++pub(in super::super) fn load_bytes(values: &[u8; 16]) -> uint8x16_t {
 +    // SAFETY: sixteen bytes are read, which `values` has.
 +    unsafe { vld1q_u8(values.as_ptr()) }
 +}
@@ -2496,7 +2899,7 @@ diff -ruN a/src/sound/idct.rs b/src/sound/idct.rs
 +/// How far a block's AC values reach, as an index into [`REACHES`].
 +#[inline]
 +#[target_feature(enable = "neon")]
-+fn kind(block: &[i16; 64]) -> usize {
++pub(super) fn kind(block: &[i16; 64]) -> usize {
 +    // Eight places or more from each bound on. They may run into those of the
 +    // next kind: the highest one found is what counts.
 +    let or = |a, b| vorrq_s16(a, b);
@@ -2740,7 +3143,7 @@ diff -ruN a/src/sound/idct.rs b/src/sound/idct.rs
 +        let (block, start, component) =
 +            (work.block(place), place.start as usize, place.component as usize);
 +        let (stride, plane) = (work.strides[component], &mut work.planes[component]);
-+        let Factors::Full(quantization) = &plane.factors else {
++        let Factors::Full(quantization) = plane.factors.kernel() else {
 +            unreachable!("a plane is made for what its blocks become")
 +        };
 +        // SAFETY: inside the samples, says the caller.
@@ -2767,7 +3170,7 @@ diff -ruN a/src/sound/idct.rs b/src/sound/idct.rs
 +        let over = vmaxvq_u16(vreinterpretq_u16_s16(over)) != 0
 +            || dc.wrapping_add(MOST_DC) as u32 > 2 * MOST_DC as u32;
 +        if over && !fit_as_few(block, dc, quantization) {
-+            transform_one(block, dc, quantization, &mut plane.samples[start..], stride);
++            transform_one::<8>(block, dc, quantization, &mut plane.samples[start..], stride);
 +            continue;
 +        }
 +        let columns = columns::<REACH>(&values, dc, &constants);
@@ -2783,48 +3186,12 @@ diff -ruN a/src/sound/idct.rs b/src/sound/idct.rs
 +        }
 +    }
 +}
-+
-+/// Whether a block with larger values fits 16 bits all the same: each does once
-+/// it is multiplied by 32, and there are too few to add up to more.
-+///
-+/// No weight is over 11363 / 8192, and the DC value's is 1. So with this sum the
-+/// first pass gives at most 32766, columns 7 and 3 together, or 5 and 1, at most
-+/// 32767, and the 32-bit sums of the second pass stay under 2^30.
-+#[cold]
-+#[inline(never)]
-+fn fit_as_few(block: &[i16; 64], dc: i32, quantization: &Quantization) -> bool {
-+    let (mut sum, mut most) = (0, 0);
-+    for (&value, &to) in block.iter().zip(&UN_ZIGZAG).skip(1) {
-+        let value = i32::from(value).wrapping_mul(quantization.natural[to]).unsigned_abs();
-+        (sum, most) = (sum + u64::from(value), value.max(most));
-+    }
-+    most <= 1023 && u64::from(dc.unsigned_abs()) * 8192 + sum * 11363 <= 32766 * 2048
-+}
-+
-+/// Transform a block with values out of the ordinary, in 32 bits.
-+#[cold]
-+#[inline(never)]
-+fn transform_one(
-+    block: &[i16; 64], dc: i32, quantization: &Quantization, out: &mut [i16], stride: usize
-+) {
-+    let mut coefficients = [0; 64];
-+    for (&value, &to) in block.iter().zip(&UN_ZIGZAG) {
-+        coefficients[to] = i32::from(value).wrapping_mul(quantization.natural[to]);
-+    }
-+    coefficients[0] = dc;
-+    let mut samples = [0; 64];
-+    // SAFETY: NEON is part of every target this is built for, and `samples` has
-+    // the eight lines of eight that are written.
-+    unsafe { idct_neon_nonzero(&mut coefficients, &mut samples, 8) };
-+    for (line, samples) in samples.chunks_exact(8).enumerate() {
-+        out[line * stride..][..8].copy_from_slice(samples);
-+    }
-+}
 diff -ruN a/src/sound/idct_reduced.rs b/src/sound/idct_reduced.rs
---- a/src/sound/idct_reduced.rs	1970-01-01 09:00:00
-+++ b/src/sound/idct_reduced.rs	2026-12-25 10:05:12
-@@ -0,0 +1,289 @@
-+//! The inverse DCT to 4x4, 2x2 and 1x1 samples a block (polars-cv vendoring).
+--- a/src/sound/idct_reduced.rs	1970-01-01 09:00:00.000000000 +0900
++++ b/src/sound/idct_reduced.rs	2026-12-26 18:23:37.981226780 +0900
+@@ -0,0 +1,271 @@
++//! The inverse DCT to 4x4 and 2x2 samples a block for ARM's NEON (polars-cv
++//! vendoring).
 +//!
 +//! What [`idct_scaled_4x4`](crate::idct::scalar::idct_scaled_4x4) and its like give,
 +//! to the bit, for the blocks [`idct`](super::idct) hands out. As there
@@ -2837,7 +3204,8 @@ diff -ruN a/src/sound/idct_reduced.rs b/src/sound/idct_reduced.rs
 +use core::arch::aarch64::*;
 +use core::hint::black_box;
 +
-+use super::idct::{load, load_bytes, Factors, Place, Work};
++use super::idct::kernels::{load, load_bytes, Factors};
++use super::idct::{Place, Work};
 +use crate::idct::scalar::{HALF_WEIGHTS, QUARTER_WEIGHTS};
 +use crate::misc::UN_ZIGZAG;
 +
@@ -2893,7 +3261,7 @@ diff -ruN a/src/sound/idct_reduced.rs b/src/sound/idct_reduced.rs
 +    for (place, dc) in list {
 +        let (block, component) = (work.block(place), place.component as usize);
 +        let (stride, plane) = (work.strides[component], &mut work.planes[component]);
-+        let Factors::Half(quantizers) = &plane.factors else {
++        let Factors::Half(quantizers) = plane.factors.kernel() else {
 +            unreachable!("a plane is made for what its blocks become")
 +        };
 +
@@ -3041,7 +3409,7 @@ diff -ruN a/src/sound/idct_reduced.rs b/src/sound/idct_reduced.rs
 +        let (block, component) = (work.block(place), place.component as usize);
 +        let (stride, plane) = (work.strides[component], &mut work.planes[component]);
 +        let dc = plane.next_dc(block[0]);
-+        let Factors::Quarter(Products(products)) = &plane.factors else {
++        let Factors::Quarter(Products(products)) = plane.factors.kernel() else {
 +            unreachable!("a plane is made for what its blocks become")
 +        };
 +
@@ -3093,10 +3461,456 @@ diff -ruN a/src/sound/idct_reduced.rs b/src/sound/idct_reduced.rs
 +        }
 +    }
 +}
+diff -ruN a/src/sound/idct.rs b/src/sound/idct.rs
+--- a/src/sound/idct.rs	1970-01-01 09:00:00.000000000 +0900
++++ b/src/sound/idct.rs	2026-12-26 20:04:01.182821365 +0900
+@@ -0,0 +1,462 @@
++//! The inverse DCT of the blocks of a row of MCUs (polars-cv vendoring).
++//!
++//! What [`idct_int`](crate::idct::scalar::idct_int) gives, to the bit, in half the
++//! time of the kernels for a block at a time:
++//!
++//! - **No branch depends on a block.** Blocks are sorted by how far they reach
++//!   in the file's (zigzag) order, then the kernel for each of [`REACHES`] runs
++//!   over its own list. It leaves out what its reach says is zero.
++//! - **16 bits are enough** for coefficients up to [`MOST`] and a DC value up to
++//!   [`MOST_DC`] (see `run` in `idct/neon.rs`), and for larger ones while they are
++//!   few (see [`fit_as_few`]): the hard edges of text and drawings. Any other block
++//!   goes to the kernel for one.
++//!
++//! The kernels are in `idct/neon.rs`, with `idct_reduced.rs` for the reduced sizes,
++//! where a block becomes fewer samples, and in `idct/avx2.rs`.
++
++use alloc::vec::Vec;
++use core::ops::Range;
++
++use crate::misc::UN_ZIGZAG;
++
++#[cfg(target_arch = "x86_64")]
++#[path = "idct/avx2.rs"]
++mod kernels;
++#[cfg(target_arch = "aarch64")]
++#[path = "idct/neon.rs"]
++pub(super) mod kernels;
++
++/// How many places of the file's order the blocks of each kind may use.
++const REACHES: [usize; 8] = [1, 3, 10, 15, 21, 28, 43, 64];
++/// The largest dequantized AC value, and DC value, that 16 bits do for.
++const MOST: u32 = 540;
++const MOST_DC: i32 = 4096;
++/// Blocks sorted at a time, so that a count of them fits a byte.
++const SORTED: usize = 255;
++/// The most components of a frame.
++pub(crate) const COMPONENTS: usize = 4;
++
++/// A component's quantization table, as the 8x8 kernels want it.
++#[repr(C, align(64))]
++pub(super) struct Quantization {
++    /// In the file's order, times 32 for 8x8 samples: the high half of a sum of the
++    /// first pass is then what the pass gives, a sum shifted right by 11.
++    scaled: [i16; 64],
++    /// In the file's order: `(c * limit + (1 << 14)) >> 15` is not 0 for any
++    /// coefficient `c` that dequantizes to more than [`MOST`].
++    limits: [i16; 64],
++    natural: [i32; 64]
++}
++
++impl Quantization {
++    /// `bits` are those that the first pass's sums are to be shifted by less than 16.
++    fn new(natural: &[i32; 64], bits: u32) -> Quantization {
++        let (mut scaled, mut limits) = ([0; 64], [0; 64]);
++        for at in 1..64 {
++            let value = natural[UN_ZIGZAG[at]];
++            scaled[at] = value.wrapping_shl(bits) as i16;
++            if value != 0 {
++                let first_over = MOST / value.unsigned_abs() + 1;
++                limits[at] = ((1 << 14) / first_over + 1) as i16;
++            }
++        }
++        Quantization { scaled, limits, natural: *natural }
++    }
++}
++
++/// What a component's coefficients are multiplied by, for what a block becomes.
++pub(super) enum Factors {
++    Kernel(kernels::Factors),
++    /// A block is a single sample, which is repeated this far on.
++    Eighth(usize)
++}
++
++#[cfg(target_arch = "aarch64")]
++impl Factors {
++    #[inline(always)]
++    pub(super) fn kernel(&self) -> &kernels::Factors {
++        match self {
++            Factors::Kernel(factors) => factors,
++            Factors::Eighth(_) => unreachable!("a plane is made for what its blocks become")
++        }
++    }
++}
++
++/// The samples of a component, and what its blocks become them with.
++pub(crate) struct Plane {
++    pub(crate) samples: Vec<i16>,
++    pub(super) factors: Factors,
++    /// The quantizer of the DC values.
++    pub(super) quantizer: i32,
++    /// The DC value of the last block, before quantization.
++    pub(crate) prediction: i32
++}
++
++impl Plane {
++    /// `quantization` is in natural order, `stride` how many samples there are to
++    /// a line, and `prediction` the DC value of the block before the first. `None`
++    /// for a quantizer over 32,767 at half the size, for which there is no kernel.
++    pub(crate) fn new(
++        samples: Vec<i16>, stride: usize, size: Size, quantization: &[i32; 64], prediction: i32
++    ) -> Option<Plane> {
++        let factors = match size {
++            (8, 8) | (4, 4) | (2, 2) => {
++                Factors::Kernel(kernels::Factors::new(size.0, quantization)?)
++            }
++            (across, down) => Factors::Eighth(across - 1 + (down - 1) * stride)
++        };
++        Some(Plane { samples, factors, quantizer: quantization[0], prediction })
++    }
++
++    /// The DC value of the component's next block, given what the file has: its
++    /// difference to the last one's.
++    #[inline(always)]
++    pub(super) fn next_dc(&mut self, difference: i16) -> i32 {
++        self.prediction = self.prediction.wrapping_add(i32::from(difference));
++        self.prediction.wrapping_mul(self.quantizer)
++    }
++}
++
++/// How many samples a block becomes, across and down: (8, 8), (4, 4), (2, 2) or
++/// (1, 1), or, where its one sample is repeated, (2, 1) or (1, 2).
++pub(crate) type Size = (usize, usize);
++
++/// Whether a block of this size is only its mean, the DC value.
++pub(crate) fn is_mean(size: Size) -> bool {
++    size.0.min(size.1) == 1
++}
++
++/// Where the blocks go that come over and over in a [`Strip`]: a component, where in
++/// its samples the first one wanted starts, and how far on the next one does.
++#[derive(Clone, Copy)]
++pub(crate) struct Spot {
++    pub(crate) component: usize,
++    pub(crate) size: Size,
++    pub(crate) start: usize,
++    pub(crate) step: usize
++}
++
++/// Blocks that follow one another in a row of MCUs: the same few, over and over.
++pub(crate) struct Strip<T> {
++    pub(crate) blocks: Vec<T>,
++    /// How many times they come, and which of these times are wanted.
++    pub(crate) count: usize,
++    pub(crate) wanted: Range<usize>
++}
++
++/// Where a block goes: its number in the row of MCUs, the first of its samples
++/// and its component.
++#[derive(Clone, Copy)]
++pub(super) struct Place {
++    pub(super) block: u32,
++    pub(super) start: u32,
++    pub(super) component: u32
++}
++
++/// Where all the blocks of a row of MCUs go. Rows are alike, so that this is
++/// worked out once.
++pub(crate) struct Layout {
++    /// How many blocks there are.
++    blocks: usize,
++    /// What a kernel takes together: the size of the blocks and their places, in
++    /// order. A block that is not wanted, or not needed, is in none.
++    groups: Vec<(Size, Vec<Place>)>,
++    /// All the blocks, in order.
++    parts: Vec<Part>,
++    /// Samples from one line of a component to the next.
++    strides: [usize; COMPONENTS],
++    /// How many samples of each component the blocks reach into.
++    ends: [usize; COMPONENTS]
++}
++
++/// Blocks that follow one another, up to one of a row of MCUs.
++struct Part {
++    end: usize,
++    /// Those that have no place, but whose DC values the ones after them build
++    /// on: every `every`th block from this one on, and its component.
++    passed: Vec<(usize, usize)>,
++    every: usize,
++    /// Whether others have a place.
++    has_places: bool
++}
++
++impl Layout {
++    /// The blocks of `strips`, one after another. `None` in them is one of a
++    /// component that is not needed. Those of component `without` are not wanted.
++    ///
++    /// `None` if the samples are too many to count.
++    pub(crate) fn new(
++        strips: &[Strip<Option<Spot>>], strides: [usize; COMPONENTS], without: Option<usize>
++    ) -> Option<Layout> {
++        let (mut groups, mut parts, mut ends) = (Vec::new(), Vec::<Part>::new(), [0; COMPONENTS]);
++        let mut blocks = 0_usize;
++        for Strip { blocks: spots, count, wanted } in strips {
++            let (first, every) = (blocks, spots.len());
++            let has_place = |spot: &Spot| Some(spot.component) != without;
++            // A group is of one size, and of one component if that is a sample.
++            let group = |spot: &Option<Spot>| {
++                let Spot { component, size, .. } = spot.filter(has_place)?;
++                let kind = (size, is_mean(size).then_some(component));
++                Some(groups.iter().position(|(other, _)| *other == kind).unwrap_or_else(|| {
++                    groups.push((kind, Vec::new()));
++                    groups.len() - 1
++                }))
++            };
++            let into: Vec<_> = spots.iter().map(group).collect();
++            for (turn, at) in wanted.clone().enumerate() {
++                let own = first.checked_add(at.checked_mul(every)?)?;
++                for ((block, spot), into) in (own..).zip(spots).zip(&into) {
++                    let (Some(spot), Some(into)) = (spot, *into) else { continue };
++                    let Spot { component, size, start, step } = *spot;
++                    let start = turn.checked_mul(step)?.checked_add(start)?;
++                    let last_line = strides.get(component)?.checked_mul(size.1 - 1)?;
++                    let end = start.checked_add(last_line)?.checked_add(size.0)?;
++                    ends[component] = end.max(ends[component]);
++                    let (block, start) = (u32::try_from(block).ok()?, u32::try_from(start).ok()?);
++                    groups[into].1.push(Place { block, start, component: component as u32 });
++                }
++            }
++
++            let turns = [(wanted.start, false), (wanted.end, true), (*count, false)];
++            for (turn, is_wanted) in turns {
++                let end = first.checked_add(turn.checked_mul(every)?)?;
++                if end <= blocks {
++                    continue;
++                }
++                let is_passed = |spot: &Spot| !(is_wanted && has_place(spot));
++                let passed = (first..).zip(spots).filter_map(|(block, spot)| {
++                    let spot = spot.filter(is_passed)?;
++                    Some((block % every, spot.component))
++                });
++                let passed: Vec<_> = passed.collect();
++                let has_places = is_wanted && into.iter().any(Option::is_some);
++                match parts.last_mut() {
++                    // With as many blocks as can be a kernel is at its best.
++                    Some(last) if last.passed.is_empty() && passed.is_empty() => {
++                        last.end = end;
++                        last.has_places |= has_places;
++                    }
++                    _ => parts.push(Part { end, passed, every, has_places })
++                }
++                blocks = end;
++            }
++        }
++        let groups = groups.into_iter().map(|((size, _), places)| (size, places)).collect();
++        Some(Layout { blocks, groups, parts, strides, ends })
++    }
++
++    /// How many blocks there are to a row.
++    pub(crate) fn blocks(&self) -> usize {
++        self.blocks
++    }
++
++    /// Turn blocks of a row of MCUs, from its `first`th on, into samples. Their
++    /// coefficients are in the file's order, the DC value less the last one's.
++    ///
++    /// `false` if a DC value is out of all reason. The 8x8 kernels for one block
++    /// then differ in how they overflow, and which of them the release takes
++    /// depends on how the block is coded: such a file is the release's.
++    #[must_use]
++    pub(crate) fn transform(
++        &self, blocks: &[[i16; 64]], first: usize, planes: &mut [Plane], lists: &mut Lists
++    ) -> bool {
++        let (mut from, mut reasonable) = (first, true);
++        for &Part { end, ref passed, every, has_places } in &self.parts {
++            let to = end.min(first + blocks.len());
++            if to <= from {
++                continue;
++            }
++            let blocks = &blocks[from - first..to - first];
++            for &(block, component) in passed {
++                let next = (block + every - from % every) % every;
++                let differences = blocks.iter().skip(next).step_by(every);
++                let plane = &mut planes[component];
++                plane.prediction = differences.fold(plane.prediction, |sum, block| {
++                    sum.wrapping_add(i32::from(block[0]))
++                });
++            }
++            if has_places {
++                reasonable &= self.transform_part(blocks, from, planes, lists);
++            }
++            from = to;
++        }
++        reasonable
++    }
++
++    /// The same for blocks of one part.
++    fn transform_part(
++        &self, blocks: &[[i16; 64]], first: usize, planes: &mut [Plane], lists: &mut Lists
++    ) -> bool {
++        for (plane, &end) in planes.iter().zip(&self.ends) {
++            assert!(end <= plane.samples.len(), "blocks outside their plane");
++        }
++        // Of each group the places of these blocks, which most often are a row's.
++        let before = |places: &[Place], block: usize| match block {
++            0 => 0,
++            _ if block == self.blocks => places.len(),
++            _ => places.partition_point(|place| (place.block as usize) < block)
++        };
++        let mut work = Work { blocks, first, strides: &self.strides, planes };
++        let mut reasonable = true;
++        for (size, places) in &self.groups {
++            let places = &places[before(places, first)..before(places, first + blocks.len())];
++            match size {
++                // SAFETY: the processor has what the kernels are built for, or
++                // `decode_sound` would not go on. The planes were found to hold all
++                // that the places reach into. The same for the other two.
++                (8, 8) => reasonable &= unsafe { work.sorted::<8>(places, lists) },
++                // SAFETY: see above.
++                (4, 4) => _ = unsafe { work.sorted::<4>(places, lists) },
++                // SAFETY: see above.
++                (2, 2) => unsafe { kernels::quarter(places, &mut work, lists) },
++                _ => average(places, &mut work)
++            }
++        }
++        reasonable
++    }
++}
++
++/// The blocks to transform, and where their samples go.
++pub(super) struct Work<'a> {
++    pub(super) blocks: &'a [[i16; 64]],
++    /// The number in its row of the first of them.
++    pub(super) first: usize,
++    pub(super) strides: &'a [usize; COMPONENTS],
++    pub(super) planes: &'a mut [Plane]
++}
++
++impl<'a> Work<'a> {
++    #[cfg(target_arch = "aarch64")]
++    #[inline(always)]
++    pub(super) fn block(&self, place: Place) -> &'a [i16; 64] {
++        &self.blocks[place.block as usize - self.first]
++    }
++
++    /// Transform blocks that become `SIDE` by `SIDE` samples, sorted by their kind.
++    /// `false` as [`Layout::transform`] has it.
++    ///
++    /// # Safety
++    /// All that the places reach into has to be inside the planes.
++    #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,bmi1,bmi2,lzcnt"))]
++    unsafe fn sorted<const SIDE: usize>(&mut self, places: &[Place], lists: &mut Lists) -> bool {
++        let Work { blocks, first, .. } = *self;
++        // Blocks that are all of this size are taken as they come.
++        let all = places.len() == blocks.len();
++        let mut reasonable = true;
++        for (at, places) in places.chunks(SORTED).enumerate() {
++            let counts = if all {
++                lists.sort(blocks[at * SORTED..].iter().zip(places), self.planes)
++            } else {
++                let block = |place: &Place| &blocks[place.block as usize - first];
++                lists.sort(places.iter().map(block).zip(places), self.planes)
++            };
++            let Lists { kinds, dc } = &*lists;
++            // The kernels for fewer samples are right for any.
++            reasonable &= SIDE < 8 || dc[..places.len()].iter().fold(true, |all, dc| {
++                all & (-65536..=64507).contains(dc)
++            });
++            macro_rules! run {
++                ($($kind:literal: $reach:literal, $columns:literal;)+) => {$(
++                    const { assert!(REACHES[$kind] == $reach) };
++                    let list = &kinds[$kind][..(counts >> (8 * $kind)) as u8 as usize];
++                    let list = list.iter().map(|&at| (places[at as usize], dc[at as usize]));
++                    // SAFETY: the processor as in `Layout::transform_part`, which also
++                    // found the planes to hold what the places reach into.
++                    unsafe { kernels::transform::<SIDE, $reach, $columns>(list, self) };
++                )+};
++            }
++            run! {
++                0: 1, 1; 1: 3, 2; 2: 10, 4; 3: 15, 5; 4: 21, 6; 5: 28, 7; 6: 43, 8; 7: 64, 8;
++            }
++        }
++        reasonable
++    }
++}
++
++/// Room to list blocks by their kind, and for their DC values.
++pub(crate) struct Lists {
++    kinds: [[u8; SORTED + 1]; REACHES.len()],
++    dc: [i32; SORTED + 1]
++}
++
++impl Lists {
++    pub(crate) fn new() -> Lists {
++        Lists { kinds: [[0; SORTED + 1]; REACHES.len()], dc: [0; SORTED + 1] }
++    }
++
++    /// List blocks by their kind, no more than [`SORTED`] of them, and work out
++    /// their DC values. How many there are of each kind is eight bits of what
++    /// this gives.
++    #[inline(always)]
++    fn sort<'a>(
++        &mut self, blocks: impl Iterator<Item = (&'a [i16; 64], &'a Place)>,
++        planes: &mut [Plane]
++    ) -> u64 {
++        // In one register: counters in memory would tie each block to the last.
++        let mut counts = 0_u64;
++        for (at, (block, place)) in blocks.enumerate() {
++            self.dc[at & SORTED] = planes[place.component as usize].next_dc(block[0]);
++            // SAFETY: the processor has what the kernels are built for.
++            let kind = unsafe { kernels::kind(block) } % REACHES.len();
++            self.kinds[kind][(counts >> (8 * kind)) as u8 as usize] = at as u8;
++            counts += 1 << (8 * kind);
++        }
++        counts
++    }
++}
++
++/// Whether a block with larger values fits 16 bits all the same: each does once
++/// it is multiplied by 32, and there are too few to add up to more.
++///
++/// No weight is over 11363 / 8192, and the DC value's is 1. So with this sum the
++/// first pass gives at most 32766, columns 7 and 3 together, or 5 and 1, at most
++/// 32767, and the 32-bit sums of the second pass stay under 2^30.
++#[cold]
++#[inline(never)]
++fn fit_as_few(block: &[i16; 64], dc: i32, quantization: &Quantization) -> bool {
++    let (mut sum, mut most) = (0, 0);
++    for (&value, &to) in block.iter().zip(&UN_ZIGZAG).skip(1) {
++        let value = i32::from(value).wrapping_mul(quantization.natural[to]).unsigned_abs();
++        (sum, most) = (sum + u64::from(value), value.max(most));
++    }
++    most <= 1023 && u64::from(dc.unsigned_abs()) * 8192 + sum * 11363 <= 32766 * 2048
++}
++
++/// Transform a block with values out of the ordinary to `SIDE` by `SIDE` samples, in
++/// 32 bits: with the release's kernel for that size.
++#[cold]
++#[inline(never)]
++fn transform_one<const SIDE: usize>(
++    block: &[i16; 64], dc: i32, quantization: &Quantization, out: &mut [i16], stride: usize
++) {
++    let mut coefficients = [0; 64];
++    for (&value, &to) in block.iter().zip(&UN_ZIGZAG) {
++        coefficients[to] = i32::from(value).wrapping_mul(quantization.natural[to]);
++    }
++    coefficients[0] = dc;
++    let mut samples = [0; 64];
++    kernels::one::<SIDE>(&mut coefficients, &mut samples);
++    for (line, samples) in samples.chunks_exact(8).enumerate().take(SIDE) {
++        out[line * stride..][..SIDE].copy_from_slice(&samples[..SIDE]);
++    }
++}
 +
 +/// Transform blocks of one component to a sample: their mean, which is the DC
 +/// value.
-+pub(super) fn average(places: &[Place], work: &mut Work) {
++fn average(places: &[Place], work: &mut Work) {
 +    let Some(first) = places.first() else { return };
 +    let plane = &mut work.planes[first.component as usize];
 +    let Factors::Eighth(repeat) = plane.factors else { return };
@@ -3114,8 +3928,8 @@ diff -ruN a/src/sound/idct_reduced.rs b/src/sound/idct_reduced.rs
 +    plane.prediction = prediction;
 +}
 diff -ruN a/src/sound/lanes/shared.rs b/src/sound/lanes/shared.rs
---- a/src/sound/lanes/shared.rs	1970-01-01 09:00:00
-+++ b/src/sound/lanes/shared.rs	2026-12-25 18:22:58
+--- a/src/sound/lanes/shared.rs	1970-01-01 09:00:00.000000000 +0900
++++ b/src/sound/lanes/shared.rs	2026-12-26 18:17:22.271389125 +0900
 @@ -0,0 +1,307 @@
 +//! A scan shared out between threads.
 +//!
@@ -3289,7 +4103,7 @@ diff -ruN a/src/sound/lanes/shared.rs b/src/sound/lanes/shared.rs
 +    stretch.starts.extend(lane.starts(bytes.start * 8, lane.block()));
 +    let blocks = 0..lane.block();
 +    stretch.blocks.try_reserve(bytes.len() * SHARE / share.max(1) * 9 / 8).ok()?;
-+    stretch.blocks.extend_from_slice(&lane.values.as_chunks().0[blocks.clone()]);
++    stretch.blocks.extend_from_slice(&lane.blocks()[blocks.clone()]);
 +    let start = (lane.reader.bit(), blocks.end % tables.mcu.len());
 +    decode_on(stretch, start, data, tables, lanes, bytes.end, share, left)
 +}
@@ -3334,7 +4148,7 @@ diff -ruN a/src/sound/lanes/shared.rs b/src/sound/lanes/shared.rs
 +        let new = scan.ready.iter().map(|ready| ready.blocks.len()).sum();
 +        left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(new)).ok()?;
 +        for ready in scan.ready.drain(..) {
-+            let values = scan.lanes[ready.lane].values.as_chunks().0;
++            let values = scan.lanes[ready.lane].blocks();
 +            extend(&mut stretch.blocks, &values[ready.blocks])?;
 +        }
 +    }
@@ -3389,7 +4203,7 @@ diff -ruN a/src/sound/lanes/shared.rs b/src/sound/lanes/shared.rs
 +        if lane.damaged > from {
 +            return Err(Unsound);
 +        }
-+        let blocks = lane.values.as_chunks().0[from..lane.block()].to_vec();
++        let blocks = lane.blocks()[from..lane.block()].to_vec();
 +        let first = number;
 +        number += blocks.len();
 +        runs.push(Run { first, skipped: 0, blocks });
@@ -3425,9 +4239,9 @@ diff -ruN a/src/sound/lanes/shared.rs b/src/sound/lanes/shared.rs
 +    }
 +}
 diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
---- a/src/sound/lanes.rs	1970-01-01 09:00:00
-+++ b/src/sound/lanes.rs	2026-12-25 17:57:30
-@@ -0,0 +1,980 @@
+--- a/src/sound/lanes.rs	1970-01-01 09:00:00.000000000 +0900
++++ b/src/sound/lanes.rs	2026-12-26 23:53:16.443614012 +0900
+@@ -0,0 +1,1140 @@
 +//! A baseline scan decoded by several lanes on one core (polars-cv vendoring).
 +//!
 +//! Entropy decoding is most of a JPEG decode, and a core spends most of it
@@ -3453,7 +4267,9 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +//! **What it takes.** A scan that is all there: as many blocks as the image has,
 +//! ending in the last byte before the end of image marker, with no marker before
 +//! that but restart markers where they belong. Anything else is [`Unsound`], and
-+//! the caller decodes the file as the release does. No code here is unsafe.
++//! the caller decodes the file as the release does. What is unsafe here is x86-64's:
++//! the calls of loops that are built for BMI2, whose shifts take a third of the
++//! others' time, a table entry read as its bytes, and a search for a marker.
 +
 +use alloc::boxed::Box;
 +use alloc::collections::VecDeque;
@@ -3469,13 +4285,16 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +
 +pub(crate) use shared::{collect, Stored};
 +
-+/// Parts of the scan decoded at a time.
-+const LANES: usize = 5;
++/// Parts of the scan decoded at a time. An x86-64 core has half as many registers as
++/// an ARM one: the state of more than three lanes it would mostly keep in memory.
++const LANES: usize = if cfg!(target_arch = "x86_64") { 3 } else { 5 };
 +/// Bits a lookup is made with.
 +const LOOKAHEAD: u32 = 11;
 +const ENTRIES: usize = 1 << LOOKAHEAD;
-+/// Blocks each lane is given to decode at a time, about.
-+const SHARE: usize = 800;
++/// Blocks each lane is given to decode at a time, about. On x86-64 they are fewer, as two
++/// threads share the second-level cache of a core: with 800 a decode is 1% faster on one
++/// core, and up to 6% slower where both threads work and other steps want the cache too.
++const SHARE: usize = if cfg!(target_arch = "x86_64") { 400 } else { 800 };
 +/// Blocks after which a lane is stopped: its part can hold more than the others.
 +const MOST_BLOCKS: usize = 2048;
 +/// Blocks a lane has room for. A power of two, so that no index into its values
@@ -3489,8 +4308,11 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +/// past its stop when it does stop, and any block it is in then is one of the
 +/// scan's: only the end of the last byte is not.
 +const TAIL: usize = 16;
++/// Values before the first block's, for the same: a line of the cache on x86-64, where a
++/// place comes one too high ([`Found::second_at`]).
++const FRONT: usize = if cfg!(target_arch = "x86_64") { 32 } else { 0 };
 +/// Values past the last block's: with them no index into the values needs a check.
-+const SPILL: usize = 32;
++const SPILL: usize = if cfg!(target_arch = "x86_64") { 256 } else { 32 };
 +
 +/// The scan is not one the lanes can answer for: it is damaged, or holds
 +/// something a sound photo does not.
@@ -3512,7 +4334,18 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +///   its first bit says;
 +/// - 7 at 57: a mask for the place, its sign bit first: all ones, or six zeros,
 +///   which take the place to the next block.
++///
++/// On x86-64 each field has bytes of its own ([`Found`]). So there how far the place
++/// moves is at 24, where the second value goes is not said, and the mask is at 56.
 +type Entry = u64;
++
++#[cfg(not(target_arch = "x86_64"))]
++const ADVANCE: u32 = 25;
++#[cfg(target_arch = "x86_64")]
++const ADVANCE: u32 = 24;
++/// The place of the mask, and the mask where the block ends.
++const MASK: u32 = 32 + ADVANCE;
++const ENDS: u64 = u64::MAX << MASK & u64::MAX << (MASK + 6);
 +
 +const fn entry(
 +    length: u32, first: u32, at: u32, second_at: u32, advance: u32, ends: bool, second: i32,
@@ -3521,11 +4354,123 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +    length as u64
 +        | ((64 - first) as u64) << 8
 +        | (at as u64) << 16
-+        | (second_at as u64) << 20
-+        | (advance as u64) << 25
++        | second_place(second_at as u64)
++        | (advance as u64) << ADVANCE
 +        | (second as u8 as u64) << 32
 +        | (add as u16 as u64) << 40
-+        | (if ends { 0x40_u64 } else { 0x7f }) << 57
++        | if ends { ENDS } else { u64::MAX << MASK }
++}
++
++/// The field that says where the second value goes.
++const fn second_place(at: u64) -> u64 {
++    if cfg!(target_arch = "x86_64") { 0 } else { at << 20 }
++}
++
++/// An entry that was looked up.
++///
++/// An ARM core has it in a register, and takes a field out of that with one instruction.
++#[cfg(not(target_arch = "x86_64"))]
++#[derive(Clone, Copy)]
++struct Found(Entry);
++
++#[cfg(not(target_arch = "x86_64"))]
++impl Found {
++    #[inline(always)]
++    fn of(entry: &Entry) -> Found {
++        Found(*entry)
++    }
++
++    /// Shifts take the lowest six bits.
++    #[inline(always)]
++    fn length(self) -> u64 {
++        self.0 & 63
++    }
++
++    #[inline(always)]
++    fn past_first(self) -> u64 {
++        self.0 >> 8 & 63
++    }
++
++    #[inline(always)]
++    fn at(self) -> usize {
++        (self.0 >> 16 & 15) as usize
++    }
++
++    #[inline(always)]
++    fn second_at(self) -> usize {
++        (self.0 >> 20 & 31) as usize
++    }
++
++    #[inline(always)]
++    fn second(self) -> i16 {
++        (self.0 >> 32) as i8 as i16
++    }
++
++    #[inline(always)]
++    fn add(self) -> u64 {
++        self.0 >> 40
++    }
++
++    /// The place after the entry's symbols.
++    #[inline(always)]
++    fn moved(self, place: usize) -> usize {
++        (place + (self.0 >> 25 & 127) as usize) & (self.0 as i64 >> 57) as usize
++    }
++}
++
++/// An entry that was looked up.
++///
++/// An x86-64 core takes two or three instructions to have a field out of a register, and
++/// one to load it: so it is left in memory.
++#[cfg(target_arch = "x86_64")]
++#[derive(Clone, Copy)]
++struct Found<'e>(&'e [u8; 8]);
++
++#[cfg(target_arch = "x86_64")]
++impl<'e> Found<'e> {
++    #[inline(always)]
++    fn of(entry: &'e Entry) -> Found<'e> {
++        // SAFETY: a `u64` is eight bytes, any of which is a `u8`.
++        Found(unsafe { &*core::ptr::from_ref(entry).cast() })
++    }
++
++    #[inline(always)]
++    fn length(self) -> u64 {
++        u64::from(self.0[0]) & 63
++    }
++
++    #[inline(always)]
++    fn past_first(self) -> u64 {
++        u64::from(self.0[1]) & 63
++    }
++
++    #[inline(always)]
++    fn at(self) -> usize {
++        self.0[2].into()
++    }
++
++    /// The last place that the symbols move on by. If the block ends with them that is
++    /// one of the next block, where nothing is written yet, and the second value is 0.
++    #[inline(always)]
++    fn second_at(self) -> usize {
++        usize::from(self.0[3]).wrapping_sub(1)
++    }
++
++    #[inline(always)]
++    fn second(self) -> i16 {
++        (self.0[4] as i8).into()
++    }
++
++    #[inline(always)]
++    fn add(self) -> u64 {
++        u16::from_le_bytes([self.0[5], self.0[6]]).into()
++    }
++
++    /// The place after the entry's symbols.
++    #[inline(always)]
++    fn moved(self, place: usize) -> usize {
++        (place + usize::from(self.0[3])) & self.0[7] as i8 as usize
++    }
 +}
 +
 +/// Bits no entry holds: a long code, one whose sign is out of sight, or no code
@@ -3575,11 +4520,12 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +        let seconds = seconds[(1 << MOST_LEFT) + (at >> 1)..].chunks_exact_mut(same);
 +        for (magnitude, seconds) in (0..1 << size).zip(seconds) {
 +            let add = if size == 0 {
-+                u64::from(length) | 64 << 25 | 0x41 << 57
++                // The mask's ones and this are the mask of an end, and a carry.
++                u64::from(length) | 64 << ADVANCE | (ENDS >> MASK | 1) << MASK
 +            } else {
 +                let below = if magnitude < 1 << (size - 1) { (1 << size) - 1 } else { 0 };
 +                let (value, on) = ((magnitude - below) as u8, u64::from(run + 1));
-+                u64::from(all) | on << 20 | on << 25 | u64::from(value) << 32
++                u64::from(all) | second_place(on) | on << ADVANCE | u64::from(value) << 32
 +            };
 +            seconds.fill(add);
 +        }
@@ -3790,17 +4736,20 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +        $tables:expr, $order:expr, $record:expr, $bits:ident, $from:ident, $place:ident,
 +        $entries:ident, $damaged:ident, $values:expr, $after:expr
 +    ) => {
-+        let mut entry = $entries[($bits >> (64 - LOOKAHEAD)) as usize];
-+        let mut next = moved($place, entry);
++        let other;
++        let entry = &$entries[($bits >> (64 - LOOKAHEAD)) as usize];
++        let mut found = Found::of(entry);
++        let mut next = found.moved($place);
 +        if (next.wrapping_sub(1) ^ $place) & 64 != 0 {
-+            entry = $tables.rare($bits, $place, entry, &mut $damaged);
-+            next = moved($place, entry);
++            other = $tables.rare($bits, $place, *entry, &mut $damaged);
++            found = Found::of(&other);
++            next = found.moved($place);
 +        }
-+        let at = $place & (ROOM * 64 - 1);
-+        $values[at + (entry >> 20 & 31) as usize] = (entry >> 32) as i8 as i16;
-+        $values[at + (entry >> 16 & 15) as usize] =
-+            ($bits >> (entry >> 8 & 63)).wrapping_add(entry >> 40) as i16;
-+        $bits <<= entry & 63;
++        let at = FRONT + ($place & (ROOM * 64 - 1));
++        $values[at.wrapping_add(found.second_at())] = found.second();
++        $values[at + found.at()] =
++            ($bits >> found.past_first()).wrapping_add(found.add()) as i16;
++        $bits <<= found.length();
 +        let block = $place >> 6 & (ROOM - 1);
 +        if $record {
 +            $after[block] = Reader { bits: $bits, from: $from };
@@ -3809,12 +4758,6 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +        $entries = if next % 64 == 0 { follow.after } else { follow.same };
 +        $place = next;
 +    };
-+}
-+
-+/// The place after an entry's symbols.
-+#[inline(always)]
-+fn moved(place: usize, entry: Entry) -> usize {
-+    (place + (entry >> 25 & 127) as usize) & (entry as i64 >> 57) as usize
 +}
 +
 +pub(crate) struct Lane {
@@ -3827,7 +4770,7 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +    stop: usize,
 +    /// 64 to a block, in the file's (zigzag) order, a DC value being the
 +    /// difference to the one before.
-+    values: Box<[i16; ROOM * 64 + SPILL]>,
++    values: Box<[i16; FRONT + ROOM * 64 + SPILL]>,
 +    /// Where the block after each of its first [`KEPT`] blocks starts.
 +    after: Box<[Reader; ROOM]>
 +}
@@ -3835,7 +4778,7 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +impl Lane {
 +    fn new() -> Lane {
 +        let reader = Reader::default();
-+        let values = heap(alloc::vec![0; ROOM * 64 + SPILL]);
++        let values = heap(alloc::vec![0; FRONT + ROOM * 64 + SPILL]);
 +        let after = heap(alloc::vec![reader; ROOM]);
 +        Lane { reader, place: 0, damaged: 0, stop: 0, values, after }
 +    }
@@ -3844,9 +4787,14 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +        self.place / 64
 +    }
 +
++    /// The values of the blocks it has room for.
++    fn blocks(&self) -> &[[i16; 64]] {
++        self.values[FRONT..].as_chunks().0
++    }
++
 +    /// Clear what the last blocks wrote, and go to the start of block `block`.
 +    fn clear(&mut self, block: usize) {
-+        self.values[..self.place.next_multiple_of(64) + SPILL].fill(0);
++        self.values[..FRONT + self.place.next_multiple_of(64) + SPILL].fill(0);
 +        self.place = block * 64;
 +        self.damaged = 0;
 +        self.stop = 0;
@@ -3933,6 +4881,7 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +    ($name:ident, $n:literal: $($lane:ident $bits:ident $from:ident $place:ident $entries:ident
 +        $damaged:ident $data:ident $values:ident $after:ident),+) => {
 +        #[inline(never)]
++        #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,bmi1,bmi2,lzcnt"))]
 +        fn $name<const RECORD: bool>(
 +            data: &[u8], tables: &Tables, lanes: [&mut Lane; $n], kept: usize
 +        ) {
@@ -3981,8 +4930,10 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +lanes!(one, 1: a ab af ap ae ad aa av ar);
 +lanes!(two, 2: a ab af ap ae ad aa av ar, b bb bf bp be bd ba bv br);
 +lanes!(three, 3: a ab af ap ae ad aa av ar, b bb bf bp be bd ba bv br, c cb cf cp ce cd ca cv cr);
++#[cfg(not(target_arch = "x86_64"))]
 +lanes!(four, 4: a ab af ap ae ad aa av ar, b bb bf bp be bd ba bv br, c cb cf cp ce cd ca cv cr,
 +    d db df dp de dd da dv dr);
++#[cfg(not(target_arch = "x86_64"))]
 +lanes!(five, 5: a ab af ap ae ad aa av ar, b bb bf bp be bd ba bv br, c cb cf cp ce cd ca cv cr,
 +    d db df dp de dd da dv dr, e eb ef ep ee ed ea ev er);
 +
@@ -4000,9 +4951,14 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +        ($($lanes:ident)+) => {
 +            $(going = match going.try_into() {
 +                Ok(lanes) => {
-+                    match record {
-+                        true => $lanes::<true>(data, tables, lanes, kept),
-+                        false => $lanes::<false>(data, tables, lanes, kept)
++                    // SAFETY: the processor has what they are built for, or
++                    // `decode_sound` would not go on. (On ARM they are not unsafe.)
++                    #[allow(unused_unsafe)]
++                    unsafe {
++                        match record {
++                            true => $lanes::<true>(data, tables, lanes, kept),
++                            false => $lanes::<false>(data, tables, lanes, kept)
++                        }
 +                    }
 +                    return true;
 +                }
@@ -4010,7 +4966,9 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +            };)+
 +        };
 +    }
-+    run!(five four three two one);
++    #[cfg(not(target_arch = "x86_64"))]
++    run!(five four);
++    run!(three two one);
 +    false
 +}
 +
@@ -4162,6 +5120,22 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +}
 +
 +/// Where the first 0xFF is.
++#[cfg(target_arch = "x86_64")]
++#[inline(always)]
++fn first_ff(bytes: &[u8; 32]) -> Option<usize> {
++    use core::arch::x86_64::*;
++    let (low, high) = bytes.split_at(16);
++    // SAFETY: SSE2 is part of the target, and sixteen bytes are read of either half.
++    let found = |half: &[u8]| unsafe {
++        let half = _mm_loadu_si128(half.as_ptr().cast());
++        _mm_movemask_epi8(_mm_cmpeq_epi8(half, _mm_set1_epi8(-1))) as u32
++    };
++    let found = found(low) | found(high) << 16;
++    (found != 0).then(|| found.trailing_zeros() as usize)
++}
++
++/// Where the first 0xFF is.
++#[cfg(not(target_arch = "x86_64"))]
 +fn first_ff(bytes: &[u8; 32]) -> Option<usize> {
 +    // Most often there is none, and all are looked at together.
 +    if bytes.iter().fold(0, |most, &byte| byte.max(most)) < 0xff {
@@ -4249,7 +5223,7 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +        let Ready { lane, blocks, restart } = &mut self.ready[0];
 +        let taken = blocks.start..blocks.end.min(blocks.start + most);
 +        blocks.start = taken.end;
-+        let values = &self.lanes[*lane].values.as_chunks().0[taken];
++        let values = &self.lanes[*lane].blocks()[taken];
 +        Some(Blocks { values, restart: core::mem::take(restart) })
 +    }
 +}
@@ -4409,8 +5383,8 @@ diff -ruN a/src/sound/lanes.rs b/src/sound/lanes.rs
 +    }
 +}
 diff -ruN a/src/sound/progressive.rs b/src/sound/progressive.rs
---- a/src/sound/progressive.rs	1970-01-01 09:00:00
-+++ b/src/sound/progressive.rs	2026-12-25 17:57:30
+--- a/src/sound/progressive.rs	1970-01-01 09:00:00.000000000 +0900
++++ b/src/sound/progressive.rs	2026-12-26 17:49:34.828489515 +0900
 @@ -0,0 +1,755 @@
 +//! The blocks of a sound progressive file (polars-cv vendoring).
 +//!
@@ -5167,10 +6141,183 @@ diff -ruN a/src/sound/progressive.rs b/src/sound/progressive.rs
 +        Some(Blocks { values: &self.room.blocks[self.last.clone()], restart: false })
 +    }
 +}
+diff -ruN a/src/sound/scans/neon.rs b/src/sound/scans/neon.rs
+--- a/src/sound/scans/neon.rs	1970-01-01 09:00:00.000000000 +0900
++++ b/src/sound/scans/neon.rs	2026-12-26 17:58:25.210707436 +0900
+@@ -0,0 +1,79 @@
++//! What the refinements of a progressive file have of ARM's NEON (polars-cv
++//! vendoring).
++
++use core::arch::aarch64::*;
++use core::cell::Cell;
++use core::hint::black_box;
++
++use super::super::idct::kernels::{load, load_bytes};
++
++/// Which coefficients of a block are not 0.
++pub(super) struct Maps {
++    weights: uint8x16_t,
++    inside: uint8x8_t
++}
++
++impl Maps {
++    /// Of those places alone whose bits `inside` has.
++    #[inline]
++    #[target_feature(enable = "neon")]
++    pub(super) fn new(inside: u64) -> Maps {
++        // Hidden from the compiler, which makes much more of the pairwise sums if it
++        // knows what they are of.
++        let weights = vreinterpretq_u8_u64(vdupq_n_u64(black_box(0x8040_2010_0804_0201)));
++        Maps { weights, inside: vcreate_u8(inside) }
++    }
++
++    /// A bit for each, and a bit for each byte of these that is not 0.
++    #[inline]
++    #[target_feature(enable = "neon")]
++    pub(super) fn of(&self, block: &[i16; 64]) -> (u64, usize) {
++        let two = |at: usize| {
++            let (a, b) = (load(block, at), load(block, at + 8));
++            let (a, b) = (vtstq_s16(a, a), vtstq_s16(b, b));
++            vandq_u8(vuzp1q_u8(vreinterpretq_u8_u16(a), vreinterpretq_u8_u16(b)), self.weights)
++        };
++        let map = vpaddq_u8(vpaddq_u8(two(0), two(16)), vpaddq_u8(two(32), two(48)));
++        let map = vand_u8(vpadd_u8(vget_low_u8(map), vget_high_u8(map)), self.inside);
++        let set = vand_u8(vtst_u8(map, map), vget_low_u8(self.weights));
++        let set = usize::from(vaddv_u8(set));
++        (vget_lane_u64::<0>(vreinterpret_u64_u8(map)), set)
++    }
++}
++
++/// Write `first` more than each byte of `numbers`.
++#[inline]
++#[target_feature(enable = "neon")]
++pub(super) fn write_numbers(first: u16, numbers: u64, to: &mut [u16; 8]) {
++    let numbers = vaddw_u8(vdupq_n_u16(first), vcreate_u8(numbers));
++    // SAFETY: eight numbers are written, which `to` has room for.
++    unsafe { vst1q_u16(to.as_mut_ptr(), numbers) };
++}
++
++/// Move values away from 0 by `bit` where their correction, a byte of 0 or 255, is
++/// set. `ranks` says twice for each value which of the corrections that is, if any.
++#[inline]
++#[target_feature(enable = "neon")]
++pub(super) fn correct(values: &mut [i16; 8], corrections: u64, ranks: &[u8; 16], bit: i16) {
++    let corrections = vreinterpretq_u8_u64(vdupq_n_u64(corrections));
++    // SAFETY: eight values are read, which there are.
++    let old = unsafe { vld1q_s16(values.as_ptr()) };
++    let hit = vqtbl1q_u8(corrections, load_bytes(ranks));
++    let add = vandq_s16(vreinterpretq_s16_u8(hit), vdupq_n_s16(bit));
++    let sign = vshrq_n_s16::<15>(old);
++    let new = vaddq_s16(old, vsubq_s16(veorq_s16(add, sign), sign));
++    // SAFETY: and written.
++    unsafe { vst1q_s16(values.as_mut_ptr(), new) };
++}
++
++/// Write the first sixteen bits as bytes of 0 or 255.
++#[inline]
++#[target_feature(enable = "neon")]
++pub(super) fn spread(bits: u64, to: &[Cell<u8>; 16]) {
++    let bytes = vreinterpretq_u8_u64(vdupq_n_u64(bits));
++    let halves = vcombine_u8(vdup_n_u8(7), vdup_n_u8(6));
++    let weights = vreinterpretq_u8_u64(vdupq_n_u64(0x0102_0408_1020_4080));
++    let bytes = vtstq_u8(vqtbl1q_u8(bytes, halves), weights);
++    // SAFETY: sixteen bytes, which a `Cell` lets be written.
++    unsafe { vst1q_u8(to.as_ptr().cast::<u8>().cast_mut(), bytes) };
++}
+diff -ruN a/src/sound/scans/x86.rs b/src/sound/scans/x86.rs
+--- a/src/sound/scans/x86.rs	1970-01-01 09:00:00.000000000 +0900
++++ b/src/sound/scans/x86.rs	2026-12-26 17:58:25.210707436 +0900
+@@ -0,0 +1,86 @@
++//! What the refinements of a progressive file have of x86-64's vector instructions
++//! (polars-cv vendoring).
++
++use core::arch::x86_64::*;
++use core::cell::Cell;
++
++/// Which coefficients of a block are not 0.
++pub(super) struct Maps {
++    inside: u64
++}
++
++impl Maps {
++    /// Of those places alone whose bits `inside` has.
++    #[inline]
++    #[target_feature(enable = "avx2")]
++    pub(super) fn new(inside: u64) -> Maps {
++        Maps { inside }
++    }
++
++    /// A bit for each, and a bit for each byte of these that is not 0.
++    #[inline]
++    #[target_feature(enable = "avx2")]
++    pub(super) fn of(&self, block: &[i16; 64]) -> (u64, usize) {
++        let map = !zeros(block) & self.inside;
++        let bytes = _mm_cmpeq_epi8(_mm_cvtsi64_si128(map as i64), _mm_setzero_si128());
++        (map, !_mm_movemask_epi8(bytes) as usize & 0xff)
++    }
++}
++
++/// A bit for each value: whether it is 0.
++#[inline]
++#[target_feature(enable = "avx2")]
++pub(in super::super) fn zeros(block: &[i16; 64]) -> u64 {
++    let load = |at: usize| {
++        let values = &block[at..at + 16];
++        // SAFETY: sixteen values are read, which `values` has.
++        unsafe { _mm256_loadu_si256(values.as_ptr().cast()) }
++    };
++    let zeros = |at: usize| {
++        // Packing saturates, so that no other value becomes 0.
++        let bytes = _mm256_packs_epi16(load(at), load(at + 16));
++        let bytes = _mm256_permute4x64_epi64::<0b11_01_10_00>(bytes);
++        _mm256_movemask_epi8(_mm256_cmpeq_epi8(bytes, _mm256_setzero_si256())) as u32
++    };
++    u64::from(zeros(0)) | u64::from(zeros(32)) << 32
++}
++
++/// Write `first` more than each byte of `numbers`.
++#[inline]
++#[target_feature(enable = "avx2")]
++pub(super) fn write_numbers(first: u16, numbers: u64, to: &mut [u16; 8]) {
++    let numbers = _mm_cvtepu8_epi16(_mm_cvtsi64_si128(numbers as i64));
++    let numbers = _mm_add_epi16(_mm_set1_epi16(first as i16), numbers);
++    // SAFETY: eight numbers are written, which `to` has room for.
++    unsafe { _mm_storeu_si128(to.as_mut_ptr().cast(), numbers) };
++}
++
++/// Move values away from 0 by `bit` where their correction, a byte of 0 or 255, is
++/// set. `ranks` says twice for each value which of the corrections that is, if any.
++#[inline]
++#[target_feature(enable = "avx2")]
++pub(super) fn correct(values: &mut [i16; 8], corrections: u64, ranks: &[u8; 16], bit: i16) {
++    // SAFETY: eight values are read and sixteen bytes, which there are.
++    let (old, ranks) = unsafe {
++        (_mm_loadu_si128(values.as_ptr().cast()), _mm_loadu_si128(ranks.as_ptr().cast()))
++    };
++    // A rank of 255 gives 0.
++    let hit = _mm_shuffle_epi8(_mm_cvtsi64_si128(corrections as i64), ranks);
++    let add = _mm_and_si128(hit, _mm_set1_epi16(bit));
++    let sign = _mm_srai_epi16::<15>(old);
++    let new = _mm_add_epi16(old, _mm_sub_epi16(_mm_xor_si128(add, sign), sign));
++    // SAFETY: and written.
++    unsafe { _mm_storeu_si128(values.as_mut_ptr().cast(), new) };
++}
++
++/// Write the first sixteen bits as bytes of 0 or 255.
++#[inline]
++#[target_feature(enable = "avx2")]
++pub(super) fn spread(bits: u64, to: &[Cell<u8>; 16]) {
++    let halves = _mm_set_epi64x(0x0606_0606_0606_0606, 0x0707_0707_0707_0707);
++    let weights = _mm_set1_epi64x(0x0102_0408_1020_4080);
++    let bytes = _mm_shuffle_epi8(_mm_cvtsi64_si128(bits as i64), halves);
++    let bytes = _mm_cmpeq_epi8(_mm_and_si128(bytes, weights), weights);
++    // SAFETY: sixteen bytes, which a `Cell` lets be written.
++    unsafe { _mm_storeu_si128(to.as_ptr().cast::<u8>().cast_mut().cast(), bytes) };
++}
 diff -ruN a/src/sound/scans.rs b/src/sound/scans.rs
---- a/src/sound/scans.rs	1970-01-01 09:00:00
-+++ b/src/sound/scans.rs	2026-12-25 10:05:12
-@@ -0,0 +1,930 @@
+--- a/src/sound/scans.rs	1970-01-01 09:00:00.000000000 +0900
++++ b/src/sound/scans.rs	2026-12-26 17:59:24.649097684 +0900
+@@ -0,0 +1,915 @@
 +//! The AC scans of a progressive file, decoded by several lanes on one core
 +//! (polars-cv vendoring).
 +//!
@@ -5196,13 +6343,22 @@ diff -ruN a/src/sound/scans.rs b/src/sound/scans.rs
 +//! block is a choice between two values.
 +
 +use alloc::boxed::Box;
-+use core::arch::aarch64::*;
 +use core::cell::Cell;
 +use core::hint::{black_box, cold_path};
 +use core::ops::Range;
 +
 +use crate::huffman::HuffmanTable;
-+use super::idct::{load, load_bytes};
++
++#[cfg(target_arch = "x86_64")]
++#[path = "scans/x86.rs"]
++mod kernels;
++#[cfg(target_arch = "aarch64")]
++#[path = "scans/neon.rs"]
++mod kernels;
++
++use kernels::spread;
++#[cfg(target_arch = "x86_64")]
++pub(super) use kernels::zeros;
 +
 +/// Scans decoded at a time.
 +pub(crate) const LANES: usize = 3;
@@ -5750,16 +6906,15 @@ diff -ruN a/src/sound/scans.rs b/src/sound/scans.rs
 +
 +    /// Get ready for the blocks of a piece.
 +    pub(crate) fn fill(&mut self, blocks: &[[i16; 64]], band: &Range<usize>) {
-+        // SAFETY: NEON is part of every target this is built for.
++        // SAFETY: the processor has what the kernels are built for, or `decode_sound`
++        // would not go on.
 +        unsafe { self.list(blocks, band) };
 +    }
 +
-+    #[target_feature(enable = "neon")]
++    #[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
++    #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,bmi1,bmi2,lzcnt"))]
 +    fn list(&mut self, blocks: &[[i16; 64]], band: &Range<usize>) {
-+        // Hidden from the compiler, which makes much more of the pairwise sums if it
-+        // knows what they are of.
-+        let weights = vreinterpretq_u8_u64(vdupq_n_u64(black_box(0x8040_2010_0804_0201)));
-+        let inside = vcreate_u8(u64::MAX << band.start & u64::MAX >> (64 - band.end));
++        let maps = kernels::Maps::new(u64::MAX << band.start & u64::MAX >> (64 - band.end));
 +        // Places after the band, once its first is place 0, count as others.
 +        let after = !(u64::MAX >> (64 - band.len()));
 +        let [extra, extra_above] = [after, after >> 32].map(|bits| u64::from(bits.count_ones()));
@@ -5772,22 +6927,11 @@ diff -ruN a/src/sound/scans.rs b/src/sound/scans.rs
 +        let known = own.zip(&mut self.maps[first..]).zip(&mut self.ends[first..]);
 +        for ((block, at), ((own, own_map), own_end)) in blocks.iter().zip(first..).zip(known) {
 +            let Some(own) = own.first_chunk::<136>() else { return };
-+            let two = |at: usize| {
-+                let (a, b) = (load(block, at), load(block, at + 8));
-+                let (a, b) = (vtstq_s16(a, a), vtstq_s16(b, b));
-+                vandq_u8(vuzp1q_u8(vreinterpretq_u8_u16(a), vreinterpretq_u8_u16(b)), weights)
-+            };
-+            let map = vpaddq_u8(vpaddq_u8(two(0), two(16)), vpaddq_u8(two(32), two(48)));
-+            let map = vand_u8(vpadd_u8(vget_low_u8(map), vget_high_u8(map)), inside);
-+            let set = vand_u8(vtst_u8(map, map), vget_low_u8(weights));
-+            let set = usize::from(vaddv_u8(set));
++            let (map, set) = maps.of(block);
 +            if let Some(to) = self.groups[groups..].first_chunk_mut::<8>() {
-+                let numbers = vaddw_u8(vdupq_n_u16(at as u16 * 8), vcreate_u8(SET[set]));
-+                // SAFETY: eight numbers are written, which `to` has room for.
-+                unsafe { vst1q_u16(to.as_mut_ptr(), numbers) };
++                kernels::write_numbers(at as u16 * 8, SET[set], to);
 +            }
 +            groups += usize::from(COUNT[set]);
-+            let map = vget_lane_u64::<0>(vreinterpret_u64_u8(map));
 +            *own_map = map.to_le_bytes();
 +
 +            let taken = map >> band.start | after;
@@ -5827,29 +6971,22 @@ diff -ruN a/src/sound/scans.rs b/src/sound/scans.rs
 +
 +    /// Apply the corrections to the blocks of the piece: by bit `low`, away from 0.
 +    pub(crate) fn correct(&self, blocks: &mut [[i16; 64]], low: u32) {
-+        // SAFETY: NEON is part of every target this is built for.
++        // SAFETY: the processor as in `fill`.
 +        unsafe { self.apply(blocks, 1 << low) };
 +    }
 +
-+    #[target_feature(enable = "neon")]
++    #[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
++    #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,bmi1,bmi2,lzcnt"))]
 +    fn apply(&self, blocks: &mut [[i16; 64]], bit: i16) {
 +        let first = (PIECE - blocks.len()) * 64;
 +        let (maps, values) = (self.maps.as_flattened(), blocks.as_flattened_mut());
-+        let bit = vdupq_n_s16(bit);
 +        let mut at = CORRECTIONS;
 +        for &group in &self.groups[..self.group_count] {
 +            let map = usize::from(maps[usize::from(group)]);
-+            let corrections = vreinterpretq_u8_u64(vdupq_n_u64(eight(&self.bytes, at)));
 +            let place = usize::from(group) * 8 - first;
-+            let place = values[place..place + 8].as_mut_ptr();
-+            // SAFETY: eight values are read, which there are.
-+            let values = unsafe { vld1q_s16(place) };
-+            let hit = vqtbl1q_u8(corrections, load_bytes(&RANKS[map]));
-+            let add = vandq_s16(vreinterpretq_s16_u8(hit), bit);
-+            let sign = vshrq_n_s16::<15>(values);
-+            let values = vaddq_s16(values, vsubq_s16(veorq_s16(add, sign), sign));
-+            // SAFETY: and written.
-+            unsafe { vst1q_s16(place, values) };
++            if let Some(values) = values[place..].first_chunk_mut::<8>() {
++                kernels::correct(values, eight(&self.bytes, at), &RANKS[map], bit);
++            }
 +            at += usize::from(COUNT[map]);
 +        }
 +    }
@@ -5861,7 +6998,7 @@ diff -ruN a/src/sound/scans.rs b/src/sound/scans.rs
 +            state.reader.fill(data).then_some(())?;
 +            let to = self.bytes.get(state.passed..)?.first_chunk::<32>()?;
 +            let (first, second) = (to.first_chunk()?, to.last_chunk()?);
-+            // SAFETY: NEON is part of every target this is built for.
++            // SAFETY: the processor as in `fill`.
 +            unsafe {
 +                spread(state.reader.bits, first);
 +                spread(state.reader.bits << 16, second);
@@ -5882,18 +7019,6 @@ diff -ruN a/src/sound/scans.rs b/src/sound/scans.rs
 +        (state.place, state.others) = (end * 64, 0);
 +        state.reader.fill(data).then_some(())
 +    }
-+}
-+
-+/// Write the first sixteen bits as bytes of 0 or 255.
-+#[inline]
-+#[target_feature(enable = "neon")]
-+fn spread(bits: u64, to: &[Cell<u8>; 16]) {
-+    let bytes = vreinterpretq_u8_u64(vdupq_n_u64(bits));
-+    let halves = vcombine_u8(vdup_n_u8(7), vdup_n_u8(6));
-+    let weights = vreinterpretq_u8_u64(vdupq_n_u64(0x0102_0408_1020_4080));
-+    let bytes = vtstq_u8(vqtbl1q_u8(bytes, halves), weights);
-+    // SAFETY: sixteen bytes, which a `Cell` lets be written.
-+    unsafe { vst1q_u8(to.as_ptr().cast::<u8>().cast_mut(), bytes) };
 +}
 +
 +/// Eight counts, or eight corrections, from `at` on.
@@ -6027,7 +7152,7 @@ diff -ruN a/src/sound/scans.rs b/src/sound/scans.rs
 +        let length = entry >> 8 & 15;
 +        let bits = reader.bits << length;
 +        if let Some(to) = bytes[*passed & (2 * CORRECTIONS - 1)..].first_chunk() {
-+            // SAFETY: NEON is part of every target this is built for.
++            // SAFETY: the processor as in `Lists::fill`.
 +            unsafe { spread(bits, to) };
 +        }
 +        *reader = Reader { bits: bits << passes, at: reader.at + (length + passes) as usize };
@@ -6048,6 +7173,7 @@ diff -ruN a/src/sound/scans.rs b/src/sound/scans.rs
 +}
 +
 +#[inline(never)]
++#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,bmi1,bmi2,lzcnt"))]
 +fn one<A: Lane>(data: &[u8], a: (A, &mut State)) {
 +    let mut x = *a.1;
 +    while !(a.0.step::<true>(data, &mut x) || a.0.step::<false>(data, &mut x)) {}
@@ -6055,6 +7181,7 @@ diff -ruN a/src/sound/scans.rs b/src/sound/scans.rs
 +}
 +
 +#[inline(never)]
++#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,bmi1,bmi2,lzcnt"))]
 +fn two<A: Lane, B: Lane>(data: &[u8], a: (A, &mut State), b: (B, &mut State)) {
 +    let (mut x, mut y) = (*a.1, *b.1);
 +    while !(a.0.step::<true>(data, &mut x)
@@ -6066,6 +7193,7 @@ diff -ruN a/src/sound/scans.rs b/src/sound/scans.rs
 +}
 +
 +#[inline(never)]
++#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,bmi1,bmi2,lzcnt"))]
 +fn three<A: Lane, B: Lane, C: Lane>(
 +    data: &[u8], a: (A, &mut State), b: (B, &mut State), c: (C, &mut State)
 +) {
@@ -6088,23 +7216,27 @@ diff -ruN a/src/sound/scans.rs b/src/sound/scans.rs
 +        Some(F(..)) => 1,
 +        None => 2
 +    });
-+    match lanes {
-+        [Some(R(a, x)), Some(R(b, y)), Some(R(c, z))] => three(data, (a, x), (b, y), (c, z)),
-+        [Some(R(a, x)), Some(R(b, y)), Some(F(c, z))] => three(data, (a, x), (b, y), (c, z)),
-+        [Some(R(a, x)), Some(F(b, y)), Some(F(c, z))] => three(data, (a, x), (b, y), (c, z)),
-+        [Some(F(a, x)), Some(F(b, y)), Some(F(c, z))] => three(data, (a, x), (b, y), (c, z)),
-+        [Some(R(a, x)), Some(R(b, y)), None] => two(data, (a, x), (b, y)),
-+        [Some(R(a, x)), Some(F(b, y)), None] => two(data, (a, x), (b, y)),
-+        [Some(F(a, x)), Some(F(b, y)), None] => two(data, (a, x), (b, y)),
-+        [Some(R(a, x)), None, None] => one(data, (a, x)),
-+        [Some(F(a, x)), None, None] => one(data, (a, x)),
-+        _ => {}
++    // SAFETY: the processor as in `Lists::fill`.
++    #[allow(unused_unsafe)]
++    unsafe {
++        match lanes {
++            [Some(R(a, x)), Some(R(b, y)), Some(R(c, z))] => three(data, (a, x), (b, y), (c, z)),
++            [Some(R(a, x)), Some(R(b, y)), Some(F(c, z))] => three(data, (a, x), (b, y), (c, z)),
++            [Some(R(a, x)), Some(F(b, y)), Some(F(c, z))] => three(data, (a, x), (b, y), (c, z)),
++            [Some(F(a, x)), Some(F(b, y)), Some(F(c, z))] => three(data, (a, x), (b, y), (c, z)),
++            [Some(R(a, x)), Some(R(b, y)), None] => two(data, (a, x), (b, y)),
++            [Some(R(a, x)), Some(F(b, y)), None] => two(data, (a, x), (b, y)),
++            [Some(F(a, x)), Some(F(b, y)), None] => two(data, (a, x), (b, y)),
++            [Some(R(a, x)), None, None] => one(data, (a, x)),
++            [Some(F(a, x)), None, None] => one(data, (a, x)),
++            _ => {}
++        }
 +    }
 +}
 diff -ruN a/src/sound.rs b/src/sound.rs
---- a/src/sound.rs	1970-01-01 09:00:00
-+++ b/src/sound.rs	2026-12-25 22:20:50
-@@ -0,0 +1,644 @@
+--- a/src/sound.rs	1970-01-01 09:00:00.000000000 +0900
++++ b/src/sound.rs	2026-12-26 23:53:16.443614012 +0900
+@@ -0,0 +1,689 @@
 +//! A sound file, from its scans to its pixels (polars-cv vendoring).
 +//!
 +//! [`JpegDecoder::decode_sound`] gives the pixels [`JpegDecoder::decode`] does in
@@ -6127,22 +7259,22 @@ diff -ruN a/src/sound.rs b/src/sound.rs
 +//! tried.
 +
 +use alloc::vec::Vec;
++use core::mem::MaybeUninit;
 +use core::ops::Range;
 +use std::sync::Mutex;
 +
 +use zune_core::bytestream::ZByteReaderTrait;
 +use zune_core::colorspace::ColorSpace;
 +
-+use crate::color_convert::neon64::{
-+    ycbcr_h1v2_pair_neon, ycbcr_h2v1_row_neon, ycbcr_h2v2_pair_neon, ycbcr_to_rgb_row_neon
-+};
 +use crate::color_convert::ycbcr_to_grayscale;
 +use crate::components::Components;
 +use crate::misc::SOFMarkers;
 +use crate::team::Team;
 +use crate::{JpegDecoder, JpegScale};
 +
++mod colour;
 +mod idct;
++#[cfg(target_arch = "aarch64")]
 +mod idct_reduced;
 +mod lanes;
 +mod progressive;
@@ -6219,6 +7351,21 @@ diff -ruN a/src/sound.rs b/src/sound.rs
 +    step: usize
 +}
 +
++/// Whether the processor has the instructions that the loops and the kernels of
++/// [`JpegDecoder::decode_sound`] are built for, without which it gives `None`: on x86-64
++/// AVX2, BMI1, BMI2 and LZCNT, as nearly all have since 2013 (Intel) and 2015 (AMD).
++#[must_use]
++pub fn has_kernels() -> bool {
++    // NEON is part of every ARM target this is built for.
++    #[cfg(target_arch = "aarch64")]
++    return true;
++    #[cfg(target_arch = "x86_64")]
++    return std::is_x86_feature_detected!("avx2")
++        && std::is_x86_feature_detected!("bmi1")
++        && std::is_x86_feature_detected!("bmi2")
++        && std::is_x86_feature_detected!("lzcnt");
++}
++
 +impl<T: ZByteReaderTrait> JpegDecoder<T> {
 +    /// What [`decode`](Self::decode) gives, sooner, or `None` where that has to
 +    /// be asked: the file is damaged, or of a kind that is left to it, or its
@@ -6232,7 +7379,8 @@ diff -ruN a/src/sound.rs b/src/sound.rs
 +        &mut self, window: Option<[Range<usize>; 2]>, team: &dyn Team
 +    ) -> Option<Vec<u8>> {
 +        // A decode leaves the stream and the tables at the last scan it came to.
-+        if !self.headers_decoded || self.scan_decode_attempted {
++        let has_kernels = has_kernels() && (cfg!(target_arch = "aarch64") || self.options.use_avx2());
++        if !self.headers_decoded || self.scan_decode_attempted || !has_kernels {
 +            return None;
 +        }
 +        let frame = self.sound_frame(window)?;
@@ -6482,25 +7630,35 @@ diff -ruN a/src/sound.rs b/src/sound.rs
 +                Sums::of_a_row(source, &owners)?.add_to(&mut prediction);
 +            }
 +        }
-+        let mut pixels = alloc::vec![0; self.bytes_to_a_line() * self.lines.len()];
-+        self.render(self.lines.clone(), source, &prediction, &mut pixels)?;
-+        Some(pixels)
++        let bytes = self.bytes_to_a_line() * self.lines.len();
++        // SAFETY: `render` writes all of what it is given if it gives something.
++        unsafe {
++            written(bytes, |pixels| {
++                self.render(self.lines.clone(), source, &prediction, pixels)
++            })
++        }
 +    }
 +
-+    /// Write the pixels asked for of some lines. `source` gives blocks from the row of
-+    /// MCUs on that [`Frame::first_row`] says, before which `prediction` are the DC
-+    /// values.
++    /// Write the pixels asked for of some lines, which are all of `pixels` or it gives
++    /// `None`. `source` gives blocks from the row of MCUs on that [`Frame::first_row`]
++    /// says, before which `prediction` are the DC values.
++    ///
++    /// The pixels are cleared a row of MCUs at a time, and written while they are still in
++    /// the cache. Cleared all at once they go out to memory and come back, which costs
++    /// nothing on one core, but does where all are at work and wait for the memory.
 +    fn render(
 +        &self, lines: Range<usize>, source: &mut impl Source, prediction: &[i32; COMPONENTS],
-+        mut pixels: &mut [u8]
++        mut pixels: &mut [MaybeUninit<u8>]
 +    ) -> Option<()> {
 +        let mut rows = Rows::new(self, lines, prediction)?;
 +        while !rows.left.is_empty() {
 +            let lines = rows.next(source)?;
 +            let own = pixels.split_off_mut(..self.bytes_to_a_line() * lines.len())?;
-+            rows.write(lines, own);
++            own.fill(MaybeUninit::new(0));
++            // SAFETY: all of them were written just now.
++            rows.write(lines, unsafe { own.assume_init_mut() });
 +        }
-+        Some(())
++        pixels.is_empty().then_some(())
 +    }
 +
 +    /// Have `team` render a scan it has decoded.
@@ -6524,18 +7682,21 @@ diff -ruN a/src/sound.rs b/src/sound.rs
 +        let lines_to_a_row = self.components[0].lines;
 +        let each = self.lines.len().div_ceil(stored.pieces).next_multiple_of(lines_to_a_row);
 +        let bytes = self.bytes_to_a_line();
-+        let mut pixels = alloc::vec![0; bytes * self.lines.len()];
-+        let parts: Vec<_> = pixels.chunks_mut(bytes * each).map(Mutex::new).collect();
-+        collect(team, parts.len(), |band| {
-+            let start = self.lines.start + band * each;
-+            let lines = start..self.lines.end.min(start + each);
-+            let row = self.first_row(lines.start);
-+            let mut source = stored.from(row * to_a_row);
-+            let mut pixels = parts[band].lock().ok()?;
-+            self.render(lines, &mut source, predictions.get(row)?, &mut pixels)
-+        })?;
-+        drop(parts);
-+        Some(pixels)
++        let bands = |pixels: &mut [MaybeUninit<u8>]| {
++            let parts: Vec<_> = pixels.chunks_mut(bytes * each).map(Mutex::new).collect();
++            collect(team, parts.len(), |band| {
++                let start = self.lines.start + band * each;
++                let lines = start..self.lines.end.min(start + each);
++                let row = self.first_row(lines.start);
++                let mut source = stored.from(row * to_a_row);
++                let mut pixels = parts[band].lock().ok()?;
++                self.render(lines, &mut source, predictions.get(row)?, &mut pixels)
++            })?;
++            Some(())
++        };
++        // SAFETY: the parts are all there is, and `collect` gives something only if
++        // `render` did for each, which then has written all of it.
++        unsafe { written(bytes * self.lines.len(), bands) }
 +    }
 +
 +    /// The component of each block of a row of MCUs.
@@ -6546,6 +7707,22 @@ diff -ruN a/src/sound.rs b/src/sound.rs
 +        });
 +        owners.collect()
 +    }
++}
++
++/// `len` bytes, as `write` writes them. `None` if that is what it gives.
++///
++/// # Safety
++///
++/// If `write` gives something it has to have written all of them.
++unsafe fn written(
++    len: usize, write: impl FnOnce(&mut [MaybeUninit<u8>]) -> Option<()>
++) -> Option<Vec<u8>> {
++    let mut bytes = Vec::new();
++    bytes.try_reserve_exact(len).ok()?;
++    write(bytes.spare_capacity_mut().get_mut(..len)?)?;
++    // SAFETY: there is room for `len`, and they are all written.
++    unsafe { bytes.set_len(len) };
++    Some(bytes)
 +}
 +
 +/// What a row of MCUs does to the DC values: the sums of its differences, or of those
@@ -6728,10 +7905,10 @@ diff -ruN a/src/sound.rs b/src/sound.rs
 +        let (cb, cr) = (self.line(1, at), self.line(2, at));
 +        let near = |component| [at.saturating_sub(1), at + 1].map(|at| self.line(component, at));
 +        let pair = match components[1].pixels {
-+            (1, 1) => return ycbcr_to_rgb_row_neon::<false>(self.line(0, at), cb, cr, top, width),
-+            (_, 1) => return ycbcr_h2v1_row_neon::<3, false>(self.line(0, at), cb, cr, top, width),
-+            (1, _) => ycbcr_h1v2_pair_neon::<3, false>,
-+            _ => ycbcr_h2v2_pair_neon::<3, false>
++            (1, 1) => return colour::row(self.line(0, at), cb, cr, top, width),
++            (_, 1) => return colour::h2v1_row(self.line(0, at), cb, cr, top, width),
++            (1, _) => colour::h1v2_pair,
++            _ => colour::h2v2_pair
 +        };
 +        let ([cb_above, cb_below], [cr_above, cr_below]) = (near(1), near(2));
 +        let (luma, luma_below) = (self.line(0, at * 2), self.line(0, at * 2 + 1));
@@ -6750,8 +7927,8 @@ diff -ruN a/src/sound.rs b/src/sound.rs
 +    }
 +}
 diff -ruN a/src/team.rs b/src/team.rs
---- a/src/team.rs	1970-01-01 09:00:00
-+++ b/src/team.rs	2026-12-25 01:54:40
+--- a/src/team.rs	1970-01-01 09:00:00.000000000 +0900
++++ b/src/team.rs	2026-12-26 17:49:34.828489515 +0900
 @@ -0,0 +1,11 @@
 +//! Threads to share the work of one image between (polars-cv vendoring).
 +
@@ -6764,3 +7941,136 @@ diff -ruN a/src/team.rs b/src/team.rs
 +    /// free, and come back when all calls have.
 +    fn run(&self, pieces: usize, work: &(dyn Fn(usize) + Sync));
 +}
+diff -ruN a/VENDORED.md b/VENDORED.md
+--- a/VENDORED.md	1970-01-01 09:00:00.000000000 +0900
++++ b/VENDORED.md	2026-12-26 23:53:16.444614036 +0900
+@@ -0,0 +1,129 @@
++# Vendored `zune-jpeg` 0.5.19
++
++Source: crates.io `zune-jpeg` 0.5.19 (MIT OR Apache-2.0 OR Zlib, all three
++licence files kept), wired in by the workspace's `[patch.crates-io]`. It
++replaces the 0.5.x zune-jpeg `image` decodes JPEGs with as well as the one
++polars-cv calls directly.
++
++Only `src/`, the licences, README and Changelog are vendored. The manifest
++drops the example and the (empty) dev-dependencies. Every feature `src` names
++in `cfg`s is kept.
++
++## Local changes
++
++None changes a pixel of a valid file: the release's output is
++libjpeg-turbo's, at full size and at every scale, and stays so. Guarded by
++`view-buffer/tests/it/jpeg_scaled.rs`.
++
++- **`JpegDecoder::decode_sound`** (new module `src/sound.rs` with all in
++  `src/sound/`, for 64-bit ARM and for x86-64 with AVX2, BMI1, BMI2 and LZCNT, and the
++  trait in `src/team.rs`): a second decode beside the release's, for
++  undamaged files, baseline in one scan or progressive, with 4:4:4, 4:2:2, 4:4:0
++  or 4:2:0 chroma or none: most photos. It gives `decode`'s pixels, or `None`
++  and leaves the decoder as it was, so a file it gives up on is the release's to
++  decode, damage and all. Two to three times as fast (one core of an Apple M4
++  Max, us a file: COCO photos 931 to 424, 4:2:0 ones of the same size 550 to
++  278, at half the size 508 to 211, progressive ones 1560 to 500, 11 megapixels
++  17,600 to 9,000). Asked for a window of the image, it gives the pixels in that
++  alone, in less time still (random resized crops of COCO photos, 42% of the image
++  on average: 448 to 330). Six parts:
++  - *The scan* is decoded by five lanes (three on x86-64) in one loop on one core,
++    each in its own part, which fill each other's waits. A lane that starts in the
++    middle guesses where a block starts and is believed from where the lane before it
++    meets it (Klein and Wiseman, "Parallel Huffman Decoding with Applications to
++    JPEG Files", 2003); restart intervals need no guess. No unsafe code but
++    x86-64's.
++  - *The inverse DCT* runs over a row of MCUs at a time, sorted by how many
++    coefficients the blocks have, columns first from the file's own order: 42
++    cycles a block where the kernels for one block take about 85. It has kernels
++    for 8x8, 4x4, 2x2 and 1x1 samples a block, for the full size and a half, a
++    quarter and an eighth of it.
++  - *Upsampling and colour* are the release's, a row of MCUs at a time. On x86-64
++    4:2:0 and 4:2:2 have kernels of their own that do both at once, as on ARM. The
++    output is cleared by the row too, just before it is written: cleared as a whole it
++    goes out to memory and comes back, which counts where all cores wait for the memory.
++  - *Progressive files*: the scans go on together, 128 blocks at a time, each
++    after those it refines, so that the blocks stay in the cache. Up to three of
++    them run in one loop on one core. For a refinement it is counted beforehand
++    how many coefficients come before each zero of a block, so that a symbol
++    takes a lookup and no branch.
++  - *A baseline file of a megapixel or more* is shared between the caller's
++    threads (`Team`), if it has any idle: each decodes a stretch of the scan
++    from a guess, the stretches are joined, and bands of rows are rendered. 11
++    megapixels take 2.1 ms on 14 cores. A scan with restart markers is cut by its
++    bytes too, and a stretch has the intervals that start in it. That holds the
++    image's coefficients: as much memory as its pixels, or twice that where chroma
++    is not subsampled. An image is not shared where they would take over 256 MB,
++    nor for an output of reduced size.
++  - *A window* takes the scan down to the last row of MCUs it needs, as near as the
++    bytes of the rows so far tell where that ends, and transforms, upsamples and
++    converts only the MCUs it shows; the DC values of the others are added up. The
++    pixels are those of `decode` even if the file is damaged below the window:
++    `decode` goes from top to bottom through a baseline scan, and changes nothing
++    above the damage. Of a progressive file it leaves out all scans after a damaged
++    one, for the whole image, so there all scans but the last are read to their
++    ends, and only that one stops at the window.
++
++  On **x86-64** the same loops run with other kernels, chosen when the program runs. What
++  differs, for a core with 16 registers and 32 KB of first-level cache: three lanes, not five,
++  with half as many blocks each, as two threads may share the second-level cache;
++  a table entry whose fields are bytes, each loaded by itself (`Found` in
++  `src/sound/lanes.rs`); and an inverse DCT that takes two blocks at a time, one to each half
++  of a register (`src/sound/idct/avx2.rs`), at full size and at a half and a quarter. One
++  core of a Xeon Gold 6240, us a file, 60 COCO photos of 640x480: 2440 to 1510, the same at
++  4:2:0 and quality 90 1440 to 1000, at half the size 1560 to 740, progressive 3800 to 2010.
++  Images of 96x96 pixels and more gain, smaller ones take as long as before.
++
++  Left to `decode`, as they gain nothing: gray images up to 64x64 pixels, 4:2:0
++  ones up to 80x80, or 112x112 if they have other tables than the last one, and
++  restart intervals of under four blocks. Where most lanes do not fall into step, as
++  in a repeating pattern, the first goes on alone for a while.
++
++  Guarded by `view-buffer/tests/it/jpeg_sound.rs` and `jpeg_progressive.rs`:
++  random files, extreme values and damaged files held to `decode`, at every size
++  and shared or not, each as a whole and in a few windows. When they were written,
++  a million damaged files gave no other pixel either, and nor did 1.7 million when
++  windows came, 300,000 of these being of files that are not sound.
++- **AC symbols two at a time** (new module `src/ac_pairs.rs`, one table a
++  baseline AC Huffman table, read by `decode_mcu_block_fast`): one lookup of
++  the 10-bit lookahead gives every whole symbol in it, up to two coefficients
++  or a coefficient and the end of block, for one shift and one branch. About
++  11% off a photo's whole decode (3.99 to 3.55 ns/px, Apple M4 Max, 100 COCO
++  photos). Costs 8 KiB and about 2.5 us a table, so an image under 128x128
++  pixels does without. Damaged data can come out differently: 5 of 94,500 decodes of
++  cut, flipped and marker-injected files did, all of one file whose scan held
++  a stray marker, where the release's own result hangs on how far its reader
++  is ahead.
++- **Unread progressive scans** (`scan_is_unread` in `src/mcu_prog.rs`): an AC
++  scan of a component the output leaves out (chroma, for luma output), or
++  that scaled output takes from its DC alone (1/8), is passed over, not
++  Huffman-decoded: 4.5 to 1.0 ns/px for a progressive file at 1/8. Damage in
++  such a scan, or a file cut inside one, no longer shows in the output. A
++  strict decode reads every scan.
++- **Luma of a 4:4:0 file** (`src/mcu.rs`, `src/mcu_prog.rs`): the release
++  counts such a file's MCU rows twice over when only its luma is asked for.
++  It reads past the image, so a strict decode fails with "Exhausted data in
++  the image" and a scaled one with "scaled block outside component"; the
++  full-size lenient decode is right, but slower. The count is left alone
++  here. Not reported upstream when this was written (2026-12-24).
++- **`first_component_is_full_size`** (`src/decoder.rs`): asks whether luma is
++  the largest component. The release's luma-only output of a file whose luma is
++  subsampled reads past its short rows: wrong pixels where the image is one MCU
++  row high, "Missing samples" elsewhere. Such a file is decoded in full here.
++  Not reported upstream when this was written (2026-12-24).
++- **Huffman tables built faster, and once** (`make_derived_table` and `shared`
++  in `src/huffman.rs`, `parse_huffman` in `src/headers.rs`): the AC table is
++  filled a run of entries at a time, a finished table is moved once, not four
++  times, and a file whose tables are those of the last ones on the thread, as
++  most files' are (libjpeg's defaults), builds none. Parsing the headers takes
++  0.8 us, or 4.2 with tables of the file's own, not 7.5: all of a metadata
++  read, and up to a third of a 64x64 decode.
++- **ARM colour conversion** (`src/color_convert/neon64.rs`, `post_process` in
++  `src/mcu.rs`): 1.3 to 1.5 times as fast by fewer operations a pixel, in safe
++  functions. The fused 4:2:0 kernel takes every width, not only multiples of
++  16, and 4:2:2 has one too.
++- The manifest declares an empty `[workspace]`, so the crate is its own
++  workspace root wherever the checkout sits (see the comment there).
++
++Each is separate: drop one when upstream ships an equivalent, and the
++directory with the last.

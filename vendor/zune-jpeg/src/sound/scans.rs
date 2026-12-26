@@ -23,13 +23,22 @@
 //! block is a choice between two values.
 
 use alloc::boxed::Box;
-use core::arch::aarch64::*;
 use core::cell::Cell;
 use core::hint::{black_box, cold_path};
 use core::ops::Range;
 
 use crate::huffman::HuffmanTable;
-use super::idct::{load, load_bytes};
+
+#[cfg(target_arch = "x86_64")]
+#[path = "scans/x86.rs"]
+mod kernels;
+#[cfg(target_arch = "aarch64")]
+#[path = "scans/neon.rs"]
+mod kernels;
+
+use kernels::spread;
+#[cfg(target_arch = "x86_64")]
+pub(super) use kernels::zeros;
 
 /// Scans decoded at a time.
 pub(crate) const LANES: usize = 3;
@@ -577,16 +586,15 @@ impl Lists {
 
     /// Get ready for the blocks of a piece.
     pub(crate) fn fill(&mut self, blocks: &[[i16; 64]], band: &Range<usize>) {
-        // SAFETY: NEON is part of every target this is built for.
+        // SAFETY: the processor has what the kernels are built for, or `decode_sound`
+        // would not go on.
         unsafe { self.list(blocks, band) };
     }
 
-    #[target_feature(enable = "neon")]
+    #[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+    #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,bmi1,bmi2,lzcnt"))]
     fn list(&mut self, blocks: &[[i16; 64]], band: &Range<usize>) {
-        // Hidden from the compiler, which makes much more of the pairwise sums if it
-        // knows what they are of.
-        let weights = vreinterpretq_u8_u64(vdupq_n_u64(black_box(0x8040_2010_0804_0201)));
-        let inside = vcreate_u8(u64::MAX << band.start & u64::MAX >> (64 - band.end));
+        let maps = kernels::Maps::new(u64::MAX << band.start & u64::MAX >> (64 - band.end));
         // Places after the band, once its first is place 0, count as others.
         let after = !(u64::MAX >> (64 - band.len()));
         let [extra, extra_above] = [after, after >> 32].map(|bits| u64::from(bits.count_ones()));
@@ -599,22 +607,11 @@ impl Lists {
         let known = own.zip(&mut self.maps[first..]).zip(&mut self.ends[first..]);
         for ((block, at), ((own, own_map), own_end)) in blocks.iter().zip(first..).zip(known) {
             let Some(own) = own.first_chunk::<136>() else { return };
-            let two = |at: usize| {
-                let (a, b) = (load(block, at), load(block, at + 8));
-                let (a, b) = (vtstq_s16(a, a), vtstq_s16(b, b));
-                vandq_u8(vuzp1q_u8(vreinterpretq_u8_u16(a), vreinterpretq_u8_u16(b)), weights)
-            };
-            let map = vpaddq_u8(vpaddq_u8(two(0), two(16)), vpaddq_u8(two(32), two(48)));
-            let map = vand_u8(vpadd_u8(vget_low_u8(map), vget_high_u8(map)), inside);
-            let set = vand_u8(vtst_u8(map, map), vget_low_u8(weights));
-            let set = usize::from(vaddv_u8(set));
+            let (map, set) = maps.of(block);
             if let Some(to) = self.groups[groups..].first_chunk_mut::<8>() {
-                let numbers = vaddw_u8(vdupq_n_u16(at as u16 * 8), vcreate_u8(SET[set]));
-                // SAFETY: eight numbers are written, which `to` has room for.
-                unsafe { vst1q_u16(to.as_mut_ptr(), numbers) };
+                kernels::write_numbers(at as u16 * 8, SET[set], to);
             }
             groups += usize::from(COUNT[set]);
-            let map = vget_lane_u64::<0>(vreinterpret_u64_u8(map));
             *own_map = map.to_le_bytes();
 
             let taken = map >> band.start | after;
@@ -654,29 +651,22 @@ impl Lists {
 
     /// Apply the corrections to the blocks of the piece: by bit `low`, away from 0.
     pub(crate) fn correct(&self, blocks: &mut [[i16; 64]], low: u32) {
-        // SAFETY: NEON is part of every target this is built for.
+        // SAFETY: the processor as in `fill`.
         unsafe { self.apply(blocks, 1 << low) };
     }
 
-    #[target_feature(enable = "neon")]
+    #[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+    #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,bmi1,bmi2,lzcnt"))]
     fn apply(&self, blocks: &mut [[i16; 64]], bit: i16) {
         let first = (PIECE - blocks.len()) * 64;
         let (maps, values) = (self.maps.as_flattened(), blocks.as_flattened_mut());
-        let bit = vdupq_n_s16(bit);
         let mut at = CORRECTIONS;
         for &group in &self.groups[..self.group_count] {
             let map = usize::from(maps[usize::from(group)]);
-            let corrections = vreinterpretq_u8_u64(vdupq_n_u64(eight(&self.bytes, at)));
             let place = usize::from(group) * 8 - first;
-            let place = values[place..place + 8].as_mut_ptr();
-            // SAFETY: eight values are read, which there are.
-            let values = unsafe { vld1q_s16(place) };
-            let hit = vqtbl1q_u8(corrections, load_bytes(&RANKS[map]));
-            let add = vandq_s16(vreinterpretq_s16_u8(hit), bit);
-            let sign = vshrq_n_s16::<15>(values);
-            let values = vaddq_s16(values, vsubq_s16(veorq_s16(add, sign), sign));
-            // SAFETY: and written.
-            unsafe { vst1q_s16(place, values) };
+            if let Some(values) = values[place..].first_chunk_mut::<8>() {
+                kernels::correct(values, eight(&self.bytes, at), &RANKS[map], bit);
+            }
             at += usize::from(COUNT[map]);
         }
     }
@@ -688,7 +678,7 @@ impl Lists {
             state.reader.fill(data).then_some(())?;
             let to = self.bytes.get(state.passed..)?.first_chunk::<32>()?;
             let (first, second) = (to.first_chunk()?, to.last_chunk()?);
-            // SAFETY: NEON is part of every target this is built for.
+            // SAFETY: the processor as in `fill`.
             unsafe {
                 spread(state.reader.bits, first);
                 spread(state.reader.bits << 16, second);
@@ -709,18 +699,6 @@ impl Lists {
         (state.place, state.others) = (end * 64, 0);
         state.reader.fill(data).then_some(())
     }
-}
-
-/// Write the first sixteen bits as bytes of 0 or 255.
-#[inline]
-#[target_feature(enable = "neon")]
-fn spread(bits: u64, to: &[Cell<u8>; 16]) {
-    let bytes = vreinterpretq_u8_u64(vdupq_n_u64(bits));
-    let halves = vcombine_u8(vdup_n_u8(7), vdup_n_u8(6));
-    let weights = vreinterpretq_u8_u64(vdupq_n_u64(0x0102_0408_1020_4080));
-    let bytes = vtstq_u8(vqtbl1q_u8(bytes, halves), weights);
-    // SAFETY: sixteen bytes, which a `Cell` lets be written.
-    unsafe { vst1q_u8(to.as_ptr().cast::<u8>().cast_mut(), bytes) };
 }
 
 /// Eight counts, or eight corrections, from `at` on.
@@ -854,7 +832,7 @@ impl Lane for Refinement<'_> {
         let length = entry >> 8 & 15;
         let bits = reader.bits << length;
         if let Some(to) = bytes[*passed & (2 * CORRECTIONS - 1)..].first_chunk() {
-            // SAFETY: NEON is part of every target this is built for.
+            // SAFETY: the processor as in `Lists::fill`.
             unsafe { spread(bits, to) };
         }
         *reader = Reader { bits: bits << passes, at: reader.at + (length + passes) as usize };
@@ -875,6 +853,7 @@ pub(crate) enum Any<'a> {
 }
 
 #[inline(never)]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,bmi1,bmi2,lzcnt"))]
 fn one<A: Lane>(data: &[u8], a: (A, &mut State)) {
     let mut x = *a.1;
     while !(a.0.step::<true>(data, &mut x) || a.0.step::<false>(data, &mut x)) {}
@@ -882,6 +861,7 @@ fn one<A: Lane>(data: &[u8], a: (A, &mut State)) {
 }
 
 #[inline(never)]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,bmi1,bmi2,lzcnt"))]
 fn two<A: Lane, B: Lane>(data: &[u8], a: (A, &mut State), b: (B, &mut State)) {
     let (mut x, mut y) = (*a.1, *b.1);
     while !(a.0.step::<true>(data, &mut x)
@@ -893,6 +873,7 @@ fn two<A: Lane, B: Lane>(data: &[u8], a: (A, &mut State), b: (B, &mut State)) {
 }
 
 #[inline(never)]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,bmi1,bmi2,lzcnt"))]
 fn three<A: Lane, B: Lane, C: Lane>(
     data: &[u8], a: (A, &mut State), b: (B, &mut State), c: (C, &mut State)
 ) {
@@ -915,16 +896,20 @@ pub(crate) fn run(data: &[u8], mut lanes: [Option<Any>; LANES]) {
         Some(F(..)) => 1,
         None => 2
     });
-    match lanes {
-        [Some(R(a, x)), Some(R(b, y)), Some(R(c, z))] => three(data, (a, x), (b, y), (c, z)),
-        [Some(R(a, x)), Some(R(b, y)), Some(F(c, z))] => three(data, (a, x), (b, y), (c, z)),
-        [Some(R(a, x)), Some(F(b, y)), Some(F(c, z))] => three(data, (a, x), (b, y), (c, z)),
-        [Some(F(a, x)), Some(F(b, y)), Some(F(c, z))] => three(data, (a, x), (b, y), (c, z)),
-        [Some(R(a, x)), Some(R(b, y)), None] => two(data, (a, x), (b, y)),
-        [Some(R(a, x)), Some(F(b, y)), None] => two(data, (a, x), (b, y)),
-        [Some(F(a, x)), Some(F(b, y)), None] => two(data, (a, x), (b, y)),
-        [Some(R(a, x)), None, None] => one(data, (a, x)),
-        [Some(F(a, x)), None, None] => one(data, (a, x)),
-        _ => {}
+    // SAFETY: the processor as in `Lists::fill`.
+    #[allow(unused_unsafe)]
+    unsafe {
+        match lanes {
+            [Some(R(a, x)), Some(R(b, y)), Some(R(c, z))] => three(data, (a, x), (b, y), (c, z)),
+            [Some(R(a, x)), Some(R(b, y)), Some(F(c, z))] => three(data, (a, x), (b, y), (c, z)),
+            [Some(R(a, x)), Some(F(b, y)), Some(F(c, z))] => three(data, (a, x), (b, y), (c, z)),
+            [Some(F(a, x)), Some(F(b, y)), Some(F(c, z))] => three(data, (a, x), (b, y), (c, z)),
+            [Some(R(a, x)), Some(R(b, y)), None] => two(data, (a, x), (b, y)),
+            [Some(R(a, x)), Some(F(b, y)), None] => two(data, (a, x), (b, y)),
+            [Some(F(a, x)), Some(F(b, y)), None] => two(data, (a, x), (b, y)),
+            [Some(R(a, x)), None, None] => one(data, (a, x)),
+            [Some(F(a, x)), None, None] => one(data, (a, x)),
+            _ => {}
+        }
     }
 }

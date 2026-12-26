@@ -1,7 +1,7 @@
 """A pipeline that starts with a crop decodes no more of a JPEG than the crop
-reads, on Apple silicon: the rows of blocks down to its last, and of those only
-the blocks it shows are made into pixels (that nothing else is held is counted in
-Rust, ``a_leading_crop_of_a_jpeg_is_decoded_alone``).
+reads, on Apple silicon and x86-64: the rows of blocks down to its last, and of
+those only the blocks it shows are made into pixels (that nothing else is held is
+counted in Rust, ``a_leading_crop_of_a_jpeg_is_decoded_alone``).
 
 Whatever is left out, a row gives what it gives with the image decoded in full:
 the same pixels, the same null or the same refusal. The reference is the same

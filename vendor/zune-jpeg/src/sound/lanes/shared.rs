@@ -170,7 +170,7 @@ fn decode_stretch(
     stretch.starts.extend(lane.starts(bytes.start * 8, lane.block()));
     let blocks = 0..lane.block();
     stretch.blocks.try_reserve(bytes.len() * SHARE / share.max(1) * 9 / 8).ok()?;
-    stretch.blocks.extend_from_slice(&lane.values.as_chunks().0[blocks.clone()]);
+    stretch.blocks.extend_from_slice(&lane.blocks()[blocks.clone()]);
     let start = (lane.reader.bit(), blocks.end % tables.mcu.len());
     decode_on(stretch, start, data, tables, lanes, bytes.end, share, left)
 }
@@ -215,7 +215,7 @@ fn decode_on(
         let new = scan.ready.iter().map(|ready| ready.blocks.len()).sum();
         left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(new)).ok()?;
         for ready in scan.ready.drain(..) {
-            let values = scan.lanes[ready.lane].values.as_chunks().0;
+            let values = scan.lanes[ready.lane].blocks();
             extend(&mut stretch.blocks, &values[ready.blocks])?;
         }
     }
@@ -270,7 +270,7 @@ fn join(
         if lane.damaged > from {
             return Err(Unsound);
         }
-        let blocks = lane.values.as_chunks().0[from..lane.block()].to_vec();
+        let blocks = lane.blocks()[from..lane.block()].to_vec();
         let first = number;
         number += blocks.len();
         runs.push(Run { first, skipped: 0, blocks });

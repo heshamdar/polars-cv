@@ -23,7 +23,9 @@
 //! **What it takes.** A scan that is all there: as many blocks as the image has,
 //! ending in the last byte before the end of image marker, with no marker before
 //! that but restart markers where they belong. Anything else is [`Unsound`], and
-//! the caller decodes the file as the release does. No code here is unsafe.
+//! the caller decodes the file as the release does. What is unsafe here is x86-64's:
+//! the calls of loops that are built for BMI2, whose shifts take a third of the
+//! others' time, a table entry read as its bytes, and a search for a marker.
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -39,13 +41,16 @@ mod shared;
 
 pub(crate) use shared::{collect, Stored};
 
-/// Parts of the scan decoded at a time.
-const LANES: usize = 5;
+/// Parts of the scan decoded at a time. An x86-64 core has half as many registers as
+/// an ARM one: the state of more than three lanes it would mostly keep in memory.
+const LANES: usize = if cfg!(target_arch = "x86_64") { 3 } else { 5 };
 /// Bits a lookup is made with.
 const LOOKAHEAD: u32 = 11;
 const ENTRIES: usize = 1 << LOOKAHEAD;
-/// Blocks each lane is given to decode at a time, about.
-const SHARE: usize = 800;
+/// Blocks each lane is given to decode at a time, about. On x86-64 they are fewer, as two
+/// threads share the second-level cache of a core: with 800 a decode is 1% faster on one
+/// core, and up to 6% slower where both threads work and other steps want the cache too.
+const SHARE: usize = if cfg!(target_arch = "x86_64") { 400 } else { 800 };
 /// Blocks after which a lane is stopped: its part can hold more than the others.
 const MOST_BLOCKS: usize = 2048;
 /// Blocks a lane has room for. A power of two, so that no index into its values
@@ -59,8 +64,11 @@ const SMALLEST_PART: usize = 320;
 /// past its stop when it does stop, and any block it is in then is one of the
 /// scan's: only the end of the last byte is not.
 const TAIL: usize = 16;
+/// Values before the first block's, for the same: a line of the cache on x86-64, where a
+/// place comes one too high ([`Found::second_at`]).
+const FRONT: usize = if cfg!(target_arch = "x86_64") { 32 } else { 0 };
 /// Values past the last block's: with them no index into the values needs a check.
-const SPILL: usize = 32;
+const SPILL: usize = if cfg!(target_arch = "x86_64") { 256 } else { 32 };
 
 /// The scan is not one the lanes can answer for: it is damaged, or holds
 /// something a sound photo does not.
@@ -82,7 +90,18 @@ pub(crate) struct Unsound;
 ///   its first bit says;
 /// - 7 at 57: a mask for the place, its sign bit first: all ones, or six zeros,
 ///   which take the place to the next block.
+///
+/// On x86-64 each field has bytes of its own ([`Found`]). So there how far the place
+/// moves is at 24, where the second value goes is not said, and the mask is at 56.
 type Entry = u64;
+
+#[cfg(not(target_arch = "x86_64"))]
+const ADVANCE: u32 = 25;
+#[cfg(target_arch = "x86_64")]
+const ADVANCE: u32 = 24;
+/// The place of the mask, and the mask where the block ends.
+const MASK: u32 = 32 + ADVANCE;
+const ENDS: u64 = u64::MAX << MASK & u64::MAX << (MASK + 6);
 
 const fn entry(
     length: u32, first: u32, at: u32, second_at: u32, advance: u32, ends: bool, second: i32,
@@ -91,11 +110,123 @@ const fn entry(
     length as u64
         | ((64 - first) as u64) << 8
         | (at as u64) << 16
-        | (second_at as u64) << 20
-        | (advance as u64) << 25
+        | second_place(second_at as u64)
+        | (advance as u64) << ADVANCE
         | (second as u8 as u64) << 32
         | (add as u16 as u64) << 40
-        | (if ends { 0x40_u64 } else { 0x7f }) << 57
+        | if ends { ENDS } else { u64::MAX << MASK }
+}
+
+/// The field that says where the second value goes.
+const fn second_place(at: u64) -> u64 {
+    if cfg!(target_arch = "x86_64") { 0 } else { at << 20 }
+}
+
+/// An entry that was looked up.
+///
+/// An ARM core has it in a register, and takes a field out of that with one instruction.
+#[cfg(not(target_arch = "x86_64"))]
+#[derive(Clone, Copy)]
+struct Found(Entry);
+
+#[cfg(not(target_arch = "x86_64"))]
+impl Found {
+    #[inline(always)]
+    fn of(entry: &Entry) -> Found {
+        Found(*entry)
+    }
+
+    /// Shifts take the lowest six bits.
+    #[inline(always)]
+    fn length(self) -> u64 {
+        self.0 & 63
+    }
+
+    #[inline(always)]
+    fn past_first(self) -> u64 {
+        self.0 >> 8 & 63
+    }
+
+    #[inline(always)]
+    fn at(self) -> usize {
+        (self.0 >> 16 & 15) as usize
+    }
+
+    #[inline(always)]
+    fn second_at(self) -> usize {
+        (self.0 >> 20 & 31) as usize
+    }
+
+    #[inline(always)]
+    fn second(self) -> i16 {
+        (self.0 >> 32) as i8 as i16
+    }
+
+    #[inline(always)]
+    fn add(self) -> u64 {
+        self.0 >> 40
+    }
+
+    /// The place after the entry's symbols.
+    #[inline(always)]
+    fn moved(self, place: usize) -> usize {
+        (place + (self.0 >> 25 & 127) as usize) & (self.0 as i64 >> 57) as usize
+    }
+}
+
+/// An entry that was looked up.
+///
+/// An x86-64 core takes two or three instructions to have a field out of a register, and
+/// one to load it: so it is left in memory.
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy)]
+struct Found<'e>(&'e [u8; 8]);
+
+#[cfg(target_arch = "x86_64")]
+impl<'e> Found<'e> {
+    #[inline(always)]
+    fn of(entry: &'e Entry) -> Found<'e> {
+        // SAFETY: a `u64` is eight bytes, any of which is a `u8`.
+        Found(unsafe { &*core::ptr::from_ref(entry).cast() })
+    }
+
+    #[inline(always)]
+    fn length(self) -> u64 {
+        u64::from(self.0[0]) & 63
+    }
+
+    #[inline(always)]
+    fn past_first(self) -> u64 {
+        u64::from(self.0[1]) & 63
+    }
+
+    #[inline(always)]
+    fn at(self) -> usize {
+        self.0[2].into()
+    }
+
+    /// The last place that the symbols move on by. If the block ends with them that is
+    /// one of the next block, where nothing is written yet, and the second value is 0.
+    #[inline(always)]
+    fn second_at(self) -> usize {
+        usize::from(self.0[3]).wrapping_sub(1)
+    }
+
+    #[inline(always)]
+    fn second(self) -> i16 {
+        (self.0[4] as i8).into()
+    }
+
+    #[inline(always)]
+    fn add(self) -> u64 {
+        u16::from_le_bytes([self.0[5], self.0[6]]).into()
+    }
+
+    /// The place after the entry's symbols.
+    #[inline(always)]
+    fn moved(self, place: usize) -> usize {
+        (place + usize::from(self.0[3])) & self.0[7] as i8 as usize
+    }
 }
 
 /// Bits no entry holds: a long code, one whose sign is out of sight, or no code
@@ -145,11 +276,12 @@ fn seconds(ac: &Codes) -> [u64; 2 << MOST_LEFT] {
         let seconds = seconds[(1 << MOST_LEFT) + (at >> 1)..].chunks_exact_mut(same);
         for (magnitude, seconds) in (0..1 << size).zip(seconds) {
             let add = if size == 0 {
-                u64::from(length) | 64 << 25 | 0x41 << 57
+                // The mask's ones and this are the mask of an end, and a carry.
+                u64::from(length) | 64 << ADVANCE | (ENDS >> MASK | 1) << MASK
             } else {
                 let below = if magnitude < 1 << (size - 1) { (1 << size) - 1 } else { 0 };
                 let (value, on) = ((magnitude - below) as u8, u64::from(run + 1));
-                u64::from(all) | on << 20 | on << 25 | u64::from(value) << 32
+                u64::from(all) | second_place(on) | on << ADVANCE | u64::from(value) << 32
             };
             seconds.fill(add);
         }
@@ -360,17 +492,20 @@ macro_rules! step {
         $tables:expr, $order:expr, $record:expr, $bits:ident, $from:ident, $place:ident,
         $entries:ident, $damaged:ident, $values:expr, $after:expr
     ) => {
-        let mut entry = $entries[($bits >> (64 - LOOKAHEAD)) as usize];
-        let mut next = moved($place, entry);
+        let other;
+        let entry = &$entries[($bits >> (64 - LOOKAHEAD)) as usize];
+        let mut found = Found::of(entry);
+        let mut next = found.moved($place);
         if (next.wrapping_sub(1) ^ $place) & 64 != 0 {
-            entry = $tables.rare($bits, $place, entry, &mut $damaged);
-            next = moved($place, entry);
+            other = $tables.rare($bits, $place, *entry, &mut $damaged);
+            found = Found::of(&other);
+            next = found.moved($place);
         }
-        let at = $place & (ROOM * 64 - 1);
-        $values[at + (entry >> 20 & 31) as usize] = (entry >> 32) as i8 as i16;
-        $values[at + (entry >> 16 & 15) as usize] =
-            ($bits >> (entry >> 8 & 63)).wrapping_add(entry >> 40) as i16;
-        $bits <<= entry & 63;
+        let at = FRONT + ($place & (ROOM * 64 - 1));
+        $values[at.wrapping_add(found.second_at())] = found.second();
+        $values[at + found.at()] =
+            ($bits >> found.past_first()).wrapping_add(found.add()) as i16;
+        $bits <<= found.length();
         let block = $place >> 6 & (ROOM - 1);
         if $record {
             $after[block] = Reader { bits: $bits, from: $from };
@@ -379,12 +514,6 @@ macro_rules! step {
         $entries = if next % 64 == 0 { follow.after } else { follow.same };
         $place = next;
     };
-}
-
-/// The place after an entry's symbols.
-#[inline(always)]
-fn moved(place: usize, entry: Entry) -> usize {
-    (place + (entry >> 25 & 127) as usize) & (entry as i64 >> 57) as usize
 }
 
 pub(crate) struct Lane {
@@ -397,7 +526,7 @@ pub(crate) struct Lane {
     stop: usize,
     /// 64 to a block, in the file's (zigzag) order, a DC value being the
     /// difference to the one before.
-    values: Box<[i16; ROOM * 64 + SPILL]>,
+    values: Box<[i16; FRONT + ROOM * 64 + SPILL]>,
     /// Where the block after each of its first [`KEPT`] blocks starts.
     after: Box<[Reader; ROOM]>
 }
@@ -405,7 +534,7 @@ pub(crate) struct Lane {
 impl Lane {
     fn new() -> Lane {
         let reader = Reader::default();
-        let values = heap(alloc::vec![0; ROOM * 64 + SPILL]);
+        let values = heap(alloc::vec![0; FRONT + ROOM * 64 + SPILL]);
         let after = heap(alloc::vec![reader; ROOM]);
         Lane { reader, place: 0, damaged: 0, stop: 0, values, after }
     }
@@ -414,9 +543,14 @@ impl Lane {
         self.place / 64
     }
 
+    /// The values of the blocks it has room for.
+    fn blocks(&self) -> &[[i16; 64]] {
+        self.values[FRONT..].as_chunks().0
+    }
+
     /// Clear what the last blocks wrote, and go to the start of block `block`.
     fn clear(&mut self, block: usize) {
-        self.values[..self.place.next_multiple_of(64) + SPILL].fill(0);
+        self.values[..FRONT + self.place.next_multiple_of(64) + SPILL].fill(0);
         self.place = block * 64;
         self.damaged = 0;
         self.stop = 0;
@@ -503,6 +637,7 @@ macro_rules! lanes {
     ($name:ident, $n:literal: $($lane:ident $bits:ident $from:ident $place:ident $entries:ident
         $damaged:ident $data:ident $values:ident $after:ident),+) => {
         #[inline(never)]
+        #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,bmi1,bmi2,lzcnt"))]
         fn $name<const RECORD: bool>(
             data: &[u8], tables: &Tables, lanes: [&mut Lane; $n], kept: usize
         ) {
@@ -551,8 +686,10 @@ macro_rules! lanes {
 lanes!(one, 1: a ab af ap ae ad aa av ar);
 lanes!(two, 2: a ab af ap ae ad aa av ar, b bb bf bp be bd ba bv br);
 lanes!(three, 3: a ab af ap ae ad aa av ar, b bb bf bp be bd ba bv br, c cb cf cp ce cd ca cv cr);
+#[cfg(not(target_arch = "x86_64"))]
 lanes!(four, 4: a ab af ap ae ad aa av ar, b bb bf bp be bd ba bv br, c cb cf cp ce cd ca cv cr,
     d db df dp de dd da dv dr);
+#[cfg(not(target_arch = "x86_64"))]
 lanes!(five, 5: a ab af ap ae ad aa av ar, b bb bf bp be bd ba bv br, c cb cf cp ce cd ca cv cr,
     d db df dp de dd da dv dr, e eb ef ep ee ed ea ev er);
 
@@ -570,9 +707,14 @@ fn run(data: &[u8], tables: &Tables, lanes: &mut [Lane], kept: usize) -> bool {
         ($($lanes:ident)+) => {
             $(going = match going.try_into() {
                 Ok(lanes) => {
-                    match record {
-                        true => $lanes::<true>(data, tables, lanes, kept),
-                        false => $lanes::<false>(data, tables, lanes, kept)
+                    // SAFETY: the processor has what they are built for, or
+                    // `decode_sound` would not go on. (On ARM they are not unsafe.)
+                    #[allow(unused_unsafe)]
+                    unsafe {
+                        match record {
+                            true => $lanes::<true>(data, tables, lanes, kept),
+                            false => $lanes::<false>(data, tables, lanes, kept)
+                        }
                     }
                     return true;
                 }
@@ -580,7 +722,9 @@ fn run(data: &[u8], tables: &Tables, lanes: &mut [Lane], kept: usize) -> bool {
             };)+
         };
     }
-    run!(five four three two one);
+    #[cfg(not(target_arch = "x86_64"))]
+    run!(five four);
+    run!(three two one);
     false
 }
 
@@ -732,6 +876,22 @@ fn unstuff_into(bytes: &[u8], out: &mut [u8]) -> (usize, usize) {
 }
 
 /// Where the first 0xFF is.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn first_ff(bytes: &[u8; 32]) -> Option<usize> {
+    use core::arch::x86_64::*;
+    let (low, high) = bytes.split_at(16);
+    // SAFETY: SSE2 is part of the target, and sixteen bytes are read of either half.
+    let found = |half: &[u8]| unsafe {
+        let half = _mm_loadu_si128(half.as_ptr().cast());
+        _mm_movemask_epi8(_mm_cmpeq_epi8(half, _mm_set1_epi8(-1))) as u32
+    };
+    let found = found(low) | found(high) << 16;
+    (found != 0).then(|| found.trailing_zeros() as usize)
+}
+
+/// Where the first 0xFF is.
+#[cfg(not(target_arch = "x86_64"))]
 fn first_ff(bytes: &[u8; 32]) -> Option<usize> {
     // Most often there is none, and all are looked at together.
     if bytes.iter().fold(0, |most, &byte| byte.max(most)) < 0xff {
@@ -819,7 +979,7 @@ impl Source for Scan<'_> {
         let Ready { lane, blocks, restart } = &mut self.ready[0];
         let taken = blocks.start..blocks.end.min(blocks.start + most);
         blocks.start = taken.end;
-        let values = &self.lanes[*lane].values.as_chunks().0[taken];
+        let values = &self.lanes[*lane].blocks()[taken];
         Some(Blocks { values, restart: core::mem::take(restart) })
     }
 }

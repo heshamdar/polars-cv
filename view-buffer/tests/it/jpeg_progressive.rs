@@ -5,11 +5,13 @@
 //! or there are none and the decoder is as if it had not been asked. The files
 //! are written coefficient by coefficient, with random scan scripts: bands and
 //! bits split up in any way that a file may have.
-#![cfg(target_arch = "aarch64")]
+#![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 
 use std::ops::Range;
 
-use crate::jpeg_sound::{check, damage, is_sound, outputs, Bits, Kind, Table, ORDINARY};
+use crate::jpeg_sound::{
+    check, damage, has_kernels, is_sound, outputs, Bits, Kind, Table, ORDINARY,
+};
 use crate::random::Random;
 
 /// What a scan is made of.
@@ -411,6 +413,9 @@ fn random_file(random: &mut Random, kind: &Kind) -> File {
 
 #[test]
 fn a_sound_progressive_file_has_the_pixels_of_decode() {
+    if !has_kernels() {
+        return;
+    }
     let mut random = Random(11);
     for at in 0..100 {
         let bytes = random_file(&mut random, &ORDINARY).write(&mut random);
@@ -424,6 +429,9 @@ fn a_sound_progressive_file_has_the_pixels_of_decode() {
 /// Values the 16-bit transform cannot take, and DC values that overflow.
 #[test]
 fn extreme_values_of_a_progressive_file_have_the_pixels_of_decode() {
+    if !has_kernels() {
+        return;
+    }
     let mut random = Random(12);
     let mut sound = [0, 0];
     for at in 0..100 {
@@ -442,6 +450,9 @@ fn extreme_values_of_a_progressive_file_have_the_pixels_of_decode() {
 /// A run past the end of a band is no more than the end of its block to `decode`.
 #[test]
 fn a_run_past_its_band_has_the_pixels_of_decode_or_is_left_to_it() {
+    if !has_kernels() {
+        return;
+    }
     let mut random = Random(15);
     for at in 0..200 {
         let mut file = random_file(&mut random, &ORDINARY);
@@ -454,6 +465,9 @@ fn a_run_past_its_band_has_the_pixels_of_decode_or_is_left_to_it() {
 /// `decode` takes a hundred scans: here one a coefficient, and some refined.
 #[test]
 fn a_progressive_file_has_as_many_scans_as_decode_takes() {
+    if !has_kernels() {
+        return;
+    }
     let mut random = Random(16);
     let gray = |random: &mut Random| loop {
         let file = random_file(random, &ORDINARY);
@@ -511,6 +525,9 @@ fn an_incomplete_progressive_file_is_left_to_decode() {
 
 #[test]
 fn a_damaged_progressive_file_has_the_pixels_of_decode_or_is_left_to_it() {
+    if !has_kernels() {
+        return;
+    }
     let mut random = Random(14);
     let (mut sound, mut windows) = (0, 0);
     for _ in 0..40 {

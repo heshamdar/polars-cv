@@ -272,12 +272,24 @@ impl<'a> Jpeg<'a> {
 
     /// Whether [`decode_window`](Self::decode_window) gives anything on this
     /// machine.
-    pub const DECODES_WINDOWS: bool = cfg!(all(target_vendor = "apple", target_arch = "aarch64"));
+    pub fn decodes_windows() -> bool {
+        #[cfg(any(
+            all(target_vendor = "apple", target_arch = "aarch64"),
+            target_arch = "x86_64"
+        ))]
+        return zune_jpeg::has_sound_kernels();
+        #[cfg(not(any(
+            all(target_vendor = "apple", target_arch = "aarch64"),
+            target_arch = "x86_64"
+        )))]
+        false
+    }
 
     /// The part of [`decode_reduced`](Self::decode_reduced)'s image that is in
     /// `window`, rows and columns of it, and nothing else: `[h, w, C]`, in less
     /// time. `None` where only a decode of the whole image gives it (a damaged
-    /// file, an unusual one, any but Apple's processors), which `self` can be
+    /// file, an unusual one, a processor that [`decodes_windows`](Self::decodes_windows)
+    /// says cannot), which `self` can be
     /// asked for next.
     ///
     /// The pixels are those of the whole decode, and a file that gives them is
@@ -325,11 +337,11 @@ impl<'a> Jpeg<'a> {
         Some(2 * scaled + coefficients)
     }
 
-    /// The pixels `decode` gives, in half the time or less, of an undamaged file,
-    /// baseline or progressive: most photos (`vendor/zune-jpeg/src/sound.rs`).
-    /// `None` for any other. With a `window`, only the pixels in that. Its
-    /// kernels are ARM's, and it has been measured on Apple's cores alone, so
-    /// only there is it asked.
+    /// The pixels `decode` gives, in two thirds of the time or less, of an undamaged
+    /// file, baseline or progressive: most photos (`vendor/zune-jpeg/src/sound.rs`).
+    /// `None` for any other. With a `window`, only the pixels in that. It is asked
+    /// on x86-64 (where it needs AVX2 and says so itself) and on Apple's cores: on
+    /// other ARM cores it has not been measured.
     fn decode_sound(
         &mut self,
         window: Option<[Range<usize>; 2]>,
@@ -338,9 +350,15 @@ impl<'a> Jpeg<'a> {
         if self.left {
             return None;
         }
-        #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+        #[cfg(any(
+            all(target_vendor = "apple", target_arch = "aarch64"),
+            target_arch = "x86_64"
+        ))]
         let pixels = self.decoder.decode_sound(window, team);
-        #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
+        #[cfg(not(any(
+            all(target_vendor = "apple", target_arch = "aarch64"),
+            target_arch = "x86_64"
+        )))]
         let pixels = {
             let _ = (window, team);
             None
