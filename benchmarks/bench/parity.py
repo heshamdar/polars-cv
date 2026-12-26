@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -345,7 +346,11 @@ _tol(
     worst_image_mean_abs=12.5,
 )
 
-_TV = ("torchvision", "torchvision-mps") if workloads.HAS_MPS else ("torchvision",)
+_TV = (
+    "torchvision",
+    *(("torchvision-mps",) if workloads.HAS_MPS else ()),
+    *(tuple(workloads.CUDA) if workloads.cuda.HAS_CUDA else ()),
+)
 _tol(
     _TV,
     "w1",
@@ -366,7 +371,8 @@ _tol(
     worst_image_mean_abs=1.0,
 )
 _tol(
-    _TV[1:],
+    # What leaves its results on the GPU writes no files.
+    tuple(lib for lib in _TV[1:] if (lib, "w2") not in workloads.NOT_APPLICABLE),
     "w2",
     "libjpeg-turbo on both sides; the GPU resizes in float32 and rounds once, PIL "
     "after each pass, and the JPEG encode widens a difference of one level",
@@ -551,9 +557,36 @@ _tol(
 )
 
 
+#: Where a library is over a tolerance that stands, by the metric and how far it
+#: goes: the test expects just that, and shows it as an expected failure.
+OVER: dict[tuple[str, str], tuple[str, dict[str, float]]] = {
+    (lib, workload): (
+        (
+            "nvJPEG's pixels are not libjpeg-turbo's: 0.03 levels apart on average, "
+            "but up to 3, more than 2 in 0.003% of them; the CPU decode, which is the "
+            "default, is within the tolerance"
+        ),
+        {"max_abs": 3.0},
+    )
+    for lib in workloads.CUDA
+    for workload in ("prep", "w4")
+    if workloads.cuda.HAS_CUDA and workloads.cuda.decodes_on_gpu()
+}
+
+
+def is_over_as_expected(library: str, workload: str, diff: dict) -> str | None:
+    """Why ``diff`` is outside the tolerance, if ``OVER`` says it is, and it is in
+    nothing else and no further."""
+    if (library, workload) not in OVER:
+        return None
+    why, most = OVER[(library, workload)]
+    return why if not check(diff, TOLERANCES[(library, workload)] | most) else None
+
+
 def write_report(report: dict) -> Path:
     RESULTS.mkdir(parents=True, exist_ok=True)
-    path = RESULTS / "parity.json"
+    # A machine other than the README's keeps its own report.
+    path = Path(os.environ.get("BENCH_PARITY_REPORT", RESULTS / "parity.json"))
     existing = json.loads(path.read_text()) if path.exists() else {}
     existing.update(report)
     path.write_text(json.dumps(dict(sorted(existing.items())), indent=1) + "\n")

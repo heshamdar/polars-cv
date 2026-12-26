@@ -48,7 +48,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from bench import crops, curate, mps, prep
+from bench import crops, cuda, curate, mps, prep
 from bench.data import images_parquet
 
 WORKLOADS = ("w1", "w2", "w3", "w4", "prep", "curate", "crops")
@@ -74,6 +74,8 @@ LIBRARIES = (
     "opencv-threads",
     "torchvision",
     "torchvision-mps",
+    "torchvision-cuda",
+    "torchvision-cuda-resident",
     "daft",
     "hf-datasets",
 )
@@ -152,7 +154,9 @@ def _pcv_jpeg_params() -> dict:
     from polars_cv import Sink
 
     has_chroma = "chroma" in inspect.signature(Sink.jpeg).parameters
-    return {"quality": QUALITY, **({"chroma": "half"} if has_chroma else {})}
+    # "full" is the like-for-like run against 0.44.0 and earlier.
+    chroma = os.environ.get("BENCH_JPEG_CHROMA", "half")
+    return {"quality": QUALITY, **({"chroma": chroma} if has_chroma else {})}
 
 
 PCV_HAS_LINEAR_RESIZE = _pcv_has_linear_resize()
@@ -183,6 +187,28 @@ for _w in WORKLOADS:
         NOT_APPLICABLE[("torchvision-mps", _w)] = "Apple's GPU is in a Mac"
     elif ("torchvision", _w) in NOT_APPLICABLE:
         NOT_APPLICABLE[("torchvision-mps", _w)] = NOT_APPLICABLE[("torchvision", _w)]
+
+#: torchvision on an NVIDIA GPU (``bench/cuda.py``). ``resident`` leaves the
+#: results on the GPU: what a training job there would do, and not comparable with
+#: the other libraries, whose results are in main memory.
+CUDA = {"torchvision-cuda": False, "torchvision-cuda-resident": True}
+for _w in WORKLOADS:
+    for _lib in CUDA:
+        if not cuda.HAS_CUDA:
+            NOT_APPLICABLE[(_lib, _w)] = "no NVIDIA GPU here"
+        elif ("torchvision", _w) in NOT_APPLICABLE:
+            NOT_APPLICABLE[(_lib, _w)] = NOT_APPLICABLE[("torchvision", _w)]
+if cuda.HAS_CUDA:
+    NOT_APPLICABLE[("torchvision-cuda-resident", "w2")] = (
+        "w2's results are JPEG files, which are written in main memory"
+    )
+
+
+def _gpu(library: str) -> mps.Gpu | None:
+    """The GPU of a torchvision library that runs on one."""
+    if library in CUDA:
+        return cuda.gpu(resident=CUDA[library])
+    return mps.MPS if library == "torchvision-mps" else None
 
 
 class NotApplicable(Exception):
@@ -238,7 +264,9 @@ def _polars_cv_engine(library: str) -> Any:
     if not row_parallelism:
         polars_cv.set_row_parallelism(False)
     if engine == "streaming" and hasattr(polars_cv, "StreamingEngine"):
-        return polars_cv.StreamingEngine()
+        # Another size of morsel, to hold the default against.
+        rows = os.environ.get("BENCH_STREAMING_ROWS")
+        return polars_cv.StreamingEngine(**({"rows": int(rows)} if rows else {}))
     return engine
 
 
@@ -886,9 +914,9 @@ def prepare(
         return _per_image(library, CV_FNS, workload, source, manifest, threads)
     if library == "torchvision":
         return _torchvision(workload, source, manifest, threads)
-    if library == "torchvision-mps":
+    if gpu := _gpu(library):
         items = load_items(manifest, source)
-        return mps.job(workload, items, _params(manifest), threads)
+        return mps.job(workload, items, _params(manifest), threads, gpu)
     if library == "daft":
         return _daft(workload, source, manifest, threads)
     if library == "hf-datasets":
@@ -903,8 +931,8 @@ def _prep(library: str, source: str, m: pl.DataFrame, threads: int) -> Job:
         return prep.polars_cv_job(source, items, engine)
     if library == "torchvision":
         return prep.torchvision_job(source, items, threads)
-    if library == "torchvision-mps":
-        return mps.prep_job(source, items, threads)
+    if gpu := _gpu(library):
+        return mps.prep_job(source, items, threads, gpu)
     if library == "daft":
         return prep.daft_job(source, items, threads)
     if library == "hf-datasets":
@@ -934,8 +962,8 @@ def _crops(library: str, source: str, m: pl.DataFrame, threads: int) -> Job:
         return crops.per_image_job(fn, source, m, pool_map)
     if library == "torchvision":
         return crops.torchvision_job(source, m, threads)
-    if library == "torchvision-mps":
-        return mps.crops_job(source, m, threads)
+    if gpu := _gpu(library):
+        return mps.crops_job(source, m, threads, gpu)
     if library == "daft":
         return crops.daft_job(source, m, threads)
     if library == "hf-datasets":
@@ -980,6 +1008,13 @@ def _hash_int(v) -> int:
     return int.from_bytes(bytes(list(v)), "big")
 
 
+def _from_gpu(out: Any) -> Any:
+    """What a ``resident`` library left on the GPU, in main memory."""
+    if isinstance(out, (list, tuple)):
+        return type(out)(_from_gpu(x) for x in out)
+    return out.cpu().numpy() if getattr(out, "is_cuda", False) else out
+
+
 def to_common(workload: str, out) -> Any:
     """One representation per workload, whatever library produced it.
 
@@ -987,6 +1022,7 @@ def to_common(workload: str, out) -> Any:
     ``id, width, height, channels, hash`` (hash as an int) sorted by id, and
     the set of duplicate id groups. w4: a list of ``(H, W, C)`` uint8 arrays.
     """
+    out = _from_gpu(out)
     if workload == "w1":
         a = np.asarray(out)
         return a.reshape(a.shape[0], SIZE, SIZE)

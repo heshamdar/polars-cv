@@ -1,4 +1,4 @@
-"""torchvision on Apple's GPU (PyTorch's Metal backend, ``mps``).
+"""torchvision on a GPU: the jobs, and Apple's GPU (PyTorch's Metal backend, ``mps``).
 
 What a GPU can take over here is the pixel work after the decode. torchvision
 decodes JPEGs on the GPU only with CUDA, so on a Mac the CPU decodes, in a
@@ -9,13 +9,17 @@ float32, since their sizes differ and the Metal kernels are twice as fast on it
 as on uint8; what follows, and the copy back, takes a batch at a time.
 
 Every job ends with its result in main memory, as every other library's does.
+
+The jobs take the GPU they run on as a ``Gpu``: ``MPS`` here, and NVIDIA's in
+``bench/cuda.py``, whose images arrive another way.
 """
 
 from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -45,22 +49,85 @@ def _read(item: Any) -> torch.Tensor:
     return tio.decode_image(data, mode=tio.ImageReadMode.RGB)
 
 
-def _batches(pool: ThreadPoolExecutor, items: list) -> Iterator[list[torch.Tensor]]:
-    """The decoded images on the GPU, in float32, ``BATCH`` at a time."""
-    starts = iter(range(0, len(items), BATCH))
+def read_ahead(
+    pool: ThreadPoolExecutor, items: list, size: int, read: Callable[[Any], Any]
+) -> Iterator[list[Future]]:
+    """Futures of ``read`` of every item, ``size`` at a time, ``AHEAD`` batches
+    ahead."""
+    starts = iter(range(0, len(items), size))
     waiting: deque = deque()
     while True:
         while len(waiting) < AHEAD and (s := next(starts, None)) is not None:
-            waiting.append([pool.submit(_read, x) for x in items[s : s + BATCH]])
+            waiting.append([pool.submit(read, x) for x in items[s : s + size]])
         if not waiting:
             return
-        yield [f.result().to("mps").float() for f in waiting.popleft()]
+        yield waiting.popleft()
 
 
-def _run(batch: Callable[[list, int], Any], items: list, threads: int) -> list:
+def decoded_on_cpu(
+    pool: ThreadPoolExecutor, items: list, gpu: Gpu
+) -> Iterator[list[torch.Tensor]]:
+    """The images, decoded by the CPU, on the GPU in float32, a batch at a time."""
+    for images in read_ahead(pool, items, gpu.batch, _read):
+        yield [f.result().to(gpu.device).float() for f in images]
+
+
+@dataclass
+class Gpu:
+    """The GPU a job runs on."""
+
+    device: str
+    #: ``(pool, items, gpu)`` to the decoded images on the GPU, in float32,
+    #: ``batch`` at a time.
+    batches: Callable[[ThreadPoolExecutor, list, Any], Iterator[list[torch.Tensor]]]
+    batch: int = BATCH
+    #: w2's thumbnails, uint8 on the GPU, to JPEG files there; the CPU encodes
+    #: them if this is ``None``.
+    encode: Callable[[list[torch.Tensor], int], list[bytes]] | None = None
+    #: Leave the results on the GPU, as for a model there. A figure of its own:
+    #: every library's job ends in main memory.
+    resident: bool = False
+
+    def expect(self, rows: int) -> None:
+        """``out`` is about to be given the parts of one array of ``rows``."""
+
+    def out(self, x: torch.Tensor) -> torch.Tensor:
+        """``x`` in main memory, once ``land`` returns."""
+        return x if self.resident else x.cpu()
+
+    def land(self) -> None:
+        """Wait for what ``out`` has on its way."""
+
+    def cat(self, parts: list[torch.Tensor]) -> torch.Tensor:
+        import torch
+
+        return torch.cat(parts)
+
+    def done(self, x: torch.Tensor) -> Any:
+        """The job's array; on the GPU, once the GPU has made it."""
+        if not self.resident:
+            return x.numpy()
+        self.synchronize()
+        return x
+
+    def synchronize(self) -> None:
+        import torch
+
+        getattr(torch, self.device.split(":")[0]).synchronize()
+
+
+MPS = Gpu("mps", decoded_on_cpu)
+
+
+def _run(
+    batch: Callable[[list, int], Any], items: list, threads: int, gpu: Gpu
+) -> list:
     """``batch(images, number of the first)`` of every batch."""
     with ThreadPoolExecutor(threads) as pool:
-        return [batch(b, i * BATCH) for i, b in enumerate(_batches(pool, items))]
+        batches = enumerate(gpu.batches(pool, items, gpu))
+        done = [batch(b, i * gpu.batch) for i, b in batches]
+    gpu.land()
+    return done
 
 
 def _u8(x: torch.Tensor) -> torch.Tensor:
@@ -69,16 +136,16 @@ def _u8(x: torch.Tensor) -> torch.Tensor:
     return x.round_().clamp_(0, 255).to(torch.uint8)
 
 
-def _to_cpu(images: list[torch.Tensor]) -> list[torch.Tensor]:
-    """Images of any sizes, in one copy."""
+def _to_cpu(images: list[torch.Tensor], gpu: Gpu) -> list[torch.Tensor]:
+    """Images of any sizes, in one copy (``Gpu.out``)."""
     import torch
 
-    flat = torch.cat([x.flatten() for x in images]).cpu()
+    flat = gpu.out(torch.cat([x.flatten() for x in images]))
     parts = flat.split([x.numel() for x in images])
     return [p.view(x.shape) for p, x in zip(parts, images, strict=True)]
 
 
-def prep_job(source: str, items: list | Path, threads: int) -> prep.Job:
+def prep_job(source: str, items: list | Path, threads: int, gpu: Gpu = MPS) -> prep.Job:
     import torch
     from torchvision.transforms.v2 import functional as F
 
@@ -87,16 +154,17 @@ def prep_job(source: str, items: list | Path, threads: int) -> prep.Job:
             F.center_crop(F.resize(x, prep.RESIZE, antialias=True), prep.CROP)
             for x in images
         ]
-        return F.normalize(torch.stack(x) / 255, prep.MEAN, prep.STD).cpu()
+        return gpu.out(F.normalize(torch.stack(x) / 255, prep.MEAN, prep.STD))
 
     def job() -> np.ndarray:
         data = prep.read_parquet_images(items) if source == "parquet" else items
-        return torch.cat(_run(batch, data, threads)).numpy()
+        gpu.expect(len(data))
+        return gpu.done(gpu.cat(_run(batch, data, threads, gpu)))
 
     return job
 
 
-def crops_job(source: str, m: pl.DataFrame, threads: int) -> crops.Job:
+def crops_job(source: str, m: pl.DataFrame, threads: int, gpu: Gpu = MPS) -> crops.Job:
     import torch
     from torchvision.transforms.v2 import functional as F
 
@@ -108,22 +176,30 @@ def crops_job(source: str, m: pl.DataFrame, threads: int) -> crops.Job:
     labels = m["category_id"].to_numpy()
     size = [crops.SIZE, crops.SIZE]
 
-    def cut(batch: list[torch.Tensor], start: int) -> np.ndarray:
+    def cut(batch: list[torch.Tensor], start: int) -> torch.Tensor:
         out = [
             F.resized_crop(x, y0, x0, y1 - y0, x1 - x0, size, antialias=True)
             for x, own in zip(batch, boxes[start:], strict=False)
             for x0, y0, x1, y1 in own
         ]
-        return _u8(torch.stack(out)).permute(0, 2, 3, 1).cpu().numpy()
+        return gpu.out(_u8(torch.stack(out)).permute(0, 2, 3, 1))
 
     def job() -> tuple[np.ndarray, np.ndarray]:
-        flat = [c for part in _run(cut, items, threads) for c in part]
+        parts = _run(cut, items, threads, gpu)
+        if gpu.resident:
+            out = torch.empty((m.height, *parts[0].shape[1:]), dtype=torch.uint8)
+            out = out.to(gpu.device)
+            out[torch.tensor(rows, device=gpu.device)] = torch.cat(parts)
+            return gpu.done(out), labels.copy()
+        flat = [c for part in parts for c in part.numpy()]
         return crops._gather(rows, flat, m.height), labels.copy()
 
     return job
 
 
-def job(workload: str, items: list, params: list, threads: int) -> Callable[[], Any]:
+def job(
+    workload: str, items: list, params: list, threads: int, gpu: Gpu = MPS
+) -> Callable[[], Any]:
     """w1, w2 and w4."""
     import torch
     import torchvision.io as tio
@@ -135,9 +211,13 @@ def job(workload: str, items: list, params: list, threads: int) -> Callable[[], 
 
         def small(images: list[torch.Tensor], _: int) -> torch.Tensor:
             x = [F.resize(x, [SIZE, SIZE], antialias=True) for x in images]
-            return F.rgb_to_grayscale(_u8(torch.stack(x))).cpu()
+            return gpu.out(F.rgb_to_grayscale(_u8(torch.stack(x))))
 
-        return lambda: torch.cat(_run(small, items, threads)).numpy()
+        def w1() -> np.ndarray:
+            gpu.expect(len(items))
+            return gpu.done(gpu.cat(_run(small, items, threads, gpu)))
+
+        return w1
 
     if workload == "w2":
 
@@ -152,14 +232,20 @@ def job(workload: str, items: list, params: list, threads: int) -> Callable[[], 
             return tio.encode_jpeg(x, quality=QUALITY).numpy().tobytes()
 
         def w2() -> list[bytes]:
-            # The CPU encodes too.
+            # The CPU encodes too, unless the GPU can.
             with ThreadPoolExecutor(threads) as pool:
 
                 def batch(images: list[torch.Tensor], _: int) -> list:
-                    small = _to_cpu([thumb(x) for x in images])
+                    small = [thumb(x) for x in images]
+                    if gpu.encode is not None:
+                        return gpu.encode(small, QUALITY)
+                    small = _to_cpu(small, gpu)
+                    gpu.land()
                     return [pool.submit(encode, x) for x in small]
 
-                done = _run(batch, items, threads)
+                done = _run(batch, items, threads, gpu)
+                if gpu.encode is not None:
+                    return [b for part in done for b in part]
                 return [f.result() for futures in done for f in futures]
 
         return w2
@@ -173,8 +259,15 @@ def job(workload: str, items: list, params: list, threads: int) -> Callable[[], 
                     images, params[start:], strict=False
                 )
             ]
-            return [x.numpy() for x in _to_cpu([_u8(x).permute(1, 2, 0) for x in out])]
+            out = [_u8(x).permute(1, 2, 0) for x in out]
+            return out if gpu.resident else [x.numpy() for x in _to_cpu(out, gpu)]
 
-        return lambda: [x for part in _run(cut, items, threads) for x in part]
+        def w4() -> list[np.ndarray]:
+            parts = _run(cut, items, threads, gpu)
+            if gpu.resident:
+                gpu.synchronize()
+            return [x for part in parts for x in part]
+
+        return w4
 
     raise ValueError(workload)
