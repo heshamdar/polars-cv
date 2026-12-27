@@ -119,6 +119,19 @@ def test_a_malformed_exif_block_reads_as_no_tag(exif: bytes) -> None:
     assert _info(data)["orientation"] is None
 
 
+@pytest.mark.parametrize("tag", TAGS)
+def test_a_webp_block_that_begins_as_in_a_jpeg_is_read(tag: int) -> None:
+    """libvips and sharp write it with the name of a JPEG's segment in front."""
+    data = _encode("WEBP", tag)
+    at = data.index(b"EXIF") + 4
+    block = b"Exif\x00\x00" + data[at + 4 :]
+    body = data[8:at] + len(block).to_bytes(4, "little") + block
+    named = b"RIFF" + len(body).to_bytes(4, "little") + body
+    pil = ImageOps.exif_transpose(Image.open(io.BytesIO(named)))
+    assert np.array_equal(_decode(named, orientation="exif"), np.asarray(pil))
+    assert _info(named)["orientation"] == tag
+
+
 @pytest.mark.parametrize("tag", [0, 9, 300])
 def test_a_tag_outside_one_to_eight_reads_as_no_tag(tag: int) -> None:
     data = _encode("JPEG", tag)
