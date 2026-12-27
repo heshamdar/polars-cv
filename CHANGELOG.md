@@ -105,7 +105,11 @@ is in the git history of this file.
 - A damaged WebP that claims an EXIF block of 4 GB no longer ends the process, in
   `image_info()` or with `source(orientation="exif")`, for lack of memory.
 - A damaged TIFF or OpenEXR file of a few hundred bytes that claims to be huge no
-  longer ends the process for lack of memory.
+  longer ends the process for lack of memory. Nor does an icon whose colour
+  profile unpacks to gigabytes.
+- A PNG with a damaged palette gives a decode error, which `source(on_error="null")`
+  makes a null. It failed the whole query even then. Its `width()`, `image_info()` and
+  the like are null.
 - A TIFF whose JPEG strips or tiles are not as wide as it says is refused; it decoded
   to a skewed picture.
 - `image_info()` of a path or URL no longer misses the orientation of a WebP whose

@@ -10,6 +10,9 @@ vendored.
 
 None changes a pixel of a sound file. Of a damaged one
 
+- an indexed image whose palette ends within a colour is refused, where the release
+  panics;
+- a colour profile of over 16 MiB is left out, as one over the limits is;
 - what is wrong after the last pixel is not reported: the inflater gives the
   pixels first, and the release looks no further than the chunk they end in;
 - as many rows come out before the error, or more, but for a few files in 100,000
@@ -58,4 +61,16 @@ of both, and 1.2 million random images encoded to its files. Guarded by
 `view-buffer/tests/it/png_rows.rs`, `png_encode.rs` and the PNG tests of
 `polars-cv/tests`.
 
-Drop them when a release of `png` undoes filters several rows at a time.
+Two more changes are for damaged files, both in `src/decoder/stream.rs` and guarded by
+`view-buffer/tests/it/png_chunks.rs`:
+
+- **A palette that ends within a colour** (`parse_plte`): `create_rgba_palette` took
+  three bytes where one or two were left, a panic. In an image that is not indexed
+  nothing reads the palette, so such a one still decodes, as by libpng. Fixed upstream
+  for images of any kind (image-rs/image-png#682), but not released (#721).
+- **A colour profile** is inflated to 16 MiB at most (`parse_iccp_raw`), whatever the
+  limits. `image` 0.25 opens the PNG in an icon without any (image-rs/image#3078, fixed
+  but not released), and 4 MB can inflate to 4 GB. Nothing here reads the profile.
+
+Drop them when a release of `png` undoes filters several rows at a time; the check of
+the palette with its next release, and the limit on the profile with `image`'s.

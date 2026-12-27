@@ -1364,6 +1364,14 @@ impl StreamingDecoder {
             Err(DecodingError::Format(
                 FormatErrorInner::DuplicateChunk { kind: chunk::PLTE }.into(),
             ))
+        } else if info.color_type == ColorType::Indexed
+            && self.current_chunk.raw_bytes.len() % 3 != 0
+        {
+            // Bytes that are no whole colour: `create_rgba_palette` would panic
+            // (polars-cv vendoring).
+            Err(DecodingError::Format(
+                FormatErrorInner::ChunkLengthWrong { kind: chunk::PLTE }.into(),
+            ))
         } else {
             info.palette = Some(Cow::Owned(self.current_chunk.raw_bytes.clone()));
             Ok(())
@@ -1812,7 +1820,10 @@ impl StreamingDecoder {
             }
         }
 
-        match fdeflate::decompress_to_vec_bounded(buf, self.limits.bytes) {
+        // A profile over this is left out, whatever the limits: `image` opens the PNG
+        // in an icon without any (polars-cv vendoring).
+        const MOST: usize = 16 << 20;
+        match fdeflate::decompress_to_vec_bounded(buf, self.limits.bytes.min(MOST)) {
             Ok(profile) => {
                 self.limits.reserve_bytes(profile.len())?;
                 info.icc_profile = Some(Cow::Owned(profile));

@@ -40,6 +40,7 @@ mod memory_effect_verification;
 mod morph_ref;
 mod nan_ordering;
 mod opt_config;
+mod png_chunks;
 mod png_decode_eval;
 mod png_encode;
 mod png_rows;
