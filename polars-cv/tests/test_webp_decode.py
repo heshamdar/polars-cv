@@ -181,3 +181,19 @@ def test_a_lossless_webp_with_back_references_of_58_bits_decodes() -> None:
     a file as corrupt. libwebp writes them for large pictures; ``generate.py`` beside
     this one wrote it by hand."""
     _assert_decodes_like_libwebp((_FIXTURES / "far_copies.webp").read_bytes())
+
+
+@plugin_required
+def test_a_blended_first_frame_is_as_stored() -> None:
+    """Every colour at every alpha but 0, blended over the empty canvas. A debug build,
+    which has the decoder's assertions, stopped at 255 with an alpha of 1."""
+    alpha, colour = np.mgrid[1:256, :256]
+    frame = np.stack([colour, colour, colour, alpha], axis=-1).astype(np.uint8)
+    first, second = Image.fromarray(frame), Image.fromarray(255 - frame)
+    buf = io.BytesIO()
+    first.save(buf, "WEBP", save_all=True, append_images=[second], lossless=True)
+    data = bytearray(buf.getvalue())
+    flags = data.index(b"ANMF") + 23
+    assert data[flags] == 2, "libwebp writes a first frame that replaces the canvas"
+    data[flags] = 0
+    _assert_decodes_like_libwebp(bytes(data))

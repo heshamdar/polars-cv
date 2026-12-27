@@ -20,7 +20,7 @@ fn blend_channel_nonpremult(
     let dst_channel = ((dst >> shift) & 0xff) as u8;
     let blend_unscaled =
         (u32::from(src_channel) * u32::from(src_a)) + (u32::from(dst_channel) * u32::from(dst_a));
-    debug_assert!(u64::from(blend_unscaled) < (1u64 << 32) / u64::from(scale));
+    debug_assert!(u64::from(blend_unscaled) * u64::from(scale) < 1u64 << 32);
     ((blend_unscaled * scale) >> channel_shift(3)) as u8
 }
 
