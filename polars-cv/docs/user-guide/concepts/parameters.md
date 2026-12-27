@@ -187,3 +187,23 @@ Some inputs fail the query under every policy, because they are a mistake in
 the query rather than in a row: a column of the wrong type (a `source("contour")`
 over a column that is not contours, say), or a literal parameter no row could
 use.
+
+### Memory limits
+
+No policy sees a process that runs out of memory, so what a row may ask for has a
+limit, and going over it is an error of that row:
+
+- **Decoded images:** 512 MiB of pixels, or 256 MiB of a TIFF's.
+- **An op's output that is larger than its input**, such as a `resize` to a larger size or
+  a `pad`: 512 MiB. The environment variable `POLARS_CV_MAX_OUTPUT_BYTES` sets another
+  number of bytes, or `none` for no limit. It also holds the number of lists that
+  `sink("list")` makes of an array without elements.
+- **Remote files:** 1 GiB each, or `POLARS_CV_MAX_REMOTE_BYTES`.
+
+These hold what comes out. Decoding or resizing a large image can take several times as
+much on the way. Rows are computed side by side, and a column holds all of them, so the
+memory for a query is a multiple of that.
+
+Where the system refuses memory (under `ulimit -v`, for instance) reading a file,
+`channels="rgb"` and the `list` and `array` sinks give an error. A container that goes over
+its limit is ended by the system instead.

@@ -107,6 +107,9 @@ is in the git history of this file.
 - A damaged TIFF, OpenEXR file or VIEW blob of a few hundred bytes that claims to be
   huge no longer ends the process for lack of memory. Nor does an icon whose colour
   profile unpacks to gigabytes.
+- `read_bytes()`, `source("file_path")`, `width()` and the like give an error for a local
+  file that the system refuses the memory for; it ended the process. `read_bytes()`
+  refuses a file of 4 GiB or more unread: it failed the whole query.
 - `source("image_bytes", channels="rgb")` of a very large gray image, and `sink("list")`,
   give an error where the system refuses the memory for them; it ended the process.
 - `sink("list")` holds an array without elements to `POLARS_CV_MAX_OUTPUT_BYTES` by
