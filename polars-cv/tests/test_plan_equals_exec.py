@@ -5,6 +5,7 @@ The headline invariant the architecture rests on.
 
 from __future__ import annotations
 
+import numpy as np
 import polars as pl
 import pytest
 
@@ -159,6 +160,34 @@ def test_plan_equals_exec_binary_promote():
     planned, realized = _planned_and_realized(df, expr)
     assert planned == realized
     assert _leaf_dtype(realized) == pl.Float32
+
+
+@plugin_required
+@pytest.mark.parametrize("sink", ["tensor", "blob", "png", "list", "array"])
+def test_plan_equals_exec_canny_without_a_channel_axis(sink):
+    """``canny`` gives ``[H, W, 1]`` for an ``[H, W]`` image too. It was planned as
+    ``[H, W]``, and every sink then refused every row."""
+    df = pl.DataFrame({"out": np.zeros((2, 6, 8), np.uint8)})
+    expr = pl.col("out").cv.pipe(Pipeline().source("array").canny()).sink(sink)
+    planned, realized = _planned_and_realized(df, expr)
+    assert planned == realized
+
+
+@plugin_required
+@pytest.mark.parametrize("angle", [90, 180, 270])
+def test_canny_without_a_channel_axis_turns_as_with_one(angle):
+    """Where no sink checked its shape, the edges came out wrong without an error: a
+    turn by 90 degrees took the channel for a side, and gave an image of no pixels."""
+    image = np.zeros((1, 40, 30), np.uint8)
+    image[0, 10:25, 8:20] = 255
+    flat, deep = (pl.DataFrame({"out": a}) for a in (image, image[..., None]))
+    pipe = Pipeline().source("array").canny().rotate(angle)
+    for ending in (pipe.reduce("sum"), pipe):
+        sink = None if ending is not pipe else "tensor"
+        expr = pl.col("out").cv.pipe(ending).sink(sink)
+        out = [frame.select(expr)["out"][0] for frame in (flat, deep)]
+        assert out[0] == out[1]
+        assert sink or out[0] > 0
 
 
 def _planned_shape(pipe):

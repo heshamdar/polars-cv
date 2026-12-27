@@ -66,7 +66,8 @@ pub enum ImageOpKind<M: Mode = Exec> {
     /// double-threshold hysteresis. There is no pre-blur — add ``.blur()``
     /// first for a smoothed edge map, as with OpenCV. A colour image uses, per
     /// pixel, the channel with the strongest gradient; alpha is ignored. Output
-    /// is a U8 binary edge map (0 or 255).
+    /// is a U8 binary edge map (0 or 255), ``[H, W, 1]`` for an ``[H, W]`` input
+    /// too.
     ///
     /// Example:
     ///     >>> edges = Pipeline().source("image_bytes").blur(sigma=1.4).canny(low_threshold=50, high_threshold=150)
@@ -425,7 +426,8 @@ impl<M: Mode> ImageOpKind<M> {
                 true => OpShape::SingleChannel,
                 false => OpShape::DropChannelAxis,
             },
-            ImageOpKind::Canny { .. } => OpShape::SingleChannel,
+            // `[H, W, 1]`, of an `[H, W]` input too.
+            ImageOpKind::Canny { .. } => OpShape::Canvas { of: 0, channels: 1 },
             ImageOpKind::Threshold { .. }
             | ImageOpKind::Blur { .. }
             | ImageOpKind::ChannelSwap { .. }

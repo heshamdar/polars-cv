@@ -2513,7 +2513,8 @@ class _OpsMixin:
         double-threshold hysteresis. There is no pre-blur — add ``.blur()``
         first for a smoothed edge map, as with OpenCV. A colour image uses, per
         pixel, the channel with the strongest gradient; alpha is ignored. Output
-        is a U8 binary edge map (0 or 255).
+        is a U8 binary edge map (0 or 255), ``[H, W, 1]`` for an ``[H, W]`` input
+        too.
 
         Domain: buffer → buffer
 

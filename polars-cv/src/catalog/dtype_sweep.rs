@@ -1,13 +1,13 @@
-//! Every registered buffer op executes in the dtype its contract declares,
-//! on every dtype and channel count the contract admits.
+//! Every registered buffer op executes in the dtype and the shape its contract
+//! declares, on every dtype and channel count the contract admits.
 //!
 //! The axis is the op registry (`TypedOp::samples()`), so a new op is swept
 //! the day it is registered. For each sample, each of the ten dtypes and each
 //! input layout (`[H, W]` and `[H, W, C]` for C in 1..=4) the op is applied
 //! through `ViewExpr::try_apply_op` — the executor's own entry, which tracks
-//! the dtype the op's contract declares and refuses what the contract does
-//! not admit (those cases are skipped) — and then executed. The executed
-//! dtype must be the tracked one.
+//! the dtype and shape the op's contract declares and refuses what the contract
+//! does not admit (those cases are skipped) — and then executed. The executed
+//! dtype and shape must be the tracked ones.
 //!
 //! This is the plan == exec dtype property checked *per op*, where the
 //! plugin's output guard (`graph/compiled/run.rs`) only sees a graph's final output
@@ -23,11 +23,12 @@ use crate::catalog::TypedOp;
 use crate::graph::step::GraphStep;
 use crate::params::ParamCtx;
 
-/// The input layouts swept: rank 2, then rank 3 with 1-4 channels, and a
-/// 2x2 image -- the only one `reshape`'s sample (`[2, 2, 1]`, four elements)
-/// admits, and a small-extent case for every other op.
+/// The input layouts swept: rank 2, then rank 3 with 1-4 channels, a 2x2
+/// image -- the only one `reshape`'s sample (`[2, 2, 1]`, four elements)
+/// admits, and a small-extent case for every other op -- and images without a
+/// pixel.
 fn shapes() -> Vec<Vec<usize>> {
-    let mut shapes = vec![vec![2, 2], vec![6, 7]];
+    let mut shapes = vec![vec![2, 2], vec![6, 7], vec![0, 7], vec![6, 0, 3]];
     shapes.extend((1..=4).map(|c| vec![6, 7, c]));
     shapes
 }
@@ -48,7 +49,7 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 #[test]
-fn every_sample_op_executes_in_its_declared_dtype() {
+fn every_sample_op_executes_in_its_declared_dtype_and_shape() {
     let mut failures: Vec<String> = Vec::new();
     let mut executed = 0usize;
     // Ops the contract admitted on no dtype and no layout at all: a refusal is
@@ -70,13 +71,15 @@ fn every_sample_op_executes_in_its_declared_dtype() {
                     continue; // the contract does not admit this input
                 };
                 admitted = true;
-                let declared = expr.dtype;
+                let declared = (expr.dtype, expr.shape.clone());
                 let what = format!("{name} on {dtype:?}{shape:?}");
                 match catch_unwind(AssertUnwindSafe(|| expr.plan().execute())) {
-                    Ok(out) if out.dtype() == declared => executed += 1,
+                    Ok(out) if (out.dtype(), out.shape()) == (declared.0, &declared.1[..]) => {
+                        executed += 1
+                    }
                     Ok(out) => failures.push(format!(
                         "{what}: declared {declared:?}, executed {:?}",
-                        out.dtype()
+                        (out.dtype(), out.shape())
                     )),
                     Err(payload) => {
                         let message = panic_message(payload.as_ref());
