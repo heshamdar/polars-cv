@@ -814,12 +814,14 @@ impl<R: BufRead + Seek> WebPDecoder<R> {
                 }
 
                 let frame = Vp8Decoder::decode_frame((&mut self.r).take(next_chunk_size))?;
+                if u32::from(frame.width) != frame_width || u32::from(frame.height) != frame_height
+                {
+                    return Err(DecodingError::InconsistentImageSizes);
+                }
 
                 let mut rgba_frame = vec![0; frame_width as usize * frame_height as usize * 4];
                 frame.fill_rgba(&mut rgba_frame, self.webp_decode_options.lossy_upsampling);
-
-                let (width, height) = (usize::from(frame.width), usize::from(frame.height));
-                extended::fill_alpha(&mut rgba_frame[..4 * width * height], width, alpha_chunk);
+                extended::fill_alpha(&mut rgba_frame, frame_width as usize, alpha_chunk);
 
                 (rgba_frame, true)
             }

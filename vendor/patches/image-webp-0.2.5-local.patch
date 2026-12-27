@@ -47,8 +47,8 @@ diff -ruN a/Cargo.toml b/Cargo.toml
 -version = "0.3.0"
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-25 01:57:04
-@@ -0,0 +1,41 @@
++++ b/VENDORED.md	2026-12-27 13:28:31
+@@ -0,0 +1,51 @@
 +# Vendored `image-webp` 0.2.5
 +
 +Source: crates.io `image-webp` 0.2.5 (MIT OR Apache-2.0, both licence files
@@ -90,9 +90,19 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +  alpha is undone a row at a time.
 +
 +The manifest drops the dev-dependencies and declares an empty `[workspace]`.
++
++## One fix that no release has
++
++This one does change which files are refused. An animation gives the size of each of
++its frames, and a frame gives it again in its own header. The release refuses a frame
++where the two differ, but not a lossy one with alpha: it panics for most of those and
++draws the others wrong. `read_frame` in `src/decoder.rs` refuses them all here.
++libwebp goes by the frame's own size and draws any that fits on the canvas. Upstream
++knows (its issues 182 and 215), and has five fixes that do the same, none merged on
++2026-12-27: drop this when a release has one.
 diff -ruN a/src/decoder.rs b/src/decoder.rs
 --- a/src/decoder.rs	2006-07-24 10:21:28
-+++ b/src/decoder.rs	2026-12-25 10:04:54
++++ b/src/decoder.rs	2026-12-27 11:54:07
 @@ -6,7 +6,7 @@
  use std::num::NonZeroU16;
  use std::ops::Range;
@@ -127,10 +137,18 @@ diff -ruN a/src/decoder.rs b/src/decoder.rs
              } else {
                  frame.fill_rgb(buf, self.webp_decode_options.lossy_upsampling);
              }
-@@ -834,24 +818,8 @@
+@@ -830,28 +814,14 @@
+                 }
+ 
+                 let frame = Vp8Decoder::decode_frame((&mut self.r).take(next_chunk_size))?;
++                if u32::from(frame.width) != frame_width || u32::from(frame.height) != frame_height
++                {
++                    return Err(DecodingError::InconsistentImageSizes);
++                }
+ 
                  let mut rgba_frame = vec![0; frame_width as usize * frame_height as usize * 4];
                  frame.fill_rgba(&mut rgba_frame, self.webp_decode_options.lossy_upsampling);
- 
+-
 -                for y in 0..frame.height {
 -                    for x in 0..frame.width {
 -                        let predictor: u8 = get_alpha_predictor(
@@ -149,8 +167,7 @@ diff -ruN a/src/decoder.rs b/src/decoder.rs
 -                            predictor.wrapping_add(alpha_chunk.data[alpha_index]);
 -                    }
 -                }
-+                let (width, height) = (usize::from(frame.width), usize::from(frame.height));
-+                extended::fill_alpha(&mut rgba_frame[..4 * width * height], width, alpha_chunk);
++                extended::fill_alpha(&mut rgba_frame, frame_width as usize, alpha_chunk);
  
                  (rgba_frame, true)
              }

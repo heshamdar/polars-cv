@@ -97,6 +97,9 @@ is in the git history of this file.
   code found".
 - A query in a forked process no longer hangs if the parent has run one before.
 - A PNG whose data are broken after its last pixel decodes.
+- An animated WebP with transparency and a wrong frame size gives a decode error,
+  which `source(on_error="null")` makes a null. It failed the whole query even
+  then, or decoded to a skewed picture.
 - An out-of-bounds crop after a filter is refused with the crop as written, not
   with the optimizer's grown window.
 - A 4:4:0 JPEG decoded as luma (`decode_from_plan="approximate"` before a
