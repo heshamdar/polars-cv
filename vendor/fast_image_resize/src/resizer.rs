@@ -47,6 +47,12 @@ pub struct ResizeOptions {
     ///
     /// Default: `true`.
     pub mul_div_alpha: bool,
+    /// Whether a convolution makes the vertical pass before the horizontal one,
+    /// which is the faster order for pixels of `u8` components.
+    /// (Local change: see the vendoring notes.)
+    ///
+    /// Default: `None`, the faster order.
+    pub vertical_first: Option<bool>,
 }
 
 impl Default for ResizeOptions {
@@ -55,6 +61,7 @@ impl Default for ResizeOptions {
             algorithm: ResizeAlg::Convolution(FilterType::Lanczos3),
             cropping: SrcCropping::None,
             mul_div_alpha: true,
+            vertical_first: None,
         }
     }
 }
@@ -105,6 +112,13 @@ impl ResizeOptions {
     pub fn use_alpha(&self, v: bool) -> Self {
         let mut options = *self;
         options.mul_div_alpha = v;
+        options
+    }
+
+    /// Set which pass of a convolution comes first.
+    pub fn vertical_first(&self, v: Option<bool>) -> Self {
+        let mut options = *self;
+        options.vertical_first = v;
         options
     }
 
@@ -168,6 +182,9 @@ struct CoefficientsCache {
 impl CoefficientsCache {
     /// Room for both axes of a few recent size pairs.
     const CAPACITY: usize = 8;
+    /// Weights in one entry, of 8 bytes each: an axis of a million pixels made short has
+    /// more, and they would be kept by each thread.
+    const MOST_WEIGHTS: usize = 1 << 20;
 
     fn get_or_compute(
         &mut self,
@@ -186,6 +203,9 @@ impl CoefficientsCache {
             return coeffs;
         }
         let coeffs = compute();
+        if coeffs.values.len() > Self::MOST_WEIGHTS {
+            return coeffs;
+        }
         self.entries.insert(0, (key, coeffs.clone()));
         self.entries.truncate(Self::CAPACITY);
         coeffs
@@ -306,6 +326,7 @@ impl Resizer {
                 filter_type,
                 true,
                 options.mul_div_alpha,
+                options.vertical_first,
             ),
             ResizeAlg::Interpolation(filter_type) => self.resample_convolution(
                 &cropped_src_view,
@@ -313,6 +334,7 @@ impl Resizer {
                 filter_type,
                 false,
                 options.mul_div_alpha,
+                options.vertical_first,
             ),
             ResizeAlg::SuperSampling(filter_type, multiplicity) => self.resample_super_sampling(
                 &cropped_src_view,
@@ -320,6 +342,7 @@ impl Resizer {
                 filter_type,
                 multiplicity,
                 options.mul_div_alpha,
+                options.vertical_first,
             ),
         }
         Ok(())
@@ -368,6 +391,7 @@ impl Resizer {
         filter_type: FilterType,
         adaptive_kernel_size: bool,
         use_alpha: bool,
+        vertical_first: Option<bool>,
     ) {
         if use_alpha && self.mul_div.is_supported(P::pixel_type()) {
             let src_view = cropped_src_view.image_view();
@@ -393,6 +417,7 @@ impl Resizer {
                     dst_view,
                     filter_type,
                     adaptive_kernel_size,
+                    vertical_first,
                 );
                 self.mul_div.divide_alpha_inplace_typed(dst_view).unwrap();
                 self.alpha_buffer = alpha_buffer;
@@ -406,6 +431,7 @@ impl Resizer {
             dst_view,
             filter_type,
             adaptive_kernel_size,
+            vertical_first,
         );
     }
 
@@ -415,6 +441,7 @@ impl Resizer {
         dst_view: &mut impl ImageViewMut<Pixel = P>,
         filter_type: FilterType,
         adaptive_kernel_size: bool,
+        vertical_first: Option<bool>,
     ) {
         let src_view = cropped_src_view.image_view();
         let crop_box = cropped_src_view.crop_box();
@@ -477,7 +504,7 @@ impl Resizer {
 
         match (horiz_coeffs, vert_coeffs) {
             (Some(mut horiz_coeffs), Some(mut vert_coeffs)) => {
-                if P::components_is_u8() {
+                if vertical_first.unwrap_or(P::components_is_u8()) {
                     // For u8-based images, it is faster to do the vertical pass first
                     // instead of the horizontal.
                     let x_first = horiz_coeffs.min_bound_start();
@@ -562,6 +589,7 @@ impl Resizer {
         filter_type: FilterType,
         multiplicity: u8,
         use_alpha: bool,
+        vertical_first: Option<bool>,
     ) {
         let crop_box = cropped_src_view.crop_box();
         let dst_width = dst_view.width();
@@ -588,12 +616,26 @@ impl Resizer {
             resample_nearest(cropped_src_view, &mut tmp_img);
             // The second step is resizing the temporary image with a convolution.
             let cropped_tmp_img = CroppedSrcImageView::new(&tmp_img);
-            self.resample_convolution(&cropped_tmp_img, dst_view, filter_type, true, use_alpha);
+            self.resample_convolution(
+                &cropped_tmp_img,
+                dst_view,
+                filter_type,
+                true,
+                use_alpha,
+                vertical_first,
+            );
             self.super_sampling_buffer = super_sampling_buffer;
         } else {
             // There is no point in doing the resizing in two steps.
             // We immediately resize the original image with a convolution.
-            self.resample_convolution(cropped_src_view, dst_view, filter_type, true, use_alpha);
+            self.resample_convolution(
+                cropped_src_view,
+                dst_view,
+                filter_type,
+                true,
+                use_alpha,
+                vertical_first,
+            );
         }
     }
 }

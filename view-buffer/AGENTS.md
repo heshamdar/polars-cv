@@ -307,6 +307,11 @@ gives calls `check_output_shape` once it knows it. Guard:
 An op whose output is empty runs no kernel (`ViewDto::empty_output`), however
 large its other axes are.
 
+All this is about outputs alone. What a resize has between its two passes can be
+larger: where it would go over the budget, `kernels/resample.rs::vertical_first` changes
+their order if that saves more than half of it (guard:
+`a_long_image_is_resized_with_nothing_large_between` in `copy_counts.rs`).
+
 ## Alpha Channel Support
 
 Alpha channels are **always preserved** during image decoding. `from_dynamic_image()` produces:

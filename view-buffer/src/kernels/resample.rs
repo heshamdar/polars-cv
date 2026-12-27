@@ -12,7 +12,8 @@
 //! - the **convolution** filters ([`convolve`]) use fir's filter functions
 //!   and `precompute_coefficients` (adaptive kernel width, but for
 //!   `linear`; normalized weights, zero weights trimmed from each bound),
-//!   horizontal pass first as fir does for non-u8 pixels, with alpha
+//!   horizontal pass first as fir does for non-u8 pixels (but see
+//!   [`vertical_first`]), with alpha
 //!   premultiplied for 2- and 4-channel images as fir does. The result is
 //!   stored in the input dtype by the crate's conversion rule (round,
 //!   saturate).
@@ -25,6 +26,7 @@ use crate::core::buffer::ViewBuffer;
 use crate::core::convert::Convert;
 use crate::core::dtype::with_dtype;
 use crate::core::map::map_vec;
+use crate::interop::image::ImageAdapter;
 use crate::ops::FilterType;
 
 /// Resample `[H, W]` or `[H, W, C]` to `target_h × target_w`.
@@ -271,6 +273,30 @@ fn convolve(
     })
 }
 
+/// Whether the vertical pass of a resize comes first: as is `usual`, unless the image
+/// between the passes would take more than the decode budget then, and less than half of
+/// that the other way round.
+///
+/// An image can be a pixel wide and 40 million high, and be within the budget. Made 224
+/// wide first it takes 224 times as much, or a few kilobytes made 224 high first. The
+/// smaller of the two is never larger than both the image and the resized one.
+pub(super) fn vertical_first(
+    usual: bool,
+    [height, width]: [usize; 2],
+    [target_height, target_width]: [usize; 2],
+    pixel: usize,
+) -> bool {
+    let between = |vertical_first: bool| {
+        let pixels = match vertical_first {
+            true => target_height.saturating_mul(width),
+            false => height.saturating_mul(target_width),
+        };
+        pixels.saturating_mul(pixel) as u64
+    };
+    let is_large = !ImageAdapter::within_decode_budget(between(usual));
+    usual != (is_large && between(!usual) < between(usual) / 2)
+}
+
 /// Separable resampling in f64 by the taps `taps_for(in, out)` gives each
 /// axis.
 fn resample_with(
@@ -294,7 +320,10 @@ fn resample_with(
             px[..c - 1].iter_mut().for_each(|v| *v *= a);
         }
     }
-    if target_w != w {
+    let across = |data: Vec<f64>, h: usize| {
+        if target_w == w {
+            return data;
+        }
         let taps = taps_for(w, target_w);
         let mut out = vec![0.0; h * target_w * c];
         let rows = data.chunks_exact(w * c);
@@ -308,13 +337,21 @@ fn resample_with(
                 _ => pass(row, c, &taps, out),
             }
         }
-        data = out;
-    }
-    if target_h != h {
-        let mut out = vec![0.0; target_h * target_w * c];
-        pass(&data, target_w * c, &taps_for(h, target_h), &mut out);
-        data = out;
-    }
+        out
+    };
+    let down = |data: Vec<f64>, w: usize| {
+        if target_h == h {
+            return data;
+        }
+        let mut out = vec![0.0; target_h * w * c];
+        pass(&data, w * c, &taps_for(h, target_h), &mut out);
+        out
+    };
+    let pixel = c * size_of::<f64>();
+    let mut data = match vertical_first(false, [h, w], [target_h, target_w], pixel) {
+        true => across(down(data, w), target_h),
+        false => down(across(data, h), target_w),
+    };
     if alpha {
         for px in data.chunks_exact_mut(c) {
             let a = px[c - 1];
@@ -395,6 +432,32 @@ mod tests {
 
     fn pattern(n: usize) -> Vec<u8> {
         (0..n).map(|i| ((i * 37 + 11) % 251) as u8).collect()
+    }
+
+    /// The usual order, unless the other takes less than half of more than 512 MiB.
+    #[test]
+    fn the_passes_change_places_for_a_large_image_between_them() {
+        // 2^29 bytes are allowed, of one byte a pixel.
+        for (from, to, across, down) in [
+            // 100 x 2^23 pixels or 2^10 x 10 between the passes.
+            ([1 << 23, 10], [1 << 10, 100], true, true),
+            ([10, 1 << 23], [100, 1 << 10], false, false),
+            // As much as is allowed, and a row more.
+            ([1 << 23, 10], [1 << 10, 64], false, true),
+            ([(1 << 23) + 1, 10], [1 << 10, 64], true, true),
+            // Both ways as large, nearly, or half of it.
+            ([1 << 15, 1 << 15], [1 << 15, 1 << 15], false, true),
+            ([1 << 15, 1 << 15], [(1 << 15) - 1, 1 << 15], false, true),
+            ([1 << 15, 1 << 15], [1 << 14, 1 << 15], false, true),
+            ([1 << 15, 1 << 15], [(1 << 14) - 1, 1 << 15], true, true),
+        ] {
+            assert_eq!(
+                vertical_first(false, from, to, 1),
+                across,
+                "{from:?} {to:?}"
+            );
+            assert_eq!(vertical_first(true, from, to, 1), down, "{from:?} {to:?}");
+        }
     }
 
     const SIZES: [(usize, usize); 4] = [(1, 1), (3, 5), (7, 4), (9, 9)];

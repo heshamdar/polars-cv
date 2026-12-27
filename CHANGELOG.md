@@ -107,6 +107,8 @@ is in the git history of this file.
 - A damaged TIFF, OpenEXR file or VIEW blob of a few hundred bytes that claims to be
   huge no longer ends the process for lack of memory. Nor does an icon whose colour
   profile unpacks to gigabytes.
+- A resize of a very long, narrow image no longer makes one far larger than both on the
+  way: 1 x 45 million `f32` RGB pixels made 224 x 224 took 120 GB, and take 4.
 - `read_bytes()`, `source("file_path")`, `width()` and the like give an error for a local
   file that the system refuses the memory for; it ended the process. `read_bytes()`
   refuses a file of 4 GiB or more unread: it failed the whole query.
