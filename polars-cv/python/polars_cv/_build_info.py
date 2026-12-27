@@ -52,6 +52,12 @@ def find_workspace_root(start: Path | None = None) -> Path | None:
     return None
 
 
+def _crates(root: Path) -> list[str]:
+    """Mirrors ``crates`` in ``source_hash.rs``: ours, and all under ``vendor/``."""
+    vendored = (root / "vendor").glob("*/Cargo.toml")
+    return [*_CRATES, *(f"vendor/{manifest.parent.name}" for manifest in vendored)]
+
+
 def source_hash(root: Path) -> str:
     """The build's source hash of the workspace at ``root``.
 
@@ -68,7 +74,7 @@ def source_hash(root: Path) -> str:
         except OSError:
             pass
 
-    for crate in _CRATES:
+    for crate in _crates(root):
         crate_root = root / crate
         for rs in sorted((crate_root / "src").rglob("*.rs")):
             _push(rs, f"{crate}/{rs.relative_to(crate_root).as_posix()}")
