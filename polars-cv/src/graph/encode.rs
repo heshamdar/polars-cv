@@ -554,12 +554,25 @@ fn flat_values(
     }
     starts.push(total);
     Ok(with_dtype!(dtype, T => {
-        let mut flat: Vec<T> = Vec::with_capacity(total);
+        let mut flat: Vec<T> = reserved(total, || {
+            format!("{} rows of {}", rows.len(), dtype.short_name())
+        })?;
         fill_rows::<T>(rows, &starts, &mut flat.spare_capacity_mut()[..total], split);
         // SAFETY: `fill_rows` wrote every one of the `total` slots.
         unsafe { flat.set_len(total) };
         Box::new(PrimitiveArray::<T>::from_vec(flat)) as Box<dyn polars_arrow::array::Array>
     }))
+}
+
+/// An empty `Vec` with room for `len` values, or the query's error: what a nested column
+/// needs in one piece can be far more than any of its rows, and `Vec::with_capacity`
+/// ends the process where there is no memory for it.
+fn reserved<T>(len: usize, column: impl Fn() -> String) -> PolarsResult<Vec<T>> {
+    let mut values = Vec::new();
+    match values.try_reserve_exact(len) {
+        Ok(()) => Ok(values),
+        Err(_) => polars_bail!(ComputeError: "no memory for a column of {}", column()),
+    }
 }
 
 /// Write every row into its slot of `out` (`starts[i]..starts[i + 1]`): a
@@ -831,7 +844,13 @@ pub(super) fn build_typed_list_series_from_rows_with_dtype(
             None if level == 0 => (1, 0),
             None => (0, 0),
         };
-        let mut offsets = Offsets::<i64>::with_capacity(rows.iter().map(|r| lists(r).0).sum());
+        // Of an `[H, W, 1]` image there is one for each pixel, 8 bytes each.
+        let count: usize = rows.iter().map(|row| lists(row).0).sum();
+        let mut offsets = reserved(count + 1, || {
+            format!("{} rows, in {count} lists", rows.len())
+        })?;
+        offsets.push(0_i64);
+        let mut offsets = Offsets::try_from(offsets)?;
         for row in rows {
             let (count, length) = lists(row);
             offsets.try_extend_from_lengths(std::iter::repeat_n(length, count))?;

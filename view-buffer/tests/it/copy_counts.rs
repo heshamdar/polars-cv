@@ -23,6 +23,8 @@ thread_local! {
     /// Allocations of at least this many bytes are counted; 0 is off.
     static THRESHOLD: Cell<usize> = const { Cell::new(0) };
     static COUNT: Cell<usize> = const { Cell::new(0) };
+    /// Allocations of at least this many bytes are refused.
+    static REFUSED: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
 fn note(size: usize) {
@@ -34,21 +36,35 @@ fn note(size: usize) {
     });
 }
 
+fn is_refused(size: usize) -> bool {
+    REFUSED.try_with(|most| size >= most.get()).unwrap_or(false)
+}
+
 // SAFETY: every method counts, then forwards its arguments unchanged to
-// `System`, so the caller's `GlobalAlloc` obligations pass straight through.
+// `System`, so the caller's `GlobalAlloc` obligations pass straight through; or
+// says that there is no memory, which it may at any time.
 unsafe impl GlobalAlloc for Tracking {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         note(layout.size());
+        if is_refused(layout.size()) {
+            return std::ptr::null_mut();
+        }
         // SAFETY: the caller upholds `GlobalAlloc`'s contract for these arguments.
         unsafe { System.alloc(layout) }
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         note(layout.size());
+        if is_refused(layout.size()) {
+            return std::ptr::null_mut();
+        }
         // SAFETY: the caller upholds `GlobalAlloc`'s contract for these arguments.
         unsafe { System.alloc_zeroed(layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         note(new_size);
+        if is_refused(new_size) {
+            return std::ptr::null_mut();
+        }
         // SAFETY: the caller upholds `GlobalAlloc`'s contract for these arguments.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
@@ -954,5 +970,28 @@ fn a_large_openexr_chunk_leaves_nothing_behind() {
         let (picture, count) = large_allocations(side * side * 12, decode);
         assert_eq!(picture.shape(), [side, side, 3]);
         assert!(others.contains(&(count - 1)), "{side}: {count}");
+    }
+}
+
+/// Where the system refuses the memory, a gray image as RGB is an error. (An allocation
+/// that cannot give one would end this process.)
+#[test]
+fn a_gray_image_as_rgb_needs_no_more_memory_than_there_is() {
+    let gray = flat_u8(1);
+    let turned = gray.permute(&[1, 0, 2]);
+    let with_alpha = flat_u8(2);
+    let to_rgb = |image: &ViewBuffer, refused: usize| {
+        REFUSED.with(|most| most.set(refused));
+        let rgb = ImageAdapter::to_rgb(image.clone());
+        REFUSED.with(|most| most.set(usize::MAX));
+        rgb.map(|rgb| rgb.shape().to_vec())
+    };
+    for image in [&gray, &turned, &with_alpha] {
+        assert_eq!(to_rgb(image, usize::MAX), Ok(vec![H, W, 3]));
+        let error = to_rgb(image, H * W * 3).expect_err("no room for three channels");
+        assert!(error.contains("as RGB"), "{error}");
+        // A packed plane of the ones that are not.
+        let is_packed = to_rgb(image, H * W).is_err();
+        assert!(is_packed);
     }
 }

@@ -107,6 +107,8 @@ is in the git history of this file.
 - A damaged TIFF, OpenEXR file or VIEW blob of a few hundred bytes that claims to be
   huge no longer ends the process for lack of memory. Nor does an icon whose colour
   profile unpacks to gigabytes.
+- `source("image_bytes", channels="rgb")` of a very large gray image, and `sink("list")`,
+  give an error where the system refuses the memory for them; it ended the process.
 - `sink("list")` holds an array without elements to `POLARS_CV_MAX_OUTPUT_BYTES` by
   its number of lists: one of shape `[2**40, 0]` ended the process.
 - A PNG with a damaged palette gives a decode error, which `source(on_error="null")`

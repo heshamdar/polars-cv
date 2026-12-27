@@ -5,6 +5,7 @@
 //! store of a constant width, which LLVM vectorises; picking each value of a
 //! pixel by an index known only at run time it does not.
 
+use std::collections::TryReserveError;
 use std::mem::MaybeUninit;
 
 use crate::core::buffer::ViewBuffer;
@@ -102,6 +103,11 @@ type Input<'a, T> = (&'a [T], usize);
 /// Join the inputs' channel axes: each `[H, W]` input brings one channel,
 /// each `[H, W, C]` input its `C`, in order, into one `[H, W, total]` buffer.
 pub fn apply_channel_merge(buffers: &[&ViewBuffer]) -> ViewBuffer {
+    try_channel_merge(buffers).unwrap_or_else(|e| panic!("ChannelMerge: {e}"))
+}
+
+/// [`apply_channel_merge`], or an error where there is no memory for its output.
+pub(crate) fn try_channel_merge(buffers: &[&ViewBuffer]) -> Result<ViewBuffer, TryReserveError> {
     assert!(
         !buffers.is_empty(),
         "ChannelMerge requires at least one input"
@@ -120,23 +126,27 @@ pub fn apply_channel_merge(buffers: &[&ViewBuffer]) -> ViewBuffer {
         .collect();
     let c: usize = counts.iter().sum();
 
-    let contigs: Vec<ViewBuffer> = buffers.iter().map(|b| b.to_contiguous()).collect();
+    let contigs: Vec<ViewBuffer> = (buffers.iter())
+        .map(|buffer| buffer.try_to_contiguous())
+        .collect::<Result<_, _>>()?;
     // Pure data movement, in the inputs' own dtype (they share one:
     // `validate_channel_merge`).
     with_dtype!(buffers[0].dtype(), T => {
         let slices = contigs.iter().map(|b| b.as_slice::<T>());
         let inputs: Vec<Input<T>> = slices.zip(counts).filter(|&(_, n)| n > 0).collect();
+        let (inputs, pixels) = (&inputs[..], h * w);
+        let mut out: Vec<T> = Vec::new();
+        out.try_reserve_exact(pixels * c)?;
         let out = match c {
-            2 => dispatch(Merge::<T, 2> { inputs: &inputs, pixels: h * w }),
-            3 => dispatch(Merge::<T, 3> { inputs: &inputs, pixels: h * w }),
-            4 => dispatch(Merge::<T, 4> { inputs: &inputs, pixels: h * w }),
+            2 => dispatch(Merge::<T, 2> { inputs, pixels, out }),
+            3 => dispatch(Merge::<T, 3> { inputs, pixels, out }),
+            4 => dispatch(Merge::<T, 4> { inputs, pixels, out }),
             _ => {
-                let mut out = Vec::with_capacity(h * w * c);
-                merge_pixels(&inputs, 0..h * w, &mut out);
+                merge_pixels(inputs, 0..pixels, &mut out);
                 out
             }
         };
-        ViewBuffer::from_vec_with_shape(out, vec![h, w, c])
+        Ok(ViewBuffer::from_vec_with_shape(out, vec![h, w, c]))
     })
 }
 
@@ -154,6 +164,8 @@ fn merge_pixels<T: Copy>(inputs: &[Input<T>], range: std::ops::Range<usize>, out
 struct Merge<'a, T, const C: usize> {
     inputs: &'a [Input<'a, T>],
     pixels: usize,
+    /// Empty, with room for the pixels.
+    out: Vec<T>,
 }
 
 impl<T: ViewType, const C: usize> SimdKernel for Merge<'_, T, C> {
@@ -161,7 +173,9 @@ impl<T: ViewType, const C: usize> SimdKernel for Merge<'_, T, C> {
 
     #[inline(always)]
     fn run(self) -> Vec<T> {
-        let mut out = Vec::with_capacity(self.pixels * C);
+        let mut out = self.out;
+        // The clone that a debug build runs too has no room yet.
+        out.reserve_exact(self.pixels * C);
         let dst = &mut out.spare_capacity_mut()[..self.pixels * C];
         let (blocks, _) = dst.as_chunks_mut::<C>().0.as_chunks_mut::<BLOCK>();
         let whole = blocks.len() * BLOCK;

@@ -30,6 +30,7 @@
 //! - **Rust storage** (`Arc<AlignedBytes>`): Zero-copy requires sole ownership (refcount == 1)
 //! - **PolarsArrow storage**: Always zero-copy via `Buffer::sliced()`
 
+use std::collections::TryReserveError;
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -1549,6 +1550,20 @@ impl ViewBuffer {
             return self.clone();
         }
         self.packed()
+    }
+
+    /// [`to_contiguous`](Self::to_contiguous), or an error where there is no
+    /// memory for the copy.
+    pub(crate) fn try_to_contiguous(&self) -> Result<Self, TryReserveError> {
+        if self.layout.is_contiguous() {
+            return Ok(self.clone());
+        }
+        with_dtype!(self.dtype(), T => {
+            let mut packed = Vec::<T>::new();
+            packed.try_reserve_exact(self.layout.shape.iter().product())?;
+            self.append_to(&mut packed);
+            Ok(Self::from_vec_with_shape(packed, self.layout.shape.clone()))
+        })
     }
 
     /// This view with each row packed, at any row stride: itself when it
