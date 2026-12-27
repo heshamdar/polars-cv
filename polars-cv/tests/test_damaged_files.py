@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import polars as pl
 import pytest
 
@@ -89,3 +92,33 @@ def test_a_tiffs_jpeg_strip_is_held_to_the_image(
 
     sound = files.tiff_of_a_jpeg((width, 8), files.jpeg(width, 8, bands), bands)
     assert numpy_from_struct(_decode(sound)[0]).shape == (8, width, bands)
+
+
+def _indexed_png(palette: bytes) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        crc = struct.pack(">I", zlib.crc32(kind + data))
+        return struct.pack(">I", len(data)) + kind + data + crc
+
+    header = struct.pack(">IIBBBBB", 2, 2, 8, 3, 0, 0, 0)
+    pixels = zlib.compress(bytes([0, 0, 1, 0, 1, 0]))
+    chunks = [(b"IHDR", header), (b"PLTE", palette), (b"IDAT", pixels), (b"IEND", b"")]
+    return b"\x89PNG\r\n\x1a\n" + b"".join(chunk(*c) for c in chunks)
+
+
+@pytest.mark.parametrize("extra", [1, 2])
+def test_a_png_palette_with_a_part_of_a_colour_costs_one_row(extra: int) -> None:
+    """The decoder panicked, which ``on_error="null"`` of a source does not catch."""
+    palette = bytes([10, 20, 30, 40, 50, 60, 70, 80])
+    damaged = _indexed_png(palette[: 6 + extra])
+    with pytest.raises(pl.exceptions.ComputeError, match="PLTE") as error:
+        _decode(damaged)
+    assert "panicked" not in str(error.value)
+    out = _decode(damaged, _indexed_png(palette[:6]), on_error="null")
+    assert out[0] is None
+    colours = np.frombuffer(palette[:6], np.uint8).reshape(2, 3)
+    np.testing.assert_array_equal(
+        numpy_from_struct(out[1]), colours[np.array([[0, 1], [1, 0]])]
+    )
+    # Nor is anything said of a file that no decode takes.
+    frame = pl.DataFrame({"data": [damaged, _indexed_png(palette[:6])]})
+    assert frame.select(pl.col("data").cv.width())["data"].to_list() == [None, 2]

@@ -159,6 +159,29 @@ def exr(
     return header + struct.pack(f"<{len(table)}Q", *table) + b"".join(chunks)
 
 
+def icon_with_a_profile(mebibytes: int) -> bytes:
+    """An icon of 8x8 pixels that is a PNG, with a colour profile of that many MiB
+    of zeros, which take a kilobyte each."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        crc = struct.pack(">I", zlib.crc32(kind + data))
+        return struct.pack(">I", len(data)) + kind + data + crc
+
+    raw = zlib.compressobj(9, zlib.DEFLATED, -15)
+    # Ends on a byte and refers to nothing before it, so it can be repeated.
+    zeros = raw.compress(bytes(1 << 20)) + raw.flush(zlib.Z_FULL_FLUSH)
+    profile = b"\x78\x9c" + zeros * mebibytes + b"\3\0" + bytes(4)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 6, 0, 0, 0))
+        + chunk(b"iCCP", b"name\0\0" + profile)
+        + chunk(b"IDAT", zlib.compress(bytes(8 * (1 + 8 * 4))))
+        + chunk(b"IEND", b"")
+    )
+    entry = struct.pack("<BBBBHHII", 8, 8, 0, 0, 1, 32, len(png), 22)
+    return struct.pack("<HHH", 0, 1, 1) + entry + png
+
+
 def png() -> bytes:
     """A sound image of 8x8 pixels."""
     file = io.BytesIO()
@@ -209,6 +232,13 @@ def large(folder: Path) -> dict[str, Case]:
         # Ten times 400 MB, of which there were as many in hand as there are threads.
         "OpenEXR lines": Case(
             lambda: exr((1 << 21, 160), (8, 8)), png, _failed, [True, False]
+        ),
+        # Nothing reads the profile, so the image is not refused for it.
+        "the width of an icon": Case(
+            lambda: icon_with_a_profile(4096), png, ROW.width, [8, 8]
+        ),
+        "an icon": Case(
+            lambda: icon_with_a_profile(4096), png, _failed, [False, False]
         ),
     }
 

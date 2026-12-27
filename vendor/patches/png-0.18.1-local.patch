@@ -117,8 +117,8 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  level = "warn"
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-25 18:48:05
-@@ -0,0 +1,61 @@
++++ b/VENDORED.md	2026-12-27 23:32:18
+@@ -0,0 +1,76 @@
 +# Vendored `png` 0.18.1
 +
 +Source: crates.io `png` 0.18.1 (MIT OR Apache-2.0, both licence files kept),
@@ -131,6 +131,9 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +
 +None changes a pixel of a sound file. Of a damaged one
 +
++- an indexed image whose palette ends within a colour is refused, where the release
++  panics;
++- a colour profile of over 16 MiB is left out, as one over the limits is;
 +- what is wrong after the last pixel is not reported: the inflater gives the
 +  pixels first, and the release looks no further than the chunk they end in;
 +- as many rows come out before the error, or more, but for a few files in 100,000
@@ -179,7 +182,19 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +`view-buffer/tests/it/png_rows.rs`, `png_encode.rs` and the PNG tests of
 +`polars-cv/tests`.
 +
-+Drop them when a release of `png` undoes filters several rows at a time.
++Two more changes are for damaged files, both in `src/decoder/stream.rs` and guarded by
++`view-buffer/tests/it/png_chunks.rs`:
++
++- **A palette that ends within a colour** (`parse_plte`): `create_rgba_palette` took
++  three bytes where one or two were left, a panic. In an image that is not indexed
++  nothing reads the palette, so such a one still decodes, as by libpng. Fixed upstream
++  for images of any kind (image-rs/image-png#682), but not released (#721).
++- **A colour profile** is inflated to 16 MiB at most (`parse_iccp_raw`), whatever the
++  limits. `image` 0.25 opens the PNG in an icon without any (image-rs/image#3078, fixed
++  but not released), and 4 MB can inflate to 4 GB. Nothing here reads the profile.
++
++Drop them when a release of `png` undoes filters several rows at a time; the check of
++the palette with its next release, and the limit on the profile with `image`'s.
 diff -ruN a/src/decoder/mod.rs b/src/decoder/mod.rs
 --- a/src/decoder/mod.rs	2006-07-24 10:21:28
 +++ b/src/decoder/mod.rs	2026-12-25 14:41:29
@@ -298,7 +313,7 @@ diff -ruN a/src/decoder/mod.rs b/src/decoder/mod.rs
  
 diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
 --- a/src/decoder/stream.rs	2006-07-24 10:21:28
-+++ b/src/decoder/stream.rs	2026-12-25 14:41:29
++++ b/src/decoder/stream.rs	2026-12-27 23:32:18
 @@ -6,6 +6,7 @@
  
  use crc32fast::Hasher as Crc32;
@@ -444,6 +459,33 @@ diff -ruN a/src/decoder/stream.rs b/src/decoder/stream.rs
                          Some(State::ImageData(type_str))
                      }
                      _ => Some(self.start_chunk(type_str, length)?),
+@@ -1275,6 +1364,14 @@
+             Err(DecodingError::Format(
+                 FormatErrorInner::DuplicateChunk { kind: chunk::PLTE }.into(),
+             ))
++        } else if info.color_type == ColorType::Indexed
++            && self.current_chunk.raw_bytes.len() % 3 != 0
++        {
++            // Bytes that are no whole colour: `create_rgba_palette` would panic
++            // (polars-cv vendoring).
++            Err(DecodingError::Format(
++                FormatErrorInner::ChunkLengthWrong { kind: chunk::PLTE }.into(),
++            ))
+         } else {
+             info.palette = Some(Cow::Owned(self.current_chunk.raw_bytes.clone()));
+             Ok(())
+@@ -1723,7 +1820,10 @@
+             }
+         }
+ 
+-        match fdeflate::decompress_to_vec_bounded(buf, self.limits.bytes) {
++        // A profile over this is left out, whatever the limits: `image` opens the PNG
++        // in an icon without any (polars-cv vendoring).
++        const MOST: usize = 16 << 20;
++        match fdeflate::decompress_to_vec_bounded(buf, self.limits.bytes.min(MOST)) {
+             Ok(profile) => {
+                 self.limits.reserve_bytes(profile.len())?;
+                 info.icc_profile = Some(Cow::Owned(profile));
 diff -ruN a/src/decoder/unfiltering_buffer.rs b/src/decoder/unfiltering_buffer.rs
 --- a/src/decoder/unfiltering_buffer.rs	2006-07-24 10:21:28
 +++ b/src/decoder/unfiltering_buffer.rs	2026-12-25 14:41:29
