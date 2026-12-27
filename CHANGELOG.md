@@ -102,6 +102,8 @@ is in the git history of this file.
   then, or decoded to a skewed picture.
 - Lossless WebP files that repeat pixels from far back decode; some large ones
   failed with "Corrupt bitstream".
+- A damaged WebP that claims an EXIF block of 4 GB no longer ends the process, in
+  `image_info()` or with `source(orientation="exif")`, for lack of memory.
 - An out-of-bounds crop after a filter is refused with the crop as written, not
   with the optimizer's grown window.
 - A 4:4:0 JPEG decoded as luma (`decode_from_plan="approximate"` before a

@@ -192,6 +192,26 @@ fn append_to_refuses_another_element_type() {
     buf.append_to(&mut Vec::<u16>::new());
 }
 
+// --- Header reads: a size a file claims is not one it has ---
+
+/// A WebP chunk claims up to 4 GiB. Room for that was made before the chunk
+/// was read, which ends the process where there is none.
+#[test]
+fn a_tag_read_makes_room_for_what_the_file_holds() {
+    use image::ImageEncoder;
+    let mut file = Vec::new();
+    let mut encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut file);
+    encoder.set_exif_metadata(vec![0; 26]).unwrap();
+    encoder
+        .write_image(&[7; 2 * 2 * 3], 2, 2, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    let size = file.windows(4).position(|name| name == b"EXIF").unwrap() + 4;
+    file[size..size + 4].copy_from_slice(&(u32::MAX - 1).to_le_bytes());
+    let (tag, count) = large_allocations(1 << 16, || ImageAdapter::orientation(&file));
+    assert_eq!((tag, count), (None, 0));
+    assert_eq!(ImageAdapter::decode(&file).unwrap().shape(), [2, 2, 3]);
+}
+
 // --- Element-wise ops: which allocations a solely owned buffer pays ---
 
 use std::sync::Arc;
