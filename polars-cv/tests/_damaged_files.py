@@ -13,7 +13,11 @@ from __future__ import annotations
 import io
 import json
 import struct
+import sys
+import tempfile
+import zlib
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 import polars as pl
@@ -107,6 +111,54 @@ def jpeg(width: int, height: int, bands: int) -> bytes:
     )
 
 
+def exr(
+    size: tuple[int, int],
+    shown: tuple[int, int] | None = None,
+    tile: tuple[int, int] | None = None,
+    most: int = 64,
+) -> bytes:
+    """An OpenEXR layer of ``size``, ZIP compressed in 16 lines at a time or in tiles,
+    with ``most`` bytes of zeros in each of them, or as many as there are in it, and what
+    is shown of it."""
+
+    def attribute(name: bytes, kind: bytes, value: bytes) -> bytes:
+        return name + b"\0" + kind + b"\0" + struct.pack("<i", len(value)) + value
+
+    def window(size: tuple[int, int]) -> bytes:
+        return struct.pack("<4i", 0, 0, size[0] - 1, size[1] - 1)
+
+    floats = b"".join(
+        name + b"\0" + struct.pack("<iBBBBii", 2, 0, 0, 0, 0, 1, 1)
+        for name in (b"B", b"G", b"R")
+    )
+    header = (
+        struct.pack("<II", 20000630, 0x202 if tile else 2)
+        + attribute(b"channels", b"chlist", floats + b"\0")
+        + attribute(b"compression", b"compression", b"\3")
+        + attribute(b"dataWindow", b"box2i", window(size))
+        + attribute(b"displayWindow", b"box2i", window(shown or size))
+        + attribute(b"lineOrder", b"lineOrder", b"\0")
+        + attribute(b"pixelAspectRatio", b"float", struct.pack("<f", 1))
+        + attribute(b"screenWindowCenter", b"v2f", bytes(8))
+        + attribute(b"screenWindowWidth", b"float", struct.pack("<f", 1))
+        + (
+            attribute(b"tiles", b"tiledesc", struct.pack("<IIB", *tile, 0))
+            if tile
+            else b""
+        )
+        + b"\0"
+    )
+    # What it is of: the first tile, or the lines from there on.
+    places = [(0, 0, 0, 0)] if tile else [(y,) for y in range(0, size[1], 16)]
+    count = min(most, size[0] * min(size[1], 16) * 12)
+    # As differences, 128 is none.
+    data = zlib.compress(b"\0" + b"\x80" * (count - 1)).ljust(64, b"\0")
+    chunks = [struct.pack(f"<{len(p)}ii", *p, len(data)) + data for p in places]
+    start = len(header) + 8 * len(chunks)
+    table = [start + len(chunks[0]) * index for index in range(len(chunks))]
+    return header + struct.pack(f"<{len(table)}Q", *table) + b"".join(chunks)
+
+
 def png() -> bytes:
     """A sound image of 8x8 pixels."""
     file = io.BytesIO()
@@ -122,6 +174,9 @@ class Case:
     sound: Callable[[], bytes | str]
     query: Callable[[], pl.Expr]
     expected: list[Any]
+    #: Bytes that the process may reserve beyond what it has once it has read the
+    #: sound rows.
+    room: int = 600 << 20
 
 
 ROW = pl.col("data").cv
@@ -133,12 +188,29 @@ def _failed(**source: Any) -> pl.Expr:
     return ROW.pipe(pipe).sink("tensor").is_null()
 
 
-#: What no machine has room for: 2 PB.
+#: What no machine has room for: 2 PB and 844 TB.
 IMPOSSIBLE = {
     "a TIFF's tile width": Case(
         lambda: tiff_with_a_wide_tile(2**32 - 16, 65535), png, _failed, [True, False]
     ),
+    "an OpenEXR tile": Case(
+        lambda: exr((1 << 23, 1 << 23), (8, 8), (1 << 23, 1 << 23)),
+        png,
+        _failed,
+        [True, False],
+    ),
 }
+
+
+def large(folder: Path) -> dict[str, Case]:
+    """What a process that may take :attr:`Case.room` more has no room for."""
+
+    return {
+        # Ten times 400 MB, of which there were as many in hand as there are threads.
+        "OpenEXR lines": Case(
+            lambda: exr((1 << 21, 160), (8, 8)), png, _failed, [True, False]
+        ),
+    }
 
 
 def _run(case: Case, *rows: Callable[[], bytes | str]) -> list[Any]:
@@ -149,8 +221,22 @@ def _run(case: Case, *rows: Callable[[], bytes | str]) -> list[Any]:
 
 
 def main() -> None:
-    for name, case in IMPOSSIBLE.items():
-        print(json.dumps([name, _run(case, case.damaged, case.sound)]), flush=True)
+    limited = sys.argv[1] == "large"
+    with tempfile.TemporaryDirectory() as folder:
+        cases = large(Path(folder).resolve()) if limited else IMPOSSIBLE
+        if limited:
+            for case in cases.values():
+                _run(case, case.sound)
+        for name, case in cases.items():
+            if limited:
+                # Linux alone holds a process to it.
+                import resource
+
+                pages = int(Path("/proc/self/statm").read_text().split()[0])
+                most = pages * resource.getpagesize() + case.room
+                _, hard = resource.getrlimit(resource.RLIMIT_AS)
+                resource.setrlimit(resource.RLIMIT_AS, (most, hard))
+            print(json.dumps([name, _run(case, case.damaged, case.sound)]), flush=True)
 
 
 if __name__ == "__main__":

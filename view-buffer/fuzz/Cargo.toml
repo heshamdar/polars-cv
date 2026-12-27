@@ -26,6 +26,14 @@ image-webp = { path = "../../vendor/image-webp" }
 png = { path = "../../vendor/png" }
 zune-jpeg = { path = "../../vendor/zune-jpeg" }
 
+# To unpack damaged B44 blocks exr 1.74.0 counts on arithmetic that wraps, as it does
+# in a wheel. (view-buffer/Cargo.toml says what keeps it at 1.74.0.) Cargo passes
+# `overflow-checks` on only beside `debug-assertions`, which cargo-fuzz turns on
+# anyway.
+[profile.release.package.exr]
+debug-assertions = true
+overflow-checks = false
+
 [[bin]]
 name = "parse_blob"
 path = "fuzz_targets/parse_blob.rs"

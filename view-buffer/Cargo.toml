@@ -54,6 +54,10 @@ zune-jpeg = { version = "0.5.19", path = "../vendor/zune-jpeg" }
 # its faster lossy decode (vendor/image-webp/VENDORED.md).
 image-webp = { version = "0.2.5", path = "../vendor/image-webp" }
 tiff = { version = "0.11" }
+# The OpenEXR decode (`interop::exr`), by the crate `image` has it from. Held at
+# 1.74.0: later ones read DWA files too, and take their word for the sizes in them
+# (johannesvollmer/exrs#293), so 400 bytes can ask for terabytes again.
+exr = { version = "=1.74.0", default-features = false }
 # The compressors of the TIFF encode (`interop::tiff`): the ones `png` and
 # `tiff` themselves use. fdeflate, which inflates PNGs and TIFFs, is vendored and
 # faster both ways (vendor/fdeflate/VENDORED.md).

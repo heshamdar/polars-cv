@@ -4,6 +4,7 @@
 //! - ndarray: N-dimensional array support
 //! - polars: polars-arrow buffer interop
 //! - image: Image processing library support
+//! - exr: the OpenEXR decode
 //! - jpeg: the JPEG decode
 //! - tiff: the TIFF encode
 
@@ -35,6 +36,8 @@ pub fn validate_layout(buf: &ViewBuffer, target: ExternalLayout) -> Result<(), B
 pub mod ndarray;
 
 pub mod fir;
+
+mod exr;
 
 pub mod image;
 

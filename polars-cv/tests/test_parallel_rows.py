@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -19,6 +20,7 @@ import pytest
 
 from polars_cv import Pipeline, numpy_from_struct
 
+from ._damaged_files import exr
 from .conftest import make_test_png, plugin_required
 
 N = 300
@@ -156,7 +158,7 @@ class TestRowParallelismSwitch:
 
 
 _FORK = """
-import os, warnings
+import os, sys, warnings
 warnings.filterwarnings("ignore")
 import numpy as np, polars as pl
 from polars_cv import Pipeline
@@ -164,17 +166,22 @@ noise = np.random.default_rng(0).integers(0, 256, (20, 600, 600), np.uint8)
 df = pl.DataFrame({"a": pl.Series("a", noise)})
 means = pl.col("a").cv.pipe(Pipeline().source("array").blur(sigma=3.0).reduce("mean")).sink()
 want = df.select(means)
+file = pl.DataFrame({"a": [open(sys.argv[1], "rb").read()]})
+image = pl.col("a").cv.pipe(Pipeline().source("image_bytes")).sink("tensor")
 child = os.fork()
 if child == 0:
-    os._exit(0 if df.select(means).equals(want) else 3)
+    shape = file.select(image)["a"][0]["shape"]
+    os._exit(0 if df.select(means).equals(want) and shape == [512, 512, 3] else 3)
 os._exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
 """
 
 
 @plugin_required
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
-def test_a_forked_child_runs_its_rows_alone() -> None:
-    """It has the plugin's pool, but none of its threads: a call of slow rows
-    waited for them for ever."""
-    done = subprocess.run([sys.executable, "-c", _FORK], timeout=60, check=False)
+def test_a_forked_child_runs_its_rows_alone(tmp_path: Path) -> None:
+    """It has the plugin's pool, but none of its threads: a call of slow rows, or a row
+    whose decode is shared, waited for them for ever."""
+    path = tmp_path / "image.exr"
+    path.write_bytes(exr((512, 512), most=512 * 16 * 12))
+    done = subprocess.run([sys.executable, "-c", _FORK, path], timeout=60, check=False)
     assert done.returncode == 0
