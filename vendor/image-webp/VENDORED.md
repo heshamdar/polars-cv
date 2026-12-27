@@ -39,3 +39,13 @@ Max, one thread, 20 COCO photos at quality 80). By part:
   alpha is undone a row at a time.
 
 The manifest drops the dev-dependencies and declares an empty `[workspace]`.
+
+## One fix that no release has
+
+This one does change which files are refused. An animation gives the size of each of
+its frames, and a frame gives it again in its own header. The release refuses a frame
+where the two differ, but not a lossy one with alpha: it panics for most of those and
+draws the others wrong. `read_frame` in `src/decoder.rs` refuses them all here.
+libwebp goes by the frame's own size and draws any that fits on the canvas. Upstream
+knows (its issues 182 and 215), and has five fixes that do the same, none merged on
+2026-12-27: drop this when a release has one.

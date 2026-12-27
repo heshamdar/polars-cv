@@ -4,7 +4,7 @@ The decoder is vendored with rewritten hot loops
 (``vendor/image-webp/VENDORED.md``): the loop filter, the coefficient reader,
 the inverse DCT and the colour conversion. Pillow decodes with libwebp, whose
 output VP8 fixes up to the colour conversion, and image-webp takes that from
-libwebp too, so any difference is a bug.
+libwebp too, so any difference in the pixels is a bug.
 """
 
 from __future__ import annotations
@@ -42,8 +42,8 @@ def _content(kind: str, width: int, height: int) -> np.ndarray:
 def _assert_decodes_like_libwebp(data: bytes) -> None:
     df = pl.DataFrame({"img": [data]}, schema={"img": pl.Binary})
     pipe = Pipeline().source("image_bytes")
-    out = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
-    got = numpy_from_struct(out["out"][0])
+    query = df.lazy().select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+    got = numpy_from_struct(query.collect()["out"][0])
     np.testing.assert_array_equal(got, np.asarray(Image.open(io.BytesIO(data))))
 
 
@@ -110,6 +110,61 @@ def test_a_lossy_webp_cut_short_is_refused() -> None:
             Image.open(io.BytesIO(data)).load()
         with pytest.raises(pl.exceptions.ComputeError):
             _assert_decodes_like_libwebp(data)
+
+
+def _animated(width: int, height: int) -> bytes:
+    """Two 64x48 frames with alpha. The first is clear but for 40x33 at (10, 8), so the
+    file holds no more of it, and gives this size in its own header. Up to 48x48 that
+    is no more macroblocks than it has data for."""
+    color = _content("smooth", 40, 33)
+    frame = np.concatenate([color, color[::-1, :, :1]], axis=-1)
+    frame = np.pad(frame, ((8, 7), (10, 14), (0, 0)))
+    first, second = Image.fromarray(frame), Image.fromarray(255 - frame)
+    buf = io.BytesIO()
+    first.save(buf, "WEBP", save_all=True, append_images=[second], quality=60)
+    data = bytearray(buf.getvalue())
+    size = data.index(b"\x9d\x01\x2a", data.index(b"VP8 ")) + 3
+    assert data.index(b"ANMF") < data.index(b"ALPH") < size
+    data[size : size + 4] = struct.pack("<HH", width, height)
+    return bytes(data)
+
+
+_NOT_40X33 = [
+    *[(48, 33), (40, 48)],  # wider, taller than the frame's place in the animation
+    *[(48, 16), (16, 48), (33, 40)],  # the same with fewer pixels, with as many
+    *[(39, 33), (40, 32), (24, 24)],  # smaller
+    *[(0, 33), (40, 0)],  # without any pixels
+]
+
+
+@plugin_required
+@pytest.mark.parametrize("size", _NOT_40X33)
+def test_an_animated_frame_that_is_not_its_places_size_is_refused(
+    size: tuple[int, int],
+) -> None:
+    """With a decode error: not with the decoder's panic, and not with skewed pixels.
+    libwebp goes by the frame's own size instead. The difference is meant: without
+    alpha such a frame is refused too."""
+    with pytest.raises(pl.exceptions.ComputeError, match="Inconsistent image sizes"):
+        _assert_decodes_like_libwebp(_animated(*size))
+
+
+@plugin_required
+@pytest.mark.parametrize("size", _NOT_40X33)
+def test_an_animated_frame_that_is_not_its_places_size_nulls_its_row_alone(
+    size: tuple[int, int],
+) -> None:
+    """The source's ``on_error`` covers what a decode returns; a panic passes it by
+    and fails the query, the good rows with it."""
+    good = _animated(40, 33)
+    df = pl.DataFrame({"img": [good, _animated(*size), good]})
+    pipe = Pipeline().source("image_bytes", on_error="null")
+    query = df.lazy().select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+    out = query.collect()["out"]
+    assert out.is_null().to_list() == [False, True, False]
+    np.testing.assert_array_equal(
+        numpy_from_struct(out[2]), np.asarray(Image.open(io.BytesIO(good)))
+    )
 
 
 @plugin_required
