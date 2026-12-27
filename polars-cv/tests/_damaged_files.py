@@ -159,6 +159,13 @@ def exr(
     return header + struct.pack(f"<{len(table)}Q", *table) + b"".join(chunks)
 
 
+def view(shape: tuple[int, int]) -> bytes:
+    """A VIEW blob of ``u8`` zeros."""
+    head = struct.pack("<HBBQQ40x", 1, 1, 2, 96, 1)
+    layout = struct.pack("<2Q2q", *shape, shape[1], 1)
+    return b"VIEW" + head + layout + bytes(shape[0] * shape[1])
+
+
 def icon_with_a_profile(mebibytes: int) -> bytes:
     """An icon of 8x8 pixels that is a PNG, with a colour profile of that many MiB
     of zeros, which take a kilobyte each."""
@@ -211,7 +218,11 @@ def _failed(**source: Any) -> pl.Expr:
     return ROW.pipe(pipe).sink("tensor").is_null()
 
 
-#: What no machine has room for: 2 PB and 844 TB.
+def _blob() -> Pipeline:
+    return Pipeline().source("blob", dtype="u8")
+
+
+#: What no machine has room for: 2 PB, 844 TB, 4 EiB and 2 EiB.
 IMPOSSIBLE = {
     "a TIFF's tile width": Case(
         lambda: tiff_with_a_wide_tile(2**32 - 16, 65535), png, _failed, [True, False]
@@ -220,6 +231,23 @@ IMPOSSIBLE = {
         lambda: exr((1 << 23, 1 << 23), (8, 8), (1 << 23, 1 << 23)),
         png,
         _failed,
+        [True, False],
+    ),
+    # No error, since nothing is wrong with an image of no pixels.
+    "a blur of empty rows": Case(
+        lambda: view((1 << 58, 0)),
+        lambda: view((4, 3)),
+        lambda: ROW.pipe(_blob().blur(1.0)).sink("tensor"),
+        [[1 << 58, 0], [4, 3]],
+    ),
+    "a list of empty rows": Case(
+        lambda: view((1 << 58, 0)),
+        lambda: view((4, 3)),
+        lambda: (
+            ROW.pipe(_blob().assert_shape(dims=[None, None]).on_error("null"))
+            .sink("list")
+            .is_null()
+        ),
         [True, False],
     ),
 }

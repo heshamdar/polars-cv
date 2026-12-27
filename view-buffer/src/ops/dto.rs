@@ -6,6 +6,7 @@
 //! polars-cv plugin's `GraphStep`, never here.
 
 use crate::core::buffer::ViewBuffer;
+use crate::core::dtype::with_dtype;
 use crate::mode::{Exec, Mode};
 use crate::ops::color::apply_color_convert;
 use crate::ops::color::ColorConvertOp;
@@ -127,6 +128,9 @@ impl ViewDto {
     /// Run this op on `buf`: the one dispatch from a plan step to its family's
     /// entry. Adding a variant without an entry fails to compile here.
     pub(crate) fn execute(self, buf: ViewBuffer) -> ViewBuffer {
+        if let Some(empty) = self.empty_output(&buf) {
+            return empty;
+        }
         match self {
             ViewDto::View(op) => apply_view(buf, op),
             ViewDto::Compute(op) => apply_compute_inner(buf, op),
@@ -134,6 +138,25 @@ impl ViewDto {
             ViewDto::Color(op) => apply_color_convert(&buf, &op),
             ViewDto::Filter(op) => apply_convolve2d(&buf, &op),
         }
+    }
+
+    /// What this op makes of an empty buffer, if that is an empty one too, by its
+    /// own shape and dtype rules.
+    ///
+    /// No kernel runs then: some make room for every row, whether or not there is
+    /// anything in it, and a buffer of 2^40 empty rows costs nothing to ask for (a
+    /// VIEW blob of 96 bytes is one). An allocation that fails ends the process.
+    fn empty_output(&self, buf: &ViewBuffer) -> Option<ViewBuffer> {
+        if matches!(self, ViewDto::View(_)) || !buf.shape().contains(&0) {
+            return None;
+        }
+        let op = self.as_op();
+        let shape = op.shape().concrete(&[buf.shape()])?;
+        shape.contains(&0).then(|| {
+            with_dtype!(op.resolve_output_dtype(buf.dtype()), T => {
+                ViewBuffer::from_vec_with_shape(Vec::<T>::new(), shape)
+            })
+        })
     }
 
     /// This op as the engine executes it: a compute op that is another op in

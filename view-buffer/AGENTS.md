@@ -304,6 +304,9 @@ function (`GraphStep::validate_concrete`); an output whose size only the data
 gives calls `check_output_shape` once it knows it. Guard:
 `tests/it/validation.rs::output_size_budget`.
 
+An op whose output is empty runs no kernel (`ViewDto::empty_output`), however
+large its other axes are.
+
 ## Alpha Channel Support
 
 Alpha channels are **always preserved** during image decoding. `from_dynamic_image()` produces:

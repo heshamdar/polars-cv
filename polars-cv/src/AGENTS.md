@@ -173,7 +173,8 @@ rule and its error). The plugin never restates it: a fused op meets it in
 `ViewExpr::try_apply_op`, a geometry op in the engine's `validate_concrete`
 (`run_geometry_op`), every other step in `GraphStep::validate_concrete`
 (`step_buffers`), and `crops`, whose count only the row knows, calls
-`validation::check_output_shape` once it has it.
+`validation::check_output_shape` once it has it. So does the list sink for the
+lists of an array without elements (`refuse_lists_of_nothing`).
 
 ## Adding a New Operation (Rust Side)
 

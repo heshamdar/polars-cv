@@ -962,6 +962,20 @@ fn require_buffer<'a>(
     })
 }
 
+/// Refuse an empty buffer that would be more lists than the output budget holds.
+///
+/// A list column keeps an offset for each list, also for one with nothing in it: a
+/// buffer of shape `[2^40, 0]` has no elements, and would take 8 TiB. (A buffer with
+/// elements has at least as many of them as lists, at any level: the budget of what they
+/// came from holds for those.)
+fn refuse_lists_of_nothing(shape: &[usize]) -> Result<(), String> {
+    let Some(empty) = shape.iter().position(|&size| size == 0) else {
+        return Ok(());
+    };
+    view_buffer::ops::validation::check_output_shape(&shape[..empty], view_buffer::DType::I64, 1)
+        .map_err(|e| format!("the list sink needs an offset for every empty list: {e}"))
+}
+
 /// Fixed-shape array encoding of a buffer, validated against the sink's shape.
 /// The buffer is shared, not copied: its values are copied once, when the
 /// column is built.
@@ -1050,9 +1064,11 @@ pub(crate) fn encode_node_output(
                 .map(OutputValue::Binary)
                 .map_err(|e| format!("Encode error: {e}"))
         }
-        SinkKind::BufferList => Ok(OutputValue::TypedList(
-            require_buffer(output, domain, format)?.clone(),
-        )),
+        SinkKind::BufferList => {
+            let buffer = require_buffer(output, domain, format)?;
+            refuse_lists_of_nothing(buffer.shape())?;
+            Ok(OutputValue::TypedList(buffer.clone()))
+        }
         SinkKind::BufferArray => typed_array_of(
             require_buffer(output, domain, format)?,
             spec.sink_shape().as_ref(),
@@ -1381,6 +1397,32 @@ mod tensor_sink_tests {
 
     const U8: PlannedDType = PlannedDType::Known(DType::U8);
     const F32: PlannedDType = PlannedDType::Known(DType::F32);
+
+    /// The lists of an empty buffer have an offset each, so their number is held to
+    /// the output budget: 512 MiB is 2^26 of them.
+    #[test]
+    fn lists_of_nothing_are_held_to_the_output_budget() {
+        let refuse = super::refuse_lists_of_nothing;
+        for shape in [
+            &[0][..],
+            &[0, 1 << 60],
+            &[8, 0, 1 << 50],
+            &[1 << 26, 0],
+            &[1 << 13, 1 << 13, 0],
+            // With elements, which are more than the lists.
+            &[1 << 60, 1],
+        ] {
+            assert_eq!(refuse(shape), Ok(()), "{shape:?}");
+        }
+        for shape in [
+            &[(1 << 26) + 1, 0][..],
+            &[1 << 13, 1 << 14, 0],
+            &[1 << 60, 0],
+        ] {
+            let error = refuse(shape).unwrap_err();
+            assert!(error.contains("POLARS_CV_MAX_OUTPUT_BYTES"), "{error}");
+        }
+    }
 
     #[test]
     fn array_sink_with_a_null_row_keeps_values_and_the_null() {
