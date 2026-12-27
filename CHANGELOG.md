@@ -104,6 +104,10 @@ is in the git history of this file.
   failed with "Corrupt bitstream".
 - A damaged WebP that claims an EXIF block of 4 GB no longer ends the process, in
   `image_info()` or with `source(orientation="exif")`, for lack of memory.
+- A damaged TIFF of a few hundred bytes that claims to be huge no longer ends the
+  process for lack of memory.
+- A TIFF whose JPEG strips or tiles are not as wide as it says is refused; it decoded
+  to a skewed picture.
 - `image_info()` of a path or URL no longer misses the orientation of a WebP whose
   EXIF block lies across the end of the first 64 KiB. It, `width()`, `height()` and
   `image_dtype()` could also misread a PNM or HDR file with a comment of that length.

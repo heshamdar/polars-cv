@@ -51,6 +51,90 @@ fn error(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> ImageError {
     ))
 }
 
+/// What the frame header of a JPEG states.
+#[derive(Debug, PartialEq)]
+pub(super) struct Frame {
+    pub(super) height: usize,
+    pub(super) width: usize,
+    pub(super) components: usize,
+    /// Of a sample.
+    pub(super) bits: usize,
+}
+
+/// The JPEGs of a file whose tables are apart from them, as in a TIFF, or are not.
+pub(super) struct Jpegs<'t> {
+    /// A file of tables, for those that have them there.
+    tables: Option<&'t [u8]>,
+    /// Whether they are that and nothing else, so that a frame header is the first one of
+    /// its JPEG.
+    is_plain: bool,
+}
+
+/// What comes after a run of whole segments that are neither a frame nor a scan.
+fn after_segments(mut bytes: &[u8]) -> &[u8] {
+    // Tables, the restart interval, what applications add, and comments.
+    while let [0xff, 0xc4 | 0xdb | 0xdd | 0xe0..=0xef | 0xfe, high, low, ..] = bytes {
+        let length = usize::from(u16::from_be_bytes([*high, *low]));
+        match bytes.get(2 + length..) {
+            Some(after) if length >= 2 => bytes = after,
+            _ => break,
+        }
+    }
+    bytes
+}
+
+impl<'t> Jpegs<'t> {
+    pub(super) fn new(tables: Option<&'t [u8]>) -> Self {
+        // Without its start marker, and as far as the end marker that is left out.
+        let rest = tables.map(|tables| {
+            let tables = &tables[..tables.len().saturating_sub(2)];
+            after_segments(tables.get(2..).unwrap_or_default())
+        });
+        Self {
+            tables,
+            is_plain: rest.is_none_or(<[u8]>::is_empty),
+        }
+    }
+
+    /// The frame header of one of them, also of one that [`Jpeg::open`] refuses: for a
+    /// decoder that is not this one.
+    pub(super) fn frame(&self, bytes: &[u8]) -> Option<Frame> {
+        // In a sound file nothing but whole segments comes before it: a hundredth of the
+        // time that it takes to read the tables in them.
+        let rest = after_segments(bytes.get(2..).unwrap_or_default());
+        if let (true, [0xff, kind, high, low, bits, h1, h0, w1, w0, components, ..]) =
+            (self.is_plain, rest)
+        {
+            // The kinds that zune reads, with the length that it asks for.
+            let is_read = matches!(kind, 0xc0..=0xc3 | 0xc9..=0xcb);
+            let length = u16::from_be_bytes([*high, *low]);
+            if is_read && length == 8 + 3 * u16::from(*components) {
+                return Some(Frame {
+                    height: usize::from(u16::from_be_bytes([*h1, *h0])),
+                    width: usize::from(u16::from_be_bytes([*w1, *w0])),
+                    components: usize::from(*components),
+                    bits: usize::from(*bits),
+                });
+            }
+        }
+        // Without the end marker of the tables and the start marker after them.
+        let joined = self.tables.map(|tables| {
+            let tables = &tables[..tables.len().saturating_sub(2)];
+            [tables, bytes.get(2..).unwrap_or_default()].concat()
+        });
+        let decoder = Jpeg::parse(joined.as_deref().unwrap_or(bytes)).ok()?;
+        let (width, height) = decoder.dimensions()?;
+        let info = decoder.info()?;
+        Some(Frame {
+            height,
+            width,
+            components: usize::from(info.components),
+            // zune's name for it.
+            bits: usize::from(info.pixel_density),
+        })
+    }
+}
+
 impl<'a> Jpeg<'a> {
     /// Whether `bytes` start as a JPEG does.
     pub fn is_jpeg(bytes: &[u8]) -> bool {
@@ -61,19 +145,8 @@ impl<'a> Jpeg<'a> {
     /// no decode takes is refused here, so that nothing is said of its
     /// pixels: one of 12- or 16-bit samples, or of no height (it is stored
     /// after the pixels, or missing).
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "the one place that decodes a JPEG"
-    )]
     pub fn open(bytes: &'a [u8]) -> Result<Self, ImageError> {
-        // The size limit is `decode`'s budget, not zune's own; damaged data
-        // decodes as far as it goes, as libjpeg's does.
-        let options = DecoderOptions::default()
-            .set_strict_mode(false)
-            .set_max_width(usize::MAX)
-            .set_max_height(usize::MAX);
-        let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
-        decoder.decode_headers().map_err(error)?;
+        let decoder = Self::parse(bytes)?;
         // zune's name for the samples' precision.
         let bits = decoder.info().map_or(8, |info| info.pixel_density);
         if bits != 8 {
@@ -92,6 +165,22 @@ impl<'a> Jpeg<'a> {
             }),
             _ => Err(error("no frame header")),
         }
+    }
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the one place that decodes a JPEG"
+    )]
+    fn parse(bytes: &'a [u8]) -> Result<JpegDecoder<ZCursor<&'a [u8]>>, ImageError> {
+        // The size limit is `decode`'s budget, not zune's own; damaged data
+        // decodes as far as it goes, as libjpeg's does.
+        let options = DecoderOptions::default()
+            .set_strict_mode(false)
+            .set_max_width(usize::MAX)
+            .set_max_height(usize::MAX);
+        let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+        decoder.decode_headers().map_err(error)?;
+        Ok(decoder)
     }
 
     /// The stored `(width, height)`.
