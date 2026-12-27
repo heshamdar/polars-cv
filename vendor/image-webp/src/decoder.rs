@@ -631,8 +631,13 @@ impl<R: BufRead + Seek> WebPDecoder<R> {
                 }
 
                 self.r.seek(io::SeekFrom::Start(range.start))?;
-                let mut data = vec![0; (range.end - range.start) as usize];
-                self.r.read_exact(&mut data)?;
+                // The size is what the file claims, so room is made for what is there.
+                let size = range.end - range.start;
+                let mut data = Vec::new();
+                (&mut self.r).take(size).read_to_end(&mut data)?;
+                if data.len() as u64 != size {
+                    return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+                }
                 Ok(Some(data))
             }
             None => Ok(None),

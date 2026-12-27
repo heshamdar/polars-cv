@@ -55,3 +55,7 @@ release has it. The first two change which files are refused.
   `src/lossless/decoder/mod.rs`): the release has at least 56 bits at hand when a symbol
   begins, and refuses a file as corrupt where one needs more. Here the reader is filled
   again before the distance, as in upstream's open pull request 224.
+- **A chunk's claimed size** (`read_chunk` in `src/decoder.rs`): the release makes room
+  for all that an EXIF chunk claims, up to 4 GiB, before it reads any of it. Here room is
+  made for what is there. Pull request 3135 of `image`, open, describes it, and would hold
+  the claim to the caller's limit, 512 MiB.
