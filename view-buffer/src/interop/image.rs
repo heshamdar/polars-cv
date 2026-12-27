@@ -360,6 +360,10 @@ impl AsImageView for ViewBuffer {
 
 // --- Image I/O Adapter ---
 
+/// The bytes end inside an image's EXIF block, so they do not tell its tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExifCutOff;
+
 /// Adapter for image file I/O operations.
 pub struct ImageAdapter;
 
@@ -373,11 +377,22 @@ impl ImageAdapter {
     /// The orientation tag (1..=8) an opened decoder's EXIF block carries.
     /// `None` when there is no block, no tag in it, a tag outside 1..=8, or a
     /// block that does not parse: a malformed block is an absent tag, never a
-    /// failed decode. Not for TIFF, whose tag is its own
-    /// ([`tiff_orientation`](Self::tiff_orientation)).
-    pub fn exif_orientation_of(decoder: &mut impl image::ImageDecoder) -> Option<u8> {
-        let chunk = decoder.exif_metadata().ok().flatten()?;
-        image::metadata::Orientation::from_exif_chunk(&chunk).map(|o| o.to_exif())
+    /// failed decode. One that is cut off is [`ExifCutOff`], as only the
+    /// caller knows whether there is more of the file. Not for TIFF, whose tag
+    /// is its own ([`tiff_orientation`](Self::tiff_orientation)).
+    pub fn exif_orientation_of(
+        decoder: &mut impl image::ImageDecoder,
+    ) -> Result<Option<u8>, ExifCutOff> {
+        let block = match decoder.exif_metadata() {
+            Ok(block) => block,
+            Err(image::ImageError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                return Err(ExifCutOff)
+            }
+            Err(_) => None,
+        };
+        Ok(block
+            .and_then(|block| image::metadata::Orientation::from_exif_chunk(&block))
+            .map(|tag| tag.to_exif()))
     }
 
     /// A TIFF file's `Orientation` tag (1..=8), read from its first
@@ -406,7 +421,7 @@ impl ImageAdapter {
             .with_guessed_format()
             .ok()?;
         let mut decoder = reader.into_decoder().ok()?;
-        Self::exif_orientation_of(&mut decoder)
+        Self::exif_orientation_of(&mut decoder).unwrap_or_default()
     }
 
     /// A decoded `[H, W, C]` image turned for display under orientation tag

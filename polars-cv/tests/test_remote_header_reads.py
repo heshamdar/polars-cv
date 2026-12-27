@@ -20,17 +20,18 @@ from PIL import Image
 
 import polars_cv  # noqa: F401
 
-from .conftest import plugin_required
+from .conftest import make_webp_tagged_at, plugin_required
 
 pytestmark = plugin_required
 
 PREFIX = 64 * 1024
 
 
-def _noise_png(width: int, height: int) -> bytes:
-    arr = np.random.default_rng(0).integers(0, 256, (height, width, 3), np.uint8)
+def _noise(fmt: str, **options) -> bytes:
+    """600x500 pixels, which no format stores in a few prefixes."""
+    arr = np.random.default_rng(0).integers(0, 256, (500, 600, 3), np.uint8)
     buf = io.BytesIO()
-    Image.fromarray(arr).save(buf, "PNG", compress_level=0)
+    Image.fromarray(arr).save(buf, fmt, **options)
     return buf.getvalue()
 
 
@@ -46,8 +47,20 @@ def _jpeg_behind_a_comment(width: int, height: int) -> bytes:
 @pytest.fixture(scope="module")
 def server():
     files = {
-        "/big.png": _noise_png(600, 500),
+        "/big.png": _noise("PNG", compress_level=0),
+        # With a profile it has WebP's extended layout: chunks behind the pixels.
+        "/big.webp": _noise("WEBP", lossless=True, icc_profile=b"profile"),
+        "/big.ppm": _noise("PPM"),
+        "/big.bmp": _noise("BMP"),
+        "/big.tiff": _noise("TIFF"),
+        # Its picture begins so late that the decoder reads ahead to the prefix's end.
+        "/big.gif": _noise("GIF", comment=b"c" * 60_000),
         "/late.jpg": _jpeg_behind_a_comment(33, 21),
+        # The prefix ends within its EXIF chunk.
+        "/tagged.webp": make_webp_tagged_at(PREFIX - 20),
+        # These end within it themselves, in the first and in the second read.
+        "/cut.webp": make_webp_tagged_at(PREFIX // 2)[:-10],
+        "/late-cut.webp": make_webp_tagged_at(2 * PREFIX)[:-10],
         # No image header anywhere, and longer than the prefix.
         "/junk.bin": bytes(3 * PREFIX),
         # Empty: no first byte for a range to start at.
@@ -103,12 +116,15 @@ def _info(url: str) -> dict:
     )
 
 
-def test_a_remote_header_reads_a_prefix(server) -> None:
+@pytest.mark.parametrize(
+    "name", [f"/big.{f}" for f in "png webp ppm bmp tiff gif".split()]
+)
+def test_a_remote_header_reads_a_prefix(server, name: str) -> None:
     base, files, log, _ = server
     log.clear()
-    assert _info(f"{base}/big.png")["width"] == 600
-    assert len(files["/big.png"]) > 4 * PREFIX
-    assert log == [("/big.png", f"bytes=0-{PREFIX - 1}", PREFIX)]
+    assert _info(f"{base}{name}")["width"] == 600
+    assert len(files[name]) > 4 * PREFIX
+    assert log == [(name, f"bytes=0-{PREFIX - 1}", PREFIX)]
 
 
 def test_a_header_past_the_prefix_reads_the_rest(server) -> None:
@@ -118,6 +134,22 @@ def test_a_header_past_the_prefix_reads_the_rest(server) -> None:
     assert (info["width"], info["height"]) == (33, 21)
     assert len(log) == 2, log
     assert log[0][1] == f"bytes=0-{PREFIX - 1}"
+
+
+def test_a_tag_that_the_prefix_cuts_reads_the_rest(server) -> None:
+    base, _, log, _ = server
+    log.clear()
+    assert _info(f"{base}/tagged.webp")["orientation"] == 6
+    assert [entry[1] for entry in log] == [f"bytes=0-{PREFIX - 1}", None]
+
+
+@pytest.mark.parametrize("name", ["/cut.webp", "/late-cut.webp"])
+def test_an_object_read_to_its_end_is_parsed_as_all_of_it(server, name: str) -> None:
+    """There is no more to read, so what its header says is the answer."""
+    base, files, _, _ = server
+    from_bytes = pl.select(pl.lit(files[name]).cv.image_info()).item()
+    assert (from_bytes["width"], from_bytes["orientation"]) == (24, None)
+    assert _info(f"{base}{name}") == from_bytes
 
 
 def test_a_server_that_ignores_range_still_answers(server) -> None:

@@ -10,11 +10,13 @@ use image::ImageDecoder;
 use polars::prelude::*;
 use pyo3_polars::derive::polars_expr;
 use std::io::Cursor;
+use view_buffer::interop::image::ExifCutOff;
 use view_buffer::protocol::{u8_to_dtype, HEADER_SIZE, MAGIC_BYTES};
 use view_buffer::DType as VbDType;
 use view_buffer::Jpeg;
 
 /// Parsed metadata from an image or VIEW blob header.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct ImageMeta {
     width: u32,
     height: u32,
@@ -81,7 +83,9 @@ fn try_view_header(bytes: &[u8]) -> Option<ImageMeta> {
 
 /// Try to extract metadata from an encoded image's headers: a JPEG's through
 /// the engine's own reader, any other format's through the `image` crate.
-fn try_image_header(bytes: &[u8], with_orientation: bool) -> Option<ImageMeta> {
+/// `None` too when `bytes` are not the `whole` file and the rest of it could
+/// change the answer.
+fn try_image_header(bytes: &[u8], whole: bool, with_orientation: bool) -> Option<ImageMeta> {
     if Jpeg::is_jpeg(bytes) {
         let jpeg = Jpeg::open(bytes).ok()?;
         let (width, height) = jpeg.size();
@@ -96,8 +100,10 @@ fn try_image_header(bytes: &[u8], with_orientation: bool) -> Option<ImageMeta> {
             },
         });
     }
-    let cursor = Cursor::new(bytes);
-    let reader = image::ImageReader::new(cursor).with_guessed_format().ok()?;
+    let mut cursor = Cursor::new(bytes);
+    let reader = image::ImageReader::new(&mut cursor)
+        .with_guessed_format()
+        .ok()?;
 
     let format = reader.format()?;
 
@@ -138,8 +144,24 @@ fn try_image_header(bytes: &[u8], with_orientation: bool) -> Option<ImageMeta> {
     let orientation = match (with_orientation, format) {
         (false, _) => None,
         (true, image::ImageFormat::Tiff) => view_buffer::ImageAdapter::tiff_orientation(bytes),
-        (true, _) => view_buffer::ImageAdapter::exif_orientation_of(&mut decoder),
+        (true, _) => match view_buffer::ImageAdapter::exif_orientation_of(&mut decoder) {
+            Ok(tag) => tag,
+            // A WebP keeps the block behind its pixels. Cut off by the end of
+            // the file itself, it is a malformed one: no tag.
+            Err(ExifCutOff) if whole => None,
+            Err(ExifCutOff) => return None,
+        },
     };
+
+    // The headers of PNM and Radiance files are text, and their decoders take
+    // the end of the bytes for the end of a number. So an answer that took the
+    // last byte of a file's beginning is not one yet. (Other formats must not be
+    // asked: a decoder may read ahead of its header, as that of a GIF does.)
+    drop(decoder);
+    let is_text = matches!(format, image::ImageFormat::Pnm | image::ImageFormat::Hdr);
+    if !whole && is_text && cursor.position() >= bytes.len() as u64 {
+        return None;
+    }
 
     Some(ImageMeta {
         width,
@@ -150,12 +172,13 @@ fn try_image_header(bytes: &[u8], with_orientation: bool) -> Option<ImageMeta> {
     })
 }
 
-/// Extract metadata by trying VIEW protocol first, then image format.
+/// Extract metadata by trying VIEW protocol first, then image format, from
+/// the `whole` file or its leading bytes.
 ///
 /// `with_orientation` also reads the orientation tag: only `image_info`
 /// reports it, so only it asks.
-fn extract_metadata(bytes: &[u8], with_orientation: bool) -> Option<ImageMeta> {
-    try_view_header(bytes).or_else(|| try_image_header(bytes, with_orientation))
+fn extract_metadata(bytes: &[u8], whole: bool, with_orientation: bool) -> Option<ImageMeta> {
+    try_view_header(bytes).or_else(|| try_image_header(bytes, whole, with_orientation))
 }
 
 /// Static kwargs of the metadata functions: how to reach a *path* column's
@@ -194,7 +217,7 @@ fn metas(
     name: &str,
     with_orientation: bool,
 ) -> PolarsResult<Vec<Option<ImageMeta>>> {
-    let extract = |bytes: &[u8]| extract_metadata(bytes, with_orientation);
+    let extract = |bytes: &[u8], whole: bool| extract_metadata(bytes, whole, with_orientation);
     let input = &inputs[0];
     match input.dtype() {
         DataType::Binary => {
@@ -211,7 +234,7 @@ fn metas(
             Ok(input
                 .binary()?
                 .iter()
-                .map(|b| b.and_then(extract))
+                .map(|b| b.and_then(|bytes| extract(bytes, true)))
                 .collect())
         }
         DataType::String | DataType::Null => {
@@ -362,4 +385,65 @@ fn image_info(inputs: &[Series], kwargs: MetaKwargs) -> PolarsResult<Series> {
         out = out.with_outer_validity(Some(validity));
     }
     Ok(out.into_series())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::ImageEncoder;
+
+    /// A path is parsed from its file's beginning, so no beginning may give an
+    /// answer that the whole file does not: over every length of a file per
+    /// format, and of three with an orientation tag.
+    #[test]
+    fn no_beginning_of_a_file_gives_another_answer() {
+        let samples = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/formats");
+        let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(samples)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.file_stem().is_some_and(|stem| stem == "sample"))
+            .map(|path| (path.display().to_string(), std::fs::read(&path).unwrap()))
+            .collect();
+        assert_eq!(files.len(), 13, "a sample of every format");
+        // A big-endian block with one entry: orientation (0x112), a short, 6.
+        let exif = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        fn encode(mut to: impl ImageEncoder, exif: &[u8]) {
+            to.set_exif_metadata(exif.to_vec()).unwrap();
+            to.write_image(&[7; 12], 2, 2, image::ExtendedColorType::Rgb8)
+                .unwrap();
+        }
+        let (mut webp, mut png, mut jpeg) = (vec![], vec![], vec![]);
+        encode(
+            image::codecs::webp::WebPEncoder::new_lossless(&mut webp),
+            exif,
+        );
+        encode(image::codecs::png::PngEncoder::new(&mut png), exif);
+        encode(image::codecs::jpeg::JpegEncoder::new(&mut jpeg), exif);
+        for (name, file) in [("webp", webp), ("png", png), ("jpeg", jpeg)] {
+            let tag = extract_metadata(&file, true, true).and_then(|meta| meta.orientation);
+            assert_eq!(tag, Some(6), "{name}");
+            files.push((format!("{name} with a tag"), file));
+        }
+
+        // `image_info()` asks for the tag, `width()` and the others do not.
+        for (name, file) in files {
+            for with_tag in [true, false] {
+                let whole = extract_metadata(&file, true, with_tag);
+                assert!(whole.is_some(), "{name}");
+                let mut answers = 0;
+                for n in 0..file.len() {
+                    let part = extract_metadata(&file[..n], false, with_tag);
+                    assert!(
+                        part.is_none() || part == whole,
+                        "{name}: {n} of {} bytes give {part:?}, all of them {whole:?}",
+                        file.len()
+                    );
+                    answers += usize::from(part.is_some());
+                }
+                // Or the file would be read to its end for its header. A WebP
+                // with a tag is: it keeps the tag there.
+                assert!(answers > 0 || name == "webp with a tag", "{name}");
+            }
+        }
+    }
 }

@@ -395,8 +395,8 @@ reproduces the original file, and no image sink carries EXIF or ICC metadata —
 so even a PNG loses information through a decode/encode round trip.
 `read_bytes` is the only lossless path.
 
-It also gives the [header-only metadata methods](../operations/metadata.md)
-a way to reach remote files, since they take binary columns:
+The [header-only metadata methods](../operations/metadata.md) take its bytes as
+they take paths, so that a file is fetched once for them and for the decode:
 
 ```python
 df = df.with_columns(

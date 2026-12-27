@@ -118,6 +118,23 @@ class TestMetadataFromPaths:
             df.select(pl.col("p").cv.width(allowed_roots=[str(tmp_path)])).item() == 50
         )
 
+    def test_a_number_that_the_end_of_a_read_cuts_is_read_whole(self, tmp_path) -> None:
+        """The header of a PNM is text, and that of a bitmap ends with the height.
+        Cut off within it, it gave the digits before the cut: 48 for 480."""
+        head = b"P4\n#" + b"c" * (65_534 - 4 - 3) + b"\n8 480\n"
+        assert head[65_534:65_537] == b"480", "the first read ends within the height"
+        path = tmp_path / "commented.pbm"
+        path.write_bytes(head + bytes(480))
+        df = pl.DataFrame({"p": [str(path)], "b": [path.read_bytes()]})
+        assert df.select(pl.col("b").cv.height()).item() == 480
+        for method in ("width", "height", "channels", "image_dtype", "image_info"):
+            by_path = getattr(pl.col("p").cv, method)(allowed_roots=[str(tmp_path)])
+            by_bytes = getattr(pl.col("b").cv, method)()
+            out = df.lazy().select(p=by_path, b=by_bytes).collect()
+            assert out["p"].to_list() == out["b"].to_list(), method
+        # And a file that ends with its header is all there is.
+        assert pl.select(pl.lit(b"P4\n8 480\n").cv.height()).item() == 480
+
     def test_path_options_on_a_binary_column_are_refused(self, files) -> None:
         df = pl.DataFrame({"p": [files["png"]]})
         with pytest.raises(pl.exceptions.ComputeError, match="path column"):

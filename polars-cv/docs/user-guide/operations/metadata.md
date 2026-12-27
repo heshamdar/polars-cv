@@ -30,8 +30,8 @@ These methods work on binary columns containing encoded images (every
 needs (a JPEG's frame header may sit behind large EXIF or comment segments, so
 the read grows until it is found). A remote object is read the same way: its
 first 64 KiB (an HTTP `Range` / object-store ranged read), and the whole object
-only when the header is not in them. An empty remote object has no first byte
-to range over and is a row error. Path columns take the same `cloud_options`, `on_error` and `allowed_roots` as
+only when these do not settle it, as for a WebP with EXIF or XMP metadata, which
+it keeps behind the pixels. An empty file has no header: null. Path columns take the same `cloud_options`, `on_error` and `allowed_roots` as
 `read_bytes()`, and `allowed_roots` is **required** there: path reads are
 default-deny (see [Path sandbox](../concepts/sources.md#path-sandbox-allowed_roots)). Asking for more than one field? `image_info()` reads each
 header once:

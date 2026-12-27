@@ -20,7 +20,7 @@ from PIL import Image, ImageOps
 
 from polars_cv import Pipeline, numpy_from_struct
 
-from .conftest import plugin_required
+from .conftest import make_webp_tagged_at, plugin_required
 
 pytestmark = plugin_required
 
@@ -243,6 +243,41 @@ def test_image_info_reads_the_tag_from_a_path(tag: int | None, tmp_path: Path) -
     info = df.select(i=pl.col("p").cv.image_info(allowed_roots=[str(tmp_path)]))["i"][0]
     assert info["orientation"] == tag
     assert (info["width"], info["height"]) == (W, H)
+
+
+def _infos(files: list[bytes], tmp_path: Path) -> tuple[list[dict], list[dict]]:
+    """`image_info()` of these files as bytes, and as paths."""
+    paths = [tmp_path / str(i) for i in range(len(files))]
+    for path, data in zip(paths, files):
+        path.write_bytes(data)
+    df = pl.DataFrame({"b": files, "p": [str(p) for p in paths]})
+    out = df.select(
+        b=pl.col("b").cv.image_info(),
+        p=pl.col("p").cv.image_info(allowed_roots=[str(tmp_path)]),
+    )
+    return out["b"].to_list(), out["p"].to_list()
+
+
+@pytest.mark.parametrize("read", [65_536, 4 * 65_536])
+def test_a_tag_that_the_end_of_a_read_cuts_is_read(read: int, tmp_path: Path) -> None:
+    """A path is read 64 KiB far at first, then four times as far. Where that
+    end lay within a WebP's EXIF chunk, the file was said to have no tag."""
+    length = len(make_webp_tagged_at(read)) - read
+    starts = range(read - length - 2, read + 4, 2)
+    from_bytes, from_paths = _infos([make_webp_tagged_at(s) for s in starts], tmp_path)
+    assert [info["orientation"] for info in from_bytes] == [6] * len(starts)
+    assert from_paths == from_bytes
+
+
+def test_a_file_that_ends_within_its_exif_block_has_no_tag(tmp_path: Path) -> None:
+    """There is no more to read, and its size is as readable as ever."""
+    data = _encode("WEBP", 6)
+    cut = data[: data.index(b"EXIF") + 20]
+    (from_bytes,), (from_path,) = _infos([cut], tmp_path)
+    assert (from_bytes["width"], from_bytes["height"]) == (W, H)
+    assert from_bytes["orientation"] is None
+    assert from_path == from_bytes
+    assert np.array_equal(_decode(cut, orientation="exif"), _decode(data))
 
 
 def test_the_displayed_size_is_computable_from_image_info() -> None:

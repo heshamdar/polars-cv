@@ -181,8 +181,8 @@ class CvNamespace(_PluginNamespace):
         Get image width from its header, without a full decode.
 
         The column holds image bytes (``Binary``) or paths (``String``). A
-        local path's file is read only as far as its header needs; a remote
-        path's object is fetched whole, as ``.cv.read_bytes()`` does. Supports
+        local path's file is read only as far as its header needs, a remote
+        path's object 64 KiB far or, where that is not enough, whole. Supports
         every image format a source decodes (the table under "Image
         formats" in the sources guide) and VIEW protocol blobs; ``null`` for an unrecognised format or a null input. For more
         than one field, ``.cv.image_info()`` reads each header once.
