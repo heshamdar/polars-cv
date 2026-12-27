@@ -104,9 +104,11 @@ is in the git history of this file.
   failed with "Corrupt bitstream".
 - A damaged WebP that claims an EXIF block of 4 GB no longer ends the process, in
   `image_info()` or with `source(orientation="exif")`, for lack of memory.
-- A damaged TIFF or OpenEXR file of a few hundred bytes that claims to be huge no
-  longer ends the process for lack of memory. Nor does an icon whose colour
+- A damaged TIFF, OpenEXR file or VIEW blob of a few hundred bytes that claims to be
+  huge no longer ends the process for lack of memory. Nor does an icon whose colour
   profile unpacks to gigabytes.
+- `sink("list")` holds an array without elements to `POLARS_CV_MAX_OUTPUT_BYTES` by
+  its number of lists: one of shape `[2**40, 0]` ended the process.
 - A PNG with a damaged palette gives a decode error, which `source(on_error="null")`
   makes a null. It failed the whole query even then. Its `width()`, `image_info()` and
   the like are null.

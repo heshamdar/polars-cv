@@ -351,6 +351,55 @@ fn a_view_costs_each_op_only_its_known_copies() {
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
 
+/// An image without a pixel costs no op memory, however many rows or columns it
+/// says it has: a VIEW blob of 100 bytes can say 2^60, and an allocation that fails
+/// ends the process.
+///
+/// Every op that a view can reach runs on such images. None may make an allocation
+/// of as much as a byte a row or column, unless what comes out has that size (a
+/// `pad`, or the sum of each row).
+#[test]
+fn an_image_of_nothing_costs_no_op_memory() {
+    const MANY: usize = 1 << 20;
+    let mut ran = std::collections::BTreeSet::new();
+    let mut problems = Vec::new();
+    for sample in buffer_samples() {
+        let op = serde_json::to_string(&sample).unwrap();
+        for c in [3, 1] {
+            for shape in [[MANY, 0, c], [0, MANY, c], [MANY, 4, 0]] {
+                for (sink, dtype) in [
+                    (r#"{"format": "blob"}"#, DType::U8),
+                    (r#"{"format": "blob"}"#, DType::F32),
+                    ("null", DType::U8),
+                ] {
+                    let graph = graph(&op, "", sink, dtype);
+                    let Ok(compiled) = CompiledGraph::compile_json(&graph) else {
+                        continue;
+                    };
+                    let input = blob(shape, dtype);
+                    let (out, count) = crate::test_alloc::large_allocations(MANY, || {
+                        compiled.execute_without_credentials(std::slice::from_ref(&input))
+                    });
+                    match out {
+                        Ok(out) if out.estimated_size() < MANY => {
+                            ran.insert(sample.name().to_string());
+                            if count > 0 {
+                                problems.push(format!("{op} on {shape:?} of {dtype:?}: {count}"));
+                            }
+                        }
+                        Err(e) if e.to_string().contains("panicked") => {
+                            problems.push(format!("{op} on {shape:?} of {dtype:?}: {e}"));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    assert!(ran.len() > 40, "only {} ops ran: {ran:?}", ran.len());
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
 /// Ops that declare no [`MemoryEffect`] (graph ops other than the binary
 /// ones, which run outside the engine's planner), so only [`KNOWN`] holds
 /// their copies, and on u8 only. Listing one is checked both ways, like
