@@ -172,6 +172,11 @@ where
         Some((width, height)) => options.crop(0.0, 0.0, width, height),
         None => options,
     };
+    let usual = P::components_is_u8();
+    let from = [buf.shape()[0], buf.shape()[1]];
+    let to = [out_shape[0], out_shape[1]];
+    let first = super::resample::vertical_first(usual, from, to, P::size());
+    let options = options.vertical_first(Some(first));
     let resized = |premultiply: bool| {
         let mut out = vec![P::Component::default(); out_shape.iter().product()];
         let mut dst = fir::images::TypedImage::<P>::from_pixels_slice(

@@ -973,6 +973,82 @@ fn a_large_openexr_chunk_leaves_nothing_behind() {
     }
 }
 
+/// A resize has an image between its two passes. Of a very long one it could be far
+/// larger than both that and the resized one.
+#[test]
+fn a_long_image_is_resized_with_nothing_large_between() {
+    let resize = |image: &ViewBuffer, height: u32, width: u32, filter: FilterType| {
+        let kind = ImageOpKind::Resize {
+            width,
+            height,
+            filter,
+        };
+        let op = ViewDto::Image(ImageOp { kind });
+        let expr = ViewExpr::new_source(image.clone()).apply_op(op);
+        large_allocations(100 << 20, || expr.plan().execute())
+    };
+    let is_near = |a: ViewBuffer, b: ViewBuffer| {
+        let floats = |image: ViewBuffer| image.cast(DType::F64).to_contiguous();
+        let (a, b) = (floats(a), floats(b));
+        let mut pairs = a.as_slice::<f64>().iter().zip(b.as_slice::<f64>());
+        a.shape() == b.shape() && pairs.all(|(a, b)| (a - b).abs() <= 1.0)
+    };
+    // The bytes of a pixel between the passes: an i16 is resized as an f32.
+    for (dtype, channels, pixel) in [
+        (DType::U8, 1, 1),
+        (DType::U8, 4, 4),
+        (DType::U16, 4, 8),
+        (DType::I16, 4, 16),
+        (DType::F32, 3, 12),
+        (DType::F64, 4, 32),
+    ] {
+        // Between: 600 MiB, or three pixels.
+        let long = (600 << 20) / (2000 * pixel);
+        let values = (0..long * channels).map(|k| (k % 251) as u8).collect();
+        let line = ViewBuffer::from_vec_with_shape(values, vec![long, channels]).cast(dtype);
+        let tall = line.clone().reshape(vec![long, 1, channels]);
+        let wide = line.reshape(vec![1, long, channels]);
+        for &(name, filter) in FilterType::NAMED {
+            let what = format!("{dtype:?} x {channels}, {name}");
+            let (out, count) = resize(&tall, 3, 2000, filter);
+            assert_eq!(
+                (out.shape(), count),
+                (&[3, 2000, channels][..], 0),
+                "{what}"
+            );
+            let column = out.slice(&[0, 0, 0], &[3, 1, channels]);
+            assert!(is_near(column, resize(&tall, 3, 1, filter).0), "{what}");
+
+            let (out, count) = resize(&wide, 2000, 3, filter);
+            assert_eq!(
+                (out.shape(), count),
+                (&[2000, 3, channels][..], 0),
+                "{what}"
+            );
+            let row = out.slice(&[0, 0, 0], &[1, 3, channels]);
+            assert!(is_near(row, resize(&wide, 1, 3, filter).0), "{what}");
+        }
+    }
+}
+
+/// The weights of a very long axis are computed for each resize: a copy of them would be
+/// kept by every thread.
+#[test]
+fn the_weights_of_a_long_axis_are_not_kept() {
+    // 2.4 million weights of 8 bytes, of 1.6 MB of pixels.
+    let image = ViewBuffer::from_vec_with_shape(vec![1_f32; 400_000], vec![400_000, 1, 1]);
+    let kind = ImageOpKind::Resize {
+        width: 1,
+        height: 10,
+        filter: FilterType::Lanczos3,
+    };
+    let expr = ViewExpr::new_source(image).apply_op(ViewDto::Image(ImageOp { kind }));
+    for _ in 0..2 {
+        let (_, count) = large_allocations(16 << 20, || expr.clone().plan().execute());
+        assert_eq!(count, 1, "the weights, and no copy");
+    }
+}
+
 /// Where the system refuses the memory, a gray image as RGB is an error. (An allocation
 /// that cannot give one would end this process.)
 #[test]

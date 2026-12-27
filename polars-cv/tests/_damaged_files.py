@@ -286,6 +286,15 @@ def large(folder: Path) -> dict[str, Case]:
         "OpenEXR lines": Case(
             lambda: exr((1 << 21, 160), (8, 8)), png, _failed, [True, False]
         ),
+        # Nothing is wrong with 12 MB of zeros. They took 2.7 GB when made wider first.
+        "a resize of a narrow OpenEXR image": Case(
+            lambda: exr((1, 5), (1, 1_000_000)),
+            png,
+            lambda: ROW.pipe(
+                Pipeline().source("image_bytes").resize(height=224, width=224)
+            ).sink("tensor"),
+            [[224, 224, 3], [224, 224, 3]],
+        ),
         # 64 MB of gray pixels, and three times that as RGB.
         "gray as RGB": Case(
             lambda: jpeg(8000, 8000, 1),

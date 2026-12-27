@@ -238,8 +238,8 @@ diff -ruN a/Cargo.toml b/Cargo.toml
 -incremental = true
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-25 11:34:49
-@@ -0,0 +1,37 @@
++++ b/VENDORED.md	2026-12-27 23:32:22
+@@ -0,0 +1,44 @@
 +# Vendored `fast_image_resize` 6.2.0
 +
 +Source: crates.io `fast_image_resize` 6.2.0 (MIT OR Apache-2.0, licence files
@@ -260,7 +260,9 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +  of a decode → resize(224, lanczos3) → normalize pipeline's wall time. A hit
 +  returns a copy of what was computed, so results are bit-identical.
 +  `FilterType::Custom` bypasses the cache: its equality ignores the function.
-+  Guarded by `view-buffer/tests/it/resize_coefficient_cache.rs`.
++  Nor are more than 2^20 weights kept: an axis of 40 million pixels made short
++  has 2 GB of them. Guarded by `view-buffer/tests/it/resize_coefficient_cache.rs`
++  and `copy_counts.rs`.
 +- On ARM CPUs with the dot product instructions, the u8 convolutions run in
 +  `src/convolution/neon_dot.rs` instead of the `neon.rs` files, which remain
 +  for other CPUs and where laying the pixels out for them does not pay (small
@@ -273,6 +275,11 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +  out first with a call to `memcpy` for each. A bilinear resize of an RGB image
 +  by less than half, whose windows are all that short, takes under half the
 +  time. Guarded by the same test.
++- `ResizeOptions::vertical_first` says which pass of a convolution comes first,
++  where the crate takes the one that is faster for the pixels. An image of
++  1 x 45 million pixels made 224 x 224 takes 120 GB between the passes in one
++  order and a few kilobytes in the other. Guarded by
++  `view-buffer/tests/it/copy_counts.rs`.
 +- The manifest declares an empty `[workspace]`, so the crate is its own
 +  workspace root wherever the checkout sits (see the comment there).
 +
@@ -851,14 +858,49 @@ diff -ruN a/src/convolution/vertical_u8/mod.rs b/src/convolution/vertical_u8/mod
          _ => native::vert_convolution(src_view, dst_view, offset, normalizer),
 diff -ruN a/src/resizer.rs b/src/resizer.rs
 --- a/src/resizer.rs	2006-07-24 10:21:28
-+++ b/src/resizer.rs	2026-12-25 00:34:27
-@@ -140,8 +140,58 @@
++++ b/src/resizer.rs	2026-12-27 23:32:22
+@@ -47,6 +47,12 @@
+     ///
+     /// Default: `true`.
+     pub mul_div_alpha: bool,
++    /// Whether a convolution makes the vertical pass before the horizontal one,
++    /// which is the faster order for pixels of `u8` components.
++    /// (Local change: see the vendoring notes.)
++    ///
++    /// Default: `None`, the faster order.
++    pub vertical_first: Option<bool>,
+ }
+ 
+ impl Default for ResizeOptions {
+@@ -55,6 +61,7 @@
+             algorithm: ResizeAlg::Convolution(FilterType::Lanczos3),
+             cropping: SrcCropping::None,
+             mul_div_alpha: true,
++            vertical_first: None,
+         }
+     }
+ }
+@@ -108,6 +115,13 @@
+         options
+     }
+ 
++    /// Set which pass of a convolution comes first.
++    pub fn vertical_first(&self, v: Option<bool>) -> Self {
++        let mut options = *self;
++        options.vertical_first = v;
++        options
++    }
++
+     fn get_crop_box<P: PixelTrait>(
+         &self,
+         src_view: &impl ImageView<Pixel = P>,
+@@ -140,6 +154,62 @@
      alpha_buffer: Vec<u8>,
      convolution_buffer: Vec<u8>,
      super_sampling_buffer: Vec<u8>,
 +    coefficients: CoefficientsCache,
- }
- 
++}
++
 +/// What a set of convolution coefficients depends on: one axis's source
 +/// size, crop (as exact bits), destination size, filter and kernel
 +/// adaptivity. (Local change: see the vendoring notes.)
@@ -884,6 +926,9 @@ diff -ruN a/src/resizer.rs b/src/resizer.rs
 +impl CoefficientsCache {
 +    /// Room for both axes of a few recent size pairs.
 +    const CAPACITY: usize = 8;
++    /// Weights in one entry, of 8 bytes each: an axis of a million pixels made short has
++    /// more, and they would be kept by each thread.
++    const MOST_WEIGHTS: usize = 1 << 20;
 +
 +    fn get_or_compute(
 +        &mut self,
@@ -902,16 +947,73 @@ diff -ruN a/src/resizer.rs b/src/resizer.rs
 +            return coeffs;
 +        }
 +        let coeffs = compute();
++        if coeffs.values.len() > Self::MOST_WEIGHTS {
++            return coeffs;
++        }
 +        self.entries.insert(0, (key, coeffs.clone()));
 +        self.entries.truncate(Self::CAPACITY);
 +        coeffs
 +    }
-+}
-+
+ }
+ 
  impl Resizer {
-     /// Creates an instance of `Resizer`.
-     ///
-@@ -378,31 +428,51 @@
+@@ -256,6 +326,7 @@
+                 filter_type,
+                 true,
+                 options.mul_div_alpha,
++                options.vertical_first,
+             ),
+             ResizeAlg::Interpolation(filter_type) => self.resample_convolution(
+                 &cropped_src_view,
+@@ -263,6 +334,7 @@
+                 filter_type,
+                 false,
+                 options.mul_div_alpha,
++                options.vertical_first,
+             ),
+             ResizeAlg::SuperSampling(filter_type, multiplicity) => self.resample_super_sampling(
+                 &cropped_src_view,
+@@ -270,6 +342,7 @@
+                 filter_type,
+                 multiplicity,
+                 options.mul_div_alpha,
++                options.vertical_first,
+             ),
+         }
+         Ok(())
+@@ -318,6 +391,7 @@
+         filter_type: FilterType,
+         adaptive_kernel_size: bool,
+         use_alpha: bool,
++        vertical_first: Option<bool>,
+     ) {
+         if use_alpha && self.mul_div.is_supported(P::pixel_type()) {
+             let src_view = cropped_src_view.image_view();
+@@ -343,6 +417,7 @@
+                     dst_view,
+                     filter_type,
+                     adaptive_kernel_size,
++                    vertical_first,
+                 );
+                 self.mul_div.divide_alpha_inplace_typed(dst_view).unwrap();
+                 self.alpha_buffer = alpha_buffer;
+@@ -356,6 +431,7 @@
+             dst_view,
+             filter_type,
+             adaptive_kernel_size,
++            vertical_first,
+         );
+     }
+ 
+@@ -365,6 +441,7 @@
+         dst_view: &mut impl ImageViewMut<Pixel = P>,
+         filter_type: FilterType,
+         adaptive_kernel_size: bool,
++        vertical_first: Option<bool>,
+     ) {
+         let src_view = cropped_src_view.image_view();
+         let crop_box = cropped_src_view.crop_box();
+@@ -378,36 +455,56 @@
          let need_horizontal =
              dst_width as f64 != crop_box.width || crop_box.left != crop_box.left.round();
          let horiz_coeffs = need_horizontal.then(|| {
@@ -983,3 +1085,46 @@ diff -ruN a/src/resizer.rs b/src/resizer.rs
          });
  
          match (horiz_coeffs, vert_coeffs) {
+             (Some(mut horiz_coeffs), Some(mut vert_coeffs)) => {
+-                if P::components_is_u8() {
++                if vertical_first.unwrap_or(P::components_is_u8()) {
+                     // For u8-based images, it is faster to do the vertical pass first
+                     // instead of the horizontal.
+                     let x_first = horiz_coeffs.min_bound_start();
+@@ -492,6 +589,7 @@
+         filter_type: FilterType,
+         multiplicity: u8,
+         use_alpha: bool,
++        vertical_first: Option<bool>,
+     ) {
+         let crop_box = cropped_src_view.crop_box();
+         let dst_width = dst_view.width();
+@@ -518,12 +616,26 @@
+             resample_nearest(cropped_src_view, &mut tmp_img);
+             // The second step is resizing the temporary image with a convolution.
+             let cropped_tmp_img = CroppedSrcImageView::new(&tmp_img);
+-            self.resample_convolution(&cropped_tmp_img, dst_view, filter_type, true, use_alpha);
++            self.resample_convolution(
++                &cropped_tmp_img,
++                dst_view,
++                filter_type,
++                true,
++                use_alpha,
++                vertical_first,
++            );
+             self.super_sampling_buffer = super_sampling_buffer;
+         } else {
+             // There is no point in doing the resizing in two steps.
+             // We immediately resize the original image with a convolution.
+-            self.resample_convolution(cropped_src_view, dst_view, filter_type, true, use_alpha);
++            self.resample_convolution(
++                cropped_src_view,
++                dst_view,
++                filter_type,
++                true,
++                use_alpha,
++                vertical_first,
++            );
+         }
+     }
+ }
