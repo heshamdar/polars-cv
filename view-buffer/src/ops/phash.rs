@@ -137,6 +137,8 @@ impl PerceptualHashOp {
             HashAlgorithm::Perceptual => {
                 crate::kernels::phash::phash(buffer, hash_width as usize, n_bytes)
             }
+            // Of no pixels, zeros: `image_hasher` reads a column all the same.
+            HashAlgorithm::Blockhash if buffer.shape()[..2].contains(&0) => vec![0; n_bytes],
             alg @ (HashAlgorithm::Average
             | HashAlgorithm::Difference
             | HashAlgorithm::Blockhash) => {
@@ -233,10 +235,11 @@ impl<M: Mode> Op for PerceptualHashOp<M> {
         }
 
         // An unknown channel count is checked per row.
-        if shape.len() == 3 && shape[2].known().is_some_and(|c| c > 4) {
+        let is_image = |c| (1..=4).contains(&c);
+        if shape.len() == 3 && !shape[2].known().is_none_or(is_image) {
             return Err(ValidationError::InvalidParameter {
                 param: "input_shape".to_string(),
-                reason: format!("at most 4 channels can be hashed as an image, got {show}"),
+                reason: format!("1 to 4 channels can be hashed as an image, got {show}"),
             });
         }
 
@@ -296,6 +299,16 @@ mod tests {
 
     /// A flat image has energy only at DC, so only the first bit (the DC
     /// coefficient, row-major first, most significant) is above the median.
+    /// With rows or columns but no pixel, a blockhash is zeros.
+    #[test]
+    fn a_blockhash_of_no_pixels_is_zeros() {
+        for shape in [[5, 0, 3], [0, 5, 3], [0, 0, 1]] {
+            let empty = ViewBuffer::from_vec_with_shape(Vec::<u8>::new(), shape.to_vec());
+            let hash = PerceptualHashOp::new(HashAlgorithm::Blockhash).execute(&empty);
+            assert_eq!(hash.as_slice::<u8>(), [0; 8], "{shape:?}");
+        }
+    }
+
     #[test]
     fn phash_of_a_flat_image_sets_only_the_dc_bit() {
         let buf = ViewBuffer::from_vec(vec![90u8; 50 * 40 * 3]).reshape(vec![50, 40, 3]);
