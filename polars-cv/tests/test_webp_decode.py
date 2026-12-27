@@ -1,10 +1,11 @@
-"""Lossy WebP decodes to libwebp's pixels, bit for bit.
+"""WebP decodes to libwebp's pixels, bit for bit.
 
-The decoder is vendored with rewritten hot loops
+The decoder is vendored with rewritten hot loops for lossy files
 (``vendor/image-webp/VENDORED.md``): the loop filter, the coefficient reader,
 the inverse DCT and the colour conversion. Pillow decodes with libwebp, whose
 output VP8 fixes up to the colour conversion, and image-webp takes that from
-libwebp too, so any difference in the pixels is a bug.
+libwebp too, so any difference in the pixels is a bug. (But for the colour under
+an alpha of 0 in a frame that is blended: here the canvas's, there the frame's.)
 """
 
 from __future__ import annotations
@@ -172,3 +173,11 @@ def test_the_simple_loop_filter_is_libwebps() -> None:
     """The other of VP8's two loop filters, which Pillow cannot ask for:
     ``cwebp -nostrong -f 60 -sharpness 3 -segments 4 -q 55`` on a photo."""
     _assert_decodes_like_libwebp((_FIXTURES / "simple_filter.webp").read_bytes())
+
+
+@plugin_required
+def test_a_lossless_webp_with_back_references_of_58_bits_decodes() -> None:
+    """The decoder has at least 56 bits at hand when a symbol begins, and refused such
+    a file as corrupt. libwebp writes them for large pictures; ``generate.py`` beside
+    this one wrote it by hand."""
+    _assert_decodes_like_libwebp((_FIXTURES / "far_copies.webp").read_bytes())

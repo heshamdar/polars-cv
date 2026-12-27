@@ -47,8 +47,8 @@ diff -ruN a/Cargo.toml b/Cargo.toml
 -version = "0.3.0"
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
-+++ b/VENDORED.md	2026-12-27 13:28:31
-@@ -0,0 +1,51 @@
++++ b/VENDORED.md	2026-12-27 16:28:07
+@@ -0,0 +1,57 @@
 +# Vendored `image-webp` 0.2.5
 +
 +Source: crates.io `image-webp` 0.2.5 (MIT OR Apache-2.0, both licence files
@@ -91,15 +91,21 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +
 +The manifest drops the dev-dependencies and declares an empty `[workspace]`.
 +
-+## One fix that no release has
++## Fixes that no release has
 +
-+This one does change which files are refused. An animation gives the size of each of
-+its frames, and a frame gives it again in its own header. The release refuses a frame
-+where the two differ, but not a lossy one with alpha: it panics for most of those and
-+draws the others wrong. `read_frame` in `src/decoder.rs` refuses them all here.
-+libwebp goes by the frame's own size and draws any that fits on the canvas. Upstream
-+knows (its issues 182 and 215), and has five fixes that do the same, none merged on
-+2026-12-27: drop this when a release has one.
++Beside those changes for speed, these mend faults, as of 2026-12-27. Drop each when a
++release has it. The first two change which files are refused.
++
++- **Frames given two sizes** (`read_frame` in `src/decoder.rs`): an animation gives the
++  size of each of its frames, and a frame gives it again in its own header. The release
++  refuses a frame where the two differ, but not a lossy one with alpha: it panics for
++  most of those and draws the others wrong. All are refused here. libwebp goes by the
++  frame's own size and draws any that fits on the canvas. Upstream's issues 182 and 215,
++  and five open fixes that do the same.
++- **Back references of 57 and 58 bits** (`decode_image_data` in
++  `src/lossless/decoder/mod.rs`): the release has at least 56 bits at hand when a symbol
++  begins, and refuses a file as corrupt where one needs more. Here the reader is filled
++  again before the distance, as in upstream's open pull request 224.
 diff -ruN a/src/decoder.rs b/src/decoder.rs
 --- a/src/decoder.rs	2006-07-24 10:21:28
 +++ b/src/decoder.rs	2026-12-27 11:54:07
@@ -263,6 +269,20 @@ diff -ruN a/src/extended.rs b/src/extended.rs
      }
  }
  
+diff -ruN a/src/lossless/decoder/mod.rs b/src/lossless/decoder/mod.rs
+--- a/src/lossless/decoder/mod.rs	2006-07-24 10:21:28
++++ b/src/lossless/decoder/mod.rs	2026-12-27 16:28:07
+@@ -538,6 +538,10 @@
+                 let length_symbol = code - 256;
+                 let length = Self::get_copy_distance(&mut self.bit_reader, length_symbol)?;
+ 
++                // Up to 25 bits of at least 56 are gone, and a distance takes up to 33.
++                if self.bit_reader.nbits < 33 {
++                    self.bit_reader.fill()?;
++                }
+                 let dist_symbol = tree[DIST].read_symbol(&mut self.bit_reader)?;
+                 let dist_code = Self::get_copy_distance(&mut self.bit_reader, dist_symbol)?;
+                 let dist = Self::plane_code_to_distance(width, dist_code);
 diff -ruN a/src/lossy/arithmetic_decoder.rs b/src/lossy/arithmetic_decoder.rs
 --- a/src/lossy/arithmetic_decoder.rs	2006-07-24 10:21:28
 +++ b/src/lossy/arithmetic_decoder.rs	2026-12-25 01:57:04

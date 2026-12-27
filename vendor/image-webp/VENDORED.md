@@ -40,12 +40,18 @@ Max, one thread, 20 COCO photos at quality 80). By part:
 
 The manifest drops the dev-dependencies and declares an empty `[workspace]`.
 
-## One fix that no release has
+## Fixes that no release has
 
-This one does change which files are refused. An animation gives the size of each of
-its frames, and a frame gives it again in its own header. The release refuses a frame
-where the two differ, but not a lossy one with alpha: it panics for most of those and
-draws the others wrong. `read_frame` in `src/decoder.rs` refuses them all here.
-libwebp goes by the frame's own size and draws any that fits on the canvas. Upstream
-knows (its issues 182 and 215), and has five fixes that do the same, none merged on
-2026-12-27: drop this when a release has one.
+Beside those changes for speed, these mend faults, as of 2026-12-27. Drop each when a
+release has it. The first two change which files are refused.
+
+- **Frames given two sizes** (`read_frame` in `src/decoder.rs`): an animation gives the
+  size of each of its frames, and a frame gives it again in its own header. The release
+  refuses a frame where the two differ, but not a lossy one with alpha: it panics for
+  most of those and draws the others wrong. All are refused here. libwebp goes by the
+  frame's own size and draws any that fits on the canvas. Upstream's issues 182 and 215,
+  and five open fixes that do the same.
+- **Back references of 57 and 58 bits** (`decode_image_data` in
+  `src/lossless/decoder/mod.rs`): the release has at least 56 bits at hand when a symbol
+  begins, and refuses a file as corrupt where one needs more. Here the reader is filled
+  again before the distance, as in upstream's open pull request 224.
