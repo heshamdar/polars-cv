@@ -12,13 +12,6 @@ use libfuzzer_sys::fuzz_target;
 use view_buffer::ImageAdapter;
 
 fuzz_target!(|data: &[u8]| {
-    // OpenEXR is left out: exr 1.74.0 allocates a block's header-declared
-    // size before reading it (a 783-byte file asks for 1.5 GiB), which stops
-    // every run at the allocation limit. An upstream defect, not one this
-    // crate can bound; the format rejoins when the `exr` crate bounds it.
-    if data.starts_with(&[0x76, 0x2f, 0x31, 0x01]) {
-        return;
-    }
     std::hint::black_box(ImageAdapter::orientation(data));
     if let Ok(image) = ImageAdapter::decode(data) {
         assert_eq!(image.shape().len(), 3, "a decoded image is [H, W, C]");

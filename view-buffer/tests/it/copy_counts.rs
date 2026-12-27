@@ -930,3 +930,29 @@ fn a_window_far_larger_than_the_image_allocates_no_table() {
     assert_eq!(run(wide(1, 200_001)), 0, "wide");
     assert_eq!(run(wide(200_001, 1)), 0, "tall");
 }
+
+/// The exr crate keeps a buffer as large as the largest chunk for each thread that
+/// unpacks one. A large chunk is left to a thread that ends, so nothing of its size
+/// stays: this one makes room for the picture alone.
+#[test]
+fn a_large_openexr_chunk_leaves_nothing_behind() {
+    use exr::prelude::*;
+
+    // One tile of 12 or 17 MB: that many pixels a side, of 12 bytes.
+    for (side, others) in [(1000, 1..9), (1200, 0..1)] {
+        let encoding = Encoding {
+            compression: Compression::ZIP16,
+            blocks: Blocks::Tiles(Vec2(side, side)),
+            line_order: LineOrder::Increasing,
+        };
+        let zeros = SpecificChannels::rgb(|_| (0_f32, 0_f32, 0_f32));
+        let layer = Layer::new((side, side), LayerAttributes::default(), encoding, zeros);
+        let mut file = std::io::Cursor::new(Vec::new());
+        let image = Image::from_layer(layer);
+        image.write().to_buffered(&mut file).expect("it is written");
+        let decode = || ImageAdapter::decode(file.get_ref()).expect("a sound file");
+        let (picture, count) = large_allocations(side * side * 12, decode);
+        assert_eq!(picture.shape(), [side, side, 3]);
+        assert!(others.contains(&(count - 1)), "{side}: {count}");
+    }
+}

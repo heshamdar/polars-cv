@@ -43,8 +43,9 @@
 //! the next ran: an eager query after a streaming run of the same pipeline
 //! ran on one thread, 3.9x slower.
 //!
-//! **Within a row**, only the decode of a large JPEG is split ([`Idle`]): a call
-//! of a few huge images has cores idle that its rows cannot use. Its helpers
+//! **Within a row**, only the decode of a large JPEG or OpenEXR file is split
+//! ([`Idle`]): a call of a few huge images has cores idle that its rows cannot
+//! use. Its helpers
 //! count against the same budget, so a call that has the pool busy with rows
 //! decodes each on one thread. What the budget does not see is other work on the
 //! cores, such as a data loader's other processes. So a decode that had to wait
@@ -63,7 +64,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use pyo3_polars::export::polars_core::runtime::THREAD_POOL;
-use view_buffer::Team;
+use view_buffer::{Alone, Team};
 
 /// Threads running a plugin call's rows now, callers and helpers alike: the
 /// one count every call's split reads. Plugin-wide, because every call
@@ -420,6 +421,10 @@ impl Team for Idle {
     }
 
     fn run(&self, pieces: usize, work: &(dyn Fn(usize) + Sync)) {
+        // In a forked child a job for the pool would be waited for for ever.
+        if self.size() == 1 {
+            return Alone.run(pieces, work);
+        }
         let next = AtomicUsize::new(0);
         let take = || {
             let piece = next.fetch_add(1, Ordering::SeqCst);
@@ -681,15 +686,23 @@ mod tests {
         });
         assert!(runs.iter().all(|runs| runs.load(Ordering::SeqCst) == 1));
 
+        let own = std::thread::current().id();
+        let runs_alone = || {
+            let pieces = AtomicUsize::new(0);
+            Idle.run(50, &|_| {
+                assert_eq!(std::thread::current().id(), own);
+                pieces.fetch_add(1, Ordering::SeqCst);
+            });
+            assert_eq!((Idle.size(), pieces.into_inner()), (1, 50));
+        };
         // `set_row_parallelism(False)`: the pool is never woken.
         let was_enabled = set_enabled(false);
-        assert_eq!(Idle.size(), 1);
+        runs_alone();
         set_enabled(was_enabled);
 
         let busy: Vec<_> = std::iter::from_fn(Slot::claim).collect();
-        assert_eq!((busy.len(), Idle.size()), (threads - 1, 1));
-        let own = std::thread::current().id();
-        Idle.run(8, &|_| assert_eq!(std::thread::current().id(), own));
+        assert_eq!(busy.len(), threads - 1);
+        runs_alone();
     }
 
     /// Runs a probe over `len` rows of which row `i` takes `ns(i)`, and

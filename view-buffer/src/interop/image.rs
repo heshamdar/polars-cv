@@ -7,8 +7,8 @@
 use crate::core::buffer::{BufferError, ViewBuffer};
 use crate::core::dtype::{DType, PlannedDType, ViewType};
 use crate::core::layout::ExternalLayout;
-use crate::interop::jpeg::{Alone, Jpeg};
-use crate::interop::{validate_layout, ExternalView};
+use crate::interop::jpeg::{Alone, Jpeg, Team};
+use crate::interop::{exr, validate_layout, ExternalView};
 use crate::kernels::jpeg_encode;
 use image::{DynamicImage, GenericImageView, ImageBuffer, Luma, LumaA, Pixel, Rgb, Rgba};
 use std::marker::PhantomData;
@@ -524,11 +524,23 @@ impl ImageAdapter {
 
     /// Decodes raw image bytes (PNG, JPEG, etc.) into a ViewBuffer [H, W, C].
     pub fn decode(encoded_bytes: &[u8]) -> Result<ViewBuffer, image::ImageError> {
+        Self::decode_with(encoded_bytes, &Alone)
+    }
+
+    /// [`decode`](Self::decode), where the threads of `team` may share the work on an
+    /// image, if its format has pieces that can be decoded apart.
+    pub fn decode_with(
+        encoded_bytes: &[u8],
+        team: &dyn Team,
+    ) -> Result<ViewBuffer, image::ImageError> {
         if Self::is_tiff(encoded_bytes) {
             // Use our custom TIFF decoder for floating-point support
             Self::decode_tiff(encoded_bytes)
         } else if Jpeg::is_jpeg(encoded_bytes) {
-            Jpeg::open(encoded_bytes)?.decode(&Alone)
+            Jpeg::open(encoded_bytes)?.decode(team)
+        } else if exr::is_exr(encoded_bytes) {
+            // Held to the budget on the way as well, not only in what comes out
+            exr::decode(encoded_bytes, team)
         } else {
             // Use image crate for other formats
             let img = image::load_from_memory(encoded_bytes)?;

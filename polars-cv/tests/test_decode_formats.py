@@ -37,13 +37,9 @@ def _workspace_image() -> dict:
     return manifest["workspace"]["dependencies"]["image"]
 
 
-#: The features that are not a format (root ``Cargo.toml`` says why each is on).
-_NOT_FORMATS = {"rayon"}
-
-
 def _features() -> list[str]:
     """The formats the manifest enables, each by its feature name."""
-    return sorted(set(_workspace_image()["features"]) - _NOT_FORMATS)
+    return sorted(_workspace_image()["features"])
 
 
 def _fixtures() -> list[str]:
@@ -80,7 +76,6 @@ class TestTheManifestIsTheList:
         # `avif` is an encoder only (`ravif`, which builds `rav1e`), and no
         # sink writes AVIF.
         assert "avif" not in image["features"]
-        assert _NOT_FORMATS <= set(image["features"])
 
     @pytest.mark.parametrize("crate", ["view-buffer", "polars-cv"])
     def test_each_crate_takes_the_workspace_entry(self, crate: str) -> None:

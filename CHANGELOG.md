@@ -104,8 +104,8 @@ is in the git history of this file.
   failed with "Corrupt bitstream".
 - A damaged WebP that claims an EXIF block of 4 GB no longer ends the process, in
   `image_info()` or with `source(orientation="exif")`, for lack of memory.
-- A damaged TIFF of a few hundred bytes that claims to be huge no longer ends the
-  process for lack of memory.
+- A damaged TIFF or OpenEXR file of a few hundred bytes that claims to be huge no
+  longer ends the process for lack of memory.
 - A TIFF whose JPEG strips or tiles are not as wide as it says is refused; it decoded
   to a skewed picture.
 - `image_info()` of a path or URL no longer misses the orientation of a WebP whose
@@ -121,6 +121,9 @@ is in the git history of this file.
 
 ### Performance
 
+- OpenEXR files decode faster: a column of 48 with ZIP takes a fifteenth of the time at
+  64 x 64 pixels, and just over half from 1024 x 1024 on (16 cores). They keep to
+  `POLARS_MAX_THREADS` now, so with few threads a large file can take longer.
 - `sink("array")` writes each row into the column as it is computed: a call takes
   half the memory, and large float outputs are 1.2x to 1.6x as fast.
 - `sink("blob")` of a transposed or flipped image takes half the memory.

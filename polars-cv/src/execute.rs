@@ -238,7 +238,7 @@ fn decode_other(
     if source.applies_orientation() {
         // Stored rows are not displayed rows, so none can be left out.
         let tag = ImageAdapter::orientation(bytes);
-        return Ok((ImageAdapter::decode(bytes)?, None, tag));
+        return Ok((ImageAdapter::decode_with(bytes, &Idle)?, None, tag));
     }
     if source.decode_from_plan() == DecodeFromPlan::Approximate {
         let mut place = None;
@@ -255,7 +255,7 @@ fn decode_other(
             return Ok((rows, place, None));
         }
     }
-    Ok((ImageAdapter::decode(bytes)?, None, None))
+    Ok((ImageAdapter::decode_with(bytes, &Idle)?, None, None))
 }
 
 /// Decode encoded image bytes (PNG/JPEG/TIFF/…), honouring the source's

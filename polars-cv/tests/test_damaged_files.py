@@ -7,7 +7,7 @@ and the sound row beside it comes out: in a child process (``_damaged_files.py``
 which is what would end.
 
 (What the header may ask for at most, to the byte, is in the engine's own tests:
-``interop/tiff.rs`` in ``view-buffer``.)
+``interop/tiff.rs`` and ``interop/exr.rs`` in ``view-buffer``.)
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 import polars as pl
@@ -29,10 +30,10 @@ from .conftest import plugin_required
 pytestmark = plugin_required
 
 
-def _answers() -> dict[str, Any]:
+def _answers(which: str) -> dict[str, Any]:
     """What a child process makes of each case, up to the one that it ends at."""
     child = subprocess.run(
-        [sys.executable, "-W", "ignore", files.__file__],
+        [sys.executable, "-W", "ignore", files.__file__, which],
         capture_output=True,
         text=True,
         # Few threads, whose stacks do not count against the memory it may take.
@@ -49,7 +50,15 @@ def _expected(cases: dict[str, files.Case]) -> dict[str, Any]:
 
 
 def test_what_no_machine_has_room_for_costs_one_row() -> None:
-    assert _answers() == _expected(files.IMPOSSIBLE)
+    assert _answers("impossible") == _expected(files.IMPOSSIBLE)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="only Linux holds a process to a limit on its address space",
+)
+def test_what_a_process_has_no_room_for_costs_one_row(tmp_path: Path) -> None:
+    assert _answers("large") == _expected(files.large(tmp_path))
 
 
 def _decode(*rows: bytes, **source: Any) -> pl.Series:

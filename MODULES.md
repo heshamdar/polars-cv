@@ -184,6 +184,7 @@ has no usable header. The rest of each header (in the file) says more.
 
 ### `view-buffer/src/interop/`
 
+- [`exr.rs`](view-buffer/src/interop/exr.rs): OpenEXR: the decode, with the header reader and the codecs of the exr crate.
 - [`fir.rs`](view-buffer/src/interop/fir.rs): fast_image_resize interoperability: a zero-copy `fir::ImageView` over a buffer whose pixels are packed within each row.
 - [`image.rs`](view-buffer/src/interop/image.rs): Image crate interoperability.
 - [`jpeg.rs`](view-buffer/src/interop/jpeg.rs): JPEG decoding: the one way a JPEG's bytes become pixels.
