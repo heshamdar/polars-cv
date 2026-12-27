@@ -14,8 +14,24 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// The crates whose `src/**/*.rs` and manifest are hashed.
+/// The workspace's own crates. The hashed ones are [`crates`].
 pub const CRATES: [&str; 3] = ["polars-cv", "polars-cv-macros", "view-buffer"];
+
+/// Every crate whose `src/**/*.rs` and manifest are hashed: the workspace's own
+/// and each one under `vendor/`, which are found rather than named, so that a
+/// new one cannot be left out.
+pub fn crates(workspace: &Path) -> Vec<String> {
+    let vendor = std::fs::read_dir(workspace.join("vendor"));
+    let vendored = vendor.into_iter().flatten().flatten().filter_map(|entry| {
+        let is_crate = entry.path().join("Cargo.toml").is_file();
+        is_crate.then(|| format!("vendor/{}", entry.file_name().to_string_lossy()))
+    });
+    CRATES
+        .map(String::from)
+        .into_iter()
+        .chain(vendored)
+        .collect()
+}
 
 /// Hashed files at fixed workspace-relative paths. The workspace manifest
 /// carries `[profile.release]` and the toolchain file pins the compiler; both
@@ -33,9 +49,9 @@ pub const INPUT_FILES: [&str; 5] = [
 /// An unreadable or absent file is left out, as in the Python walk.
 pub fn collect(workspace: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut contents = BTreeMap::new();
-    for crate_dir in CRATES {
-        let root = workspace.join(crate_dir);
-        collect_rust_sources(&root.join("src"), &root, crate_dir, &mut contents);
+    for crate_dir in crates(workspace) {
+        let root = workspace.join(&crate_dir);
+        collect_rust_sources(&root.join("src"), &root, &crate_dir, &mut contents);
         push_file(
             &root.join("Cargo.toml"),
             &format!("{crate_dir}/Cargo.toml"),

@@ -155,8 +155,8 @@ def test_compiled_plugin_matches_the_rust_sources() -> None:
     throughout a release cycle, which is exactly the window in which Rust gets
     edited without a rebuild. It can only ever fire across a version bump.
 
-    ``build.rs`` bakes a hash of both crates' sources into the extension and
-    ``build_info()`` recomputes it from the working tree, so any edit to a
+    ``build.rs`` bakes a hash of the crates' sources, the vendored ones too,
+    into the extension and ``build_info()`` recomputes it, so any edit to a
     ``.rs`` file, a crate manifest, or the lockfile makes them differ until
     ``maturin develop`` is re-run. That matters because 53% of the suite is
     gated on a ``.so`` merely existing, of any age — a stale one does not skip

@@ -9,9 +9,10 @@
 //! *existing*. The result was old Rust running against new Python, reporting
 //! pass.
 //!
-//! `POLARS_CV_SOURCE_HASH` is derived from every `.rs` file in the three crates plus
-//! their manifests and the workspace lockfile (`source_hash.rs` defines the
-//! set), so it moves whenever the built artifact could differ.
+//! `POLARS_CV_SOURCE_HASH` is derived from every `.rs` file in the three crates
+//! and the vendored ones plus their manifests and the workspace lockfile
+//! (`source_hash.rs` defines the set), so it moves whenever the built artifact
+//! could differ.
 //! `polars_cv.build_info()` compares it against the same hash recomputed from
 //! the working tree.
 
@@ -36,11 +37,13 @@ fn main() {
     // The `src` *directories* are watched as well as the files: watching only
     // files means adding a `.rs` that nothing already-watched references does
     // not rerun this script, so the baked hash goes stale while the recomputed
-    // one moves — a mismatch `maturin develop` could not clear.
-    for crate_dir in source_hash::CRATES {
+    // one moves — a mismatch `maturin develop` could not clear. `vendor` is
+    // watched as a whole, because a crate that is added there counts too.
+    let own = source_hash::CRATES.map(|crate_dir| format!("{crate_dir}/src"));
+    for watched in own.iter().map(String::as_str).chain(["vendor"]) {
         println!(
             "cargo:rerun-if-changed={}",
-            workspace.join(crate_dir).join("src").display()
+            workspace.join(watched).display()
         );
     }
     for key in contents.keys() {

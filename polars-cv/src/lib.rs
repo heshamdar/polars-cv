@@ -57,7 +57,7 @@ fn polars_cv_lib(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     // extension stays at its last `maturin develop`; `polars_cv.build_info()`
     // compares the two.
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
-    // A content hash of both crates' sources, from `build.rs`. The version
+    // A content hash of the crates' sources, from `build.rs`. The version
     // above cannot detect staleness *within* a release cycle -- it is the same
     // literal until the next bump, which is the whole window the check exists
     // for. This moves whenever the built artifact could differ.

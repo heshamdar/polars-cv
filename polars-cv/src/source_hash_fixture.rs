@@ -17,8 +17,9 @@ fn the_build_hash_of_the_fixture_tree_is_its_recorded_digest() {
     let root = Path::new(FIXTURE);
     let contents = collect(root);
     let keys: Vec<&str> = contents.keys().map(String::as_str).collect();
-    // The fixture exercises every kind of input: nested sources, manifests,
-    // the workspace files and a file that is not a hashed input at all.
+    // The fixture exercises every kind of input: nested sources, manifests, a
+    // vendored crate, the workspace files, and files that are not hashed inputs
+    // at all (`vendor/patches` has no manifest, so it is not a crate).
     assert_eq!(
         keys,
         [
@@ -30,6 +31,8 @@ fn the_build_hash_of_the_fixture_tree_is_its_recorded_digest() {
             "polars-cv/source_hash.rs",
             "polars-cv/src/lib.rs",
             "polars-cv/src/nested/deep.rs",
+            "vendor/codec/Cargo.toml",
+            "vendor/codec/src/lib.rs",
             "view-buffer/Cargo.toml",
             "view-buffer/src/core.rs",
         ],
