@@ -77,6 +77,10 @@ total = a.reduce("max").add(b.reduce("max")).sink()  # 300.0
 `filter="area"` it cleared the colours of fully transparent pixels, as did every
 filter but `"nearest"` on `f64` images.
 
+**`source(orientation="exif")` turns WebP files written by sharp or libvips**, and
+animated ones by Pillow, where they have an orientation tag. It was taken for
+missing, by `image_info()` too.
+
 **`convolve2d(border="reflect")` with a kernel over twice as wide as the image**
 reads other pixels at the edge, and **a tiled RGB TIFF with an unlabelled
 fourth band** has the right ones. The changelog's "Fixed" section has the rarer

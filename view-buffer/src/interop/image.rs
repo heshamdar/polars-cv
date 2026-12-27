@@ -390,9 +390,12 @@ impl ImageAdapter {
             }
             Err(_) => None,
         };
-        Ok(block
-            .and_then(|block| image::metadata::Orientation::from_exif_chunk(&block))
-            .map(|tag| tag.to_exif()))
+        Ok(block.and_then(|block| {
+            // The name that a JPEG's segment begins with. libvips and sharp
+            // write it into a WebP as well, where it is not part of the block.
+            let block = block.strip_prefix(b"Exif\0\0").unwrap_or(&block);
+            image::metadata::Orientation::from_exif_chunk(block).map(|tag| tag.to_exif())
+        }))
     }
 
     /// A TIFF file's `Orientation` tag (1..=8), read from its first

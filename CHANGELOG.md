@@ -107,6 +107,8 @@ is in the git history of this file.
 - `image_info()` of a path or URL no longer misses the orientation of a WebP whose
   EXIF block lies across the end of the first 64 KiB. It, `width()`, `height()` and
   `image_dtype()` could also misread a PNM or HDR file with a comment of that length.
+- `image_info()` and `source(orientation="exif")` read the orientation of WebP files
+  written by sharp or libvips; they took it for missing.
 - An out-of-bounds crop after a filter is refused with the crop as written, not
   with the optimizer's grown window.
 - A 4:4:0 JPEG decoded as luma (`decode_from_plan="approximate"` before a
