@@ -263,9 +263,24 @@ IMPOSSIBLE = {
 }
 
 
+def sparse_file(folder: Path, size: int) -> str:
+    """The path of a file of ``size`` bytes that takes no room on the disk."""
+    path = folder / f"sparse{size}.png"
+    with path.open("wb") as file:
+        file.write(b"\x89PNG\r\n\x1a\n")
+        file.truncate(size)
+    return str(path)
+
+
 def large(folder: Path) -> dict[str, Case]:
     """What a process that may take :attr:`Case.room` more has no room for."""
 
+    def sound_file() -> str:
+        path = folder / "sound.png"
+        path.write_bytes(png())
+        return str(path)
+
+    roots = {"allowed_roots": [str(folder)], "on_error": "null"}
     return {
         # Ten times 400 MB, of which there were as many in hand as there are threads.
         "OpenEXR lines": Case(
@@ -309,6 +324,36 @@ def large(folder: Path) -> dict[str, Case]:
         ),
         "an icon": Case(
             lambda: icon_with_a_profile(4096), png, _failed, [False, False]
+        ),
+        "the bytes of a file": Case(
+            lambda: sparse_file(folder, 1 << 40),
+            sound_file,
+            lambda: ROW.read_bytes(**roots).is_null(),
+            [True, False],
+        ),
+        # There is room for them once.
+        "the bytes of a file of 400 MB": Case(
+            lambda: sparse_file(folder, 400 << 20),
+            sound_file,
+            lambda: ROW.read_bytes(**roots).bin.size(),
+            [400 << 20, len(png())],
+        ),
+        "the width of an image in a file": Case(
+            lambda: sparse_file(folder, 1 << 40),
+            sound_file,
+            lambda: ROW.width(**roots),
+            [None, 8],
+            room=1536 << 20,
+        ),
+        "an image in a file": Case(
+            lambda: sparse_file(folder, 1 << 40),
+            sound_file,
+            lambda: (
+                ROW.pipe(Pipeline().source("file_path", **roots))
+                .sink("tensor")
+                .is_null()
+            ),
+            [True, False],
         ),
     }
 

@@ -448,9 +448,10 @@ final projection — which is the point when you want the originals.
 Under the **in-memory engine there is no such bound** — an eager
 `DataFrame.with_columns`, or `collect(engine="in-memory")`: it materializes the
 whole column, so `read_bytes` over a million-path frame holds every file at
-once. There is also no per-file size cap — whatever the path names is read in
-full. Go through a `LazyFrame` (or slice the frame) when the corpus does not
-fit in memory.
+once. A local file can have almost 4 GiB, the most that a `Binary` value holds,
+and a remote one 1 GiB (or `POLARS_CV_MAX_REMOTE_BYTES`); up to that, whatever the
+path names is read in full. Go through a `LazyFrame` (or slice the frame) when the
+corpus does not fit in memory.
 
 !!! warning "`allowed_roots=[\"*\"]` reads anything"
     `read_bytes` returns any file it is allowed to read verbatim, rather than

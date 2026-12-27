@@ -64,6 +64,22 @@ def test_what_a_process_has_no_room_for_costs_one_row(tmp_path: Path) -> None:
     assert _answers("large") == _expected(files.large(tmp_path))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the file would not be sparse")
+def test_a_file_too_large_for_a_value_is_refused_unread(tmp_path: Path) -> None:
+    """A value of a ``Binary`` column holds 2^32 - 1 bytes; one more was a panic, which
+    ``on_error="null"`` does not catch, after all of them were read."""
+    paths = [files.sparse_file(tmp_path, 1 << 32), str(tmp_path / "sound.png")]
+    Path(paths[1]).write_bytes(files.png())
+    frame = pl.DataFrame({"path": paths})
+    read = pl.col("path").cv.read_bytes
+    with pytest.raises(
+        pl.exceptions.ComputeError, match="local file .*: 4294967296 bytes, and a Bin"
+    ):
+        frame.select(read(allowed_roots=[str(tmp_path)]))
+    out = frame.select(out=read(allowed_roots=[str(tmp_path)], on_error="null"))
+    assert out["out"].to_list() == [None, files.png()]
+
+
 def _decode(*rows: bytes, **source: Any) -> pl.Series:
     pipe = Pipeline().source("image_bytes", **source)
     frame = pl.DataFrame({"data": list(rows)})

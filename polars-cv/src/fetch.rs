@@ -271,14 +271,30 @@ impl LocalFile<'_> {
         Ok(file)
     }
 
-    /// The whole file.
-    fn read(&self) -> std::io::Result<Vec<u8>> {
+    /// The whole file, unless it says that it has more than `most` bytes.
+    fn read(&self, most: u64) -> std::io::Result<Vec<u8>> {
         use std::io::Read;
         let mut file = self.open()?;
-        let mut bytes = Vec::with_capacity(file.metadata()?.len() as usize);
+        let length = file.metadata()?.len();
+        if length > most {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::FileTooLarge,
+                too_large(length),
+            ));
+        }
+        // `read_to_end` makes room for the length the file says it has, and gives an
+        // error where there is none. `Vec::with_capacity` would end the process.
+        let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         Ok(bytes)
     }
+}
+
+/// The most bytes that a value of a `Binary` column can have.
+const MOST_IN_A_VALUE: u64 = u32::MAX as u64;
+
+fn too_large(length: u64) -> String {
+    format!("{length} bytes, and a Binary column holds values of up to {MOST_IN_A_VALUE}")
 }
 
 fn inside_a_local_root(roots: &[AllowedRoot], resolved: &Path) -> bool {
@@ -780,12 +796,39 @@ impl<'a> Fetcher<'a> {
     /// sandbox total. A remote path's bytes are shared, not copied; a local
     /// file is read now.
     pub fn bytes(&self, row: usize) -> Result<Option<Bytes<'_>>, String> {
-        self.fetched(row)
+        self.fetched(row, u64::MAX)
+    }
+
+    /// Row `row`'s bytes as a value of a `Binary` column: a local file's as they were
+    /// read, and a copy of what a remote path's rows share. What a value cannot hold is
+    /// refused, a local file before it is read.
+    pub fn value(&self, row: usize) -> Result<Option<Vec<u8>>, String> {
+        let path = || self.ca.get(row).unwrap_or_default();
+        let value = match self.fetched(row, MOST_IN_A_VALUE)? {
+            None => return Ok(None),
+            Some(Bytes::Local(bytes)) => bytes,
+            Some(Bytes::Remote(remote)) => {
+                let mut bytes = Vec::new();
+                let room = bytes.try_reserve_exact(remote.body.len());
+                room.map_err(|e| format!("No memory for remote file '{}': {e}", path()))?;
+                bytes.extend_from_slice(&remote.body);
+                bytes
+            }
+        };
+        match value.len() as u64 {
+            0..=MOST_IN_A_VALUE => Ok(Some(value)),
+            length => Err(format!(
+                "Failed to read '{}': {}",
+                path(),
+                too_large(length)
+            )),
+        }
     }
 
     /// Row `row`'s bytes as this fetcher's window fetched them: the body, or
-    /// for a [`HeaderFetcher`]'s window a remote object's prefix.
-    fn fetched(&self, row: usize) -> Result<Option<Bytes<'_>>, String> {
+    /// for a [`HeaderFetcher`]'s window a remote object's prefix. A local file
+    /// with more than `most` is refused.
+    fn fetched(&self, row: usize, most: u64) -> Result<Option<Bytes<'_>>, String> {
         let Some(path) = self.ca.get(row) else {
             return Ok(None);
         };
@@ -794,7 +837,7 @@ impl<'a> Fetcher<'a> {
             // as the check resolved it.
             return match self.policy.check(path)? {
                 Admitted::Local(file) => file
-                    .read()
+                    .read(most)
                     .map(|b| Some(Bytes::Local(b)))
                     .map_err(|e| format!("Failed to read local file '{path}': {e}")),
                 Admitted::Remote(_) => Err(format!("internal: remote path '{path}' has no fetch")),
@@ -867,7 +910,7 @@ impl<'a> HeaderFetcher<'a> {
             return Ok(None);
         };
         if let Some(slot) = window.slots[row] {
-            let Some(prefix) = window.fetched(row)? else {
+            let Some(prefix) = window.bytes(row)? else {
                 return Ok(None);
             };
             // Only exactly a prefix's length is a cut-off prefix. Fewer is the
@@ -903,12 +946,17 @@ impl<'a> HeaderFetcher<'a> {
         let mut limit = HEADER_PREFIX;
         loop {
             use std::io::Read;
-            let more = (limit - bytes.len()) as u64;
+            let more = limit - bytes.len();
+            // Reading into it makes room as well, but ends the process where there is
+            // none.
+            bytes
+                .try_reserve_exact(more)
+                .map_err(|e| failed(e.into()))?;
             let read = (&mut file)
-                .take(more)
+                .take(more as u64)
                 .read_to_end(&mut bytes)
                 .map_err(failed)?;
-            let whole = (read as u64) < more;
+            let whole = read < more;
             let found = parse(&bytes, whole);
             if found.is_some() || whole {
                 return Ok(found);

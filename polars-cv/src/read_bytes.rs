@@ -14,6 +14,8 @@
 use std::collections::HashMap;
 
 use polars::prelude::*;
+use polars_arrow::array::{MutableBinaryViewArray, View};
+use polars_buffer::Buffer;
 use pyo3_polars::derive::polars_expr;
 use serde::Deserialize;
 
@@ -89,14 +91,67 @@ fn read_file_bytes(inputs: &[Series], kwargs: ReadBytesKwargs) -> PolarsResult<S
     // ahead as the column is read, local ones are read per row.
     let fetcher = fetch::Fetcher::new(ca, options.as_ref(), &policy);
 
-    let mut builder = BinaryChunkedBuilder::new(name, ca.len());
+    let mut values = MutableBinaryViewArray::with_capacity(ca.len());
     for row in 0..ca.len() {
-        match fetcher.bytes(row) {
-            Ok(Some(bytes)) => builder.append_value(&*bytes),
-            Ok(None) => builder.append_null(),
-            Err(_) if null_on_error => builder.append_null(),
+        match fetcher.value(row) {
+            Ok(bytes) => push(&mut values, bytes),
+            Err(_) if null_on_error => push(&mut values, None),
             Err(e) => return Err(polars_err!(ComputeError: "{}", e)),
         }
     }
-    Ok(builder.finish().into_series())
+    Ok(BinaryChunked::with_chunk(name, values.freeze()).into_series())
+}
+
+/// The bytes from which on a file has a buffer of the column to itself, the one it was
+/// read into: there may be no room for it twice. Smaller ones are copied into buffers
+/// that they share. A plugin that is handed a part of the column, 32 rows say, gets all of
+/// its buffers one by one, so one for each file would make it wait for all files.
+const OWN_BUFFER: usize = 1 << 20;
+
+fn push(values: &mut MutableBinaryViewArray<[u8]>, file: Option<Vec<u8>>) {
+    match file {
+        Some(bytes) if bytes.len() >= OWN_BUFFER => {
+            let buffer = Buffer::from(bytes);
+            let view = View::new_from_bytes(&buffer, 0, 0);
+            values.push_view(view, &[buffer]);
+        }
+        file => values.push(file),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Large files keep the memory that they were read into, and small ones share theirs.
+    #[test]
+    fn small_files_share_buffers_and_large_ones_are_not_copied() {
+        let files = || {
+            let small = |k: usize| Some(vec![k as u8; 13 + k % 3000]);
+            let others = [None, Some(vec![]), Some(vec![1; 12])];
+            let large = [Some(vec![7; OWN_BUFFER - 1]), Some(vec![8; OWN_BUFFER])];
+            let first = (0..5000).map(small).chain(others);
+            first.chain(large).chain((0..5000).map(small))
+        };
+        let mut values = MutableBinaryViewArray::with_capacity(0);
+        let mut places = Vec::new();
+        for file in files() {
+            places.push(file.as_ref().map(|bytes| bytes.as_ptr()));
+            push(&mut values, file);
+        }
+        let values = values.freeze();
+        assert_eq!(values.len(), places.len());
+        for ((value, file), place) in values.iter().zip(files()).zip(places) {
+            assert!(value == file.as_deref());
+            if value.is_some_and(|bytes| bytes.len() >= OWN_BUFFER) {
+                assert_eq!(value.map(|bytes| bytes.as_ptr()), place);
+            }
+        }
+        // 15 MB of small ones, in buffers of 8 kB, 16 kB, ... up to 16 MiB.
+        assert!(
+            values.data_buffers().len() < 40,
+            "{}",
+            values.data_buffers().len()
+        );
+    }
 }
