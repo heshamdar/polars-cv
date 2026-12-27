@@ -45,10 +45,22 @@ diff -ruN a/Cargo.toml b/Cargo.toml
 -
 -[dev-dependencies.webp]
 -version = "0.3.0"
+diff -ruN a/src/alpha_blending.rs b/src/alpha_blending.rs
+--- a/src/alpha_blending.rs	2006-07-24 10:21:28
++++ b/src/alpha_blending.rs	2026-12-27 16:28:08
+@@ -20,7 +20,7 @@
+     let dst_channel = ((dst >> shift) & 0xff) as u8;
+     let blend_unscaled =
+         (u32::from(src_channel) * u32::from(src_a)) + (u32::from(dst_channel) * u32::from(dst_a));
+-    debug_assert!(u64::from(blend_unscaled) < (1u64 << 32) / u64::from(scale));
++    debug_assert!(u64::from(blend_unscaled) * u64::from(scale) < 1u64 << 32);
+     ((blend_unscaled * scale) >> channel_shift(3)) as u8
+ }
+ 
 diff -ruN a/VENDORED.md b/VENDORED.md
 --- a/VENDORED.md	1970-01-01 09:00:00
 +++ b/VENDORED.md	2026-12-27 16:28:08
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,64 @@
 +# Vendored `image-webp` 0.2.5
 +
 +Source: crates.io `image-webp` 0.2.5 (MIT OR Apache-2.0, both licence files
@@ -110,6 +122,9 @@ diff -ruN a/VENDORED.md b/VENDORED.md
 +  for all that an EXIF chunk claims, up to 4 GiB, before it reads any of it. Here room is
 +  made for what is there. Pull request 3135 of `image`, open, describes it, and would hold
 +  the claim to the caller's limit, 512 MiB.
++- **An assertion** (`blend_channel_nonpremult` in `src/alpha_blending.rs`) that is false
++  for an alpha of 1 over one of 0 with a channel of 255, where the result is right. It
++  stopped builds with debug assertions. Not reported upstream.
 diff -ruN a/src/decoder.rs b/src/decoder.rs
 --- a/src/decoder.rs	2006-07-24 10:21:28
 +++ b/src/decoder.rs	2026-12-27 16:28:08
