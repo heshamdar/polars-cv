@@ -318,7 +318,8 @@ channel rule):
 |----------|-----------|----------|
 | **`Preserve`** and the H/W-only shapes | resize, normalize, crop, flip, pad, threshold, erode, dilate, etc. | All channels processed uniformly |
 | **`ColorChannels`** | cvt_color | Alpha split off, op on color channels, alpha re-attached |
-| **`SingleChannel`** | grayscale, canny | Alpha discarded, one output channel |
+| **`SingleChannel`** | grayscale | Alpha discarded, one output channel |
+| **`Canvas { of, channels }`** | canny | `[H, W, 1]`, of an `[H, W]` image too; alpha ignored |
 
 Key implementation points:
 - `apply_color_convert()` splits the alpha off with `split_alpha()` (`kernels/color.rs`) and puts it back with `apply_channel_merge()` (`kernels/channel.rs`)

@@ -77,7 +77,7 @@ has no usable header. The rest of each header (in the file) says more.
 
 ### `polars-cv/src/catalog/`
 
-- [`dtype_sweep.rs`](polars-cv/src/catalog/dtype_sweep.rs): Every registered buffer op executes in the dtype its contract declares, on every dtype and channel count the contract admits.
+- [`dtype_sweep.rs`](polars-cv/src/catalog/dtype_sweep.rs): Every registered buffer op executes in the dtype and the shape its contract declares, on every dtype and channel count the contract admits.
 - [`graph.rs`](polars-cv/src/catalog/graph.rs): The graph-level ops: steps that read other graph nodes or input columns, or that produce no buffer the engine's families describe.
 - [`mod.rs`](polars-cv/src/catalog/mod.rs): The typed op catalogue: one Rust definition per operation.
 - [`param.rs`](polars-cv/src/catalog/param.rs): Typed op parameters.

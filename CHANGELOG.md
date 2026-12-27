@@ -112,6 +112,9 @@ is in the git history of this file.
   the like are null.
 - A TIFF whose JPEG strips or tiles are not as wide as it says is refused; it decoded
   to a skewed picture.
+- `canny` of an `[H, W]` image gives `[H, W, 1]`; its sinks failed on every row. A
+  `rotate` by 90 or 270 degrees after it gave an image without pixels, and a `reduce` of
+  that 0.0 or NaN.
 - `image_info()` of a path or URL no longer misses the orientation of a WebP whose
   EXIF block lies across the end of the first 64 KiB. It, `width()`, `height()` and
   `image_dtype()` could also misread a PNM or HDR file with a comment of that length.
