@@ -847,8 +847,8 @@ impl<'a> HeaderFetcher<'a> {
     }
 
     /// Read row `row`'s path only as far as `parse` needs: `parse` over the
-    /// file's leading bytes, `None` when it cannot tell from them or the path
-    /// is null.
+    /// file's leading bytes, and whether they are all of it; `None` when it
+    /// cannot tell from them or the path is null.
     ///
     /// A local file is read in a growing prefix (64 KiB, then four times as
     /// much each time `parse` cannot tell yet) until `parse` answers or the
@@ -860,7 +860,7 @@ impl<'a> HeaderFetcher<'a> {
     pub fn header<T>(
         &self,
         row: usize,
-        parse: impl Fn(&[u8]) -> Option<T>,
+        parse: impl Fn(&[u8], bool) -> Option<T>,
     ) -> Result<Option<T>, String> {
         let window = &self.window;
         let Some(path) = window.ca.get(row) else {
@@ -870,20 +870,19 @@ impl<'a> HeaderFetcher<'a> {
             let Some(prefix) = window.fetched(row)? else {
                 return Ok(None);
             };
-            if let Some(found) = parse(&prefix) {
-                return Ok(Some(found));
-            }
             // Only exactly a prefix's length is a cut-off prefix. Fewer is the
             // whole object; more is a server that ignored `Range` and sent it
-            // all. Either way there is nothing more to read, and no header in
-            // it.
-            if prefix.len() != HEADER_PREFIX {
-                return Ok(None);
+            // all. Either way there is nothing more to read, and what `parse`
+            // makes of it is the answer.
+            let whole = prefix.len() != HEADER_PREFIX;
+            let found = parse(&prefix, whole);
+            if found.is_some() || whole {
+                return Ok(found);
             }
             drop(prefix);
             // Rare (a header behind a large segment), so read in line;
             // `block_in_place_on` is safe from any thread polars runs rows on.
-            let whole = ASYNC
+            let object = ASYNC
                 .block_in_place_on(cloud::read_remote_budgeted(
                     &window.entries[slot].target,
                     window.shared.options.as_ref(),
@@ -891,7 +890,7 @@ impl<'a> HeaderFetcher<'a> {
                     window.policy,
                 ))
                 .map_err(|e| format!("Failed to read remote file '{path}': {e}"))?;
-            return Ok(parse(&whole));
+            return Ok(parse(&object, true));
         }
         let Admitted::Local(file) = window.policy.check(path)? else {
             return Err(format!("internal: remote path '{path}' has no fetch"));
@@ -909,11 +908,10 @@ impl<'a> HeaderFetcher<'a> {
                 .take(more)
                 .read_to_end(&mut bytes)
                 .map_err(failed)?;
-            if let Some(found) = parse(&bytes) {
-                return Ok(Some(found));
-            }
-            if (read as u64) < more {
-                return Ok(None);
+            let whole = (read as u64) < more;
+            let found = parse(&bytes, whole);
+            if found.is_some() || whole {
+                return Ok(found);
             }
             limit = limit.saturating_mul(4);
         }
@@ -1468,9 +1466,35 @@ mod tests {
         let ca = column(&[Some("/dev/zero")]);
         let p = open();
         let err = HeaderFetcher::new(&ca, None, &p)
-            .header(0, |_| None::<()>)
+            .header(0, |_, _| None::<()>)
             .unwrap_err();
         assert!(err.contains("not a regular file"), "{err}");
+    }
+
+    /// The parse of a local file's beginning is told whether that is all of the
+    /// file, also where the file ends just where the read does.
+    #[test]
+    fn a_header_parse_knows_whether_it_has_the_whole_file() {
+        let path = std::env::temp_dir().join(format!("polars_cv_whole_{}", std::process::id()));
+        let n = HEADER_PREFIX;
+        for (size, expected) in [
+            (0, vec![(0, true)]),
+            (n - 1, vec![(n - 1, true)]),
+            (n, vec![(n, false), (n, true)]),
+            (n + 1, vec![(n, false), (n + 1, true)]),
+            (4 * n, vec![(n, false), (4 * n, false), (4 * n, true)]),
+        ] {
+            std::fs::write(&path, vec![7; size]).unwrap();
+            let (ca, p) = (column(&[path.to_str()]), open());
+            let calls = std::cell::RefCell::new(vec![]);
+            let answer = HeaderFetcher::new(&ca, None, &p).header(0, |bytes, whole| {
+                calls.borrow_mut().push((bytes.len(), whole));
+                None::<()>
+            });
+            assert_eq!(answer, Ok(None));
+            assert_eq!(calls.into_inner(), expected, "{size} bytes");
+        }
+        std::fs::remove_file(&path).ok();
     }
 
     /// A name that is re-pointed between the check and the open does not

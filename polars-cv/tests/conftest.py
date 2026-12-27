@@ -324,6 +324,25 @@ def make_rect_png(height: int = 100, width: int = 200, channels: int = 3) -> byt
     return buf.getvalue()
 
 
+def make_webp_tagged_at(start: int) -> bytes:
+    """A 24x16 WebP with EXIF orientation 6, whose EXIF chunk begins at byte *start*.
+
+    WebP keeps that chunk behind the pixels. The room up to it is a chunk of an
+    unknown name, which every reader passes over.
+    """
+    from PIL import Image
+
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    buf = io.BytesIO()
+    Image.new("RGB", (24, 16), (9, 90, 200)).save(buf, format="WEBP", exif=exif)
+    data = buf.getvalue()
+    at = data.index(b"EXIF")
+    room = start - at - 8
+    body = data[8:at] + b"junk" + room.to_bytes(4, "little") + bytes(room) + data[at:]
+    return b"RIFF" + len(body).to_bytes(4, "little") + body
+
+
 def make_ring_png(height: int = 100, width: int = 200, channels: int = 3) -> bytes:
     """A black image with one white rectangle that has a rectangular hole.
 
