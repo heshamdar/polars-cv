@@ -19,6 +19,7 @@ use tiff::{ColorType, TiffError, TiffFormatError, TiffResult};
 
 use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{DType, ViewType};
+use crate::interop::jpeg::Jpegs;
 use crate::kernels::lzw::Lzw;
 use crate::ops::color::{color_channels, has_alpha};
 
@@ -193,8 +194,80 @@ pub(super) fn read_image(
 ) -> TiffResult<DecodingResult> {
     match unpack(decoder, file) {
         Some(image) => Ok(image),
-        None => decoder.read_image(),
+        None => {
+            check_claims(decoder, file)?;
+            decoder.read_image()
+        }
     }
+}
+
+/// Refuses strips and tiles that would take more memory than the crate gives a whole
+/// image, and ones whose JPEG has rows of another length.
+///
+/// Before it reads any of them, the crate (0.11.3) makes room for a row of a tile as
+/// its tags describe it, and for all of a JPEG as that describes itself, however small
+/// the image: 200 bytes can ask for petabytes, and an allocation that fails ends the
+/// process. It also reads a JPEG's rows as if they had the length of the strip's: the
+/// image comes out skewed if they have not.
+fn check_claims(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> TiffResult<()> {
+    let most = Limits::default().decoding_buffer_size as u64;
+    let mut tag = |tag, default: u16| -> TiffResult<u16> {
+        Ok(decoder.find_tag_unsigned(tag)?.unwrap_or(default))
+    };
+    let is_jpeg = tag(Tag::Compression, 1)? == CompressionMethod::ModernJPEG.to_u16();
+    let is_chunky = tag(Tag::PlanarConfiguration, 1)? == PlanarConfiguration::Chunky.to_u16();
+    let samples = match is_chunky {
+        true => tag(Tag::SamplesPerPixel, 1)?,
+        false => 1,
+    };
+    let bits = decoder.find_tag_unsigned_vec::<u8>(Tag::BitsPerSample)?;
+    let bits = bits.map_or(1, |bits| bits.first().copied().unwrap_or(1));
+    let (width, _) = decoder.chunk_dimensions();
+    // 32 + 16 + 8 bits at most.
+    let row = (u64::from(width) * u64::from(samples) * u64::from(bits)).div_ceil(8);
+    if row > most {
+        return Err(TiffError::LimitsExceeded);
+    }
+    if !is_jpeg {
+        return Ok(());
+    }
+
+    let limits = Limits::default();
+    if decoder.image_buffer_layout()?.len > limits.decoding_buffer_size {
+        return Err(TiffError::LimitsExceeded);
+    }
+    let (offsets, sizes) = match decoder.get_chunk_type() {
+        ChunkType::Tile => (Tag::TileOffsets, Tag::TileByteCounts),
+        ChunkType::Strip => (Tag::StripOffsets, Tag::StripByteCounts),
+    };
+    let offsets = decoder.get_tag_u64_vec(offsets)?;
+    let sizes = decoder.get_tag_u64_vec(sizes)?;
+    let tables = decoder.find_tag(Tag::JPEGTables)?;
+    let tables = tables.map(|tables| tables.into_u8_vec()).transpose()?;
+    let jpegs = Jpegs::new(tables.as_deref());
+    for (offset, size) in offsets.into_iter().zip(sizes) {
+        // The crate does not read one that says it has more, nor go on after it.
+        if size > limits.intermediate_buffer_size as u64 {
+            return Err(TiffError::LimitsExceeded);
+        }
+        let from = usize::try_from(offset).unwrap_or(usize::MAX);
+        let strip = file.get(from..).unwrap_or_default();
+        let strip = &strip[..strip.len().min(size as usize)];
+        let Some(jpeg) = jpegs.frame(strip) else {
+            // Nor after this one: it says what is wrong with it.
+            return Ok(());
+        };
+        let length = (jpeg.width * jpeg.components * jpeg.bits).div_ceil(8) as u64;
+        // A height of 0 says that it comes after the pixels, which a strip's may not.
+        if jpeg.height == 0 || length != row {
+            let error = TiffFormatError::InconsistentSizesEncountered;
+            return Err(TiffError::FormatError(error));
+        }
+        if length * jpeg.height as u64 > most {
+            return Err(TiffError::LimitsExceeded);
+        }
+    }
+    Ok(())
 }
 
 fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingResult> {
@@ -391,7 +464,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interop::image::ImageAdapter;
+    use crate::interop::image::{ChromaResolution, ImageAdapter};
 
     fn round_trips<T: ViewType + PartialEq>(image: &ViewBuffer) -> usize {
         let bytes = ImageAdapter::encode_tiff(image).unwrap();
@@ -516,6 +589,13 @@ mod tests {
             tile
         }
 
+        /// A tile of `width` as a JPEG.
+        fn jpeg(&self, tile: Vec<u8>, width: usize) -> Vec<u8> {
+            let shape = vec![tile.len() / width / self.channels, width, self.channels];
+            let tile = ViewBuffer::from_vec_with_shape(tile, shape);
+            ImageAdapter::encode_jpeg(&tile, 90, ChromaResolution::Full).unwrap()
+        }
+
         fn write(&self, image: &[u8]) -> Vec<u8> {
             use tiff::encoder::compression::{
                 CompressionAlgorithm, Deflate, Lzw, Packbits, Uncompressed,
@@ -549,6 +629,9 @@ mod tests {
                         CompressionMethod::LZW => Lzw.write_to(&mut file, &tile),
                         CompressionMethod::None => Uncompressed.write_to(&mut file, &tile),
                         CompressionMethod::PackBits => Packbits.write_to(&mut file, &tile),
+                        CompressionMethod::ModernJPEG => {
+                            Uncompressed.write_to(&mut file, &self.jpeg(tile, width))
+                        }
                         _ => Deflate::default().write_to(&mut file, &tile),
                     }
                     .unwrap();
@@ -773,5 +856,418 @@ mod tests {
         assert!(both(&file.write(&image))[0].is_none());
         (file.shared, file.tile) = (false, (Some(16), 64 * 4));
         assert!(both(&file.write(&image))[0].is_none());
+    }
+
+    /// A small file of `method` in strips of 16 rows, or in tiles that are wider than it.
+    fn small_file(method: CompressionMethod, channels: usize, is_tiled: bool) -> File {
+        File {
+            order: ByteOrder::LittleEndian,
+            method,
+            predictor: Predictor::None,
+            width: 20,
+            height: 40,
+            channels,
+            sample: 1,
+            format: SampleFormat::Uint,
+            photometric: match channels {
+                1 => PhotometricInterpretation::BlackIsZero,
+                _ => PhotometricInterpretation::RGB,
+            },
+            extra: vec![ExtraSamples::Unspecified; channels.saturating_sub(3)],
+            tile: (is_tiled.then_some(32), 16),
+            shared: false,
+        }
+    }
+
+    /// Where the value of `tag` is in a little-endian file, if the directory holds it.
+    fn place_of(file: &[u8], tag: Tag) -> usize {
+        let at = u32::from_le_bytes(file[4..8].try_into().unwrap()) as usize + 2;
+        let index = (file[at..].as_chunks::<12>().0.iter())
+            .take_while(|entry| entry[..2] != [0; 2])
+            .position(|entry| entry[..2] == tag.to_u16().to_le_bytes());
+        at + 12 * index.expect("the tag is in the file") + 8
+    }
+
+    /// The file with another number as the value of `tag`.
+    fn with_tag(file: &[u8], tag: Tag, value: u32) -> Vec<u8> {
+        let mut file = file.to_vec();
+        let at = place_of(&file, tag);
+        file[at - 6..at - 4].copy_from_slice(&Type::LONG.to_u16().to_le_bytes());
+        file[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        file
+    }
+
+    fn check(file: &[u8]) -> TiffResult<()> {
+        check_claims(&mut Decoder::new(Cursor::new(file)).unwrap(), file)
+    }
+
+    /// Whether the claim is refused for its size, and by [`read_image`] too.
+    fn is_too_large(file: &[u8]) -> bool {
+        let is_refused = matches!(check(file), Err(TiffError::LimitsExceeded));
+        if is_refused {
+            let read = read_image(&mut Decoder::new(Cursor::new(file)).unwrap(), file);
+            assert!(matches!(read, Err(TiffError::LimitsExceeded)));
+        }
+        is_refused
+    }
+
+    /// A row of a tile takes as much memory as its tags say, before one is read: up to
+    /// what a whole image may take, and no more.
+    #[test]
+    fn a_tile_wider_than_an_image_may_be_large_is_refused() {
+        let most = Limits::default().decoding_buffer_size as u32;
+        for channels in [1, 4, 7] {
+            let file = small_file(CompressionMethod::PackBits, channels, true);
+            let sound = file.write(&vec![7; 20 * 40 * channels]);
+            assert!(check(&sound).is_ok());
+            let widest = most / channels as u32;
+            for (width, is_wide) in [(widest, false), (widest + 1, true), (u32::MAX, true)] {
+                let claim = with_tag(&sound, Tag::TileWidth, width);
+                assert_eq!(is_too_large(&claim), is_wide, "{width} of {channels}");
+            }
+        }
+        // Of one bit, eight pixels to a byte.
+        let sound = small_file(CompressionMethod::None, 1, true).write(&[7; 20 * 40]);
+        let sound = with_tag(&sound, Tag::BitsPerSample, 1);
+        assert!(!is_too_large(&with_tag(
+            &sound,
+            Tag::TileWidth,
+            u32::MAX / 2
+        )));
+        assert!(is_too_large(&with_tag(
+            &sound,
+            Tag::TileWidth,
+            u32::MAX / 2 + 2
+        )));
+    }
+
+    /// A JPEG in tables that come before every strip, and the rest of it.
+    fn split_tables(jpeg: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let (mut tables, mut rest) = (vec![0xFF, 0xD8], vec![0xFF, 0xD8]);
+        let mut at = 2;
+        while jpeg[at + 1] != 0xDA {
+            let end = at + 2 + usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+            let is_table = matches!(jpeg[at + 1], 0xC4 | 0xDB);
+            let part = if is_table { &mut tables } else { &mut rest };
+            part.extend_from_slice(&jpeg[at..end]);
+            at = end;
+        }
+        tables.extend([0xFF, 0xD9]);
+        rest.extend_from_slice(&jpeg[at..]);
+        (tables, rest)
+    }
+
+    /// One strip, the size of the image, which is that JPEG; and the tables.
+    fn jpeg_file(size: (u32, u32), channels: usize, jpeg: &[u8], tables: &[u8]) -> Vec<u8> {
+        jpeg_file_of(size, channels, jpeg, tables, false)
+    }
+
+    /// [`jpeg_file`], or one whose planes are strips of their own, all of them that JPEG.
+    fn jpeg_file_of(
+        size: (u32, u32),
+        channels: usize,
+        jpeg: &[u8],
+        tables: &[u8],
+        is_planar: bool,
+    ) -> Vec<u8> {
+        let mut file = b"II\x2a\0\0\0\0\0".to_vec();
+        let mut place = |bytes: &[u8]| {
+            file.extend_from_slice(bytes);
+            (file.len() - bytes.len()) as u32
+        };
+        let (strip, tables_at) = (place(jpeg), place(tables));
+        let bits = place(&[8u16.to_le_bytes(); 4].concat());
+        let (planes, length) = if is_planar {
+            (3, 0)
+        } else {
+            (1, jpeg.len() as u32)
+        };
+        let strips = place(&[strip.to_le_bytes(); 3].concat());
+        let sizes = place(&[(jpeg.len() as u32).to_le_bytes(); 3].concat());
+        let (strips, sizes) = if is_planar {
+            (strips, sizes)
+        } else {
+            (strip, length)
+        };
+        let directory = place(&[]);
+        let photometric = if channels == 1 { 1 } else { 2 };
+        let bits = if channels == 1 { 8 } else { bits };
+        let count = channels as u32;
+        let mut tags = vec![
+            (Tag::ImageWidth, Type::LONG, 1, size.0),
+            (Tag::ImageLength, Type::LONG, 1, size.1),
+            (Tag::BitsPerSample, Type::SHORT, count, bits),
+            (Tag::Compression, Type::SHORT, 1, 7),
+            (Tag::PhotometricInterpretation, Type::SHORT, 1, photometric),
+            (Tag::StripOffsets, Type::LONG, planes, strips),
+            (Tag::SamplesPerPixel, Type::SHORT, 1, count),
+            (Tag::RowsPerStrip, Type::LONG, 1, size.1),
+            (Tag::StripByteCounts, Type::LONG, planes, sizes),
+            (
+                Tag::PlanarConfiguration,
+                Type::SHORT,
+                1,
+                1 + u32::from(is_planar),
+            ),
+        ];
+        if !tables.is_empty() {
+            let length = tables.len() as u32;
+            tags.push((Tag::JPEGTables, Type::UNDEFINED, length, tables_at));
+        }
+        file[4..8].copy_from_slice(&directory.to_le_bytes());
+        file.extend((tags.len() as u16).to_le_bytes());
+        for (tag, kind, count, value) in tags {
+            file.extend(tag.to_u16().to_le_bytes());
+            file.extend(kind.to_u16().to_le_bytes());
+            file.extend(count.to_le_bytes());
+            file.extend(value.to_le_bytes());
+        }
+        file.extend([0; 4]);
+        file
+    }
+
+    /// An image of `width` columns and 8 rows as a JPEG that says it has `size`.
+    fn jpeg_that_says(size: (u16, u16), width: usize, channels: usize) -> Vec<u8> {
+        let image: Vec<u8> = (0..8 * width * channels).map(|k| (k % 200) as u8).collect();
+        let image = ViewBuffer::from_vec_with_shape(image, vec![8, width, channels]);
+        let mut jpeg = ImageAdapter::encode_jpeg(&image, 90, ChromaResolution::Full).unwrap();
+        let frame = jpeg.windows(2).position(|at| at == [0xFF, 0xC0]).unwrap();
+        jpeg[frame + 5..frame + 7].copy_from_slice(&size.1.to_be_bytes());
+        jpeg[frame + 7..frame + 9].copy_from_slice(&size.0.to_be_bytes());
+        jpeg
+    }
+
+    /// Strips and tiles in JPEG, with tables of their own and without, are still what
+    /// the crate reads.
+    #[test]
+    fn sound_jpeg_strips_and_tiles_decode_as_the_crate_does() {
+        let mut random = random();
+        let same = |file: &[u8]| {
+            let decoder = || Decoder::new(Cursor::new(file)).unwrap();
+            let bytes =
+                |image: TiffResult<DecodingResult>| image.unwrap().as_buffer(0).as_bytes().to_vec();
+            let theirs = bytes(decoder().read_image());
+            assert_eq!(bytes(read_image(&mut decoder(), file)), theirs);
+            theirs.len()
+        };
+        for channels in [1, 3, 4] {
+            for is_tiled in [false, true] {
+                let mut file = small_file(CompressionMethod::ModernJPEG, channels.min(3), is_tiled);
+                (file.width, file.height) = (33 + random(60), 1 + random(60));
+                let count = file.width * file.height * file.channels;
+                let image: Vec<u8> = (0..count).map(|k| (k / 7 % 256) as u8).collect();
+                assert_eq!(same(&file.write(&image)), count);
+            }
+        }
+        for channels in [1, 3] {
+            let jpeg = jpeg_that_says((40, 8), 40, channels);
+            let (tables, rest) = split_tables(&jpeg);
+            for file in [
+                jpeg_file((40, 8), channels, &jpeg, &[]),
+                jpeg_file((40, 8), channels, &rest, &tables),
+                // More rows than the strip: the last one of a file can be whole.
+                jpeg_file((40, 5), channels, &jpeg, &[]),
+            ] {
+                same(&file);
+            }
+        }
+    }
+
+    /// A JPEG in a strip is decoded at the size that it says itself, whatever the
+    /// strip's. It may say so in the tables too.
+    #[test]
+    fn a_jpeg_strip_larger_than_an_image_may_be_is_refused() {
+        let most = Limits::default().decoding_buffer_size;
+        let width = 16384;
+        let highest = (most / (3 * width)) as u16;
+        for (height, is_high) in [
+            (8, false),
+            (highest, false),
+            (highest + 1, true),
+            (16384, true),
+        ] {
+            let jpeg = jpeg_that_says((width as u16, height), width, 3);
+            let (tables, rest) = split_tables(&jpeg);
+            // The frame header in the tables, none in the strip.
+            let start = jpeg.windows(2).position(|at| at == [0xFF, 0xDA]).unwrap();
+            let head = [&jpeg[..start], &[0xFF, 0xD9]].concat();
+            let scan = [&[0xFF, 0xD8], &jpeg[start..]].concat();
+            // Bytes that belong to no segment, which zune passes over.
+            let odd = [&jpeg[..2], &[1, 2, 3], &jpeg[2..]].concat();
+            for (strip, tables) in [
+                (&jpeg, &vec![]),
+                (&rest, &tables),
+                (&scan, &head),
+                (&odd, &vec![]),
+                (&odd, &tables),
+            ] {
+                let file = jpeg_file((width as u32, 8), 3, strip, tables);
+                assert_eq!(is_too_large(&file), is_high, "{height}");
+                // It says that it goes on after the end of the file.
+                let length = strip.len() as u32 + 1000;
+                let file = with_tag(&file, Tag::StripByteCounts, length);
+                assert_eq!(is_too_large(&file), is_high, "{height}");
+            }
+        }
+    }
+
+    /// What comes first counts, wherever it is: tables with a frame and a scan header, and
+    /// a comment in them that goes on over the strip's own frame header.
+    #[test]
+    fn a_frame_header_in_the_tables_does_not_hide_behind_another() {
+        let segment = |jpeg: &[u8], marker: u8| {
+            let at = jpeg.windows(2).position(|at| at == [0xFF, marker]).unwrap();
+            let length = usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+            at..at + 2 + length
+        };
+        let own = jpeg_that_says((40, 8), 40, 3);
+        let large = jpeg_that_says((16384, 16384), 40, 3);
+        let is_refused = |strip: &[u8], tables: &[u8]| {
+            let file = jpeg_file((40, 8), 3, strip, tables);
+            let read = read_image(&mut Decoder::new(Cursor::new(&file[..])).unwrap(), &file);
+            let is_refused = check(&file).is_err();
+            assert!(!is_refused || read.is_err());
+            (is_refused, read.is_err())
+        };
+        assert_eq!(is_refused(&own, &[]), (false, false));
+
+        let scan = segment(&large, 0xDA);
+        let tables = [&large[..scan.end], &[0xFF, 0xD9]].concat();
+        assert_eq!(is_refused(&own, &tables), (true, true));
+
+        // The strip: its own frame header, which the comment covers, and then the other.
+        let (small, frame) = (segment(&own, 0xC0), segment(&large, 0xC0));
+        let covered = &own[small];
+        let strip = [
+            &own[..2],
+            covered,
+            &large[2..frame.start],
+            &large[frame.start..],
+        ]
+        .concat();
+        let length = (2 + covered.len()) as u16;
+        let comment = [&[0xFF, 0xFE][..], &length.to_be_bytes()].concat();
+        let tables = [&[0xFF, 0xD8], &comment[..], &[0xFF, 0xD9]].concat();
+        assert_eq!(is_refused(&strip, &tables), (true, true));
+        // Where nothing covers it there are two, which is for the crate to refuse.
+        assert_eq!(is_refused(&strip, &[]), (false, true));
+    }
+
+    /// A JPEG whose rows are not as long as the strip's came out skewed.
+    #[test]
+    fn a_jpeg_strip_of_another_width_is_refused() {
+        let is_inconsistent = |file: &[u8]| {
+            let inconsistent = TiffFormatError::InconsistentSizesEncountered.to_string();
+            let error = check(file).err().map(|error| error.to_string());
+            assert!(error.iter().all(|error| error.contains(&inconsistent)));
+            error.is_some()
+        };
+        for (size, channels, is_wrong) in [
+            ((40, 8), 1, false),
+            ((40, 100), 1, false),
+            ((41, 8), 1, true),
+            ((39, 8), 1, true),
+            ((48, 8), 1, true),
+            ((40, 0), 1, true),
+            ((40, 8), 3, false),
+            ((120, 8), 3, true),
+        ] {
+            let jpeg = jpeg_that_says(size, 40, channels);
+            let file = jpeg_file((40, 8), channels, &jpeg, &[]);
+            assert_eq!(is_inconsistent(&file), is_wrong, "{size:?} of {channels}");
+        }
+        // Each of several is held to it: the first, one between and the last.
+        for is_tiled in [false, true] {
+            let file = small_file(CompressionMethod::ModernJPEG, 1, is_tiled);
+            let file = file.write(&[7; 20 * 40]);
+            assert!(!is_inconsistent(&file));
+            let frames = file.windows(2).enumerate();
+            let frames = frames.filter(|(_, at)| *at == [0xFF, 0xC0]);
+            assert_eq!(frames.clone().count(), 3);
+            for (frame, _) in frames {
+                let mut file = file.clone();
+                file[frame + 8] += 8;
+                assert!(is_inconsistent(&file));
+            }
+        }
+        // As large as the largest image, which is allowed.
+        let largest = jpeg_that_says((16384, 16384), 16384, 1);
+        assert!(check(&jpeg_file((16384, 8), 1, &largest, &[])).is_ok());
+        // With tables of their own, each plane is read behind those.
+        let (tables, rest) = split_tables(&jpeg_that_says((40, 8), 40, 1));
+        let file = jpeg_file_of((40, 8), 3, &rest, &tables, true);
+        assert!(!is_inconsistent(&file));
+        let (tables, rest) = split_tables(&jpeg_that_says((41, 8), 40, 1));
+        let file = jpeg_file_of((40, 8), 3, &rest, &tables, true);
+        assert!(is_inconsistent(&file));
+        // Samples of 16 bits by the tag and of 8 by the JPEG: two came out as one, where
+        // it has enough. A JPEG with 12 or 16 is the crate's to refuse.
+        let jpeg = jpeg_that_says((40, 8), 40, 1);
+        let frame = jpeg.windows(2).position(|at| at == [0xFF, 0xC0]).unwrap();
+        for (tag, bits, is_wrong) in [
+            (16, 8, true),
+            (12, 8, true),
+            (12, 12, false),
+            (16, 16, false),
+        ] {
+            let mut jpeg = jpeg.clone();
+            (jpeg[frame + 1], jpeg[frame + 4]) = (0xC1, bits);
+            let file = with_tag(&jpeg_file((40, 4), 1, &jpeg, &[]), Tag::BitsPerSample, tag);
+            assert_eq!(is_inconsistent(&file), is_wrong, "{tag} {bits}");
+            assert!(read_image(&mut Decoder::new(Cursor::new(&file[..])).unwrap(), &file).is_err());
+        }
+        // Gray in a strip of RGB, and the other way round.
+        let jpeg = |channels| jpeg_that_says((40, 8), 40, channels);
+        assert!(is_inconsistent(&jpeg_file((40, 8), 3, &jpeg(1), &[])));
+        assert!(is_inconsistent(&jpeg_file((40, 8), 1, &jpeg(3), &[])));
+        // A plane has one component of the three.
+        let planar = |channels| jpeg_file_of((40, 8), 3, &jpeg(channels), &[], true);
+        assert!(!is_inconsistent(&planar(1)));
+        assert!(is_inconsistent(&planar(3)));
+    }
+
+    /// The crate stops at a strip that says it has over 128 MiB, and at one whose header
+    /// is damaged, so no strip after either is looked at: there can be many, each with
+    /// the rest of the file.
+    #[test]
+    fn no_strip_is_read_that_the_crate_would_not_get_to() {
+        let image = small_file(CompressionMethod::ModernJPEG, 1, false).write(&[7; 20 * 40]);
+        let mut frames = image.windows(2).enumerate();
+        let mut next = || frames.find(|(_, at)| *at == [0xFF, 0xC0]).unwrap().0;
+        let (first, second) = (next(), next());
+        let with = |changes: &[(usize, u8)]| {
+            let mut file = image.clone();
+            changes.iter().for_each(|&(at, byte)| file[at] = byte);
+            file
+        };
+        // The second is 8 columns wider than the image, and the first of no known kind.
+        let wider = (second + 8, image[second + 8] + 8);
+        assert!(check(&with(&[wider])).is_err());
+        let file = with(&[wider, (first + 1, 0xC5)]);
+        assert!(check(&file).is_ok());
+        assert!(read_image(&mut Decoder::new(Cursor::new(&file[..])).unwrap(), &file).is_err());
+
+        let jpeg = jpeg_that_says((40, 8), 40, 1);
+        let file = jpeg_file((40, 8), 1, &jpeg, &[]);
+        let most = Limits::default().intermediate_buffer_size as u32;
+        let says = |size| with_tag(&file, Tag::StripByteCounts, size);
+        assert!(check(&says(most)).is_ok());
+        assert!(is_too_large(&says(most + 1)));
+        // Nor any of an image that is itself too large.
+        let wide = jpeg_that_says((16384, 8), 16384, 1);
+        let high = |height| jpeg_file((16384, height), 1, &wide, &[]);
+        assert!(check(&high(16384)).is_ok());
+        assert!(is_too_large(&high(16385)));
+    }
+
+    /// What is no JPEG at all is left for the crate to refuse.
+    #[test]
+    fn a_strip_without_a_frame_header_is_the_crates_to_refuse() {
+        let jpeg = jpeg_that_says((40, 8), 40, 1);
+        for strip in [&[][..], &[0xFF, 0xD8], &[7; 50], &jpeg[..30]] {
+            let file = jpeg_file((40, 8), 1, strip, &[]);
+            assert!(check(&file).is_ok());
+            assert!(read_image(&mut Decoder::new(Cursor::new(&file[..])).unwrap(), &file).is_err());
+        }
     }
 }
