@@ -490,12 +490,14 @@ impl ImageAdapter {
 
     /// A decoded `[H, W, C]` image as `[H, W, 3]` RGB in its own dtype, as
     /// `PIL.Image.convert("RGB")` and torchvision's `ImageReadMode.RGB` give
-    /// it: a gray channel is repeated in all three (the `convert_color`
-    /// gray → rgb conversion) and an alpha channel is dropped, not
-    /// composited. RGB is returned as it is and RGBA as a view of its colour
-    /// channels, so neither copies. Any other channel count is refused.
+    /// it: a gray channel is repeated in all three, as `convert_color` gray → rgb
+    /// does it, and an alpha channel is dropped, not composited. RGB is returned
+    /// as it is and RGBA as a view of its colour channels, so neither copies. Any
+    /// other channel count is refused, and a gray image that there is no memory
+    /// for three times.
     pub fn to_rgb(buf: ViewBuffer) -> Result<ViewBuffer, String> {
-        use crate::ops::color::{apply_color_convert, color_channels, ColorConvertOp, ColorSpace};
+        use crate::kernels::channel::try_channel_merge;
+        use crate::ops::color::color_channels;
         let &[h, w, c] = buf.shape() else {
             return Err(format!(
                 "a decoded image is [H, W, C], not {:?}",
@@ -509,13 +511,10 @@ impl ImageAdapter {
         };
         match color {
             3 => Ok(buf),
-            1 => Ok(apply_color_convert(
-                &buf,
-                &ColorConvertOp {
-                    from_space: ColorSpace::Gray,
-                    to_space: ColorSpace::Rgb,
-                },
-            )),
+            // Once, not for each of the three.
+            1 => (buf.try_to_contiguous())
+                .and_then(|gray| try_channel_merge(&[&gray; 3]))
+                .map_err(|e| format!("a gray image of {h}x{w} as RGB: {e}")),
             _ => Err(format!(
                 "a {c}-channel image is neither gray nor RGB (with or without alpha)"
             )),

@@ -90,17 +90,20 @@ def tiff_of_a_jpeg(size: tuple[int, int], jpeg: bytes, bands: int) -> bytes:
     )
 
 
-def jpeg(width: int, height: int, bands: int) -> bytes:
-    """A baseline JPEG of ``width`` x ``height``, with the data of its first blocks."""
+def jpeg(width: int, height: int, bands: int, turned: bool = False) -> bytes:
+    """A baseline JPEG of ``width`` x ``height``, with the data of its first blocks, and
+    perhaps a tag that says it is shown turned by 90 degrees."""
 
     def segment(marker: int, body: bytes) -> bytes:
         return struct.pack(">BBH", 0xFF, marker, len(body) + 2) + body
 
+    exif = b"Exif\0\0II*\0" + struct.pack("<IHHHIII", 8, 1, 0x0112, 3, 1, 6, 0)
     one_code = bytes([1] + [0] * 15 + [0])
     components = b"".join(bytes([i + 1, 0x11, 0]) for i in range(bands))
     scanned = b"".join(bytes([i + 1, 0]) for i in range(bands))
     return (
         b"\xff\xd8"
+        + (segment(0xE1, exif) if turned else b"")
         + segment(0xDB, bytes([0] + [1] * 64))
         + segment(0xC4, bytes([0x00]) + one_code)
         + segment(0xC4, bytes([0x10]) + one_code)
@@ -203,7 +206,8 @@ class Case:
     damaged: Callable[[], bytes | str]
     sound: Callable[[], bytes | str]
     query: Callable[[], pl.Expr]
-    expected: list[Any]
+    #: Of each row, or the error of the whole query.
+    expected: list[Any] | str
     #: Bytes that the process may reserve beyond what it has once it has read the
     #: sound rows.
     room: int = 600 << 20
@@ -216,6 +220,12 @@ def _failed(**source: Any) -> pl.Expr:
     """Whether a row is null, its image read with ``on_error="null"``."""
     pipe = Pipeline().source("image_bytes", on_error="null", **source)
     return ROW.pipe(pipe).sink("tensor").is_null()
+
+
+def _listed(dtype: str) -> pl.Expr:
+    """The pixels of an image as nested lists."""
+    pipe = Pipeline().source("image_bytes", dtype=dtype)
+    return ROW.pipe(pipe).sink("list")
 
 
 def _blob() -> Pipeline:
@@ -261,6 +271,38 @@ def large(folder: Path) -> dict[str, Case]:
         "OpenEXR lines": Case(
             lambda: exr((1 << 21, 160), (8, 8)), png, _failed, [True, False]
         ),
+        # 64 MB of gray pixels, and three times that as RGB.
+        "gray as RGB": Case(
+            lambda: jpeg(8000, 8000, 1),
+            png,
+            lambda: _failed(channels="rgb"),
+            [True, False],
+            room=160 << 20,
+        ),
+        # Turned, they are packed first.
+        "turned gray as RGB": Case(
+            lambda: jpeg(8000, 8000, 1, turned=True),
+            png,
+            lambda: _failed(channels="rgb", orientation="exif"),
+            [True, False],
+            room=100 << 20,
+        ),
+        # A list for each pixel.
+        "gray as lists": Case(
+            lambda: jpeg(8000, 8000, 1),
+            png,
+            lambda: _listed("u8"),
+            "no memory for a column of 2 rows, in ",
+            room=300 << 20,
+        ),
+        # The values themselves, 144 MB, once more than the image has them.
+        "floats as lists": Case(
+            lambda: exr((1, 5), (4000, 3000)),
+            png,
+            lambda: _listed("f32"),
+            "no memory for a column of 2 rows of f32",
+            room=200 << 20,
+        ),
         # Nothing reads the profile, so the image is not refused for it.
         "the width of an icon": Case(
             lambda: icon_with_a_profile(4096), png, ROW.width, [8, 8]
@@ -271,10 +313,14 @@ def large(folder: Path) -> dict[str, Case]:
     }
 
 
-def _run(case: Case, *rows: Callable[[], bytes | str]) -> list[Any]:
+def _run(case: Case, *rows: Callable[[], bytes | str]) -> list[Any] | str:
     """What the query makes of the rows: of a tensor, its shape."""
     frame = pl.DataFrame({"data": [row() for row in rows]})
-    out = frame.select(out=case.query())["out"].to_list()
+    try:
+        out = frame.select(out=case.query())["out"].to_list()
+    except pl.exceptions.ComputeError as error:
+        is_expected = isinstance(case.expected, str) and case.expected in str(error)
+        return case.expected if is_expected else str(error)
     return [row["shape"] if isinstance(row, dict) else row for row in out]
 
 
