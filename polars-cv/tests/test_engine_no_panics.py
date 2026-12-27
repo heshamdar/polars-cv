@@ -15,6 +15,8 @@ at plan time or as a row error; it may not panic. Caught panics are labelled
 
 from __future__ import annotations
 
+import struct
+
 import numpy as np
 import polars as pl
 import pytest
@@ -37,13 +39,34 @@ SHAPES: list[tuple[int, ...]] = [
     (5, 4, 5),
     (2, 5, 4, 3),
 ]
+#: Images without a pixel: a mask of no rows, a stack of no masks.
+EMPTY: list[tuple[int, ...]] = [
+    (0,),
+    (0, 4),
+    (5, 0),
+    (0, 4, 3),
+    (5, 0, 3),
+    (5, 4, 0),
+    (0, 0, 0),
+    (2, 0, 4, 3),
+]
 DTYPES = [np.uint8, np.float32]
+
+
+def _empty_blob(shape: tuple[int, ...], dtype: type[np.generic]) -> bytes:
+    """A VIEW blob of no elements (an ``array`` column cannot hold one)."""
+    rank, code = len(shape), {np.uint8: 1, np.float32: 7}[dtype]
+    header = struct.pack("<HBBQQ40x", 1, code, rank, 64 + 16 * rank, 1)
+    return b"VIEW" + header + struct.pack(f"<{rank}Q", *shape) + bytes(8 * rank)
 
 
 def _blobs(arrays: list[np.ndarray]) -> pl.Series:
     """Encode arrays as VIEW blobs through the plugin's own blob sink."""
     out = []
     for arr in arrays:
+        if arr.size == 0:
+            out.append(_empty_blob(arr.shape, arr.dtype.type))
+            continue
         col = pl.Series("a", arr[np.newaxis])
         if arr.ndim == 1:
             col = col.cast(pl.Array(col.dtype.inner, arr.shape[0]))  # ty: ignore[missing-attribute]
@@ -58,7 +81,9 @@ def _blobs(arrays: list[np.ndarray]) -> pl.Series:
 def blob_frame() -> pl.DataFrame:
     rng = np.random.default_rng(0)
     arrays = [
-        (rng.random(shape) * 255).astype(dtype) for shape in SHAPES for dtype in DTYPES
+        (rng.random(shape) * 255).astype(dtype)
+        for shape in SHAPES + EMPTY
+        for dtype in DTYPES
     ]
     return pl.DataFrame({"b": _blobs(arrays)})
 
@@ -72,6 +97,9 @@ def _cases() -> list[tuple[str, dict]]:
         if dom == BUFFER
     ]
     cases += [(op, kw) for op, dom, kw in EXTRA_CASES if dom == BUFFER]
+    # Each is a kernel of its own.
+    algorithms = ["average", "difference", "perceptual", "blockhash"]
+    cases += [("perceptual_hash", {"algorithm": name}) for name in algorithms]
     return cases
 
 

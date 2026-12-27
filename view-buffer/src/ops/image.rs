@@ -545,7 +545,9 @@ impl<M: Mode> Op for ImageOp<M> {
         input_shapes: &[&[crate::ops::Dim]],
         _input_dtypes: &[crate::PlannedDType],
     ) -> Result<(), crate::ops::validation::ValidationError> {
-        use crate::ops::validation::{require_hw_or_hwc, require_single_channel, ValidationError};
+        use crate::ops::validation::{
+            require_channels_at_least, require_hw_or_hwc, require_single_channel, ValidationError,
+        };
         let shape = input_shapes[0];
         match &self.kind {
             ImageOpKind::Threshold { .. } | ImageOpKind::DistanceTransform { .. } => {
@@ -589,8 +591,15 @@ impl<M: Mode> Op for ImageOp<M> {
             | ImageOpKind::HistogramEqualize
             | ImageOpKind::PadToSize { .. }
             | ImageOpKind::Canny { .. }
-            | ImageOpKind::CoordinateGrid { .. }
-            | ImageOpKind::Grayscale { .. } => require_hw_or_hwc(shape),
+            | ImageOpKind::CoordinateGrid { .. } => require_hw_or_hwc(shape),
+            // A gray value is made of at least one other.
+            ImageOpKind::Grayscale { .. } => {
+                require_hw_or_hwc(shape)?;
+                match shape.len() {
+                    3 => require_channels_at_least(shape, 1, "at least one channel"),
+                    _ => Ok(()),
+                }
+            }
             // The resampler handles one to four interleaved channels, and
             // needs a source pixel on each axis: an empty image has nothing
             // to interpolate and no aspect ratio to keep.
