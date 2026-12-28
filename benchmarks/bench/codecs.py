@@ -15,7 +15,8 @@ process is given (``POLARS_MAX_THREADS``; pin the process to set the cores):
   TIFF, from 448x448 crops of the photos held as one ``Array`` column.
 
 PIL and OpenCV run the same decodes and encodes, one image at a time on one
-thread, for scale; they are not the subject. Inputs are built once
+thread, for scale (OpenCV writes TIFF with LZW, the others with Deflate); they are not
+the subject. Inputs are built once
 (``data/codecs/``) and are the same for every build.
 """
 
@@ -220,7 +221,9 @@ def main() -> None:
     data = {
         "environment": harness.environment(),
         "threads": int(os.environ.get("POLARS_MAX_THREADS", "0")),
-        "affinity": sorted(os.sched_getaffinity(0)),
+        "affinity": sorted(os.sched_getaffinity(0))
+        if hasattr(os, "sched_getaffinity")
+        else None,
         "images": COUNT,
         "cells": [],
     }
