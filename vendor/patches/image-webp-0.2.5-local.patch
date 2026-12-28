@@ -48,10 +48,10 @@ index 5c42f3a..9def6a8 100644
 -version = "0.3.0"
 diff --git a/b/VENDORED.md b/VENDORED.md
 new file mode 100644
-index 0000000..bbb7ec9
+index 0000000..4d56c85
 --- /dev/null
 +++ b/VENDORED.md
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,90 @@
 +# Vendored `image-webp` 0.2.5
 +
 +Source: crates.io `image-webp` 0.2.5 (MIT OR Apache-2.0, both licence files
@@ -136,6 +136,9 @@ index 0000000..bbb7ec9
 +  for all that an EXIF chunk claims, up to 4 GiB, before it reads any of it. Here room is
 +  made for what is there. Pull request 3135 of `image`, open, describes it, and would hold
 +  the claim to the caller's limit, 512 MiB.
++- **An EXIF chunk that the header does not name** (`exif_metadata` in `src/decoder.rs`):
++  the release gives it if it has read that far, which it does only for a file that is
++  all there. Here there is none, as for libwebp. Not reported upstream.
 +- **An assertion** (`blend_channel_nonpremult` in `src/alpha_blending.rs`) that is false
 +  for an alpha of 1 over one of 0 with a channel of 255, where the result is right. It
 +  stopped builds with debug assertions. Not reported upstream.
@@ -153,7 +156,7 @@ index e9e8128..e1409a4 100644
  }
  
 diff --git a/src/decoder.rs b/src/decoder.rs
-index 0d66356..526eeee 100644
+index 0d66356..2724086 100644
 --- a/src/decoder.rs
 +++ b/src/decoder.rs
 @@ -6,7 +6,7 @@ use std::io::{self, BufRead, Cursor, Read, Seek};
@@ -181,7 +184,18 @@ index 0d66356..526eeee 100644
                  Ok(Some(data))
              }
              None => Ok(None),
-@@ -715,23 +720,7 @@ impl<R: BufRead + Seek> WebPDecoder<R> {
+@@ -646,6 +651,10 @@ impl<R: BufRead + Seek> WebPDecoder<R> {
+ 
+     /// Returns the raw bytes of the EXIF metadata, or None if there is no EXIF metadata.
+     pub fn exif_metadata(&mut self) -> Result<Option<Vec<u8>>, DecodingError> {
++        // (polars-cv vendoring) The header says whether there is any, as for libwebp.
++        if matches!(&self.kind, ImageKind::Extended(info) if !info.exif_metadata) {
++            return Ok(None);
++        }
+         self.read_chunk(WebPRiffChunk::EXIF, self.memory_limit)
+     }
+ 
+@@ -715,23 +724,7 @@ impl<R: BufRead + Seek> WebPDecoder<R> {
                      self.height as u16,
                  )?;
  
@@ -206,7 +220,7 @@ index 0d66356..526eeee 100644
              } else {
                  frame.fill_rgb(buf, self.webp_decode_options.lossy_upsampling);
              }
-@@ -830,28 +819,14 @@ impl<R: BufRead + Seek> WebPDecoder<R> {
+@@ -830,28 +823,14 @@ impl<R: BufRead + Seek> WebPDecoder<R> {
                  }
  
                  let frame = Vp8Decoder::decode_frame((&mut self.r).take(next_chunk_size))?;

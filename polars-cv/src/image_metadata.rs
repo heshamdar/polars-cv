@@ -10,6 +10,8 @@ use image::ImageDecoder;
 use polars::prelude::*;
 use pyo3_polars::derive::polars_expr;
 use std::io::Cursor;
+
+use crate::fetch::NoHeader;
 use view_buffer::interop::image::ExifCutOff;
 use view_buffer::protocol::{u8_to_dtype, HEADER_SIZE, MAGIC_BYTES};
 use view_buffer::DType as VbDType;
@@ -83,13 +85,20 @@ fn try_view_header(bytes: &[u8]) -> Option<ImageMeta> {
 
 /// Try to extract metadata from an encoded image's headers: a JPEG's through
 /// the engine's own reader, any other format's through the `image` crate.
-/// `None` too when `bytes` are not the `whole` file and the rest of it could
-/// change the answer.
-fn try_image_header(bytes: &[u8], whole: bool, with_orientation: bool) -> Option<ImageMeta> {
+/// [`NoHeader::Unfinished`] too when `bytes` are not the `whole` file and the rest
+/// of it could change the answer.
+fn try_image_header(
+    bytes: &[u8],
+    whole: bool,
+    with_orientation: bool,
+) -> Result<ImageMeta, NoHeader> {
+    /// Bytes that tell the format: what `with_guessed_format` looks at, and more
+    /// than the marks of a JPEG and a VIEW blob.
+    const SIGNATURE: usize = 16;
     if Jpeg::is_jpeg(bytes) {
-        let jpeg = Jpeg::open(bytes).ok()?;
+        let jpeg = Jpeg::open(bytes).map_err(|_| NoHeader::Unfinished)?;
         let (width, height) = jpeg.size();
-        return Some(ImageMeta {
+        return Ok(ImageMeta {
             width: width as u32,
             height: height as u32,
             channels: Some(jpeg.channels() as u32),
@@ -103,11 +112,14 @@ fn try_image_header(bytes: &[u8], whole: bool, with_orientation: bool) -> Option
     let mut cursor = Cursor::new(bytes);
     let reader = image::ImageReader::new(&mut cursor)
         .with_guessed_format()
-        .ok()?;
+        .map_err(|_| NoHeader::Unfinished)?;
 
-    let format = reader.format()?;
+    let format = reader.format().ok_or(match bytes.len() {
+        ..SIGNATURE => NoHeader::Unfinished,
+        _ => NoHeader::Unknown,
+    })?;
 
-    let mut decoder = reader.into_decoder().ok()?;
+    let mut decoder = reader.into_decoder().map_err(|_| NoHeader::Unfinished)?;
     let (width, height) = decoder.dimensions();
     let color = decoder.color_type();
 
@@ -149,7 +161,7 @@ fn try_image_header(bytes: &[u8], whole: bool, with_orientation: bool) -> Option
             // A WebP keeps the block behind its pixels. Cut off by the end of
             // the file itself, it is a malformed one: no tag.
             Err(ExifCutOff) if whole => None,
-            Err(ExifCutOff) => return None,
+            Err(ExifCutOff) => return Err(NoHeader::Unfinished),
         },
     };
 
@@ -160,10 +172,10 @@ fn try_image_header(bytes: &[u8], whole: bool, with_orientation: bool) -> Option
     drop(decoder);
     let is_text = matches!(format, image::ImageFormat::Pnm | image::ImageFormat::Hdr);
     if !whole && is_text && cursor.position() >= bytes.len() as u64 {
-        return None;
+        return Err(NoHeader::Unfinished);
     }
 
-    Some(ImageMeta {
+    Ok(ImageMeta {
         width,
         height,
         channels: channels_and_dtype.map(|(c, _)| c),
@@ -177,8 +189,12 @@ fn try_image_header(bytes: &[u8], whole: bool, with_orientation: bool) -> Option
 ///
 /// `with_orientation` also reads the orientation tag: only `image_info`
 /// reports it, so only it asks.
-fn extract_metadata(bytes: &[u8], whole: bool, with_orientation: bool) -> Option<ImageMeta> {
-    try_view_header(bytes).or_else(|| try_image_header(bytes, whole, with_orientation))
+fn extract_metadata(
+    bytes: &[u8],
+    whole: bool,
+    with_orientation: bool,
+) -> Result<ImageMeta, NoHeader> {
+    try_view_header(bytes).map_or_else(|| try_image_header(bytes, whole, with_orientation), Ok)
 }
 
 /// Static kwargs of the metadata functions: how to reach a *path* column's
@@ -234,7 +250,7 @@ fn metas(
             Ok(input
                 .binary()?
                 .iter()
-                .map(|b| b.and_then(|bytes| extract(bytes, true)))
+                .map(|b| b.and_then(|bytes| extract(bytes, true).ok()))
                 .collect())
         }
         DataType::String | DataType::Null => {
@@ -420,7 +436,7 @@ mod tests {
         encode(image::codecs::png::PngEncoder::new(&mut png), exif);
         encode(image::codecs::jpeg::JpegEncoder::new(&mut jpeg), exif);
         for (name, file) in [("webp", webp), ("png", png), ("jpeg", jpeg)] {
-            let tag = extract_metadata(&file, true, true).and_then(|meta| meta.orientation);
+            let tag = extract_metadata(&file, true, true).unwrap().orientation;
             assert_eq!(tag, Some(6), "{name}");
             files.push((format!("{name} with a tag"), file));
         }
@@ -429,21 +445,32 @@ mod tests {
         for (name, file) in files {
             for with_tag in [true, false] {
                 let whole = extract_metadata(&file, true, with_tag);
-                assert!(whole.is_some(), "{name}");
+                assert!(whole.is_ok(), "{name}");
                 let mut answers = 0;
                 for n in 0..file.len() {
                     let part = extract_metadata(&file[..n], false, with_tag);
                     assert!(
-                        part.is_none() || part == whole,
+                        part == Err(NoHeader::Unfinished) || part == whole,
                         "{name}: {n} of {} bytes give {part:?}, all of them {whole:?}",
                         file.len()
                     );
-                    answers += usize::from(part.is_some());
+                    answers += usize::from(part.is_ok());
                 }
                 // Or the file would be read to its end for its header. A WebP
                 // with a tag is: it keeps the tag there.
                 assert!(answers > 0 || name == "webp with a tag", "{name}");
             }
+        }
+    }
+
+    /// The beginning of a file that is no image says so, or the file, however
+    /// large, would be read to its end for a header.
+    #[test]
+    fn the_beginning_of_no_image_is_enough() {
+        let video = [&b"\0\0\0\x20ftypisom"[..], &[7; 100]].concat();
+        for bytes in [&video[..], &[0; 100], b"a page of text, not an image"] {
+            let answer = extract_metadata(bytes, false, true);
+            assert_eq!(answer, Err(NoHeader::Unknown), "{bytes:?}");
         }
     }
 }

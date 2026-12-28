@@ -651,6 +651,10 @@ impl<R: BufRead + Seek> WebPDecoder<R> {
 
     /// Returns the raw bytes of the EXIF metadata, or None if there is no EXIF metadata.
     pub fn exif_metadata(&mut self) -> Result<Option<Vec<u8>>, DecodingError> {
+        // (polars-cv vendoring) The header says whether there is any, as for libwebp.
+        if matches!(&self.kind, ImageKind::Extended(info) if !info.exif_metadata) {
+            return Ok(None);
+        }
         self.read_chunk(WebPRiffChunk::EXIF, self.memory_limit)
     }
 
