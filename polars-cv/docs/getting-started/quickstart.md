@@ -21,11 +21,11 @@ pipe = (
     .resize(height=224, width=224)
 )
 
-# 2. Apply to a DataFrame column and specify sink
-df = pl.DataFrame({"image": [png_bytes]})
-result = df.with_columns(
+# 2. Apply to a column and specify sink
+lf = pl.LazyFrame({"image": [png_bytes]})
+result = lf.with_columns(
     resized=pl.col("image").cv.pipe(pipe).sink("tensor")
-)
+).collect()
 ```
 
 The `source()` call is required; its argument is not. `source()` defaults to
@@ -80,7 +80,7 @@ and the non-structural enums and flags:
 
 ```python
 # Resize each image to different dimensions
-df = pl.DataFrame({
+lf = pl.LazyFrame({
     "image": [img1, img2, img3],
     "target_h": [64, 128, 256],
     "target_w": [64, 128, 256],
@@ -92,9 +92,9 @@ pipe = (
     .resize(height=pl.col("target_h"), width=pl.col("target_w"))
 )
 
-result = df.with_columns(
+result = lf.with_columns(
     resized=pl.col("image").cv.pipe(pipe).sink("tensor")
-)
+).collect()
 ```
 
 Structural parameters — the ones that fix the output rank or dtype, such
@@ -127,14 +127,15 @@ is f16.)
 
 ```python
 # Half-precision output tensor
-result = df.with_columns(
+result = lf.with_columns(
     processed=pl.col("image").cv.pipe(pipe).sink("tensor", dtype="f16")
-)
+).collect()
 ```
 
 !!! tip
-    Every call already spreads its rows over every core. For data larger than
-    memory, use a `LazyFrame` and the streaming engine — see
+    These queries are lazy, so Polars' streaming engine runs them a batch of
+    rows at a time, on every core. For data larger than memory, start from a
+    `scan_*` and read the result with `collect_batches()`, not `collect()` — see
     [Streaming & Scaling](../user-guide/concepts/streaming.md).
 
 ## Reading from Files
@@ -142,16 +143,16 @@ result = df.with_columns(
 ```python
 # Read from local paths or URLs. A path column is data, so reading it is
 # default-deny: allowed_roots names where it may read (["*"] opts in to anywhere).
-df = pl.DataFrame({"path": ["/path/to/image.png", "https://example.com/img.jpg"]})
+lf = pl.LazyFrame({"path": ["/path/to/image.png", "https://example.com/img.jpg"]})
 pipe = (
     Pipeline()
     .source("file_path", allowed_roots=["/path/to/", "https://example.com/"])
     .resize(height=224, width=224)
 )
 
-result = df.with_columns(
+result = lf.with_columns(
     processed=pl.col("path").cv.pipe(pipe).sink("tensor")
-)
+).collect()
 ```
 
 ## Auto DType and Planning-Time Requirements
@@ -176,7 +177,7 @@ pipe = (
     .cast("f32")
 )
 
-result = df.with_columns(values=pl.col("image").cv.pipe(pipe).sink("list"))
+result = lf.with_columns(values=pl.col("path").cv.pipe(pipe).sink("list")).collect()
 ```
 
 ## Troubleshooting
@@ -187,8 +188,8 @@ being built, not a Polars expression, and Polars does not know what to do
 with one. End it with `.sink(...)`:
 
 ```python
-df.with_columns(out=pl.col("image").cv.pipe(pipe))                 # TypeError
-df.with_columns(out=pl.col("image").cv.pipe(pipe).sink("tensor"))   # an expression
+lf.with_columns(out=pl.col("image").cv.pipe(pipe))                 # TypeError
+lf.with_columns(out=pl.col("image").cv.pipe(pipe).sink("tensor"))   # an expression
 ```
 
 **`this pipeline has no source ...`.** A pipeline applied to a column has to

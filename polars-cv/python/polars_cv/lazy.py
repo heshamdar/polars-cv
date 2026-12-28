@@ -546,7 +546,7 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
         Example:
             ```python
             >>> img = pl.col("image").cv.pipe(Pipeline().source("image_bytes"))
-            >>> df.with_columns(stats=img.statistics(["mean", "p90"]).sink())
+            >>> df = lf.with_columns(stats=img.statistics(["mean", "p90"]).sink()).collect()
             >>> # df["stats"].struct.field("p90")
             >>>
             >>> # Composed with other outputs in one struct
@@ -695,7 +695,7 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
         alias_str = f", alias={self._alias!r}" if self._alias else ""
         return (
             f"LazyPipelineExpr(node={self._node_id!r}{alias_str}, "
-            f"depends_on={dependency_ids}) - call .sink(format) to execute"
+            f"depends_on={dependency_ids}) - end it with .sink(format)"
         )
 
     def __str__(self) -> str:
@@ -707,9 +707,9 @@ class LazyPipelineExpr(_LazyOpsMixin, _LazyForwardersMixin):
         print(self.__repr__())
         if self._alias:
             print(f"\nThis node is aliased as '{self._alias}'")
-        print("\nTo use in DataFrame operations, call .sink(format) first:")
+        print("\nTo use in a query, call .sink(format) first:")
         print(f"    expr = {self._node_id}.sink('tensor')")
-        print("    df.with_columns(result=expr)")
+        print("    lf.with_columns(result=expr).collect()")
         print("\nFor multi-output, use a dict:")
         print("    expr = node.sink({'alias1': 'tensor', 'alias2': 'png'})")
 

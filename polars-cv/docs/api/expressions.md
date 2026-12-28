@@ -29,7 +29,7 @@ column, with no pipeline to build.
 ```python
 pipe = Pipeline().source("image_bytes").resize(height=224, width=224)
 
-df.with_columns(out=pl.col("image").cv.pipe(pipe).sink("tensor"))
+lf.with_columns(out=pl.col("image").cv.pipe(pipe).sink("tensor"))
 ```
 
 See [Pipeline](pipeline.md) for the operations and
@@ -49,7 +49,7 @@ trip byte-for-byte.
 
 ```python
 # Read originals, filter on header metadata, decode only the survivors.
-lf = (
+thumbs = (
     pl.scan_parquet("images.parquet")
     .with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["/srv/images"]))
     .filter(pl.col("raw").cv.width() > 512)
@@ -72,7 +72,7 @@ They take a `Binary` column of encoded images or a `String` column of paths (a
 local file is read only as far as its header needs):
 
 ```python
-df.with_columns(
+lf.with_columns(
     w=pl.col("path").cv.width(allowed_roots=["/srv/images"]),
     info=pl.col("path").cv.image_info(allowed_roots=["/srv/images"]),
 )

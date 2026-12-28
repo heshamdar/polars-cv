@@ -41,11 +41,11 @@ class CvNamespace(_PluginNamespace):
     Example:
         >>> pipe = Pipeline().source("image_bytes").resize(height=100, width=200)
         >>> expr = pl.col("image").cv.pipe(pipe).sink("tensor")
-        >>> df.with_columns(processed=expr)
+        >>> lf.with_columns(processed=expr)
 
     Metadata methods (header-only, no full decode):
-        >>> df.with_columns(w=pl.col("image").cv.width())
-        >>> df.filter(pl.col("image").cv.height() > 1024)
+        >>> lf.with_columns(w=pl.col("image").cv.width())
+        >>> lf.filter(pl.col("image").cv.height() > 1024)
     """
 
     def pipe(self, pipe: "Pipeline") -> "LazyPipelineExpr":
@@ -108,8 +108,8 @@ class CvNamespace(_PluginNamespace):
         Args:
             cloud_options: Credentials/settings for remote reads, as
                 ``CloudOptions`` or a dict (see ``Pipeline.source``).
-            on_error: ``"raise"`` (default) fails the query on the first
-                unreadable path; ``"null"`` yields null for that row only.
+            on_error: ``"raise"`` (default): an unreadable path fails the
+                query; ``"null"`` yields null for that row only.
             allowed_roots: Required. The locations that may be read, exactly as
                 ``Pipeline.source(allowed_roots=...)`` takes them — one list
                 covering local directories and remote URI prefixes,

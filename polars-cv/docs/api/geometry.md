@@ -82,7 +82,7 @@ by its type. A null in such a column raises by default;
 the affected rows instead:
 
 ```python
-df.with_columns(
+lf.with_columns(
     norm=pl.col("contour").contour.on_null("null").normalize(pl.col("w"), 100)
 )
 ```

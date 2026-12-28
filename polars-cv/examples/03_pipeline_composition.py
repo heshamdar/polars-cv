@@ -85,7 +85,7 @@ def main() -> None:
     base_b = np.rot90(make_rgb(seed=7), k=1).copy()
     contour = make_contour(width=96, height=96)
 
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {
             "image_a": [to_png_bytes(base_a)],
             "image_b": [to_png_bytes(base_b)],
@@ -120,7 +120,7 @@ def main() -> None:
     masked = left.apply_contour_mask(contour_expr, invert=False).alias("masked")
 
     merged = add_img.merge_pipe(sub_img, blend_img, max_img, xor_img, left_blur, masked)
-    out = df.with_columns(
+    out = lf.with_columns(
         outputs=merged.sink(
             {
                 "add": "tensor",
@@ -143,7 +143,7 @@ def main() -> None:
         xor=pl.col("outputs").struct.field("xor"),
         left_blur=pl.col("outputs").struct.field("left_blur"),
         masked=pl.col("outputs").struct.field("masked"),
-    )
+    ).collect()
     print(unpacked.select("add", "subtract", "blend").schema)
 
     images = [
@@ -154,7 +154,7 @@ def main() -> None:
         decode_struct_col(unpacked, "xor"),
         decode_struct_col(unpacked, "left_blur"),
         decode_struct_col(unpacked, "masked"),
-        np.asarray(Image.open(BytesIO(df["image_a"][0]))),
+        np.asarray(Image.open(BytesIO(unpacked["image_a"][0]))),
     ]
     titles = [
         "add",

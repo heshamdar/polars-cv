@@ -51,7 +51,7 @@ def make_variants(base: np.ndarray) -> dict[str, np.ndarray]:
     }
 
 
-def algorithm_demo(df: pl.DataFrame) -> None:
+def algorithm_demo(lf: pl.LazyFrame) -> None:
     """Compare all hash algorithms on the same image pair."""
     algorithms = [
         HashAlgorithm.AVERAGE,
@@ -68,17 +68,17 @@ def algorithm_demo(df: pl.DataFrame) -> None:
         right = pl.col("brighter").cv.pipe(
             Pipeline().source("image_bytes").perceptual_hash(algorithm=algo)
         )
-        out = df.select(
+        out = lf.select(
             distance=hamming_distance(left, right).sink(),
             similarity=hash_similarity(left, right).sink(),
             popcount=left.pipe(Pipeline().reduce_popcount()).sink(),
-        )
+        ).collect()
         print(
             f"{algo.value:>10} -> distance={out['distance'][0]:.1f}, similarity={out['similarity'][0]:.2f}, hash_popcount={out['popcount'][0]:.1f}"
         )
 
 
-def near_duplicate_table(df: pl.DataFrame) -> None:
+def near_duplicate_table(lf: pl.LazyFrame) -> None:
     """Build a pairwise near-duplicate table with one selected algorithm."""
     pairs = [
         ("base", "brighter"),
@@ -98,11 +98,11 @@ def near_duplicate_table(df: pl.DataFrame) -> None:
             .source("image_bytes")
             .perceptual_hash(algorithm=HashAlgorithm.PERCEPTUAL),
         )
-        score_df = df.select(
+        score_df = lf.select(
             pair=pl.lit(f"{left_col} vs {right_col}"),
             hamming=hamming_distance(left, right).sink(),
             similarity=hash_similarity(left, right).sink(),
-        )
+        ).collect()
         rows.append(score_df.to_dicts()[0])
 
     table = pl.DataFrame(rows).sort("similarity", descending=True)
@@ -114,9 +114,9 @@ def main() -> None:
     """Run perceptual hash demonstrations."""
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     variants = make_variants(make_base_image())
-    df = pl.DataFrame({name: [to_png_bytes(img)] for name, img in variants.items()})
-    algorithm_demo(df)
-    near_duplicate_table(df)
+    lf = pl.LazyFrame({name: [to_png_bytes(img)] for name, img in variants.items()})
+    algorithm_demo(lf)
+    near_duplicate_table(lf)
 
 
 if __name__ == "__main__":

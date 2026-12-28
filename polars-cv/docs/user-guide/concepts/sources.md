@@ -380,14 +380,14 @@ mechanism, same credentials, same concurrency, no decode.
 ```python
 import polars as pl
 
-df.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["/srv/images"]))  # -> Binary
+lf.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["/srv/images"]))  # -> Binary
 ```
 
 Bytes come back **verbatim**, so an encoded file survives the round trip
 unchanged:
 
 ```python
-raw = df.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["/srv/images"]))
+raw = lf.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["/srv/images"])).collect()
 assert raw["raw"][0] == Path(p).read_bytes()
 ```
 
@@ -400,12 +400,15 @@ The [header-only metadata methods](../operations/metadata.md) take its bytes as
 they take paths, so that a file is fetched once for them and for the decode:
 
 ```python
-df = df.with_columns(
-    raw=pl.col("path").cv.read_bytes(cloud_options=options, allowed_roots=["s3://my-bucket/"])
+out = (
+    lf.with_columns(
+        raw=pl.col("path").cv.read_bytes(cloud_options=options, allowed_roots=["s3://my-bucket/"])
+    )
+    .filter(pl.col("raw").cv.width() > 512)                     # header-only, no decode
+    .with_columns(thumb=pl.col("raw").cv.pipe(pipe).sink("png"))
+    .collect()
 )
-df = df.filter(pl.col("raw").cv.width() > 512)                  # header-only, no decode
-df = df.with_columns(thumb=pl.col("raw").cv.pipe(pipe).sink("png"))
-df.select("path", "raw")                                        # originals, untouched
+out.select("path", "raw")                                       # originals, untouched
 ```
 
 The fetch happens once here and both the predicate and the pipeline read the
@@ -416,7 +419,7 @@ fetch independently.
 |----------|---------|
 | `cloud_options` | Credentials/settings for remote reads. Same `CloudOptions` (or dict) the `file_path` source takes. |
 | `allowed_roots` | Required: where the column may read from (see [Path sandbox](#path-sandbox-allowed_roots)); `["*"]` opts in to any path. |
-| `on_error` | `"raise"` (default) fails the query on the first unreadable path; `"null"` yields null for that row only. |
+| `on_error` | `"raise"` (default): an unreadable path fails the query; `"null"` yields null for that row only. |
 
 ### Memory and streaming
 
@@ -441,10 +444,11 @@ images can have up to twice the budget in flight. The fetches run on Polars'
 async runtime (the plugin's copy), sized by `POLARS_ASYNC_THREAD_COUNT`.
 
 Under the streaming engine (what a lazy `.collect()` uses by default since
-Polars 2.0) a bytes column is therefore morsel-bounded: if you filter on it and drop it, only a morsel's worth is
-resident at a time, and projection pushdown skips it entirely when nothing
-downstream uses it. It only becomes corpus-resident if you select it in the
-final projection — which is the point when you want the originals.
+Polars 2.0) a bytes column is therefore morsel-bounded: if you filter on it and
+drop it, only a morsel's worth is resident at a time, and projection pushdown
+skips it entirely when nothing downstream uses it. It only becomes
+corpus-resident if you select it in the final projection — which is the point
+when you want the originals.
 
 Under the **in-memory engine there is no such bound** — an eager
 `DataFrame.with_columns`, or `collect(engine="in-memory")`: it materializes the

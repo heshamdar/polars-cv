@@ -218,11 +218,11 @@ class Pipeline(_OpsMixin):
         ...     .grayscale()
         ... )
         >>>
-        >>> # Apply to a DataFrame and choose the output format at the sink
-        >>> df = pl.DataFrame({"image": [img_bytes]})
-        >>> result = df.with_columns(
+        >>> # Apply to a column and choose the output format at the sink
+        >>> lf = pl.LazyFrame({"image": [img_bytes]})
+        >>> result = lf.with_columns(
         ...     processed=pl.col("image").cv.pipe(preprocess).sink("tensor")
-        ... )
+        ... ).collect()
         ```
 
     Pipelines support typed domain tracking for transitions between images,
@@ -311,8 +311,8 @@ class Pipeline(_OpsMixin):
         Controls what happens when producing a single row fails (source
         decode, operation execution, or output encoding):
 
-        - ``"raise"`` (default): the first failing row fails the whole
-          expression with its error.
+        - ``"raise"`` (default): a failing row fails the whole expression
+          with its error.
         - ``"null"``: failing rows yield null for **all** of the graph's
           outputs; other rows are unaffected.
         - ``"null_with_message"``: as ``"null"``, plus the output becomes a
@@ -526,7 +526,7 @@ class Pipeline(_OpsMixin):
             ```python
             # A list column's shape is not knowable at plan time; declare it.
             pipe = Pipeline().source("list", dtype="f32").assert_shape(dims=[8, 8, 3])
-            df.with_columns(pl.col("arr").cv.pipe(pipe).sink("array"))
+            lf.with_columns(pl.col("arr").cv.pipe(pipe).sink("array"))
             ```
         """
         if dims is not None and any(v is not None for v in (height, width, channels)):

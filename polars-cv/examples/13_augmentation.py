@@ -50,7 +50,7 @@ def uniform(name: str, seed: int, epoch: int) -> pl.Expr:
     return (key.hash(seed) % 1_000_000) / 1_000_000
 
 
-def with_params(df: pl.DataFrame, *, seed: int, epoch: int) -> pl.DataFrame:
+def with_params(lf: pl.LazyFrame, *, seed: int, epoch: int) -> pl.LazyFrame:
     """Add this epoch's augmentation parameters, one column each."""
 
     def u(name: str) -> pl.Expr:
@@ -62,7 +62,7 @@ def with_params(df: pl.DataFrame, *, seed: int, epoch: int) -> pl.DataFrame:
     aspect = (3 / 4) * (16 / 9) ** u("aspect")
     crop_w = pl.min_horizontal((area * aspect).sqrt(), pl.col("width"))
     crop_h = pl.min_horizontal((area / aspect).sqrt(), pl.col("height"))
-    return df.with_columns(
+    return lf.with_columns(
         crop_h=crop_h.cast(pl.Int64), crop_w=crop_w.cast(pl.Int64)
     ).with_columns(
         top=(u("top") * (pl.col("height") - pl.col("crop_h") + 1)).cast(pl.Int64),
@@ -95,12 +95,13 @@ def augment() -> Pipeline:
     )
 
 
-def epoch_batch(df: pl.DataFrame, *, seed: int, epoch: int) -> np.ndarray:
+def epoch_batch(lf: pl.LazyFrame, *, seed: int, epoch: int) -> np.ndarray:
     """One epoch's images as a single `(n, OUT, OUT, 3)` float32 array
     (`adjust_contrast` computes in float; add `.cast("u8")` for bytes)."""
-    out = with_params(df, seed=seed, epoch=epoch).select(
+    query = with_params(lf, seed=seed, epoch=epoch).select(
         x=pl.col("image").cv.pipe(augment()).sink("tensor")
     )
+    out = query.collect()
     return numpy_batch(out["x"])
 
 
@@ -111,9 +112,10 @@ def main() -> None:
     df = make_images()
 
     # --8<-- [start:epochs]
-    first = epoch_batch(df, seed=7, epoch=0)
-    again = epoch_batch(df, seed=7, epoch=0)
-    second = epoch_batch(df, seed=7, epoch=1)
+    lf = df.lazy()
+    first = epoch_batch(lf, seed=7, epoch=0)
+    again = epoch_batch(lf, seed=7, epoch=0)
+    second = epoch_batch(lf, seed=7, epoch=1)
 
     assert first.shape == (df.height, OUT, OUT, 3)
     assert np.array_equal(first, again)  # same seed and epoch: same batch
@@ -122,7 +124,7 @@ def main() -> None:
     # A row's augmentation does not depend on the rows around it.
     shuffled = df.sample(fraction=1.0, shuffle=True, seed=1)
     order = shuffled["id"].to_numpy()
-    assert np.array_equal(epoch_batch(shuffled, seed=7, epoch=0), first[order])
+    assert np.array_equal(epoch_batch(shuffled.lazy(), seed=7, epoch=0), first[order])
     # --8<-- [end:epochs]
 
     print(f"epoch 0: {first.shape} {first.dtype}, mean {first.mean():.1f}")

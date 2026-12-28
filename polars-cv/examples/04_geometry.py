@@ -69,9 +69,9 @@ def save_mask(mask: np.ndarray, name: str) -> None:
     print("Saved:", out)
 
 
-def point_demo(df: pl.DataFrame) -> None:
+def point_demo(lf: pl.LazyFrame) -> None:
     """Run point namespace operations."""
-    out = df.select(
+    out = lf.select(
         normalized=pl.col("point_a").point.normalize(96, 96),
         absolute=pl.col("point_a").point.normalize(96, 96).point.to_absolute(96, 96),
         translated=pl.col("point_a").point.translate(dx=8.0, dy=-3.0),
@@ -83,14 +83,14 @@ def point_demo(df: pl.DataFrame) -> None:
         inside=pl.col("point_a").point.within_bbox(pl.col("bbox_a")),
         x=pl.col("point_a").point.x(),
         y=pl.col("point_a").point.y(),
-    )
+    ).collect()
     print("\nPoint ops:")
     print(out)
 
 
-def contour_demo(df: pl.DataFrame) -> None:
+def contour_demo(lf: pl.LazyFrame) -> None:
     """Run contour namespace operations."""
-    out = df.select(
+    out = lf.select(
         area=pl.col("contour_a").contour.area(),
         perimeter=pl.col("contour_a").contour.perimeter(),
         centroid=pl.col("contour_a").contour.centroid(),
@@ -111,14 +111,14 @@ def contour_demo(df: pl.DataFrame) -> None:
                 pl.element().rank(method="ordinal", descending=True).arg_sort()
             ),
         ),
-    )
+    ).collect()
     print("\nContour ops:")
     print(out.select("area", "perimeter", "iou", "dice", "hausdorff", "contains"))
 
 
-def bbox_demo(df: pl.DataFrame) -> None:
+def bbox_demo(lf: pl.LazyFrame) -> None:
     """Run bbox namespace operations."""
-    out = df.select(
+    out = lf.select(
         bbox_iou=pl.col("bbox_set_pred").bbox.pairwise_iou(pl.col("bbox_set_gt")),
         bbox_match=pl.col("bbox_set_pred").bbox.correspond(
             pl.col("bbox_set_gt"),
@@ -127,14 +127,14 @@ def bbox_demo(df: pl.DataFrame) -> None:
                 pl.element().rank(method="ordinal", descending=True).arg_sort()
             ),
         ),
-    )
+    ).collect()
     print("\nBBox ops:")
     print(out)
 
 
-def transition_demo(df: pl.DataFrame) -> None:
+def transition_demo(lf: pl.LazyFrame) -> None:
     """Demonstrate buffer<->contour transitions."""
-    extracted = df.with_columns(
+    extracted = lf.with_columns(
         extracted=pl.col("mask_list")
         .cv.pipe(
             Pipeline()
@@ -142,12 +142,12 @@ def transition_demo(df: pl.DataFrame) -> None:
             .extract_contours(mode="external", method="simple")
         )
         .sink(),
-    )
+    ).collect()
     extracted_item = extracted["extracted"].to_list()[0]
     extracted_count = len(extracted_item) if extracted_item is not None else 0
     print("\nExtracted contour count:", extracted_count)
 
-    rasterized = df.with_columns(
+    rasterized = lf.with_columns(
         mask=pl.col("contour_a")
         .cv.pipe(
             Pipeline()
@@ -155,7 +155,7 @@ def transition_demo(df: pl.DataFrame) -> None:
             .rasterize(width=96, height=96, fill_value=255, background=0)
         )
         .sink("tensor"),
-    )
+    ).collect()
     mask_arr = numpy_from_struct(rasterized["mask"][0], copy=False)
     save_mask(mask_arr, "04_geometry_rasterized_mask.png")
 
@@ -169,7 +169,7 @@ def main() -> None:
     contour_set_pred = [contour_a, box_contour(52.0, 54.0, 30.0, 24.0)]
     contour_set_gt = [contour_b, box_contour(54.0, 56.0, 28.0, 20.0)]
 
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {
             "image": [to_png_bytes()],
             "point_a": [{"x": 18.0, "y": 20.0}],
@@ -209,10 +209,10 @@ def main() -> None:
         },
     )
 
-    point_demo(df)
-    contour_demo(df)
-    bbox_demo(df)
-    transition_demo(df)
+    point_demo(lf)
+    contour_demo(lf)
+    bbox_demo(lf)
+    transition_demo(lf)
 
 
 if __name__ == "__main__":

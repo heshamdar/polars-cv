@@ -36,7 +36,7 @@ def demo_metadata() -> None:
     large_rgb = rng.integers(0, 255, (256, 320, 3), dtype=np.uint8)
     gray = rng.integers(0, 255, (100, 100), dtype=np.uint8)
 
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {
             "name": ["small_rgb", "large_rgb", "grayscale"],
             "image": [
@@ -47,12 +47,12 @@ def demo_metadata() -> None:
         }
     )
 
-    result = df.with_columns(
+    result = lf.with_columns(
         width=pl.col("image").cv.width(),
         height=pl.col("image").cv.height(),
         channels=pl.col("image").cv.channels(),
         dtype=pl.col("image").cv.image_dtype(),
-    )
+    ).collect()
 
     print(result.select("name", "width", "height", "channels", "dtype"))
 
@@ -69,16 +69,16 @@ def demo_filter_by_size() -> None:
         "large": rng.integers(0, 255, (512, 640, 3), dtype=np.uint8),
     }
 
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {
             "name": list(images.keys()),
             "image": [to_png_bytes(v) for v in images.values()],
         }
     )
 
-    large_enough = df.filter(
+    large_enough = lf.filter(
         (pl.col("image").cv.width() >= 200) & (pl.col("image").cv.height() >= 200)
-    )
+    ).collect()
 
     print(f"Images >= 200x200: {large_enough['name'].to_list()}")
 
@@ -109,7 +109,7 @@ def demo_on_error_null() -> None:
     valid_png = to_png_bytes(rng.integers(0, 255, (64, 64, 3), dtype=np.uint8))
     corrupt_data = b"not-a-real-image"
 
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {
             "name": ["valid", "corrupt", "also_valid"],
             "image": [valid_png, corrupt_data, valid_png],
@@ -117,9 +117,9 @@ def demo_on_error_null() -> None:
     )
 
     pipe = Pipeline().source("image_bytes", on_error="null").resize(height=32, width=32)
-    result = df.with_columns(
+    result = lf.with_columns(
         processed=pl.col("image").cv.pipe(pipe).sink("tensor"),
-    )
+    ).collect()
 
     print("Results with on_error='null':")
     for row in result.iter_rows(named=True):

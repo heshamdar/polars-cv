@@ -31,7 +31,7 @@ class PointNamespace(_PointOpsMixin, _GeomNamespace):
     expression is resolved per row at execution time.
 
     Example:
-        >>> df.with_columns(
+        >>> lf.with_columns(
         ...     normalized=pl.col("keypoint").point.normalize(width=100, height=100),
         ...     shifted=pl.col("keypoint").point.translate(dx=10, dy=20),
         ...     per_row=pl.col("keypoint").point.normalize(

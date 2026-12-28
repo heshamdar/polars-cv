@@ -63,7 +63,7 @@ def save_comparison_grid(
 def run_getting_started_demo() -> pl.DataFrame:
     """Build a simple preprocessing pipeline and execute it on a batch."""
     images = [make_test_image(size=96, seed=seed) for seed in (0, 1, 2)]
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {
             "image_id": ["img-0", "img-1", "img-2"],
             "image": [image_to_png_bytes(img) for img in images],
@@ -77,9 +77,9 @@ def run_getting_started_demo() -> pl.DataFrame:
         .grayscale()
     )
 
-    result = df.with_columns(
+    result = lf.with_columns(
         processed=pl.col("image").cv.pipe(preprocess).sink("tensor"),
-    )
+    ).collect()
     return result
 
 

@@ -20,7 +20,7 @@ Example:
     >>> from polars_cv.geometry import CONTOUR_SCHEMA
     >>>
     >>> # Create contour data
-    >>> df = pl.DataFrame({
+    >>> lf = pl.LazyFrame({
     ...     "contour": [
     ...         {"exterior": [{"x": 0, "y": 0}, {"x": 100, "y": 0},
     ...                       {"x": 100, "y": 100}, {"x": 0, "y": 100}],
@@ -30,7 +30,7 @@ Example:
     ... }).cast({"contour": CONTOUR_SCHEMA})
     >>>
     >>> # Compute area
-    >>> df.with_columns(area=pl.col("contour").contour.area())
+    >>> lf.with_columns(area=pl.col("contour").contour.area()).collect()
 ```
 """
 

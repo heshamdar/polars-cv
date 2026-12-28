@@ -175,7 +175,8 @@ def halftone_index(width: int, height: int, cell: float):
 
 def _render(df: pl.DataFrame, index, width: int, height: int) -> bytes:
     rgb = index.clamp(0, len(PALETTE) - 1, out_dtype="u8").apply_lut(PALETTE)
-    return df.select(rgb.resize(height=height, width=width).sink("png")).item()
+    png = rgb.resize(height=height, width=width).sink("png")
+    return df.lazy().select(png).collect().item()
 
 
 def render_mark(size: int = 512) -> bytes:

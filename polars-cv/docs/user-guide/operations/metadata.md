@@ -9,12 +9,12 @@ The `.cv` namespace provides lightweight metadata methods that extract header in
 ```python
 import polars as pl
 
-result = df.with_columns(
+result = lf.with_columns(
     w=pl.col("image").cv.width(),
     h=pl.col("image").cv.height(),
     ch=pl.col("image").cv.channels(),
     dt=pl.col("image").cv.image_dtype(),
-)
+).collect()
 ```
 
 | Method | Return Type | Description |
@@ -37,7 +37,7 @@ default-deny (see [Path sandbox](../concepts/sources.md#path-sandbox-allowed_roo
 header once:
 
 ```python
-df.with_columns(
+lf.with_columns(
     info=pl.col("path").cv.image_info(allowed_roots=["/srv/images"])
 ).unnest("info")
 ```
@@ -57,7 +57,7 @@ stored `height` and the displayed height the stored `width`:
 
 ```python
 info = pl.col("img").cv.image_info()
-df.with_columns(
+lf.with_columns(
     turned=info.struct.field("orientation").is_between(5, 8).fill_null(False)
 )
 ```
@@ -78,9 +78,9 @@ object for each expression.
 ### Use Case: Filtering by Size
 
 ```python
-large_images = df.filter(
+large_images = lf.filter(
     (pl.col("image").cv.width() > 1024) | (pl.col("image").cv.height() > 1024)
-)
+).collect()
 ```
 
 ### Use Case: Dynamic Resize

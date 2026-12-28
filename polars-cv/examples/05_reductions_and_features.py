@@ -70,7 +70,7 @@ def main() -> None:
     gt_contour = contour_rect(16.0, 14.0, 30.0, 34.0)
     pred_contour = contour_rect(20.0, 20.0, 34.0, 32.0)
 
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {
             "heatmap": [heatmap.tolist()],
             "gt_contour": [gt_contour],
@@ -102,35 +102,39 @@ def main() -> None:
     )
 
     stats = heat_expr.statistics(include=["mean", "std", "min", "max", "sum"])
-    reduced = df.with_columns(summary=stats.sink())
+    reduced = lf.with_columns(summary=stats.sink()).collect()
     print("\nReduction summary struct:")
     print(reduced.select("summary"))
 
-    hist_input_df = pl.DataFrame({"image_bytes": [heatmap_to_png_bytes(heatmap)]})
+    hist_input = pl.LazyFrame({"image_bytes": [heatmap_to_png_bytes(heatmap)]})
     hist_expr = pl.col("image_bytes").cv.pipe(
         Pipeline().source("image_bytes").grayscale()
     )
-    histogram_df = hist_input_df.with_columns(
-        hist_buckets=hist_expr.pipe(
-            Pipeline().histogram(
-                bins=[0.0, 32.0, 64.0, 128.0, 192.0, 256.0],
-                closed="right",
-                output="buckets",
-            )
-        ).sink(),
-    ).with_columns(
-        hist_counts=pl.col("hist_buckets").list.eval(
-            pl.element().struct.field("count")
-        ),
-        hist_normalized=pl.col("hist_buckets").list.eval(
-            pl.element().struct.field("normalized")
-        ),
-        hist_lower_edges=pl.col("hist_buckets").list.eval(
-            pl.element().struct.field("lower_edge")
-        ),
-        hist_upper_edges=pl.col("hist_buckets").list.eval(
-            pl.element().struct.field("upper_edge")
-        ),
+    histogram_df = (
+        hist_input.with_columns(
+            hist_buckets=hist_expr.pipe(
+                Pipeline().histogram(
+                    bins=[0.0, 32.0, 64.0, 128.0, 192.0, 256.0],
+                    closed="right",
+                    output="buckets",
+                )
+            ).sink(),
+        )
+        .with_columns(
+            hist_counts=pl.col("hist_buckets").list.eval(
+                pl.element().struct.field("count")
+            ),
+            hist_normalized=pl.col("hist_buckets").list.eval(
+                pl.element().struct.field("normalized")
+            ),
+            hist_lower_edges=pl.col("hist_buckets").list.eval(
+                pl.element().struct.field("lower_edge")
+            ),
+            hist_upper_edges=pl.col("hist_buckets").list.eval(
+                pl.element().struct.field("upper_edge")
+            ),
+        )
+        .collect()
     )
     print("\nHistogram examples:")
     print(
@@ -143,28 +147,28 @@ def main() -> None:
     )
     print("First two histogram buckets:", histogram_df["hist_buckets"][0][:2])
 
-    axis_reductions_df = df.with_columns(
+    axis_reductions_df = lf.with_columns(
         row_max=heat_expr.pipe(Pipeline().reduce("max", axis=1)).sink("tensor"),
         row_min=heat_expr.pipe(Pipeline().reduce("min", axis=1)).sink("tensor"),
         argmax_col=heat_expr.pipe(Pipeline().reduce_argmax(axis=1)).sink("tensor"),
         argmin_col=heat_expr.pipe(Pipeline().reduce_argmin(axis=1)).sink("tensor"),
-    )
+    ).collect()
     print("\nAxis reductions:")
     print(axis_reductions_df.select("row_max", "row_min", "argmax_col", "argmin_col"))
 
-    percentile_df = df.with_columns(
+    percentile_df = lf.with_columns(
         percentile_95=heat_expr.pipe(Pipeline().reduce("p95")).sink()
-    )
+    ).collect()
     print("Percentile(95):", percentile_df["percentile_95"][0])
 
     # Contour-region scoring from the heatmap.
-    label_scored = df.with_columns(
+    label_scored = lf.with_columns(
         region_scores=heat_expr.label_reduce(
             contours=pl.concat_list([pl.col("gt_contour"), pl.col("pred_contour")]),
             reduction="mean",
             region_mode="interior",
         ).sink(),
-    )
+    ).collect()
     print("\nLabel-reduced contour scores:", label_scored["region_scores"][0])
 
     # Inside/outside masked features.
@@ -174,17 +178,17 @@ def main() -> None:
     outside_stats = heat_expr.apply_mask(gt_mask_expr, invert=True).statistics(
         include=["mean", "max"]
     )
-    mask_metrics = df.with_columns(
+    mask_metrics = lf.with_columns(
         inside=inside_stats.sink(),
         outside=outside_stats.sink(),
         mask_iou=mask_iou(pred_mask_expr, gt_mask_expr).sink(),
         mask_dice=mask_dice(pred_mask_expr, gt_mask_expr).sink(),
-    )
+    ).collect()
     print("\nMasked features and mask similarity:")
     print(mask_metrics.select("inside", "outside", "mask_iou", "mask_dice"))
 
     # Save GT mask output image.
-    gt_mask_df = df.with_columns(mask=gt_mask_expr.sink("tensor"))
+    gt_mask_df = lf.with_columns(mask=gt_mask_expr.sink("tensor")).collect()
     gt_mask_arr = numpy_from_struct(gt_mask_df["mask"][0], copy=False)
     fig, ax = plt.subplots(figsize=(4, 4))
     ax.imshow(gt_mask_arr.squeeze(-1), cmap="gray")

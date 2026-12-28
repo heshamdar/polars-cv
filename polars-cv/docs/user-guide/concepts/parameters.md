@@ -107,10 +107,11 @@ query, naming the column and the row:
 resize: height: Parameter column 'target_h' has a null value (row 7 of 64 in this batch)
 ```
 
-A row is named within the batch the plugin was called with: the whole frame
-under the in-memory engine, one batch of it under the streaming engine (which
-cannot tell the plugin where its batch starts). When the batch is the whole
-frame (`7 of 64` in a 64-row frame), the number is the frame's row.
+A row is named within the batch the plugin was called with: a morsel of the
+frame under the streaming engine, a chunk of it (often the whole frame) under
+the in-memory engine. Polars does not tell the plugin where its batch starts.
+When the batch is the whole frame (`7 of 64` in a 64-row frame), the number is
+the frame's row.
 
 `.on_null_param("null")` opts into null-in/null-out instead: the outputs that
 depend on the affected operation are null for that row, exactly as for a null
@@ -146,9 +147,9 @@ policy on the accessor:
 
 ## Errors
 
-By default, a failure while producing a row raises and aborts the query, with
-the earliest failing row's error. Two controls tolerate per-row failures, from
-narrowest to broadest.
+By default, a failure while producing a row raises and aborts the query with
+that row's error (if several rows fail, [one of them](streaming.md)'s). Two
+controls tolerate per-row failures, from narrowest to broadest.
 
 **Source-level: `source(..., on_error="null")`** covers decode failures only.
 A row that fails to decode is null in the outputs that depend on that source;
@@ -163,7 +164,7 @@ pipe = Pipeline().source("image_bytes", on_error="null").resize(height=224, widt
 source decode, operation execution or output encoding.
 
 ```python
-# "raise" (default): the first failing row fails the expression with its error.
+# "raise" (default): a failing row fails the query with its error.
 pipe = Pipeline().source("image_bytes").resize(height=224, width=224)
 
 # "null": failing rows are null in ALL of the graph's outputs; good rows are unaffected.

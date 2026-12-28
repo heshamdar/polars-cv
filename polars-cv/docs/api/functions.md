@@ -85,12 +85,12 @@ import polars as pl
 pred_pipe = Pipeline().source("image_bytes").grayscale().threshold(128)
 gt_pipe = Pipeline().source("contour").rasterize(width=256, height=256)
 
-result = df.with_columns(
+result = lf.with_columns(
     iou=mask_iou(
         pl.col("prediction").cv.pipe(pred_pipe),
         pl.col("ground_truth").cv.pipe(gt_pipe),
     ).sink()
-)
+).collect()
 ```
 
 ### mask_dice
@@ -100,12 +100,12 @@ Compute Dice coefficient between two mask pipelines.
 ```python
 from polars_cv import mask_dice
 
-result = df.with_columns(
+result = lf.with_columns(
     dice=mask_dice(
         pl.col("prediction").cv.pipe(pred_pipe),
         pl.col("ground_truth").cv.pipe(gt_pipe),
     ).sink()
-)
+).collect()
 ```
 
 ## Hash Comparison
@@ -122,12 +122,12 @@ import polars as pl
 
 hash_pipe = Pipeline().source("image_bytes").perceptual_hash()
 
-result = df.with_columns(
+result = lf.with_columns(
     distance=hamming_distance(
         pl.col("image_a").cv.pipe(hash_pipe),
         pl.col("image_b").cv.pipe(hash_pipe),
     ).sink()
-)
+).collect()
 ```
 
 ### hash_similarity
@@ -139,12 +139,12 @@ hashes as `hamming_distance`.
 ```python
 from polars_cv import hash_similarity
 
-result = df.with_columns(
+result = lf.with_columns(
     similarity=hash_similarity(
         pl.col("image_a").cv.pipe(hash_pipe),
         pl.col("image_b").cv.pipe(hash_pipe),
     ).sink()
-)
+).collect()
 ```
 
 ## Parameters From the Buffer

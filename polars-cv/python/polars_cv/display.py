@@ -229,7 +229,7 @@ def show_images(
 def _image_column(df: pl.DataFrame, column: str | pl.Expr) -> pl.Series:
     """``column``, by name or as the expression selects it."""
     if isinstance(column, pl.Expr):
-        return df.select(column).to_series()
+        return df.lazy().select(column).collect().to_series()
     if column not in df.columns:
         msg = f"Column '{column}' not found in DataFrame. Available: {df.columns}"
         raise KeyError(msg)

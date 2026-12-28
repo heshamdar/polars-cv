@@ -51,7 +51,7 @@ def hamming_distance(hash1: HashLike, hash2: HashLike) -> LazyPipelineExpr:
     ``sink()``/``sink("array")``, given as an expression or a name. So
     near-duplicate search over stored hashes is a cross join:
 
-        >>> pairs = h.join(h, how="cross", suffix="_b").with_columns(
+        >>> pairs = lf.join(lf, how="cross", suffix="_b").with_columns(
         ...     bits=hamming_distance("hash", "hash_b").sink()
         ... )
 

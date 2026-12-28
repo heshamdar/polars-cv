@@ -32,7 +32,7 @@ import polars as pl
 from polars_cv import NdArrayType, Pipeline, numpy_from_struct
 
 pipe = Pipeline().source("image_bytes").resize(height=224, width=224)
-out = df.select(t=pl.col("image").cv.pipe(pipe).sink("tensor"))
+out = lf.select(t=pl.col("image").cv.pipe(pipe).sink("tensor")).collect()
 
 assert isinstance(out.schema["t"], NdArrayType)
 arr = numpy_from_struct(out["t"][0])

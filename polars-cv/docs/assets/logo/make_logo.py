@@ -104,7 +104,7 @@ def render(outline: dict, text: dict[str, tuple[list[dict], list[dict]]]) -> byt
     for name, (lines, regions) in text.items():
         columns[f"{name}_lines"] = [lines]
         columns[f"{name}_regions"] = [regions]
-    df = pl.DataFrame(columns, schema={n: CONTOUR_SET_SCHEMA for n in columns})
+    lf = pl.LazyFrame(columns, schema={n: CONTOUR_SET_SCHEMA for n in columns})
     contours = Pipeline().source("contour")
 
     # Terrace index: 1 at the edge, one more every TERRACE_STEP inward, 0
@@ -134,7 +134,7 @@ def render(outline: dict, text: dict[str, tuple[list[dict], list[dict]]]) -> byt
         image = image.maximum(pl.col(f"{name}_regions").cv.pipe(filled))
 
     rgb = image.apply_lut(PALETTE).resize(height=HEIGHT, width=WIDTH)
-    return df.select(rgb.sink("png")).item()
+    return lf.select(rgb.sink("png")).collect().item()
 
 
 def main() -> None:

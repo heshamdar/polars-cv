@@ -2,14 +2,14 @@
 polars-cv: High-performance vision and array processing for Polars.
 
 This package provides modular image and array operations on Polars
-DataFrame columns using modular pipelines.
+columns using modular pipelines.
 
 Example:
     >>> from polars_cv import Pipeline
     >>> import polars as pl
     >>>
     >>> pipe = Pipeline().source("image_bytes").resize(height=224, width=224)
-    >>> df.with_columns(processed=pl.col("image").cv.pipe(pipe).sink("tensor"))
+    >>> lf.with_columns(processed=pl.col("image").cv.pipe(pipe).sink("tensor"))
 
 Detection and segmentation metrics built on this package live in a separate
 package, polars-eval (https://github.com/heshamdar/polars-eval).

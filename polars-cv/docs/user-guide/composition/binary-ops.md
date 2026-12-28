@@ -65,9 +65,9 @@ added = img1.add(img2)
 subtracted = img1.subtract(img2)  # Edge detection effect
 blended = img1.blend(img2)
 
-result = df.with_columns(
+result = lf.with_columns(
     diff=subtracted.sink("png")
-)
+).collect()
 ```
 
 ## Mask Application
@@ -87,7 +87,7 @@ mask = pl.col("contour").cv.pipe(
 
 # Apply mask: pixels where mask=0 become 0
 masked = img.apply_mask(mask)
-result = df.with_columns(masked=masked.sink("png"))
+result = lf.with_columns(masked=masked.sink("png")).collect()
 ```
 
 ### Shape Inference
@@ -140,7 +140,7 @@ overlay = pl.col("overlay_image").cv.pipe(
 
 # Blend two different images
 blended = base.blend(overlay)
-result = df.with_columns(blended=blended.sink("png"))
+result = lf.with_columns(blended=blended.sink("png")).collect()
 ```
 
 ## Chaining Binary Operations
