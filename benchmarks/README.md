@@ -173,8 +173,9 @@ has no resize and runs once.
 
 - **polars-cv leads all four**, from paths by 1.8-2.2x over the best other library, from
   bytes by 1.9-2.4x. Most of that is its JPEG decode, about twice as fast as
-  libjpeg-turbo's on Apple silicon. Its decoder for other processors is slower,
-  so expect less there.
+  libjpeg-turbo's on Apple silicon, and on x86-64 with AVX2
+  (`results/codecs-xeon6240.json`). Other processors have a slower one, so expect
+  less there.
 - **Resizing as OpenCV does** is another 10-19% faster than the antialiased
   default, which reads every source pixel under a widened filter.
 - **Streaming or in memory**: streaming is level with or ahead of the in-memory
@@ -366,6 +367,9 @@ runs prep on NVIDIA DALI, which is not in `uv.lock`: `uv pip install
 nvidia-dali-cuda130`. What a Xeon Gold 6240 and an RTX 2080 Ti gave is in
 `results/*-xeon6240*.json`, not in the tables here: three builds of polars-cv against one
 another and against these libraries, on 16 cores, one core and the whole machine.
+The build called `perf/x86-64` had one change that was left out afterwards: it cleared
+buffers of 8 MB or more itself, which had `sharpen` and `convolve2d` of 1024-pixel images
+1.4x to 1.6x as fast.
 
 ### Earlier results: 4-vCPU Linux container, polars-cv 0.38.0
 
@@ -788,7 +792,7 @@ max 3); the installed version decides which bound applies.
   in use, the older w1–w4 tables from a 4-vCPU cloud container (Intel Xeon @
   2.80GHz, 15 GiB) and a polars-cv from before most of its speed-ups. The current
   polars-cv on x86-64 is in `results/*-xeon6240*.json` alone. It has not been timed on
-  an ARM server, and its fastest JPEG decode runs on Apple silicon alone. The best of two runs reduces what the laptop's
+  an ARM server. The best of two runs reduces what the laptop's
   other processes do to a cell, but cannot rule it out.
 - **OpenCV does less work in w1, w2 and w4.** `INTER_LINEAR` samples 2×2 pixels
   without antialiasing when downscaling, which is cheaper and visibly aliased

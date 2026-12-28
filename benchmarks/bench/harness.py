@@ -246,7 +246,7 @@ def measure(
     timed_runs(runs)
     # The memory of one more run, which is not timed. On Linux a sample is a walk over
     # every page of the processes, with a lock held that their page faults wait for: it
-    # made jobs with gigabytes of small pages up to 15% slower.
+    # made jobs with gigabytes of small pages 10% to 18% slower.
     with PeakSampler() as sampler:
         out = fn()
         del out
