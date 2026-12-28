@@ -119,7 +119,6 @@ _FOREIGN_METHODS: "dict[str, str]" = {
     "ci": "polars-eval's DetectionReport.ci (migration-0.33.md)",
     "glob": "pathlib's Path.glob, listing the photos (composition/cutout.md)",
     "match": "polars-eval's Matcher.match (migration-0.37.md)",
-    "stack": "NumPy's np.stack, one array from a batch's views (concepts/streaming.md)",
 }
 
 #: Every class a documented method may belong to: the builder, its lazy twin,

@@ -369,6 +369,7 @@ def large(folder: Path) -> dict[str, Case]:
 
 def _run(case: Case, *rows: Callable[[], bytes | str]) -> list[Any] | str:
     """What the query makes of the rows: of a tensor, its shape."""
+    # eager: the rows are to share a call, and streaming may make one of each
     frame = pl.DataFrame({"data": [row() for row in rows]})
     try:
         out = frame.select(out=case.query())["out"].to_list()

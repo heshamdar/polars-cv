@@ -297,8 +297,6 @@ mod tests {
         ViewBuffer::from_vec(data).reshape(vec![height, width, 3])
     }
 
-    /// A flat image has energy only at DC, so only the first bit (the DC
-    /// coefficient, row-major first, most significant) is above the median.
     /// With rows or columns but no pixel, a blockhash is zeros.
     #[test]
     fn a_blockhash_of_no_pixels_is_zeros() {
@@ -309,6 +307,8 @@ mod tests {
         }
     }
 
+    /// A flat image has energy only at DC, so only the first bit (the DC
+    /// coefficient, row-major first, most significant) is above the median.
     #[test]
     fn phash_of_a_flat_image_sets_only_the_dc_bit() {
         let buf = ViewBuffer::from_vec(vec![90u8; 50 * 40 * 3]).reshape(vec![50, 40, 3]);

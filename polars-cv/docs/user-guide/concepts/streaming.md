@@ -237,8 +237,7 @@ processed and encoded whole, so a single image must fit in memory.
 `LazyFrame.collect_batches` runs a query on the streaming engine and hands
 Python its result a batch at a time, so a dataset larger than memory can feed
 a training loop. The `tensor` sink hands each row over without a copy,
-`numpy_from_column` reads a batch as NumPy views, and stacking them is the one copy
-a batch takes:
+`numpy_batch` makes a batch one NumPy array, which is the one copy a batch takes:
 
 ```python
 pipe = (
@@ -252,13 +251,14 @@ batches = (
     .collect_batches(chunk_size=256)
 )
 for batch in batches:
-    x = np.stack(numpy_from_column(batch["x"]))  # (256, 224, 224, 3) uint8
+    x = numpy_batch(batch["x"])  # (256, 224, 224, 3) uint8
     train_step(x)
 ```
 
 `chunk_size` sets the rows per batch you receive; how many rows each plugin
-call processes is the morsel size above. A null row (from `on_error="null"`) is
-`None` among the views. Polars documents `collect_batches` as unstable.
+call processes is the morsel size above. `numpy_batch` refuses a null row (from
+`on_error="null"`), which is `None` among the views of `numpy_from_column`. Polars
+documents `collect_batches` as unstable.
 
 An `array` sink and `to_numpy()` give the same array, but slower after a streamed
 query: its column comes in as many pieces as there were morsels, which `to_numpy()`
