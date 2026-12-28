@@ -175,7 +175,7 @@ _FORK = """
 import os, sys, warnings
 warnings.filterwarnings("ignore")
 import numpy as np, polars as pl
-from polars_cv import Pipeline
+from polars_cv import Pipeline, numpy_batch
 noise = np.random.default_rng(0).integers(0, 256, (20, 600, 600), np.uint8)
 # eager: polars' own streaming engine hangs in a forked child, plugin or not
 df = pl.DataFrame({"a": pl.Series("a", noise)})
@@ -186,8 +186,8 @@ file = pl.DataFrame({"a": [open(sys.argv[1], "rb").read()]})
 image = pl.col("a").cv.pipe(Pipeline().source("image_bytes")).sink("tensor")
 child = os.fork()
 if child == 0:
-    shape = file.select(image)["a"][0]["shape"]
-    os._exit(0 if df.select(means).equals(want) and shape == [512, 512, 3] else 3)
+    shape = numpy_batch(file.select(image)["a"]).shape
+    os._exit(0 if df.select(means).equals(want) and shape == (1, 512, 512, 3) else 3)
 os._exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
 """
 
@@ -196,7 +196,7 @@ os._exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_a_forked_child_runs_its_rows_alone(tmp_path: Path) -> None:
     """It has the plugin's pool, but none of its threads: a call of slow rows, or a row
-    whose decode is shared, waited for them for ever."""
+    whose decode is shared, waited for them for ever, and `numpy_batch` for polars'."""
     path = tmp_path / "image.exr"
     path.write_bytes(exr((512, 512), most=512 * 16 * 12))
     done = subprocess.run([sys.executable, "-c", _FORK, path], timeout=60, check=False)

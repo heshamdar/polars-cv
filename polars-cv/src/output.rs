@@ -376,17 +376,20 @@ pub(crate) fn binary_rows(
 /// Copy the rows of a `tensor` column into `out`, one after another: what
 /// `np.stack` makes of their views, on the pool's threads and not on one.
 ///
-/// `out` holds as many bytes as the rows' elements come to, `dtype` being the
-/// numpy name of these: memory that is new, so that nothing else knows of it.
-/// Every row is read as a pipeline's source reads it
-/// ([`decode_tensor_row`](crate::graph::decode::decode_tensor_row)), which refuses a
-/// struct that does not describe its own bytes. One that is null, or of another
-/// size or dtype, is an error.
+/// Every row has this `shape` and `dtype`, a numpy name, or that is an error, as is a
+/// null row. `out` holds as many bytes as they come to: memory that is new, so that
+/// nothing else knows of it. A row is read as a pipeline's source reads it
+/// ([`stored_tensor_row`](crate::graph::decode::stored_tensor_row)), which refuses a
+/// struct that does not describe its own bytes.
+///
+/// No query of Polars' is part of this: in a forked child it would wait for ever for
+/// the threads of its pool, which the child does not have.
 #[pyfunction]
 pub(crate) fn stack_tensor_rows(
     py: Python<'_>,
     series: pyo3_polars::PySeries,
     dtype: &str,
+    shape: Vec<usize>,
     out: pyo3::buffer::PyBuffer<u8>,
 ) -> PyResult<()> {
     /// The first byte of `out`, for the threads to find their rows' places from.
@@ -411,14 +414,24 @@ pub(crate) fn stack_tensor_rows(
     }
     let out = Out(bytes.as_ptr().cast::<u8>().cast_mut());
     let copy = |row: usize| -> Result<(), String> {
-        let view = crate::graph::decode::decode_tensor_row(series, row)?.ok_or("it is null")?;
-        let elements: usize = view.shape().iter().product();
-        let size = view.dtype().size_of();
-        if view.dtype().numpy_name() != dtype || elements * size != each {
-            let (shape, name) = (view.shape(), view.dtype().numpy_name());
+        let (view, half) = crate::graph::decode::stored_tensor_row(series, row)?
+            .ok_or("numpy_batch cannot stack a null row: drop it, or use numpy_from_column")?;
+        let name = if half {
+            F16_NAME
+        } else {
+            view.dtype().numpy_name()
+        };
+        if name != dtype || view.shape() != shape {
             return Err(format!(
-                "it is {shape:?} {name}, and not {each} bytes of {dtype}"
+                "numpy_batch stacks rows of one shape and dtype, got {shape:?} {dtype} and \
+                 {:?} {name}: resize or pad them, or use numpy_from_column",
+                view.shape()
             ));
+        }
+        let elements: usize = shape.iter().product();
+        let size = view.dtype().size_of();
+        if elements * size != each {
+            return Err(format!("internal: {each} bytes for {shape:?} {dtype}"));
         }
         let place = out.at(row * each);
         if place.align_offset(size) != 0 {

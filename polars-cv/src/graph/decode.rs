@@ -253,6 +253,16 @@ fn binary_array_row_buffer(
 /// not lie inside `data`; a null field, a null dimension or a dtype name the
 /// struct does not hold is an error too.
 pub(crate) fn decode_tensor_row(series: &Series, row: usize) -> Result<Option<ViewBuffer>, String> {
+    Ok(stored_tensor_row(series, row)?
+        .map(|(view, half)| if half { view.from_f16_bits() } else { view }))
+}
+
+/// [`decode_tensor_row`] as the row is stored, and whether that is the `u16` bits of
+/// half precision, which it widens to `f32`.
+pub(crate) fn stored_tensor_row(
+    series: &Series,
+    row: usize,
+) -> Result<Option<(ViewBuffer, bool)>, String> {
     use polars_arrow::array::{
         Array, BinaryViewArray, ListArray, PrimitiveArray, StructArray, Utf8ViewArray,
     };
@@ -356,7 +366,7 @@ pub(crate) fn decode_tensor_row(series: &Series, row: usize) -> Result<Option<Vi
     // the padding is not the row's to read.
     let buffer = buffer.sliced(start..start + len);
     let view = ViewBuffer::from_polars_buffer_strided(buffer, &shape, &strides, offset, dtype)?;
-    Ok(Some(if half { view.from_f16_bits() } else { view }))
+    Ok(Some((view, half)))
 }
 
 /// Copy `bytes` into a buffer whose first byte is 8-byte aligned.

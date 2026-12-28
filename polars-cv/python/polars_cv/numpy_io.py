@@ -356,20 +356,11 @@ def numpy_batch(column: pl.Series) -> np.ndarray:
         msg = "numpy_batch needs a row or more: the shape is theirs"
         raise ValueError(msg)
     fields = storage.struct.unnest()
-    kinds = fields.select("dtype", "shape").unique(maintain_order=True)
-    if fields["data"].null_count() or kinds["shape"].null_count():
+    dtype_name, shape = fields["dtype"][0], fields["shape"][0]
+    if dtype_name is None or shape is None:
         msg = "numpy_batch cannot stack a null row: drop it, or use numpy_from_column"
         raise ValueError(msg)
-    if len(kinds) != 1:
-        first, second = kinds.rows()[:2]
-        msg = (
-            f"numpy_batch stacks rows of one shape and dtype, got {first[1]} "
-            f"{first[0]} and {second[1]} {second[0]}: resize or pad them, or use "
-            f"numpy_from_column"
-        )
-        raise ValueError(msg)
-    dtype_name, shape = kinds.row(0)
+    shape = shape.to_list()
     out = np.empty((len(storage), *shape), _checked_dtype(dtype_name))
-    if out.size:
-        stack_tensor_rows(storage, dtype_name, out.reshape(-1).view(np.uint8))
+    stack_tensor_rows(storage, dtype_name, shape, out.reshape(-1).view(np.uint8))
     return out
