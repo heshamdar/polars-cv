@@ -181,6 +181,7 @@ noise = np.random.default_rng(0).integers(0, 256, (20, 600, 600), np.uint8)
 df = pl.DataFrame({"a": pl.Series("a", noise)})
 means = pl.col("a").cv.pipe(Pipeline().source("array").blur(sigma=3.0).reduce("mean")).sink()
 want = df.select(means)
+# eager: as above
 file = pl.DataFrame({"a": [open(sys.argv[1], "rb").read()]})
 image = pl.col("a").cv.pipe(Pipeline().source("image_bytes")).sink("tensor")
 child = os.fork()
