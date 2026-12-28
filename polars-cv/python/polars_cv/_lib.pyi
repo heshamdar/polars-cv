@@ -136,9 +136,11 @@ def geom_catalog() -> str:
 class ArrowBytes:
     """An Arrow buffer of a column, kept alive for the arrays viewing it."""
 
-def stack_tensor_rows(series: pl.Series, dtype: str, out: np.ndarray) -> None:
-    """Copy a tensor column's rows into ``out``, new bytes that they fill, one
-    after another."""
+def stack_tensor_rows(
+    series: pl.Series, dtype: str, shape: list[int], out: np.ndarray
+) -> None:
+    """Copy a tensor column's rows, each of this dtype and shape, into ``out``, new
+    bytes that they fill, one after another."""
 
 def binary_rows(series: pl.Series) -> list[tuple[ArrowBytes, int, int] | None]:
     """Each row of a Binary column as ``(owner, address, length)``; no copies."""

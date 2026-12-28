@@ -38,14 +38,16 @@ PIPELINES = {
     "f32, channels first": SOURCE.cast("f32").scale(0.5).transpose(axes=[2, 0, 1]),
     "f64": SOURCE.cast("f64"),
     "i16": SOURCE.cast("i16"),
+    "f16, channels first": SOURCE.cast("f32").scale(0.5).transpose(axes=[2, 0, 1]),
+    "no pixels": SOURCE.crop(height=0),
 }
 
 
 def _column(
-    pipe: Pipeline, frame: pl.DataFrame, morsel: int | None = None
+    pipe: Pipeline, frame: pl.DataFrame, morsel: int | None = None, **sink: str
 ) -> pl.Series:
     """The pipeline's column from the lane's engine, or in chunks of ``morsel`` rows."""
-    query = frame.lazy().select(x=pl.col("img").cv.pipe(pipe).sink("tensor"))
+    query = frame.lazy().select(x=pl.col("img").cv.pipe(pipe).sink("tensor", **sink))
     if morsel is None:
         return query.collect()["x"]
     return query.collect(engine=StreamingEngine(rows=morsel))["x"]
@@ -54,7 +56,8 @@ def _column(
 @pytest.mark.parametrize("morsel", [None, 3])
 @pytest.mark.parametrize("name", PIPELINES)
 def test_it_is_the_stack_of_the_rows(name: str, morsel: int | None) -> None:
-    column = _column(PIPELINES[name], _frame(), morsel)
+    sink = {"dtype": "f16"} if name.startswith("f16") else {}
+    column = _column(PIPELINES[name], _frame(), morsel, **sink)
     batch, expected = numpy_batch(column), np.stack(numpy_from_column(column))
     assert (batch.dtype, batch.shape) == (expected.dtype, expected.shape)
     np.testing.assert_array_equal(batch, expected)
@@ -84,6 +87,12 @@ def test_rows_that_do_not_stack_are_refused() -> None:
         ValueError, match=r"one shape and dtype, got \[11, 7, 3\] uint8"
     ):
         numpy_batch(_column(SOURCE, frame))
+    # Nor if the first has no pixels, and so nothing to copy.
+    crop = SOURCE.crop(height=pl.col("img").cum_count().cast(pl.Int64) - 1)
+    with pytest.raises(
+        ValueError, match=r"got \[0, 7, 3\] uint8 and \[1, 7, 3\] uint8"
+    ):
+        numpy_batch(_column(crop, _frame(2)))
     null = pl.concat([_frame(2), pl.DataFrame({"img": [None]}, schema=frame.schema)])
     with pytest.raises(ValueError, match="null row"):
         numpy_batch(_column(SOURCE, null))
