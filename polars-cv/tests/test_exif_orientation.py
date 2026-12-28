@@ -57,10 +57,10 @@ def _encode(fmt: str, tag: int | None, exif: bytes | None = None) -> bytes:
 
 
 def _decode(data: bytes, **source: Any) -> np.ndarray:
-    df = pl.DataFrame({"img": [data]}, schema={"img": pl.Binary})
+    lf = pl.LazyFrame({"img": [data]}, schema={"img": pl.Binary})
     pipe = Pipeline().source("image_bytes", **source)
     return numpy_from_struct(
-        df.select(o=pl.col("img").cv.pipe(pipe).sink("tensor"))["o"][0]
+        lf.select(o=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()["o"][0]
     )
 
 
@@ -160,18 +160,18 @@ def test_auto_and_file_path_take_it(tmp_path: Path) -> None:
     want = _decode(data, orientation="exif")
     assert want.shape == (W, H, 3)
 
-    df = pl.DataFrame({"img": [data]}, schema={"img": pl.Binary})
+    lf = pl.LazyFrame({"img": [data]}, schema={"img": pl.Binary})
     auto = Pipeline().source(orientation="exif")
-    got = df.select(o=pl.col("img").cv.pipe(auto).sink("tensor"))["o"][0]
+    got = lf.select(o=pl.col("img").cv.pipe(auto).sink("tensor")).collect()["o"][0]
     assert np.array_equal(numpy_from_struct(got), want)
 
     path = tmp_path / "a.jpg"
     path.write_bytes(data)
-    paths = pl.DataFrame({"p": [str(path)]})
+    paths = pl.LazyFrame({"p": [str(path)]})
     fp = Pipeline().source(
         "file_path", orientation="exif", allowed_roots=[str(tmp_path)]
     )
-    got = paths.select(o=pl.col("p").cv.pipe(fp).sink("tensor"))["o"][0]
+    got = paths.select(o=pl.col("p").cv.pipe(fp).sink("tensor")).collect()["o"][0]
     assert np.array_equal(numpy_from_struct(got), want)
 
 
@@ -188,7 +188,7 @@ def test_ops_run_on_the_oriented_view() -> None:
     """The oriented buffer is a view; ops read it where it lies."""
     data = _encode("PNG", 5)
     oriented = _decode(data, orientation="exif")
-    df = pl.DataFrame({"img": [data]}, schema={"img": pl.Binary})
+    lf = pl.LazyFrame({"img": [data]}, schema={"img": pl.Binary})
     pipe = (
         Pipeline()
         .source("image_bytes", orientation="exif")
@@ -201,10 +201,14 @@ def test_ops_run_on_the_oriented_view() -> None:
         .crop(top=2, left=3, height=8, width=6)
         .blur(sigma=1.0)
     )
-    got = df.select(o=pl.col("img").cv.pipe(pipe).sink("tensor"))["o"][0]
-    ref = pl.DataFrame(
-        {"a": [oriented]}, schema={"a": pl.Array(pl.UInt8, oriented.shape)}
-    ).select(o=pl.col("a").cv.pipe(direct).sink("tensor"))["o"][0]
+    got = lf.select(o=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()["o"][0]
+    ref = (
+        pl.LazyFrame(
+            {"a": [oriented]}, schema={"a": pl.Array(pl.UInt8, oriented.shape)}
+        )
+        .select(o=pl.col("a").cv.pipe(direct).sink("tensor"))
+        .collect()["o"][0]
+    )
     assert np.array_equal(numpy_from_struct(got), numpy_from_struct(ref))
 
 
@@ -212,8 +216,8 @@ def test_ops_run_on_the_oriented_view() -> None:
 
 
 def _info(data: bytes) -> dict[str, Any]:
-    df = pl.DataFrame({"img": [data]}, schema={"img": pl.Binary})
-    return df.select(i=pl.col("img").cv.image_info())["i"][0]
+    lf = pl.LazyFrame({"img": [data]}, schema={"img": pl.Binary})
+    return lf.select(i=pl.col("img").cv.image_info()).collect()["i"][0]
 
 
 @pytest.mark.parametrize("fmt", FORMATS)
@@ -242,8 +246,10 @@ def test_image_info_schema_names_the_field() -> None:
             "orientation": pl.Int64,
         }
     )
-    executed = pl.DataFrame({"img": [_encode("JPEG", 6)]}).select(
-        i=pl.col("img").cv.image_info()
+    executed = (
+        pl.LazyFrame({"img": [_encode("JPEG", 6)]})
+        .select(i=pl.col("img").cv.image_info())
+        .collect()
     )
     assert executed.schema["i"] == planned
 
@@ -252,8 +258,10 @@ def test_image_info_schema_names_the_field() -> None:
 def test_image_info_reads_the_tag_from_a_path(tag: int | None, tmp_path: Path) -> None:
     path = tmp_path / "a.jpg"
     path.write_bytes(_encode("JPEG", tag))
-    df = pl.DataFrame({"p": [str(path)]})
-    info = df.select(i=pl.col("p").cv.image_info(allowed_roots=[str(tmp_path)]))["i"][0]
+    lf = pl.LazyFrame({"p": [str(path)]})
+    info = lf.select(
+        i=pl.col("p").cv.image_info(allowed_roots=[str(tmp_path)])
+    ).collect()["i"][0]
     assert info["orientation"] == tag
     assert (info["width"], info["height"]) == (W, H)
 
@@ -295,16 +303,16 @@ def test_a_file_that_ends_within_its_exif_block_has_no_tag(tmp_path: Path) -> No
 
 def test_the_displayed_size_is_computable_from_image_info() -> None:
     data = _encode("JPEG", 6)
-    df = pl.DataFrame({"img": [data]}, schema={"img": pl.Binary})
+    lf = pl.LazyFrame({"img": [data]}, schema={"img": pl.Binary})
     info = pl.col("img").cv.image_info()
     turned = info.struct.field("orientation").is_between(5, 8).fill_null(False)
-    out = df.select(
+    out = lf.select(
         w=pl.when(turned)
         .then(info.struct.field("height"))
         .otherwise(info.struct.field("width")),
         h=pl.when(turned)
         .then(info.struct.field("width"))
         .otherwise(info.struct.field("height")),
-    )
+    ).collect()
     shown = _decode(data, orientation="exif")
     assert (out["h"][0], out["w"][0]) == shown.shape[:2]

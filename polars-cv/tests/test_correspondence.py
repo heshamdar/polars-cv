@@ -147,16 +147,16 @@ def _run(
     if order is not None:
         data["order"] = [order]
         schema["order"] = pl.List(pl.UInt32)
-    df = pl.DataFrame(data, schema=schema)
+    lf = pl.LazyFrame(data, schema=schema)
 
     ns = pl.col("left").contour if kind == "contour" else pl.col("left").bbox
-    return df.with_columns(
+    return lf.with_columns(
         _c=ns.correspond(
             pl.col("right"),
             threshold=threshold,
             order=pl.col("order") if order is not None else None,
         )
-    )
+    ).collect()
 
 
 def _extract(out: pl.DataFrame) -> tuple[list[int | None], list[float]]:
@@ -172,11 +172,11 @@ def _extract(out: pl.DataFrame) -> tuple[list[int | None], list[float]]:
 def _matrix(left: list[object], right: list[object], *, kind: str) -> list[list[float]]:
     """The engine's own pairwise overlap matrix, for the crosscheck."""
     item = CONTOUR_SET_SCHEMA if kind == "contour" else pl.List(BBOX_SCHEMA)
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"left": [left], "right": [right]}, schema={"left": item, "right": item}
     )
     ns = pl.col("left").contour if kind == "contour" else pl.col("left").bbox
-    out = df.with_columns(_m=ns.pairwise_iou(pl.col("right")))
+    out = lf.with_columns(_m=ns.pairwise_iou(pl.col("right"))).collect()
     return [list(row) for row in out["_m"][0]]
 
 
@@ -464,7 +464,7 @@ class TestOrderIsValidated:
 
     def _run_with(self, kind: str, order: list[int]) -> None:
         item = CONTOUR_SET_SCHEMA if kind == "contour" else pl.List(BBOX_SCHEMA)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "left": [_shapes(kind, *self.LEFT)],
                 "right": [_shapes(kind, *self.RIGHT)],
@@ -473,7 +473,9 @@ class TestOrderIsValidated:
             schema={"left": item, "right": item, "order": pl.List(pl.UInt32)},
         )
         ns = pl.col("left").contour if kind == "contour" else pl.col("left").bbox
-        df.with_columns(_c=ns.correspond(pl.col("right"), order=pl.col("order")))
+        lf.with_columns(
+            _c=ns.correspond(pl.col("right"), order=pl.col("order"))
+        ).collect()
 
     def test_a_short_order_is_refused(self, kind: str) -> None:
         with pytest.raises(Exception, match=r"order length") as err:
@@ -508,28 +510,34 @@ class TestDuplicates:
     """`duplicate` flags an unpaired candidate whose only hits were claimed."""
 
     def test_a_second_hit_on_a_claimed_target_is_a_duplicate(self) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": [[_rect(0, 0, 10, 10), _rect(1, 0, 10, 10), _rect(50, 50, 5, 5)]],
                 "b": [[_rect(0, 0, 10, 10)]],
             },
             schema={"a": CONTOUR_SET_SCHEMA, "b": CONTOUR_SET_SCHEMA},
         )
-        out = df.select(pl.col("a").contour.correspond(pl.col("b"), threshold=0.5))
+        out = lf.select(
+            pl.col("a").contour.correspond(pl.col("b"), threshold=0.5)
+        ).collect()
         assert out.schema["a"] == CORRESPONDENCE_SCHEMA
         row = out.item()
         assert row["right_idx"] == [0, None, None]
         assert row["duplicate"] == [False, True, False]
 
     def test_bbox_correspondence_carries_it_too(self) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": [[_bbox(0, 0, 10, 10), _bbox(1, 0, 10, 10)]],
                 "b": [[_bbox(0, 0, 10, 10)]],
             },
             schema={"a": pl.List(BBOX_SCHEMA), "b": pl.List(BBOX_SCHEMA)},
         )
-        row = df.select(pl.col("a").bbox.correspond(pl.col("b"), threshold=0.5)).item()
+        row = (
+            lf.select(pl.col("a").bbox.correspond(pl.col("b"), threshold=0.5))
+            .collect()
+            .item()
+        )
         assert row["duplicate"] == [False, True]
 
 
@@ -553,11 +561,13 @@ class TestCorrespondByCoverage:
     def test_a_line_inside_a_prediction_is_matched(self) -> None:
         row = (
             self._df()
+            .lazy()
             .select(
                 pl.col("pred").contour.correspond_by_coverage(
                     pl.col("gt"), tolerance=1.0, threshold=0.5, sample_step=1.0
                 )
             )
+            .collect()
             .item()
         )
         assert row["right_idx"] == [0, None]
@@ -565,15 +575,15 @@ class TestCorrespondByCoverage:
 
     def test_the_tolerance_widens_the_hit(self) -> None:
         def match(tol: float) -> list[int | None]:
-            df = pl.DataFrame(
+            lf = pl.LazyFrame(
                 {"pred": [[_rect(0, 0, 20, 2)]], "gt": [[_polyline((0, 5), (20, 5))]]},
                 schema={"pred": CONTOUR_SET_SCHEMA, "gt": CONTOUR_SET_SCHEMA},
             )
-            out = df.select(
+            out = lf.select(
                 pl.col("pred").contour.correspond_by_coverage(
                     pl.col("gt"), tolerance=tol, threshold=0.5
                 )
-            )
+            ).collect()
             return out.item()["right_idx"]
 
         assert match(2.0) == [None]
@@ -581,13 +591,15 @@ class TestCorrespondByCoverage:
 
     def test_iou_cannot_score_a_line(self) -> None:
         with pytest.raises(pl.exceptions.ComputeError, match="open contour"):
-            self._df().select(pl.col("pred").contour.correspond(pl.col("gt")))
+            self._df().lazy().select(
+                pl.col("pred").contour.correspond(pl.col("gt"))
+            ).collect()
 
     @pytest.mark.parametrize("tol", [-1.0])
     def test_a_negative_tolerance_is_refused(self, tol: float) -> None:
         with pytest.raises(Exception, match="tolerance"):
-            self._df().select(
+            self._df().lazy().select(
                 pl.col("pred").contour.correspond_by_coverage(
                     pl.col("gt"), tolerance=tol
                 )
-            )
+            ).collect()

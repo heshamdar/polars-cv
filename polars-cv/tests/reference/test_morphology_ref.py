@@ -98,8 +98,10 @@ def _run_pipeline(
     from polars_cv import numpy_from_struct
 
     png_bytes = encode_fn(image_arr)
-    df = pl.DataFrame({"image": [png_bytes]})
-    result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+    lf = pl.LazyFrame({"image": [png_bytes]})
+    result = lf.with_columns(
+        output=pl.col("image").cv.pipe(pipe).sink("tensor")
+    ).collect()
     out = numpy_from_struct(result["output"][0])
     # Squeeze trailing channel dim if present
     return out.squeeze()
@@ -442,10 +444,12 @@ def test_each_channel_is_filtered_as_opencv_does(channels: int, ksize: int) -> N
     png = make_image_png(height=61, width=83, channels=channels)
     source = Pipeline().source("image_bytes", dtype="u8")
     kernel = np.ones((ksize, ksize), np.uint8)
-    df = pl.DataFrame({"image": [png]})
+    lf = pl.LazyFrame({"image": [png]})
 
     def run(pipe: PipelineClass) -> np.ndarray:
-        out = df.with_columns(out=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(
+            out=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
         return numpy_from_struct(out["out"][0])
 
     image = run(source)

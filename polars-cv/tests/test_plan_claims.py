@@ -34,10 +34,12 @@ def _png(height: int, width: int) -> bytes:
 
 def _f32_blob_frame() -> pl.DataFrame:
     arr = np.arange(12, dtype=np.float32).reshape(2, 2, 3)
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"a": [arr.tolist()]}, schema={"a": pl.List(pl.List(pl.List(pl.Float32)))}
     )
-    return df.select(b=pl.col("a").cv.pipe(Pipeline().source("list")).sink("blob"))
+    return lf.select(
+        b=pl.col("a").cv.pipe(Pipeline().source("list")).sink("blob")
+    ).collect()
 
 
 @plugin_required
@@ -48,21 +50,30 @@ class TestADtypeClaimIsChecked:
         df = _f32_blob_frame()
         pipe = Pipeline().source("blob", dtype="u8")
         with pytest.raises(pl.exceptions.ComputeError, match=r"(?i)f32.*u8|u8.*f32"):
-            df.select(pl.col("b").cv.pipe(pipe).sink("tensor"))
+            df.lazy().select(pl.col("b").cv.pipe(pipe).sink("tensor")).collect()
 
     @pytest.mark.parametrize("flags", [OptFlags.none(), OptFlags.all()])
     def test_the_claim_does_not_blame_the_planner(self, flags: OptFlags) -> None:
         df = _f32_blob_frame()
         pipe = Pipeline().source("blob", dtype="u8").cast("u8")
         with pytest.raises(pl.exceptions.ComputeError) as err:
-            df.select(pl.col("b").cv.pipe(pipe).sink("tensor", opt_flags=flags))
+            df.lazy().select(
+                pl.col("b").cv.pipe(pipe).sink("tensor", opt_flags=flags)
+            ).collect()
         assert "planner" not in str(err.value)
 
     def test_a_matching_claim_decodes(self) -> None:
         df = _f32_blob_frame()
-        out = df.select(
-            pl.col("b").cv.pipe(Pipeline().source("blob", dtype="f32")).sink("tensor")
-        ).to_series()[0]
+        out = (
+            df.lazy()
+            .select(
+                pl.col("b")
+                .cv.pipe(Pipeline().source("blob", dtype="f32"))
+                .sink("tensor")
+            )
+            .collect()
+            .to_series()[0]
+        )
         assert out["dtype"] == "float32"
 
 
@@ -101,9 +112,9 @@ class TestACanvasFromAnotherNodeIsChecked:
             .pad_to_size(height=10, width=10)
         )
         with pytest.raises(pl.exceptions.ComputeError) as err:
-            self._frame().select(
+            self._frame().lazy().select(
                 pl.col("c").cv.pipe(pipe).sink("tensor", opt_flags=flags)
-            )
+            ).collect()
         assert "assert_shape(height=10, width=10) does not hold" in str(err.value)
         assert "contract" not in str(err.value)
 
@@ -116,8 +127,11 @@ class TestACanvasFromAnotherNodeIsChecked:
             .rasterize(shape=shape)
             .pad_to_size(height=6, width=8)
         )
-        out = self._frame().select(
-            pl.col("c").cv.pipe(pipe).sink("tensor", opt_flags=flags)
+        out = (
+            self._frame()
+            .lazy()
+            .select(pl.col("c").cv.pipe(pipe).sink("tensor", opt_flags=flags))
+            .collect()
         )
         assert out.to_series()[0]["shape"] == [6, 8, 1]
 

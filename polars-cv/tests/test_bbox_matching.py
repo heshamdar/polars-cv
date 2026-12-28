@@ -71,7 +71,11 @@ class TestBBoxPairwiseIou:
             }
         ).cast({"a": pl.List(BBOX_SCHEMA), "b": pl.List(BBOX_SCHEMA)})
 
-        result = df.with_columns(iou=pl.col("a").bbox.pairwise_iou(pl.col("b")))
+        result = (
+            df.lazy()
+            .with_columns(iou=pl.col("a").bbox.pairwise_iou(pl.col("b")))
+            .collect()
+        )
         iou_matrix = result["iou"].to_list()[0]
         assert abs(iou_matrix[0][0] - 1.0) < 0.01
 
@@ -86,6 +90,10 @@ class TestBBoxPairwiseIou:
             }
         ).cast({"a": pl.List(BBOX_SCHEMA), "b": pl.List(BBOX_SCHEMA)})
 
-        result = df.with_columns(iou=pl.col("a").bbox.pairwise_iou(pl.col("b")))
+        result = (
+            df.lazy()
+            .with_columns(iou=pl.col("a").bbox.pairwise_iou(pl.col("b")))
+            .collect()
+        )
         iou_matrix = result["iou"].to_list()[0]
         assert iou_matrix[0][0] < 0.01

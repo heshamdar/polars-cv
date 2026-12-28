@@ -55,7 +55,13 @@ def _frame(*sets) -> pl.DataFrame:
 
 
 def _pipe(df: pl.DataFrame, pipe: Pipeline, sink: str = None):
-    return df.select(pl.col("c").cv.pipe(pipe).sink(sink)).to_series().to_list()
+    return (
+        df.lazy()
+        .select(pl.col("c").cv.pipe(pipe).sink(sink))
+        .collect()
+        .to_series()
+        .to_list()
+    )
 
 
 def _length(points) -> float:
@@ -81,10 +87,14 @@ def test_a_line_passes_through_the_pipeline_still_open() -> None:
 def test_extracted_contours_are_regions() -> None:
     mask = np.zeros((10, 10), np.uint8)
     mask[2:6, 3:8] = 255
-    df = pl.DataFrame({"m": [mask]}, schema={"m": pl.Array(pl.UInt8, (10, 10))})
-    out = df.select(
-        pl.col("m").cv.pipe(Pipeline().source("array").extract_contours()).sink()
-    ).item()
+    lf = pl.LazyFrame({"m": [mask]}, schema={"m": pl.Array(pl.UInt8, (10, 10))})
+    out = (
+        lf.select(
+            pl.col("m").cv.pipe(Pipeline().source("array").extract_contours()).sink()
+        )
+        .collect()
+        .item()
+    )
     assert [c["is_closed"] for c in out] == [True]
 
 
@@ -113,7 +123,9 @@ def test_each_boundary_op_agrees_with_its_accessor(op: str, kwargs: dict) -> Non
     same answer on a set mixing a line and a region."""
     df = _frame([_line(ZIGZAG), _region(SQUARE, [HOLE])])
     (pipeline,) = _pipe(df, getattr(Pipeline().source("contour"), op)(**kwargs))
-    accessor = df.select(getattr(pl.col("c").contour, op)(**kwargs)).item()
+    accessor = (
+        df.lazy().select(getattr(pl.col("c").contour, op)(**kwargs)).collect().item()
+    )
     if isinstance(accessor, pl.Series):
         accessor = accessor.to_list()
     if op in ("perimeter",):
@@ -209,7 +221,7 @@ def test_the_accessors_are_the_same_ops(op: str) -> None:
     source = _region(SQUARE, [HOLE]) if op == "boundary" else _line(ZIGZAG)
     df = _frame([source])
     (pipeline,) = _pipe(df, getattr(Pipeline().source("contour"), op)())
-    accessor = df.select(getattr(pl.col("c").contour, op)()).item()
+    accessor = df.lazy().select(getattr(pl.col("c").contour, op)()).collect().item()
     assert pipeline == (
         accessor.to_list() if isinstance(accessor, pl.Series) else accessor
     )

@@ -25,25 +25,25 @@ class TestPointExtraction:
 
     def test_extract_x(self) -> None:
         """point.x() should extract the x coordinate."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"pt": [{"x": 42.5, "y": 99.0}]},
             schema={"pt": POINT_SCHEMA},
         )
-        result = df.select(x=pl.col("pt").point.x())
+        result = lf.select(x=pl.col("pt").point.x()).collect()
         assert result["x"][0] == pytest.approx(42.5)
 
     def test_extract_y(self) -> None:
         """point.y() should extract the y coordinate."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"pt": [{"x": 42.5, "y": 99.0}]},
             schema={"pt": POINT_SCHEMA},
         )
-        result = df.select(y=pl.col("pt").point.y())
+        result = lf.select(y=pl.col("pt").point.y()).collect()
         assert result["y"][0] == pytest.approx(99.0)
 
     def test_extract_multiple_rows(self) -> None:
         """x/y extraction should work across multiple rows."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pt": [
                     {"x": 0.0, "y": 0.0},
@@ -53,10 +53,10 @@ class TestPointExtraction:
             },
             schema={"pt": POINT_SCHEMA},
         )
-        result = df.select(
+        result = lf.select(
             x=pl.col("pt").point.x(),
             y=pl.col("pt").point.y(),
-        )
+        ).collect()
         assert result["x"].to_list() == [0.0, 10.0, -5.0]
         assert result["y"].to_list() == [0.0, 20.0, 100.0]
 
@@ -72,77 +72,81 @@ class TestPointDistance:
 
     def test_euclidean_distance_known(self) -> None:
         """Distance between (0,0) and (3,4) should be 5."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": [{"x": 0.0, "y": 0.0}],
                 "b": [{"x": 3.0, "y": 4.0}],
             },
             schema={"a": POINT_SCHEMA, "b": POINT_SCHEMA},
         )
-        result = df.with_columns(dist=pl.col("a").point.distance(pl.col("b")))
+        result = lf.with_columns(dist=pl.col("a").point.distance(pl.col("b"))).collect()
         assert result["dist"][0] == pytest.approx(5.0)
 
     def test_euclidean_distance_same_point_is_zero(self) -> None:
         """Distance from a point to itself should be 0."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": [{"x": 50.0, "y": 50.0}],
                 "b": [{"x": 50.0, "y": 50.0}],
             },
             schema={"a": POINT_SCHEMA, "b": POINT_SCHEMA},
         )
-        result = df.with_columns(dist=pl.col("a").point.distance(pl.col("b")))
+        result = lf.with_columns(dist=pl.col("a").point.distance(pl.col("b"))).collect()
         assert result["dist"][0] == pytest.approx(0.0)
 
     def test_euclidean_distance_is_symmetric(self) -> None:
         """d(a, b) == d(b, a)."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": [{"x": 10.0, "y": 20.0}],
                 "b": [{"x": 30.0, "y": 50.0}],
             },
             schema={"a": POINT_SCHEMA, "b": POINT_SCHEMA},
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             d_ab=pl.col("a").point.distance(pl.col("b")),
             d_ba=pl.col("b").point.distance(pl.col("a")),
-        )
+        ).collect()
         assert result["d_ab"][0] == pytest.approx(result["d_ba"][0])
 
     def test_euclidean_distance_diagonal(self) -> None:
         """Distance of unit diagonal should be sqrt(2)."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": [{"x": 0.0, "y": 0.0}],
                 "b": [{"x": 1.0, "y": 1.0}],
             },
             schema={"a": POINT_SCHEMA, "b": POINT_SCHEMA},
         )
-        result = df.with_columns(dist=pl.col("a").point.distance(pl.col("b")))
+        result = lf.with_columns(dist=pl.col("a").point.distance(pl.col("b"))).collect()
         assert result["dist"][0] == pytest.approx(math.sqrt(2))
 
     def test_manhattan_distance_known(self) -> None:
         """Manhattan distance between (0,0) and (3,4) should be 7."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": [{"x": 0.0, "y": 0.0}],
                 "b": [{"x": 3.0, "y": 4.0}],
             },
             schema={"a": POINT_SCHEMA, "b": POINT_SCHEMA},
         )
-        result = df.with_columns(dist=pl.col("a").point.manhattan_distance(pl.col("b")))
+        result = lf.with_columns(
+            dist=pl.col("a").point.manhattan_distance(pl.col("b"))
+        ).collect()
         assert result["dist"][0] == pytest.approx(7.0)
 
     def test_manhattan_distance_same_point_is_zero(self) -> None:
         """Manhattan distance from a point to itself should be 0."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": [{"x": 50.0, "y": 50.0}],
                 "b": [{"x": 50.0, "y": 50.0}],
             },
             schema={"a": POINT_SCHEMA, "b": POINT_SCHEMA},
         )
-        result = df.with_columns(dist=pl.col("a").point.manhattan_distance(pl.col("b")))
+        result = lf.with_columns(
+            dist=pl.col("a").point.manhattan_distance(pl.col("b"))
+        ).collect()
         assert result["dist"][0] == pytest.approx(0.0)
 
 
@@ -157,33 +161,39 @@ class TestPointTranslate:
 
     def test_translate_positive(self) -> None:
         """translate(dx=10, dy=20) should add to coordinates."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"pt": [{"x": 5.0, "y": 15.0}]},
             schema={"pt": POINT_SCHEMA},
         )
-        result = df.with_columns(moved=pl.col("pt").point.translate(dx=10.0, dy=20.0))
+        result = lf.with_columns(
+            moved=pl.col("pt").point.translate(dx=10.0, dy=20.0)
+        ).collect()
         p = result["moved"][0]
         assert p["x"] == pytest.approx(15.0)
         assert p["y"] == pytest.approx(35.0)
 
     def test_translate_negative(self) -> None:
         """translate(dx=-5, dy=-10) should subtract from coordinates."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"pt": [{"x": 20.0, "y": 30.0}]},
             schema={"pt": POINT_SCHEMA},
         )
-        result = df.with_columns(moved=pl.col("pt").point.translate(dx=-5.0, dy=-10.0))
+        result = lf.with_columns(
+            moved=pl.col("pt").point.translate(dx=-5.0, dy=-10.0)
+        ).collect()
         p = result["moved"][0]
         assert p["x"] == pytest.approx(15.0)
         assert p["y"] == pytest.approx(20.0)
 
     def test_translate_zero_is_identity(self) -> None:
         """translate(dx=0, dy=0) should be identity."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"pt": [{"x": 42.0, "y": 99.0}]},
             schema={"pt": POINT_SCHEMA},
         )
-        result = df.with_columns(moved=pl.col("pt").point.translate(dx=0.0, dy=0.0))
+        result = lf.with_columns(
+            moved=pl.col("pt").point.translate(dx=0.0, dy=0.0)
+        ).collect()
         p = result["moved"][0]
         assert p["x"] == pytest.approx(42.0)
         assert p["y"] == pytest.approx(99.0)
@@ -200,33 +210,39 @@ class TestPointScale:
 
     def test_scale_doubles(self) -> None:
         """scale(sx=2, sy=2) should double coordinates."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"pt": [{"x": 10.0, "y": 20.0}]},
             schema={"pt": POINT_SCHEMA},
         )
-        result = df.with_columns(scaled=pl.col("pt").point.scale(sx=2.0, sy=2.0))
+        result = lf.with_columns(
+            scaled=pl.col("pt").point.scale(sx=2.0, sy=2.0)
+        ).collect()
         p = result["scaled"][0]
         assert p["x"] == pytest.approx(20.0)
         assert p["y"] == pytest.approx(40.0)
 
     def test_scale_identity(self) -> None:
         """scale(sx=1, sy=1) should be identity."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"pt": [{"x": 10.0, "y": 20.0}]},
             schema={"pt": POINT_SCHEMA},
         )
-        result = df.with_columns(scaled=pl.col("pt").point.scale(sx=1.0, sy=1.0))
+        result = lf.with_columns(
+            scaled=pl.col("pt").point.scale(sx=1.0, sy=1.0)
+        ).collect()
         p = result["scaled"][0]
         assert p["x"] == pytest.approx(10.0)
         assert p["y"] == pytest.approx(20.0)
 
     def test_scale_asymmetric(self) -> None:
         """scale(sx=0.5, sy=3.0) should scale axes independently."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"pt": [{"x": 100.0, "y": 10.0}]},
             schema={"pt": POINT_SCHEMA},
         )
-        result = df.with_columns(scaled=pl.col("pt").point.scale(sx=0.5, sy=3.0))
+        result = lf.with_columns(
+            scaled=pl.col("pt").point.scale(sx=0.5, sy=3.0)
+        ).collect()
         p = result["scaled"][0]
         assert p["x"] == pytest.approx(50.0)
         assert p["y"] == pytest.approx(30.0)
@@ -243,28 +259,28 @@ class TestPointNormalizeRoundTrip:
 
     def test_round_trip(self) -> None:
         """normalize then to_absolute should recover original point."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"pt": [{"x": 50.0, "y": 75.0}]},
             schema={"pt": POINT_SCHEMA},
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             restored=pl.col("pt")
             .point.normalize(width=200, height=300)
             .point.to_absolute(width=200, height=300)
-        )
+        ).collect()
         p = result["restored"][0]
         assert p["x"] == pytest.approx(50.0, abs=0.1)
         assert p["y"] == pytest.approx(75.0, abs=0.1)
 
     def test_normalize_scales_to_unit(self) -> None:
         """After normalize, coordinates should be in [0, 1]."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"pt": [{"x": 50.0, "y": 75.0}]},
             schema={"pt": POINT_SCHEMA},
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             normed=pl.col("pt").point.normalize(width=100, height=150)
-        )
+        ).collect()
         p = result["normed"][0]
         assert 0.0 <= p["x"] <= 1.0
         assert 0.0 <= p["y"] <= 1.0

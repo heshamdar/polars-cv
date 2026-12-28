@@ -42,7 +42,7 @@ def _want(maps: dict[str, np.ndarray], where: str | None = None) -> pl.DataFrame
 
 
 def _long(frame: pl.DataFrame, expr: pl.Expr) -> pl.DataFrame:
-    return frame.select(expr.alias("p")).explode("p").unnest("p")
+    return frame.lazy().select(expr.alias("p")).collect().explode("p").unnest("p")
 
 
 class TestLongSink:
@@ -90,7 +90,7 @@ class TestLongSink:
         assert got.equals(_want({"v": img}))
 
     def test_an_empty_selection_is_an_empty_list_and_a_null_row_is_null(self) -> None:
-        frame = pl.DataFrame(
+        frame = pl.LazyFrame(
             {
                 "m": pl.Series(
                     "m",
@@ -104,7 +104,7 @@ class TestLongSink:
             .channel_merge(_src("m"))
             .sink("long", names=["v", "keep"], where="keep")
         )
-        got = frame.select(expr.alias("p"))["p"]
+        got = frame.select(expr.alias("p")).collect()["p"]
         assert got.to_list() == [[], None]
 
 

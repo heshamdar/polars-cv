@@ -71,14 +71,18 @@ def test_an_op_maps_a_scalar_as_a_one_value_buffer(op: str) -> None:
         assert "Shape requirement" in str(e) or "shape" in str(e).lower(), (op, e)
         return
     assert got.current_domain() == "scalar"
-    out = frame.select(v=got.sink())["v"]
+    out = frame.lazy().select(v=got.sink()).collect()["v"]
     sums = [float(np.sum(v)) for v in VALUES]
-    one = pl.DataFrame({"s": [[s] for s in sums]})
-    want = one.select(
-        v=getattr(pl.col("s").cv.pipe(Pipeline().source("list")), op)(**kwargs).sink(
-            "list"
+    one = pl.LazyFrame({"s": [[s] for s in sums]})
+    want = (
+        one.select(
+            v=getattr(pl.col("s").cv.pipe(Pipeline().source("list")), op)(
+                **kwargs
+            ).sink("list")
         )
-    )["v"].list.first()
+        .collect()["v"]
+        .list.first()
+    )
     np.testing.assert_array_equal(
         out.cast(pl.Float64).to_numpy(), want.cast(pl.Float64).to_numpy()
     )
@@ -99,7 +103,7 @@ def test_an_op_maps_a_scalar_as_a_one_value_buffer(op: str) -> None:
 )
 def test_two_scalars_combine(op: str, fn) -> None:
     a, b = _lazy("a").reduce("sum"), _lazy("b").reduce("max")
-    out = _frame().select(v=getattr(a, op)(b).sink())["v"]
+    out = _frame().lazy().select(v=getattr(a, op)(b).sink()).collect()["v"]
     want = [fn(np.sum(x), np.max(y)) for x, y in zip(VALUES, _frame()["b"].to_list())]
     np.testing.assert_array_equal(out.to_numpy(), np.asarray(want, np.float64))
 
@@ -123,7 +127,7 @@ def test_an_op_maps_an_integer_scalar_as_a_one_value_buffer(
 ) -> None:
     """In its own dtype, there and in the column: neither by way of an f64."""
     _, kwargs = OP_CASES[op]
-    frame = pl.DataFrame(
+    frame = pl.LazyFrame(
         {"a": [[v] for v in INTEGERS[dtype]]}, schema={"a": pl.List(PL_DTYPES[dtype])}
     )
     one = pl.col("a").cv.pipe(Pipeline().source("list", dtype=dtype))
@@ -131,8 +135,12 @@ def test_an_op_maps_an_integer_scalar_as_a_one_value_buffer(
         got = getattr(one.reduce("max").cast(dtype), op)(**kwargs)
     except ValueError:
         return  # Refused where it is built: the test above holds how.
-    out = frame.select(v=got.sink(opt_flags=OptFlags.none()))["v"]
-    want = frame.select(v=getattr(one, op)(**kwargs).sink("list"))["v"].list.first()
+    out = frame.select(v=got.sink(opt_flags=OptFlags.none())).collect()["v"]
+    want = (
+        frame.select(v=getattr(one, op)(**kwargs).sink("list"))
+        .collect()["v"]
+        .list.first()
+    )
     assert_series_equal(out, want, check_exact=True)
 
 
@@ -155,14 +163,14 @@ def test_a_scalar_keeps_its_dtype_from_node_to_node(name: str) -> None:
     """However the graph is cut into nodes: one fused pipeline, one with every
     pass off, and one whose cast scalar is an output of its own."""
     first, then, want = CAST_SCALARS[name]
-    frame = pl.DataFrame({"a": [[127, 200]]}, schema={"a": pl.List(pl.UInt8)})
+    frame = pl.LazyFrame({"a": [[127, 200]]}, schema={"a": pl.List(pl.UInt8)})
     image = pl.col("a").cv.pipe(Pipeline().source("list", dtype="u8"))
     cast = image.pipe(first).alias("cast")
     value = cast.pipe(then).alias("value")
     got = [
-        frame.select(o=value.sink())["o"][0],
-        frame.select(o=value.sink(opt_flags=OptFlags.none()))["o"][0],
-        frame.select(o=cast.merge_pipe(value).sink())["o"][0]["value"],
+        frame.select(o=value.sink()).collect()["o"][0],
+        frame.select(o=value.sink(opt_flags=OptFlags.none())).collect()["o"][0],
+        frame.select(o=cast.merge_pipe(value).sink()).collect()["o"][0]["value"],
     ]
     assert got == pytest.approx([want] * 3, abs=0.01)
 
@@ -179,18 +187,23 @@ def test_two_cast_scalars_combine_as_one_value_buffers(
 ) -> None:
     """In their own dtype: 127 + 200 in f64 is no u8, and was null."""
     lists = pl.List(PL_DTYPES[dtype])
-    frame = pl.DataFrame({"a": [[x]], "b": [[y]]}, schema={"a": lists, "b": lists})
+    frame = pl.LazyFrame({"a": [[x]], "b": [[y]]}, schema={"a": lists, "b": lists})
     a, b = (pl.col(c).cv.pipe(Pipeline().source("list", dtype=dtype)) for c in "ab")
     left, right = (one.reduce("max").cast(dtype) for one in (a, b))
     buffers = getattr(a, op)(b).sink("list")
     one = getattr(left, op)(right).sink()
-    row = frame.select(buffers=buffers, one=one)
+    row = frame.select(buffers=buffers, one=one).collect()
     assert row["one"].to_list() == row["buffers"][0].to_list()
 
 
 @plugin_required
 def test_a_cast_scalar_is_a_column_of_that_dtype() -> None:
-    out = _frame().select(v=_lazy("a").reduce("count").cast("u32").sink())
+    out = (
+        _frame()
+        .lazy()
+        .select(v=_lazy("a").reduce("count").cast("u32").sink())
+        .collect()
+    )
     assert out.schema["v"] == pl.UInt32
     assert out["v"].to_list() == [3, 3]
 

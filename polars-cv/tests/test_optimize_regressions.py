@@ -38,7 +38,7 @@ def _rows(
     expr: Any, sinks: Any, flags: OptFlags, frame: pl.DataFrame | None = None
 ) -> list:
     frame = _frame() if frame is None else frame
-    out = frame.select(o=expr.sink(sinks, opt_flags=flags))["o"]
+    out = frame.lazy().select(o=expr.sink(sinks, opt_flags=flags)).collect()["o"]
     return out.struct.unnest().to_dicts() if out.dtype == pl.Struct else out.to_list()
 
 
@@ -50,7 +50,7 @@ def _same_optimized(expr: Any, sinks: Any, frame: pl.DataFrame | None = None) ->
 
 def _fails(expr: Any, sinks: Any, flags: OptFlags, frame: pl.DataFrame) -> str:
     with pytest.raises(pl.exceptions.ComputeError) as raised:
-        frame.select(o=expr.sink(sinks, opt_flags=flags))
+        frame.lazy().select(o=expr.sink(sinks, opt_flags=flags)).collect()
     return str(raised.value).splitlines()[0]
 
 
@@ -156,7 +156,13 @@ def test_a_graph_changed_after_optimizing_is_optimized_again() -> None:
     graph.set_output("y", TENSOR)
     with pytest.raises(RuntimeError, match="optimization phase"):
         graph.to_expr()
-    got = _frame().select(o=graph.optimize(OptFlags.all()).to_expr())["o"].to_list()
+    got = (
+        _frame()
+        .lazy()
+        .select(o=graph.optimize(OptFlags.all()).to_expr())
+        .collect()["o"]
+        .to_list()
+    )
     assert got == _rows(y, TENSOR, OptFlags.all())
     assert got != _rows(x, TENSOR, OptFlags.all())
 
@@ -190,13 +196,24 @@ def test_a_changed_graph_has_the_nodes_optimizing_dropped() -> None:
     graph.set_multi_output({"x": TENSOR, "y": TENSOR})
     with pytest.raises(RuntimeError, match="optimization phase"):
         graph.to_expr()
-    got = _frame().select(o=graph.optimize(OptFlags.all()).to_expr())["o"]
+    got = (
+        _frame()
+        .lazy()
+        .select(o=graph.optimize(OptFlags.all()).to_expr())
+        .collect()["o"]
+    )
     both = x.merge_pipe(y)
     assert got.struct.unnest().to_dicts() == _rows(
         both, {"x": TENSOR, "y": TENSOR}, OptFlags.all()
     )
     graph.set_output("y", TENSOR)
-    got = _frame().select(o=graph.optimize(OptFlags.none()).to_expr())["o"].to_list()
+    got = (
+        _frame()
+        .lazy()
+        .select(o=graph.optimize(OptFlags.none()).to_expr())
+        .collect()["o"]
+        .to_list()
+    )
     assert got == _rows(y, TENSOR, OptFlags.none())
 
 

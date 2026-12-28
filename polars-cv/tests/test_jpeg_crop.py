@@ -89,7 +89,7 @@ def _window(rng: np.random.Generator, op: str, h: int, w: int) -> dict[str, int]
 
 def _outcomes(frame: pl.DataFrame, expr: pl.Expr) -> list[np.ndarray | str]:
     """Each row's array, or why it has none."""
-    out = frame.select(o=expr)["o"].to_list()
+    out = frame.lazy().select(o=expr).collect()["o"].to_list()
     return [
         row["_error"].split("(row")[0]
         if row["_error"] is not None
@@ -105,8 +105,10 @@ def _run(
     image = Pipeline().source("image_bytes", **source)
     direct = getattr(image, op)(**window).on_error("null_with_message")
     # The full decode, a null where it fails.
-    whole = frame.with_columns(
-        img=pl.col("img").cv.pipe(image.on_error("null")).sink("blob")
+    whole = (
+        frame.lazy()
+        .with_columns(img=pl.col("img").cv.pipe(image.on_error("null")).sink("blob"))
+        .collect()
     )
     after = getattr(Pipeline().source("blob"), op)(**window)
     after = after.on_error("null_with_message")
@@ -220,13 +222,18 @@ def test_a_null_parameter_ends_the_row_after_its_decode() -> None:
     frame = pl.DataFrame({"img": [data, data, data[:30]], "top": [5, None, None]})
     pipe = Pipeline().source("image_bytes").crop(top=pl.col("top"), height=20)
     nulls = pipe.on_null_param("null").on_error("null_with_message")
-    out = frame.select(o=pl.col("img").cv.pipe(nulls).sink("tensor"))["o"].to_list()
+    out = (
+        frame.lazy()
+        .select(o=pl.col("img").cv.pipe(nulls).sink("tensor"))
+        .collect()["o"]
+        .to_list()
+    )
     assert out[0]["_output"]["shape"] == [20, 100, 3]
     assert out[1] == {"_output": None, "_error": None}
     assert "Decode error" in out[2]["_error"]
     raises = pl.col("img").cv.pipe(pipe).sink("tensor")
     with pytest.raises(pl.exceptions.ComputeError, match="'top'.*null"):
-        frame[1:2].select(raises)
+        frame[1:2].lazy().select(raises).collect()
 
 
 def test_crops_that_share_a_decode() -> None:
@@ -234,7 +241,7 @@ def test_crops_that_share_a_decode() -> None:
     per row, and each is placed in the part that holds them all."""
     rng = np.random.default_rng(8)
     images = [_jpeg(rng, 180, 240, **_kind(rng)) for _ in range(10)]
-    frame = pl.DataFrame({"img": images, "top": rng.integers(0, 100, 10)})
+    frame = pl.LazyFrame({"img": images, "top": rng.integers(0, 100, 10)})
     windows: list[tuple[str, dict[str, Any]]] = [
         ("crop", {"top": 40, "left": 150, "height": 30, "width": 60}),
         ("crop_clip", {"top": pl.col("top"), "left": 20, "height": 70, "width": 41}),
@@ -251,9 +258,18 @@ def test_crops_that_share_a_decode() -> None:
 
     whole = frame.with_columns(
         img=pl.col("img").cv.pipe(Pipeline().source("image_bytes")).sink("blob")
+    ).collect()
+    got = (
+        frame.select(o=branches(Pipeline().source("image_bytes")))
+        .collect()["o"]
+        .to_list()
     )
-    got = frame.select(o=branches(Pipeline().source("image_bytes")))["o"].to_list()
-    want = whole.select(o=branches(Pipeline().source("blob")))["o"].to_list()
+    want = (
+        whole.lazy()
+        .select(o=branches(Pipeline().source("blob")))
+        .collect()["o"]
+        .to_list()
+    )
     for g, w in zip(got, want):
         for name in w:
             assert np.array_equal(

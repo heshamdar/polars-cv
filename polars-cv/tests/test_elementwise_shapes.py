@@ -34,7 +34,9 @@ def _sized(*dims: int) -> Pipeline:
 
 
 def _run(df: pl.DataFrame, expr) -> list[np.ndarray]:
-    return numpy_from_column(df.select(expr.sink("tensor")).to_series(), copy=True)
+    return numpy_from_column(
+        df.lazy().select(expr.sink("tensor")).collect().to_series(), copy=True
+    )
 
 
 @plugin_required
@@ -62,7 +64,7 @@ class TestShapesMustMatch:
         np.testing.assert_array_equal(out, a * 3)
 
     def test_a_per_row_mismatch_fails_only_its_row(self) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": [make_image_png(4, 5, 3, seed=1), make_image_png(4, 5, 3, seed=2)],
                 "b": [make_image_png(4, 5, 3, seed=3), make_image_png(6, 5, 3, seed=4)],
@@ -70,11 +72,11 @@ class TestShapesMustMatch:
         )
         a = pl.col("a").cv.pipe(Pipeline().source("image_bytes").on_error("null"))
         b = pl.col("b").cv.pipe(Pipeline().source("image_bytes"))
-        out = df.select(a.add(b).sink("tensor")).to_series()
+        out = lf.select(a.add(b).sink("tensor")).collect().to_series()
         assert out.is_null().to_list() == [False, True]
         with pytest.raises(Exception, match=r"same shape"):
             plain = pl.col("a").cv.pipe(Pipeline().source("image_bytes"))
-            df.select(plain.add(b).sink("tensor"))
+            lf.select(plain.add(b).sink("tensor")).collect()
 
 
 @plugin_required

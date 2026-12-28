@@ -104,14 +104,14 @@ class TestPluginKwargsRejectUnknownFields:
     def _call(function_name: str, kwargs: dict[str, object]) -> None:
         from polars_cv import _plugin
 
-        df = pl.DataFrame({"x": ["ignored"]})
-        df.select(
+        lf = pl.LazyFrame({"x": ["ignored"]})
+        lf.select(
             _plugin.call(
                 function_name,
                 args=[pl.col("x")],
                 kwargs=kwargs,
             )
-        )
+        ).collect()
 
     @pytest.mark.parametrize("function_name", sorted(_ENTRY_POINTS))
     def test_an_undeclared_kwarg_is_rejected(self, function_name: str) -> None:

@@ -104,8 +104,8 @@ def _assert_matches_per_row_literals(
 
 def _run(pipe: Pipeline, sink: str | None, image_bytes: bytes) -> pl.Series:
     """Execute a one-row pipeline and return the output column."""
-    df = pl.DataFrame({"image": [image_bytes]})
-    out = df.with_columns(result=pl.col("image").cv.pipe(pipe).sink(sink))
+    lf = pl.LazyFrame({"image": [image_bytes]})
+    out = lf.with_columns(result=pl.col("image").cv.pipe(pipe).sink(sink)).collect()
     series = out["result"]
     assert series.null_count() == 0, f"{sink} sink produced null output"
     return series
@@ -268,13 +268,13 @@ class TestFillRangeParamsAcceptExpressions:
         return create_test_png(16, 12)
 
     def test_rotate_border_value_accepts_expr(self, image_bytes: bytes) -> None:
-        df = pl.DataFrame({"image": [image_bytes], "bg": [128.0]})
+        lf = pl.LazyFrame({"image": [image_bytes], "bg": [128.0]})
         pipe = Pipeline().source("image_bytes").rotate(30, border_value=pl.col("bg"))
-        out = df.with_columns(r=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(r=pl.col("image").cv.pipe(pipe).sink("tensor")).collect()
         assert out["r"].null_count() == 0
 
     def test_warp_affine_border_value_accepts_expr(self, image_bytes: bytes) -> None:
-        df = pl.DataFrame({"image": [image_bytes], "bg": [64.0]})
+        lf = pl.LazyFrame({"image": [image_bytes], "bg": [64.0]})
         pipe = (
             Pipeline()
             .source("image_bytes")
@@ -284,22 +284,22 @@ class TestFillRangeParamsAcceptExpressions:
                 border_value=pl.col("bg"),
             )
         )
-        out = df.with_columns(r=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(r=pl.col("image").cv.pipe(pipe).sink("tensor")).collect()
         assert out["r"].null_count() == 0
 
     def test_histogram_range_accepts_expr(self, image_bytes: bytes) -> None:
-        df = pl.DataFrame({"image": [image_bytes], "lo": [0.0], "hi": [255.0]})
+        lf = pl.LazyFrame({"image": [image_bytes], "lo": [0.0], "hi": [255.0]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .grayscale()
             .histogram(bins=8, range=(pl.col("lo"), pl.col("hi")), output="counts")
         )
-        out = df.with_columns(r=pl.col("image").cv.pipe(pipe).sink())
+        out = lf.with_columns(r=pl.col("image").cv.pipe(pipe).sink()).collect()
         assert out["r"].null_count() == 0
 
     def test_extract_contours_min_area_accepts_expr(self, image_bytes: bytes) -> None:
-        df = pl.DataFrame({"image": [image_bytes], "area": [1.0]})
+        lf = pl.LazyFrame({"image": [image_bytes], "area": [1.0]})
         pipe = (
             Pipeline()
             .source("image_bytes")
@@ -307,7 +307,7 @@ class TestFillRangeParamsAcceptExpressions:
             .threshold(128)
             .extract_contours(min_area=pl.col("area"))
         )
-        out = df.with_columns(r=pl.col("image").cv.pipe(pipe).sink())
+        out = lf.with_columns(r=pl.col("image").cv.pipe(pipe).sink()).collect()
         # Contour extraction may legitimately yield empty rows; just assert the
         # expression-backed threshold executed without error.
         assert out.height == 1
@@ -522,25 +522,25 @@ class TestEnumParamsAcceptExpressions:
 
     def test_unknown_enum_value_errors_at_execution(self, image_bytes: bytes) -> None:
         """A per-row enum cannot be validated at build time, so Rust does it."""
-        df = pl.DataFrame({"image": [image_bytes], "f": ["not-a-filter"]})
+        lf = pl.LazyFrame({"image": [image_bytes], "f": ["not-a-filter"]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .resize(height=8, width=8, filter=pl.col("f"))
         )
         with pytest.raises(Exception, match='unknown FilterType "not-a-filter"'):
-            df.with_columns(r=pl.col("image").cv.pipe(pipe).sink("tensor"))
+            lf.with_columns(r=pl.col("image").cv.pipe(pipe).sink("tensor")).collect()
 
     def test_wrong_dtype_for_enum_param_errors(self, image_bytes: bytes) -> None:
         """An integer column routed to an enum param must not silently default."""
-        df = pl.DataFrame({"image": [image_bytes], "f": [3]})
+        lf = pl.LazyFrame({"image": [image_bytes], "f": [3]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .resize(height=8, width=8, filter=pl.col("f"))
         )
         with pytest.raises(Exception, match="String column"):
-            df.with_columns(r=pl.col("image").cv.pipe(pipe).sink("tensor"))
+            lf.with_columns(r=pl.col("image").cv.pipe(pipe).sink("tensor")).collect()
 
     def test_literal_enum_still_validated_at_build_time(self) -> None:
         with pytest.raises(ValueError, match='unknown FilterType "bogus"'):
@@ -556,32 +556,32 @@ class TestLetterboxFilterExposed:
         return _patterned_png()
 
     def test_filter_changes_output(self, image_bytes: bytes) -> None:
-        df = pl.DataFrame({"image": [image_bytes]})
+        lf = pl.LazyFrame({"image": [image_bytes]})
         near = (
             Pipeline()
             .source("image_bytes")
             .letterbox(height=32, width=32, filter="nearest")
         )
         lanc = Pipeline().source("image_bytes").letterbox(height=32, width=32)
-        out = df.with_columns(
+        out = lf.with_columns(
             a=pl.col("image").cv.pipe(near).sink("tensor"),
             b=pl.col("image").cv.pipe(lanc).sink("tensor"),
-        )
+        ).collect()
         assert out["a"].to_list() != out["b"].to_list()
 
     def test_default_filter_is_lanczos3(self, image_bytes: bytes) -> None:
         """The historical default must not change now that it is exposed."""
-        df = pl.DataFrame({"image": [image_bytes]})
+        lf = pl.LazyFrame({"image": [image_bytes]})
         default = Pipeline().source("image_bytes").letterbox(height=32, width=32)
         explicit = (
             Pipeline()
             .source("image_bytes")
             .letterbox(height=32, width=32, filter="lanczos3")
         )
-        out = df.with_columns(
+        out = lf.with_columns(
             a=pl.col("image").cv.pipe(default).sink("tensor"),
             b=pl.col("image").cv.pipe(explicit).sink("tensor"),
-        )
+        ).collect()
         assert out["a"].to_list() == out["b"].to_list()
 
 
@@ -594,19 +594,19 @@ class TestRotateAndScaleAcceptsExpressions:
         return _patterned_png(16, 16)
 
     def test_angle_accepts_expr(self, image_bytes: bytes) -> None:
-        df = pl.DataFrame({"image": [image_bytes, image_bytes], "a": [0.0, 90.0]})
+        lf = pl.LazyFrame({"image": [image_bytes, image_bytes], "a": [0.0, 90.0]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .rotate_and_scale(angle=pl.col("a"), center=(8, 8), output_size=(16, 16))
         )
-        out = df.with_columns(r=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(r=pl.col("image").cv.pipe(pipe).sink("tensor")).collect()
         values = out["r"].to_list()
         assert values[0] != values[1]
 
     def test_literal_path_matches_expression_path(self, image_bytes: bytes) -> None:
         """The float and expression paths compute the same matrix."""
-        df = pl.DataFrame({"image": [image_bytes], "a": [30.0]})
+        lf = pl.LazyFrame({"image": [image_bytes], "a": [30.0]})
         lit = (
             Pipeline()
             .source("image_bytes")
@@ -617,10 +617,10 @@ class TestRotateAndScaleAcceptsExpressions:
             .source("image_bytes")
             .rotate_and_scale(angle=pl.col("a"), center=(8, 8), output_size=(16, 16))
         )
-        out = df.with_columns(
+        out = lf.with_columns(
             a=pl.col("image").cv.pipe(lit).sink("tensor"),
             b=pl.col("image").cv.pipe(dyn).sink("tensor"),
-        )
+        ).collect()
         assert out["a"].to_list() == out["b"].to_list()
 
 
@@ -639,13 +639,13 @@ class TestContourSourceFillAcceptsExpressions:
             "holes": [],
             "is_closed": True,
         }
-        df = pl.DataFrame({"c": [square, square], "fv": [100, 200]})
+        lf = pl.LazyFrame({"c": [square, square], "fv": [100, 200]})
         pipe = (
             Pipeline()
             .source("contour")
             .rasterize(width=10, height=10, fill_value=pl.col("fv"))
         )
-        out = df.with_columns(r=pl.col("c").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(r=pl.col("c").cv.pipe(pipe).sink("tensor")).collect()
         values = out["r"].to_list()
         assert values[0] != values[1]
 
@@ -685,7 +685,7 @@ class TestFlagParamsAcceptExpressions:
         builder emits an expression and execution resolves it without error —
         the combination that used to raise `TypeError` at build time.
         """
-        df = pl.DataFrame({"image": [image_bytes, image_bytes], "s": [True, False]})
+        lf = pl.LazyFrame({"image": [image_bytes, image_bytes], "s": [True, False]})
         pipe = (
             Pipeline()
             .source("image_bytes")
@@ -695,18 +695,20 @@ class TestFlagParamsAcceptExpressions:
             .area(signed=pl.col("s"))
         )
         assert ops_of(pipe)[-1].params["signed"] == EXPR
-        out = df.with_columns(r=pl.col("image").cv.pipe(pipe).sink())
+        out = lf.with_columns(r=pl.col("image").cv.pipe(pipe).sink()).collect()
         assert out.height == 2
 
     def test_apply_mask_invert_accepts_expr(self, image_bytes: bytes) -> None:
-        df = pl.DataFrame({"image": [image_bytes, image_bytes], "inv": [True, False]})
+        lf = pl.LazyFrame({"image": [image_bytes, image_bytes], "inv": [True, False]})
         img = pl.col("image").cv.pipe(Pipeline().source("image_bytes").grayscale())
         mask = pl.col("image").cv.pipe(
             Pipeline().source("image_bytes").grayscale().threshold(128)
         )
-        out = df.with_columns(
-            r=img.apply_mask(mask, invert=pl.col("inv")).sink("tensor")
-        )["r"].to_list()
+        out = (
+            lf.with_columns(r=img.apply_mask(mask, invert=pl.col("inv")).sink("tensor"))
+            .collect()["r"]
+            .to_list()
+        )
         assert out[0] != out[1], "invert did not vary per row"
 
 
@@ -728,31 +730,49 @@ class TestExtractContoursAndLabelReduceEnums:
         )
 
     def test_extract_contours_mode_accepts_expr(self, image_bytes: bytes) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"image": [image_bytes, image_bytes], "m": ["external", "all"]}
         )
-        dynamic = df.with_columns(
-            r=pl.col("image").cv.pipe(self._contours(pl.col("m"), "simple")).sink()
-        )["r"].to_list()
+        dynamic = (
+            lf.with_columns(
+                r=pl.col("image").cv.pipe(self._contours(pl.col("m"), "simple")).sink()
+            )
+            .collect()["r"]
+            .to_list()
+        )
         for i, mode in enumerate(["external", "all"]):
-            one = pl.DataFrame({"image": [image_bytes]})
-            expected = one.with_columns(
-                r=pl.col("image").cv.pipe(self._contours(mode, "simple")).sink()
-            )["r"].to_list()[0]
+            one = pl.LazyFrame({"image": [image_bytes]})
+            expected = (
+                one.with_columns(
+                    r=pl.col("image").cv.pipe(self._contours(mode, "simple")).sink()
+                )
+                .collect()["r"]
+                .to_list()[0]
+            )
             assert dynamic[i] == expected, f"row {i} (mode={mode}) mismatched"
 
     def test_extract_contours_method_accepts_expr(self, image_bytes: bytes) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"image": [image_bytes, image_bytes], "m": ["none", "simple"]}
         )
-        dynamic = df.with_columns(
-            r=pl.col("image").cv.pipe(self._contours("external", pl.col("m"))).sink()
-        )["r"].to_list()
+        dynamic = (
+            lf.with_columns(
+                r=pl.col("image")
+                .cv.pipe(self._contours("external", pl.col("m")))
+                .sink()
+            )
+            .collect()["r"]
+            .to_list()
+        )
         for i, method in enumerate(["none", "simple"]):
-            one = pl.DataFrame({"image": [image_bytes]})
-            expected = one.with_columns(
-                r=pl.col("image").cv.pipe(self._contours("external", method)).sink()
-            )["r"].to_list()[0]
+            one = pl.LazyFrame({"image": [image_bytes]})
+            expected = (
+                one.with_columns(
+                    r=pl.col("image").cv.pipe(self._contours("external", method)).sink()
+                )
+                .collect()["r"]
+                .to_list()[0]
+            )
             assert dynamic[i] == expected, f"row {i} (method={method}) mismatched"
 
     def test_pipeline_label_reduce_enums_accept_expr(self, image_bytes: bytes) -> None:
@@ -763,7 +783,7 @@ class TestExtractContoursAndLabelReduceEnums:
             .threshold(128)
             .extract_contours()
         )
-        df = pl.DataFrame({"image": [image_bytes, image_bytes], "r": ["max", "mean"]})
+        lf = pl.LazyFrame({"image": [image_bytes, image_bytes], "r": ["max", "mean"]})
 
         def build(reduction: object) -> pl.Expr:
             pipe = (
@@ -777,10 +797,12 @@ class TestExtractContoursAndLabelReduceEnums:
             )
             return pl.col("image").cv.pipe(pipe).sink()
 
-        dynamic = df.with_columns(out=build(pl.col("r")))["out"].to_list()
+        dynamic = lf.with_columns(out=build(pl.col("r"))).collect()["out"].to_list()
         for i, reduction in enumerate(["max", "mean"]):
-            one = pl.DataFrame({"image": [image_bytes]})
-            expected = one.with_columns(out=build(reduction))["out"].to_list()[0]
+            one = pl.LazyFrame({"image": [image_bytes]})
+            expected = (
+                one.with_columns(out=build(reduction)).collect()["out"].to_list()[0]
+            )
             assert dynamic[i] == expected, f"row {i} (reduction={reduction}) mismatched"
 
     def test_contour_namespace_label_reduce_enums_accept_expr(
@@ -803,18 +825,25 @@ class TestExtractContoursAndLabelReduceEnums:
             .cv.pipe(Pipeline().source("image_bytes", dtype="u8").grayscale())
             .sink("list")
         )
-        df = pl.DataFrame({"image": [image_bytes, image_bytes], "r": ["max", "mean"]})
-        base = df.with_columns(c=cset, i=img)
+        lf = pl.LazyFrame({"image": [image_bytes, image_bytes], "r": ["max", "mean"]})
+        base = lf.with_columns(c=cset, i=img).collect()
 
-        dynamic = base.with_columns(
-            s=pl.col("c").contour.label_reduce(pl.col("i"), reduction=pl.col("r"))
-        )["s"].to_list()
+        dynamic = (
+            base.lazy()
+            .with_columns(
+                s=pl.col("c").contour.label_reduce(pl.col("i"), reduction=pl.col("r"))
+            )
+            .collect()["s"]
+            .to_list()
+        )
         for i, reduction in enumerate(["max", "mean"]):
             expected = (
                 base[i]
+                .lazy()
                 .with_columns(
                     s=pl.col("c").contour.label_reduce(pl.col("i"), reduction=reduction)
-                )["s"]
+                )
+                .collect()["s"]
                 .to_list()[0]
             )
             assert dynamic[i] == expected, f"row {i} (reduction={reduction}) mismatched"
@@ -855,20 +884,24 @@ class TestInputSlotsAreValidated:
         )
 
     def test_unclaimed_extra_input_is_rejected(self) -> None:
-        df = pl.DataFrame({"c": [self.SQUARE], "w": [10.0]})
+        lf = pl.LazyFrame({"c": [self.SQUARE], "w": [10.0]})
         with pytest.raises(Exception, match="exactly once"):
-            df.with_columns(n=self._call({}, [pl.col("w")]))
+            lf.with_columns(n=self._call({}, [pl.col("w")])).collect()
 
     def test_out_of_range_slot_is_rejected(self) -> None:
-        df = pl.DataFrame({"c": [self.SQUARE], "w": [10.0]})
+        lf = pl.LazyFrame({"c": [self.SQUARE], "w": [10.0]})
         with pytest.raises(Exception, match="'width' reads input 7"):
-            df.with_columns(n=self._call({"width": {"$slot": 7}}, [pl.col("w")]))
+            lf.with_columns(
+                n=self._call({"width": {"$slot": 7}}, [pl.col("w")])
+            ).collect()
 
     def test_the_name_keyed_slot_map_is_refused(self) -> None:
         """`input_slots` was the name→index map the typed kwargs replaced."""
-        df = pl.DataFrame({"c": [self.SQUARE], "w": [10.0]})
+        lf = pl.LazyFrame({"c": [self.SQUARE], "w": [10.0]})
         with pytest.raises(Exception, match="input_slots"):
-            df.with_columns(n=self._call({"input_slots": {"width": 1}}, [pl.col("w")]))
+            lf.with_columns(
+                n=self._call({"input_slots": {"width": 1}}, [pl.col("w")])
+            ).collect()
 
 
 def test_label_reduce_contours_must_be_an_expression() -> None:

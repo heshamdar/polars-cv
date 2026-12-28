@@ -414,7 +414,13 @@ def test_a_runtime_vector_reduces(reducer: str) -> None:
 def test_a_runtime_vector_reduces_to_the_right_value() -> None:
     """Plan/exec parity is not enough — check the arithmetic reaches the op."""
     pipe = _base().extract_shape().reduce("sum")
-    got = _df().select(r=pl.col("img").cv.pipe(pipe).sink())["r"].to_list()
+    got = (
+        _df()
+        .lazy()
+        .select(r=pl.col("img").cv.pipe(pipe).sink())
+        .collect()["r"]
+        .to_list()
+    )
     assert got == [float(H + W + 3)] * _df().height, (
         f"expected the shape triple to sum to {H + W + 3}, got {got}"
     )

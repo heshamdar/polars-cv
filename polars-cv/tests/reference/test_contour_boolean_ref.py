@@ -69,22 +69,28 @@ def _src(column: str):
 def _lazy(a: list, b: list, op: str) -> list[dict]:
     """``a op b`` through the pipeline op."""
     expr = getattr(_src("a"), op)(_src("b")).sink()
-    return _frame(a, b).select(expr).to_series().to_list()[0]
+    return _frame(a, b).lazy().select(expr).collect().to_series().to_list()[0]
 
 
 def _accessor(a: list, b: list, op: str) -> list[dict]:
     """``a op b`` through the ``.contour`` accessor."""
-    out = _frame(a, b).select(getattr(pl.col("a").contour, op)(pl.col("b"))).item()
+    out = (
+        _frame(a, b)
+        .lazy()
+        .select(getattr(pl.col("a").contour, op)(pl.col("b")))
+        .collect()
+        .item()
+    )
     return out.to_list()
 
 
 def _mask(contours: list, w: int = 44, h: int = 44) -> np.ndarray:
-    df = pl.DataFrame({"c": [contours]}, schema={"c": CONTOUR_SET_SCHEMA})
-    out = df.select(
+    lf = pl.LazyFrame({"c": [contours]}, schema={"c": CONTOUR_SET_SCHEMA})
+    out = lf.select(
         pl.col("c")
         .cv.pipe(Pipeline().source("contour").rasterize(width=w, height=h))
         .sink("tensor")
-    )
+    ).collect()
     (mask,) = numpy_from_column(out.to_series(), copy=True)
     return mask[:, :, 0] > 0
 
@@ -92,9 +98,9 @@ def _mask(contours: list, w: int = 44, h: int = 44) -> np.ndarray:
 def _area(contours: list) -> float:
     if not contours:
         return 0.0
-    df = pl.DataFrame({"c": [contours]}, schema={"c": CONTOUR_SET_SCHEMA})
+    lf = pl.LazyFrame({"c": [contours]}, schema={"c": CONTOUR_SET_SCHEMA})
     pipe = Pipeline().source("contour").area()
-    return float(sum(df.select(pl.col("c").cv.pipe(pipe).sink()).item()))
+    return float(sum(lf.select(pl.col("c").cv.pipe(pipe).sink()).collect().item()))
 
 
 def _random_rects(rng, k: int) -> list[dict]:
@@ -188,10 +194,10 @@ def test_inclusion_exclusion(seed: int) -> None:
 def test_intersection_over_union_is_iou(seed: int) -> None:
     rng = np.random.default_rng(seed + 20)
     a, b = _region(_star(rng, 15.0, 15.0, 10.0)), _region(_star(rng, 18.0, 17.0, 10.0))
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"a": [a], "b": [b]}, schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA}
     )
-    iou = df.select(pl.col("a").contour.iou(pl.col("b"))).item()
+    iou = lf.select(pl.col("a").contour.iou(pl.col("b"))).collect().item()
     ratio = _area(_lazy([a], [b], "intersection")) / _area(_lazy([a], [b], "union"))
     assert ratio == pytest.approx(iou, rel=REL)
 
@@ -315,11 +321,11 @@ def test_the_accessor_is_the_pipeline_op(op: str) -> None:
     tolerance="exact",
 )
 def test_single_contour_columns_give_a_set() -> None:
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"a": [SQUARE], "b": [_region(_rect(20, 0, 30, 10))]},
         schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
     )
-    out = df.select(pl.col("a").contour.union(pl.col("b")))
+    out = lf.select(pl.col("a").contour.union(pl.col("b"))).collect()
     assert out.schema["a"] == CONTOUR_SET_SCHEMA
     assert len(out.item()) == 2
 
@@ -330,11 +336,11 @@ def test_single_contour_columns_give_a_set() -> None:
     tolerance="exact",
 )
 def test_a_null_side_nulls_the_row() -> None:
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"a": [[SQUARE], None, [SQUARE]], "b": [[SQUARE], [SQUARE], None]},
         schema={"a": CONTOUR_SET_SCHEMA, "b": CONTOUR_SET_SCHEMA},
     )
-    out = df.select(pl.col("a").contour.intersection(pl.col("b"))).to_series()
+    out = lf.select(pl.col("a").contour.intersection(pl.col("b"))).collect().to_series()
     assert out.null_count() == 2 and out[0] is not None
 
 
@@ -346,7 +352,9 @@ def test_a_null_side_nulls_the_row() -> None:
 def test_the_result_chains_into_contour_ops() -> None:
     expr = _src("a").difference(_src("b")).area().sink()
     a, b = [_region(_rect(0, 0, 10, 10))], [_region(_rect(5, 0, 15, 10))]
-    assert _frame(a, b).select(expr).item().to_list() == pytest.approx([50.0])
+    assert _frame(a, b).lazy().select(expr).collect().item().to_list() == pytest.approx(
+        [50.0]
+    )
 
 
 @pytest.mark.parity(

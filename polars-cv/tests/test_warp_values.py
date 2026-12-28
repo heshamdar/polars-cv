@@ -24,9 +24,9 @@ pytestmark = plugin_required
 @pytest.mark.parametrize("angle", [0.0, 360.0, -360.0])
 def test_rotate_zero_leaves_every_value_where_it_was(angle: float) -> None:
     row = [[1.0, 2.0, 3.0], [4.0, float("nan"), 6.0], [7.0, 8.0, float("inf")]]
-    df = pl.DataFrame({"a": [row]}, schema={"a": pl.List(pl.List(pl.Float32))})
+    lf = pl.LazyFrame({"a": [row]}, schema={"a": pl.List(pl.List(pl.Float32))})
     pipe = Pipeline().source("list", dtype="f32").rotate(angle)
-    out = df.select(pl.col("a").cv.pipe(pipe).sink("list"))["a"][0].to_list()
+    out = lf.select(pl.col("a").cv.pipe(pipe).sink("list")).collect()["a"][0].to_list()
     flat_in = [v for r in row for v in r]
     flat_out = [v for r in out for v in r]
     assert [math.isnan(v) for v in flat_out] == [math.isnan(v) for v in flat_in]
@@ -42,14 +42,14 @@ def test_rotate_zero_leaves_every_value_where_it_was(angle: float) -> None:
 def test_a_warped_64_bit_maximum_stays_the_maximum(
     dtype: pl.DataType, name: str, top: int
 ) -> None:
-    df = pl.DataFrame({"a": [[[top] * 4] * 4]}, schema={"a": pl.List(pl.List(dtype))})
+    lf = pl.LazyFrame({"a": [[[top] * 4] * 4]}, schema={"a": pl.List(pl.List(dtype))})
     # A mirror: every source coordinate is an exact pixel centre.
     pipe = (
         Pipeline()
         .source("list", dtype=name)
         .warp_affine(matrix=[-1.0, 0.0, 3.0, 0.0, 1.0, 0.0], output_size=[4, 4])
     )
-    out = df.select(pl.col("a").cv.pipe(pipe).sink("list"))["a"][0].to_list()
+    out = lf.select(pl.col("a").cv.pipe(pipe).sink("list")).collect()["a"][0].to_list()
     assert out == [[top] * 4] * 4
 
 
@@ -71,7 +71,7 @@ def test_the_border_fill_is_stored_like_every_other_pixel(
     # stored by the conversion rule, rounded and saturated for an integer
     # dtype, as blended pixels are; it was truncated (7.5 -> 7) and an
     # out-of-range border became 0.
-    df = pl.DataFrame({"a": [[[1] * 2] * 2]}, schema={"a": pl.List(pl.List(dtype))})
+    lf = pl.LazyFrame({"a": [[[1] * 2] * 2]}, schema={"a": pl.List(pl.List(dtype))})
     pipe = (
         Pipeline()
         .source("list", dtype=name)
@@ -81,5 +81,5 @@ def test_the_border_fill_is_stored_like_every_other_pixel(
             border_value=border,
         )
     )
-    out = df.select(pl.col("a").cv.pipe(pipe).sink("list"))["a"][0].to_list()
+    out = lf.select(pl.col("a").cv.pipe(pipe).sink("list")).collect()["a"][0].to_list()
     assert out == [[fill] * 2] * 3

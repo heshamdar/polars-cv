@@ -55,11 +55,11 @@ class TestLiteralPipelineCorrectness:
         pipe = Pipeline().source("image_bytes").resize(height=50, width=50)
 
         png_bytes = create_test_png(100, 100)
-        df = pl.DataFrame({"images": [png_bytes]})
+        lf = pl.LazyFrame({"images": [png_bytes]})
 
-        result = df.with_columns(
+        result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("tensor")
-        )
+        ).collect()
         output_struct = result["processed"][0]
 
         # Verify dimensions using struct shape field
@@ -74,11 +74,11 @@ class TestLiteralPipelineCorrectness:
         )
 
         png_bytes = create_test_png(100, 100)
-        df = pl.DataFrame({"images": [png_bytes]})
+        lf = pl.LazyFrame({"images": [png_bytes]})
 
-        result = df.with_columns(
+        result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("tensor")
-        )
+        ).collect()
         output_struct = result["processed"][0]
 
         shape = get_shape(output_struct)
@@ -96,11 +96,11 @@ class TestLiteralPipelineCorrectness:
         )
 
         png_bytes = create_test_png(100, 100, (200, 100, 50))
-        df = pl.DataFrame({"images": [png_bytes, png_bytes, png_bytes]})
+        lf = pl.LazyFrame({"images": [png_bytes, png_bytes, png_bytes]})
 
-        result = df.with_columns(
+        result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("tensor")
-        )
+        ).collect()
 
         # All rows should produce identical output (same input, same literal pipeline)
         arr0 = numpy_from_struct(result["processed"][0])
@@ -116,11 +116,11 @@ class TestLiteralPipelineCorrectness:
 
         png_bytes = create_test_png(50, 50)
         # Create a batch of 100 identical images
-        df = pl.DataFrame({"images": [png_bytes] * 100})
+        lf = pl.LazyFrame({"images": [png_bytes] * 100})
 
-        result = df.with_columns(
+        result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("tensor")
-        )
+        ).collect()
 
         # All outputs should have same shape
         first_shape = get_shape(result["processed"][0])
@@ -142,7 +142,7 @@ class TestExpressionPipelineCorrectness:
         )
 
         png_bytes = create_test_png(100, 100)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "images": [png_bytes, png_bytes, png_bytes],
                 "h": [10, 20, 30],
@@ -150,9 +150,9 @@ class TestExpressionPipelineCorrectness:
             }
         )
 
-        result = df.with_columns(
+        result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("tensor")
-        )
+        ).collect()
 
         # Each row should have different dimensions based on h/w columns
         shape0 = get_shape(result["processed"][0])
@@ -178,7 +178,7 @@ class TestExpressionPipelineCorrectness:
         )
 
         png_bytes = create_test_png(100, 100)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "images": [png_bytes, png_bytes],
                 "t": [0, 50],
@@ -186,9 +186,9 @@ class TestExpressionPipelineCorrectness:
             }
         )
 
-        result = df.with_columns(
+        result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("tensor")
-        )
+        ).collect()
 
         # Both should produce 20x20 crops, but from different positions
         shape0 = get_shape(result["processed"][0])
@@ -211,16 +211,16 @@ class TestExpressionPipelineCorrectness:
         )
 
         png_bytes = create_test_png(100, 100)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "images": [png_bytes, png_bytes, png_bytes, png_bytes],
                 "target_size": [10, 20, 30, 40],  # Each row should have different size
             }
         )
 
-        result = df.with_columns(
+        result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("tensor")
-        )
+        ).collect()
 
         # Verify each row has the correct size - NOT all using first row's value
         for i, expected_size in enumerate([10, 20, 30, 40]):
@@ -248,16 +248,16 @@ class TestMixedLiteralExpressionPipeline:
         )
 
         png_bytes = create_test_png(100, 100)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "images": [png_bytes, png_bytes, png_bytes],
                 "w": [20, 40, 60],
             }
         )
 
-        result = df.with_columns(
+        result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("tensor")
-        )
+        ).collect()
 
         # Height should be 50 for all, width should vary
         shape0 = get_shape(result["processed"][0])
@@ -289,7 +289,7 @@ class TestMixedLiteralExpressionPipeline:
         )
 
         png_bytes = create_test_png(100, 100)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "images": [png_bytes, png_bytes],
                 "crop_t": [0, 16],
@@ -297,9 +297,9 @@ class TestMixedLiteralExpressionPipeline:
             }
         )
 
-        result = df.with_columns(
+        result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("tensor")
-        )
+        ).collect()
 
         # Both should produce 32x32 output (literal crop dimensions)
         shape0 = get_shape(result["processed"][0])

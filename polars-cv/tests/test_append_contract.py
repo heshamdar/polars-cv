@@ -418,8 +418,8 @@ def test_a_per_row_parameter_is_not_validated_as_a_placeholder() -> None:
     base = Pipeline().source("array").assert_shape(dims=[4, 4])
     pipe = base.channel_select(index=pl.col("i"))
     arr = np.arange(16, dtype=np.uint8).reshape(4, 4)
-    df = pl.DataFrame({"a": [arr.tolist()], "i": [0]})
-    out = df.select(pl.col("a").cv.pipe(pipe).sink("list").alias("o"))["o"]
+    lf = pl.LazyFrame({"a": [arr.tolist()], "i": [0]})
+    out = lf.select(pl.col("a").cv.pipe(pipe).sink("list").alias("o")).collect()["o"]
     assert out.to_list() == [arr.tolist()]
     with pytest.raises(ValueError, match="channel 1"):
         base.channel_select(index=1)

@@ -123,7 +123,7 @@ class TestMultiUpstreamWorkflows:
         img1_bytes = create_solid_image(50, 50, (100, 50, 25))
         img2_bytes = create_solid_image(50, 50, (50, 100, 75))
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img1": [img1_bytes],
                 "img2": [img2_bytes],
@@ -136,7 +136,7 @@ class TestMultiUpstreamWorkflows:
         expr1 = pl.col("img1").cv.pipe(pipe1)
         expr2 = pl.col("img2").cv.pipe(pipe2)
 
-        result = df.select(output=expr1.add(expr2).sink("tensor"))
+        result = lf.select(output=expr1.add(expr2).sink("tensor")).collect()
         output = numpy_from_struct(result.row(0)[0])
 
         assert output.shape == (50, 50, 3)
@@ -152,7 +152,7 @@ class TestMultiUpstreamWorkflows:
         gradient_bytes = create_gradient_image(50, 50, "horizontal")
         solid_bytes = create_solid_image(50, 50, (50, 50, 50))
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "gradient": [gradient_bytes],
                 "solid": [solid_bytes],
@@ -165,7 +165,7 @@ class TestMultiUpstreamWorkflows:
         expr1 = pl.col("gradient").cv.pipe(pipe1)
         expr2 = pl.col("solid").cv.pipe(pipe2)
 
-        result = df.select(output=expr1.subtract(expr2).sink("tensor"))
+        result = lf.select(output=expr1.subtract(expr2).sink("tensor")).collect()
         output = numpy_from_struct(result.row(0)[0])
 
         assert output.shape == (50, 50, 3)
@@ -181,7 +181,7 @@ class TestMultiUpstreamWorkflows:
         b_bytes = create_solid_image(40, 40, (50, 50, 50))
         c_bytes = create_solid_image(40, 40, (30, 30, 30))
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": [a_bytes],
                 "b": [b_bytes],
@@ -199,7 +199,7 @@ class TestMultiUpstreamWorkflows:
 
         # (a + b) - c: the exact result depends on arithmetic semantics
         # The key test is that chaining works without error
-        result = df.select(output=a.add(b).subtract(c).sink("tensor"))
+        result = lf.select(output=a.add(b).subtract(c).sink("tensor")).collect()
         output = numpy_from_struct(result.row(0)[0])
 
         assert output.shape == (40, 40, 3)
@@ -219,7 +219,7 @@ class TestMultiUpstreamWorkflows:
         a_bytes = create_solid_image(30, 30, (100, 100, 100))
         b_bytes = create_solid_image(30, 30, (50, 50, 50))
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": [a_bytes],
                 "b": [b_bytes],
@@ -232,9 +232,9 @@ class TestMultiUpstreamWorkflows:
         b = pl.col("b").cv.pipe(pipe)
 
         # Use 'a' in two different operations
-        result = df.select(
+        result = lf.select(
             sum_output=a.add(b).sink("tensor"),
-        )
+        ).collect()
 
         sum_out = numpy_from_struct(result.row(0)[0])
         assert sum_out.shape == (30, 30, 3)
@@ -250,7 +250,7 @@ class TestMultiUpstreamWorkflows:
         b_bytes = create_solid_image(30, 30, (3, 3, 3))
         c_bytes = create_solid_image(30, 30, (10, 10, 10))
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": [a_bytes],
                 "b": [b_bytes],
@@ -266,7 +266,7 @@ class TestMultiUpstreamWorkflows:
 
         # (a * b) + c: the exact result depends on arithmetic semantics
         # The key test is that chaining multiply->add works without error
-        result = df.select(output=a.multiply(b).add(c).sink("tensor"))
+        result = lf.select(output=a.multiply(b).add(c).sink("tensor")).collect()
         output = numpy_from_struct(result.row(0)[0])
 
         assert output.shape == (30, 30, 3)
@@ -292,7 +292,7 @@ class TestMultiUpstreamWorkflows:
         mask_img.save(mask_buf, format="PNG")
         mask_bytes = mask_buf.getvalue()
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "image": [img_bytes],
                 "mask": [mask_bytes],
@@ -305,7 +305,7 @@ class TestMultiUpstreamWorkflows:
         img = pl.col("image").cv.pipe(img_pipe)
         mask = pl.col("mask").cv.pipe(mask_pipe)
 
-        result = df.select(output=img.apply_mask(mask).sink("tensor"))
+        result = lf.select(output=img.apply_mask(mask).sink("tensor")).collect()
         output = numpy_from_struct(result.row(0)[0])
 
         assert output.shape == (50, 50, 3)
@@ -334,7 +334,7 @@ class TestMultiUpstreamWorkflows:
             ),
         ]
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img1": [r[0] for r in rows],
                 "img2": [r[1] for r in rows],
@@ -346,7 +346,7 @@ class TestMultiUpstreamWorkflows:
         expr1 = pl.col("img1").cv.pipe(pipe)
         expr2 = pl.col("img2").cv.pipe(pipe)
 
-        result = df.select(output=expr1.add(expr2).sink("tensor"))
+        result = lf.select(output=expr1.add(expr2).sink("tensor")).collect()
 
         # Verify each row
         expected_colors = [
@@ -374,13 +374,13 @@ class TestRelu:
         # So we need to cast first, apply relu, then cast back
         img_bytes = create_solid_image(20, 20, (128, 128, 128))
 
-        df = pl.DataFrame({"img": [img_bytes]})
+        lf = pl.LazyFrame({"img": [img_bytes]})
 
         # Pipeline: cast to f32, scale by -1 to make negative, relu, cast back
         # Actually for uint8, relu is a no-op. Let's test it anyway.
         pipe = Pipeline().source("image_bytes").relu()
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         output = numpy_from_struct(result.row(0)[0])
 
         assert output.shape == (20, 20, 3)

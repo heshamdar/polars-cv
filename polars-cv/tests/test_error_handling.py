@@ -34,9 +34,11 @@ class TestBatchWithValidImages:
         pipe = Pipeline().source("image_bytes").resize(height=50, width=50)
 
         png_bytes = create_test_png(100, 100)
-        df = pl.DataFrame({"images": [png_bytes]})
+        lf = pl.LazyFrame({"images": [png_bytes]})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = lf.with_columns(
+            processed=pl.col("images").cv.pipe(pipe).sink("blob")
+        ).collect()
         assert "processed" in result.columns
         assert result["processed"].dtype == pl.Binary
         assert result["processed"][0] is not None
@@ -46,9 +48,11 @@ class TestBatchWithValidImages:
         pipe = Pipeline().source("image_bytes").resize(height=32, width=32)
 
         png_bytes = create_test_png(100, 100)
-        df = pl.DataFrame({"images": [png_bytes] * 10})
+        lf = pl.LazyFrame({"images": [png_bytes] * 10})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = lf.with_columns(
+            processed=pl.col("images").cv.pipe(pipe).sink("blob")
+        ).collect()
         assert result["processed"].len() == 10
         for i in range(10):
             assert result["processed"][i] is not None
@@ -58,9 +62,11 @@ class TestBatchWithValidImages:
         pipe = Pipeline().source("image_bytes").grayscale()
 
         png_bytes = create_test_png(50, 50)
-        df = pl.DataFrame({"images": [png_bytes] * 100})
+        lf = pl.LazyFrame({"images": [png_bytes] * 100})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = lf.with_columns(
+            processed=pl.col("images").cv.pipe(pipe).sink("blob")
+        ).collect()
         assert result["processed"].len() == 100
         # Verify all results are non-null
         assert result["processed"].null_count() == 0
@@ -76,10 +82,12 @@ class TestCorruptedImageHandling:
 
         # Completely random garbage bytes
         corrupted_bytes = b"this is not a valid image at all"
-        df = pl.DataFrame({"images": [corrupted_bytes]})
+        lf = pl.LazyFrame({"images": [corrupted_bytes]})
 
         with pytest.raises(pl.exceptions.ComputeError) as exc_info:
-            df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+            lf.with_columns(
+                processed=pl.col("images").cv.pipe(pipe).sink("blob")
+            ).collect()
 
         # Verify we got a meaningful error message
         error_message = str(exc_info.value).lower()
@@ -96,10 +104,12 @@ class TestCorruptedImageHandling:
         png_bytes = create_test_png(100, 100)
         truncated = png_bytes[: len(png_bytes) // 2]  # Cut it in half
 
-        df = pl.DataFrame({"images": [truncated]})
+        lf = pl.LazyFrame({"images": [truncated]})
 
         with pytest.raises(pl.exceptions.ComputeError) as exc_info:
-            df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+            lf.with_columns(
+                processed=pl.col("images").cv.pipe(pipe).sink("blob")
+            ).collect()
 
         # Should get an error about decoding
         error_message = str(exc_info.value).lower()
@@ -111,10 +121,12 @@ class TestCorruptedImageHandling:
         """Empty bytes should produce clear error."""
         pipe = Pipeline().source("image_bytes").resize(height=50, width=50)
 
-        df = pl.DataFrame({"images": [b""]})
+        lf = pl.LazyFrame({"images": [b""]})
 
         with pytest.raises(pl.exceptions.ComputeError) as exc_info:
-            df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+            lf.with_columns(
+                processed=pl.col("images").cv.pipe(pipe).sink("blob")
+            ).collect()
 
         # Should get an error about decoding
         error_message = str(exc_info.value).lower()
@@ -133,9 +145,11 @@ class TestNullHandling:
         pipe = Pipeline().source("image_bytes").resize(height=50, width=50)
 
         png_bytes = create_test_png(100, 100)
-        df = pl.DataFrame({"images": [png_bytes, None, png_bytes]})
+        lf = pl.LazyFrame({"images": [png_bytes, None, png_bytes]})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = lf.with_columns(
+            processed=pl.col("images").cv.pipe(pipe).sink("blob")
+        ).collect()
 
         # First and last should be non-null
         assert result["processed"][0] is not None
@@ -149,7 +163,11 @@ class TestNullHandling:
 
         df = pl.DataFrame({"images": [None, None, None]}).cast({"images": pl.Binary})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = (
+            df.lazy()
+            .with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+            .collect()
+        )
 
         assert result["processed"].null_count() == 3
 
@@ -162,9 +180,11 @@ class TestNullHandling:
         pipe = Pipeline().source("image_bytes").resize(height=50, width=50)
 
         png_bytes = create_test_png(100, 100)
-        df = pl.DataFrame({"images": [None, png_bytes, png_bytes]})
+        lf = pl.LazyFrame({"images": [None, png_bytes, png_bytes]})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = lf.with_columns(
+            processed=pl.col("images").cv.pipe(pipe).sink("blob")
+        ).collect()
 
         # First should be null
         assert result["processed"][0] is None
@@ -180,9 +200,11 @@ class TestNullHandling:
         pipe = Pipeline().source("image_bytes").resize(height=50, width=50)
 
         png_bytes = create_test_png(100, 100)
-        df = pl.DataFrame({"images": [png_bytes, None, None, png_bytes]})
+        lf = pl.LazyFrame({"images": [png_bytes, None, None, png_bytes]})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = lf.with_columns(
+            processed=pl.col("images").cv.pipe(pipe).sink("blob")
+        ).collect()
 
         # First and last should be non-null
         assert result["processed"][0] is not None
@@ -199,9 +221,11 @@ class TestNullHandling:
         pipe = Pipeline().source("image_bytes").resize(height=50, width=50)
 
         png_bytes = create_test_png(100, 100)
-        df = pl.DataFrame({"images": [png_bytes, png_bytes, None]})
+        lf = pl.LazyFrame({"images": [png_bytes, png_bytes, None]})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = lf.with_columns(
+            processed=pl.col("images").cv.pipe(pipe).sink("blob")
+        ).collect()
 
         # First two should be non-null
         assert result["processed"][0] is not None
@@ -217,9 +241,11 @@ class TestNullHandling:
         pipe = Pipeline().source("image_bytes").resize(height=50, width=50)
 
         png_bytes = create_test_png(100, 100)
-        df = pl.DataFrame({"images": [png_bytes, None, png_bytes, None, png_bytes]})
+        lf = pl.LazyFrame({"images": [png_bytes, None, png_bytes, None, png_bytes]})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = lf.with_columns(
+            processed=pl.col("images").cv.pipe(pipe).sink("blob")
+        ).collect()
 
         # Odd indices (0, 2, 4) should be non-null
         assert result["processed"][0] is not None
@@ -243,9 +269,11 @@ class TestNullHandling:
         png2 = create_test_png(100, 100, (0, 255, 0))  # Green
         png3 = create_test_png(100, 100, (0, 0, 255))  # Blue
 
-        df = pl.DataFrame({"images": [png1, None, png2, None, png3]})
+        lf = pl.LazyFrame({"images": [png1, None, png2, None, png3]})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = lf.with_columns(
+            processed=pl.col("images").cv.pipe(pipe).sink("blob")
+        ).collect()
 
         # Non-null rows should be processed
         assert result["processed"][0] is not None
@@ -266,9 +294,11 @@ class TestNullHandling:
 
         # Use the SAME bytes object for all rows
         shared_png = create_test_png(100, 100)
-        df = pl.DataFrame({"images": [shared_png, None, shared_png]})
+        lf = pl.LazyFrame({"images": [shared_png, None, shared_png]})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = lf.with_columns(
+            processed=pl.col("images").cv.pipe(pipe).sink("blob")
+        ).collect()
 
         # First and last should be non-null
         assert result["processed"][0] is not None
@@ -289,9 +319,11 @@ class TestNullHandling:
         png_bytes = create_test_png(100, 100)
         # Create pattern: blob, null, blob, null, ... (50 total)
         images = [png_bytes if i % 2 == 0 else None for i in range(50)]
-        df = pl.DataFrame({"images": images})
+        lf = pl.LazyFrame({"images": images})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = lf.with_columns(
+            processed=pl.col("images").cv.pipe(pipe).sink("blob")
+        ).collect()
 
         # Check all results
         for i in range(50):
@@ -314,9 +346,11 @@ class TestNullHandling:
         )
 
         png_bytes = create_test_png(100, 100)
-        df = pl.DataFrame({"images": [png_bytes, None, png_bytes]})
+        lf = pl.LazyFrame({"images": [png_bytes, None, png_bytes]})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = lf.with_columns(
+            processed=pl.col("images").cv.pipe(pipe).sink("blob")
+        ).collect()
 
         # First and last should be non-null
         assert result["processed"][0] is not None
@@ -335,10 +369,12 @@ class TestErrorMessageQuality:
 
         # Invalid image data
         invalid_bytes = b"PNG\x00\x00\x00\x00invalid"
-        df = pl.DataFrame({"images": [invalid_bytes]})
+        lf = pl.LazyFrame({"images": [invalid_bytes]})
 
         with pytest.raises(pl.exceptions.ComputeError) as exc_info:
-            df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+            lf.with_columns(
+                processed=pl.col("images").cv.pipe(pipe).sink("blob")
+            ).collect()
 
         error_message = str(exc_info.value)
         # Error should not be completely empty or generic
@@ -356,10 +392,12 @@ class TestErrorMessageQuality:
 
         # Invalid data should fail at decode stage
         invalid_bytes = bytes([0xFF] * 50)  # Not a valid image
-        df = pl.DataFrame({"images": [invalid_bytes]})
+        lf = pl.LazyFrame({"images": [invalid_bytes]})
 
         with pytest.raises(pl.exceptions.ComputeError) as exc_info:
-            df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+            lf.with_columns(
+                processed=pl.col("images").cv.pipe(pipe).sink("blob")
+            ).collect()
 
         error_message = str(exc_info.value).lower()
         # Should mention decode or image failure

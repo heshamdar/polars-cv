@@ -55,10 +55,10 @@ class TestGrayscaleCorrectness:
         """Pure red (255,0,0) → luminance = 0.299*255 ≈ 76."""
         arr = _make_solid(10, 10, (255, 0, 0))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").grayscale()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         gray = numpy_from_struct(result.row(0)[0])
 
         expected = int(round(0.299 * 255))  # 76
@@ -70,10 +70,10 @@ class TestGrayscaleCorrectness:
         """Pure green (0,255,0) → luminance = 0.587*255 ≈ 150."""
         arr = _make_solid(10, 10, (0, 255, 0))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").grayscale()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         gray = numpy_from_struct(result.row(0)[0])
 
         expected = int(round(0.587 * 255))  # 150
@@ -83,10 +83,10 @@ class TestGrayscaleCorrectness:
         """Pure blue (0,0,255) → luminance = 0.114*255 ≈ 29."""
         arr = _make_solid(10, 10, (0, 0, 255))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").grayscale()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         gray = numpy_from_struct(result.row(0)[0])
 
         expected = int(round(0.114 * 255))  # 29
@@ -96,10 +96,10 @@ class TestGrayscaleCorrectness:
         """White (255,255,255) → luminance = 255."""
         arr = _make_solid(10, 10, (255, 255, 255))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").grayscale()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         gray = numpy_from_struct(result.row(0)[0])
 
         assert gray[0, 0, 0] == 255
@@ -117,10 +117,10 @@ class TestThresholdCorrectness:
         )
         arr = np.stack([arr, arr, arr], axis=-1)
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").grayscale().threshold(100)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         # Values: 50→0, 100→0/255 (boundary), 150→255, 200→255, 25→0, 128→255
@@ -144,10 +144,10 @@ class TestNormalizeCorrectness:
         rng = np.random.default_rng(42)
         arr = rng.integers(0, 256, (50, 50, 3), dtype=np.uint8)
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").normalize(method="zscore")
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         assert out.dtype == np.float32
@@ -160,10 +160,10 @@ class TestNormalizeCorrectness:
         rng = np.random.default_rng(42)
         arr = rng.integers(50, 200, (20, 20, 3), dtype=np.uint8)
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").normalize(method="minmax")
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         assert out.dtype == np.float32
@@ -184,10 +184,10 @@ class TestClampCorrectness:
         # Pad to make it a valid 3-channel image
         arr = np.stack([arr, arr, arr], axis=-1)  # (1, 255, 3)
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").cast("f32").clamp(50.0, 200.0)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         assert np.min(out) >= 50.0 - 0.01
@@ -202,10 +202,10 @@ class TestScaleCorrectness:
         """Scaling by 2.0 should double pixel values."""
         arr = _make_solid(10, 10, (50, 100, 25))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").cast("f32").scale(2.0)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         np.testing.assert_allclose(out[0, 0], [100.0, 200.0, 50.0], atol=0.5)
@@ -225,11 +225,11 @@ class TestCropCorrectness:
         # Create a 10x10 image with each pixel having unique values
         arr = np.arange(300, dtype=np.uint8).reshape(10, 10, 3)
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         # Crop: top=2, left=3, height=4, width=5
         pipe = Pipeline().source("image_bytes").crop(top=2, left=3, height=4, width=5)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         assert out.shape == (4, 5, 3)
@@ -250,10 +250,10 @@ class TestFlipCorrectness:
         arr[:, :3, :] = 100  # left half
         arr[:, 3:, :] = 200  # right half
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").flip_h()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         assert out.shape == (4, 6, 3)
@@ -267,10 +267,10 @@ class TestFlipCorrectness:
         arr[:3, :, :] = 100  # top half
         arr[3:, :, :] = 200  # bottom half
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").flip_v()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         assert out.shape == (6, 4, 3)
@@ -283,10 +283,10 @@ class TestFlipCorrectness:
         rng = np.random.default_rng(42)
         arr = rng.integers(0, 256, (10, 10, 3), dtype=np.uint8)
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").flip_h().flip_h()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         np.testing.assert_array_equal(out, arr)
@@ -301,10 +301,10 @@ class TestRotateCorrectness:
         arr = np.zeros((10, 20, 3), dtype=np.uint8)
         arr[0, :, :] = 255  # White top row
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").rotate(90)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         # After 90° CW rotation of a 10x20 image, it becomes 20x10
@@ -316,13 +316,17 @@ class TestRotateCorrectness:
         rng = np.random.default_rng(42)
         arr = rng.integers(0, 256, (10, 10, 3), dtype=np.uint8)
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe_rotate = Pipeline().source("image_bytes").rotate(180)
         pipe_flip = Pipeline().source("image_bytes").flip_h().flip_v()
 
-        result_rotate = df.select(out=pl.col("img").cv.pipe(pipe_rotate).sink("tensor"))
-        result_flip = df.select(out=pl.col("img").cv.pipe(pipe_flip).sink("tensor"))
+        result_rotate = lf.select(
+            out=pl.col("img").cv.pipe(pipe_rotate).sink("tensor")
+        ).collect()
+        result_flip = lf.select(
+            out=pl.col("img").cv.pipe(pipe_flip).sink("tensor")
+        ).collect()
 
         rotated = numpy_from_struct(result_rotate.row(0)[0])
         flipped = numpy_from_struct(result_flip.row(0)[0])
@@ -341,10 +345,10 @@ class TestTransposeCorrectness:
         arr[:, :, 1] = 150  # G channel
         arr[:, :, 2] = 200  # B channel
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").transpose([2, 0, 1])
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         # After transpose [2,0,1]: (H,W,C) -> (C,H,W) = (3,10,20)
@@ -365,10 +369,10 @@ class TestCastCorrectness:
         """Cast to f32 should preserve values as floats."""
         arr = _make_solid(5, 5, (128, 64, 32))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").cast("f32")
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         assert out.dtype == np.float32
@@ -378,10 +382,10 @@ class TestCastCorrectness:
         """Cast f32 back to u8 should truncate correctly."""
         arr = _make_solid(5, 5, (128, 64, 32))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").cast("f32").cast("u8")
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         assert out.dtype == np.uint8
@@ -397,10 +401,10 @@ class TestLetterboxCorrectness:
         # 100x50 image → letterbox to 100x100
         arr = _make_solid(50, 100, (128, 128, 128))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").letterbox(height=100, width=100)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         assert out.shape == (100, 100, 3)
@@ -416,14 +420,14 @@ class TestPadCorrectness:
         """Constant padding should add specified value around the image."""
         arr = _make_solid(10, 10, (128, 128, 128))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = (
             Pipeline()
             .source("image_bytes")
             .pad(top=5, bottom=5, left=5, right=5, value=0)
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         assert out.shape == (20, 20, 3)
@@ -436,10 +440,10 @@ class TestPadCorrectness:
         """pad_to_size should pad image to exact target dimensions."""
         arr = _make_solid(10, 10, (100, 100, 100))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").pad_to_size(height=20, width=30)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         assert out.shape == (20, 30, 3)
@@ -453,7 +457,7 @@ class TestReluCorrectness:
         """After casting to float and subtracting, ReLU should zero negatives."""
         arr = _make_solid(10, 10, (100, 100, 100))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         # Cast to f32, subtract 150 (making values negative), then relu
         pipe = (
@@ -463,7 +467,7 @@ class TestReluCorrectness:
             .scale(-1.0)  # all values become -100
             .relu()
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         # All values should be 0 after relu (since they were negative)
@@ -507,11 +511,11 @@ class TestContourIoUNonTrivial:
             "is_closed": True,
         }
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [square1], "b": [square2]},
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(iou=pl.col("a").contour.iou(pl.col("b")))
+        result = lf.with_columns(iou=pl.col("a").contour.iou(pl.col("b"))).collect()
 
         iou_val = result["iou"][0]
         assert 0.0 < iou_val < 1.0
@@ -541,11 +545,11 @@ class TestContourIoUNonTrivial:
             "is_closed": True,
         }
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [square1], "b": [square2]},
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(iou=pl.col("a").contour.iou(pl.col("b")))
+        result = lf.with_columns(iou=pl.col("a").contour.iou(pl.col("b"))).collect()
 
         assert result["iou"][0] == pytest.approx(0.0, abs=0.01)
 
@@ -577,11 +581,11 @@ class TestContourDiceNonTrivial:
             "is_closed": True,
         }
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [square1], "b": [square2]},
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(dice=pl.col("a").contour.dice(pl.col("b")))
+        result = lf.with_columns(dice=pl.col("a").contour.dice(pl.col("b"))).collect()
 
         dice_val = result["dice"][0]
         assert 0.0 < dice_val < 1.0
@@ -611,11 +615,11 @@ class TestContourDiceNonTrivial:
             "is_closed": True,
         }
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [square1], "b": [square2]},
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(dice=pl.col("a").contour.dice(pl.col("b")))
+        result = lf.with_columns(dice=pl.col("a").contour.dice(pl.col("b"))).collect()
 
         assert result["dice"][0] == pytest.approx(0.0, abs=0.01)
 
@@ -648,13 +652,13 @@ class TestContourHausdorffNonTrivial:
             "is_closed": True,
         }
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [square1], "b": [square2]},
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             hausdorff=pl.col("a").contour.hausdorff_distance(pl.col("b"))
-        )
+        ).collect()
 
         hausdorff = result["hausdorff"][0]
         # The farthest point of square1 from square2 is (0,10) to (20,0) = sqrt(400+100)=~22.4
@@ -687,12 +691,16 @@ class TestContourConvexHullCorrectness:
             "is_closed": True,
         }
 
-        df = pl.DataFrame({"contour": [l_shape]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
-            hull=pl.col("contour").contour.convex_hull(),
-            original_area=pl.col("contour").contour.area(),
-        ).with_columns(
-            hull_area=pl.col("hull").contour.area(),
+        lf = pl.LazyFrame({"contour": [l_shape]}, schema={"contour": CONTOUR_SCHEMA})
+        result = (
+            lf.with_columns(
+                hull=pl.col("contour").contour.convex_hull(),
+                original_area=pl.col("contour").contour.area(),
+            )
+            .with_columns(
+                hull_area=pl.col("hull").contour.area(),
+            )
+            .collect()
         )
 
         original_area = result["original_area"][0]
@@ -721,12 +729,16 @@ class TestContourFlipCorrectness:
             "is_closed": True,
         }
 
-        df = pl.DataFrame({"contour": [square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
-            original_winding=pl.col("contour").contour.winding(),
-            flipped=pl.col("contour").contour.flip(),
-        ).with_columns(
-            flipped_winding=pl.col("flipped").contour.winding(),
+        lf = pl.LazyFrame({"contour": [square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = (
+            lf.with_columns(
+                original_winding=pl.col("contour").contour.winding(),
+                flipped=pl.col("contour").contour.flip(),
+            )
+            .with_columns(
+                flipped_winding=pl.col("flipped").contour.winding(),
+            )
+            .collect()
         )
 
         orig = result["original_winding"][0]
@@ -752,12 +764,12 @@ class TestContourNormalizeRoundTrip:
             "is_closed": True,
         }
 
-        df = pl.DataFrame({"contour": [square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
+        lf = pl.LazyFrame({"contour": [square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = lf.with_columns(
             roundtrip=pl.col("contour")
             .contour.normalize(width=100, height=100)
             .contour.to_absolute(width=100, height=100)
-        )
+        ).collect()
 
         rt = result["roundtrip"][0]
         ext = rt["exterior"]
@@ -787,10 +799,12 @@ class TestContourEnsureWindingCorrectness:
             "is_closed": True,
         }
 
-        df = pl.DataFrame({"contour": [square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
-            ensured=pl.col("contour").contour.ensure_winding("ccw")
-        ).with_columns(winding=pl.col("ensured").contour.winding())
+        lf = pl.LazyFrame({"contour": [square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = (
+            lf.with_columns(ensured=pl.col("contour").contour.ensure_winding("ccw"))
+            .with_columns(winding=pl.col("ensured").contour.winding())
+            .collect()
+        )
 
         assert result["winding"][0] == "ccw"
 
@@ -807,10 +821,12 @@ class TestContourEnsureWindingCorrectness:
             "is_closed": True,
         }
 
-        df = pl.DataFrame({"contour": [square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
-            ensured=pl.col("contour").contour.ensure_winding("cw")
-        ).with_columns(winding=pl.col("ensured").contour.winding())
+        lf = pl.LazyFrame({"contour": [square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = (
+            lf.with_columns(ensured=pl.col("contour").contour.ensure_winding("cw"))
+            .with_columns(winding=pl.col("ensured").contour.winding())
+            .collect()
+        )
 
         assert result["winding"][0] == "cw"
 
@@ -826,8 +842,10 @@ class TestPointRotateEdgeCases:
 
     def test_rotate_360_is_identity(self) -> None:
         """Rotating by 2*pi should return the same point."""
-        df = pl.DataFrame({"pt": [{"x": 42.0, "y": 17.5}]})
-        result = df.with_columns(rotated=pl.col("pt").point.rotate(2 * math.pi))
+        lf = pl.LazyFrame({"pt": [{"x": 42.0, "y": 17.5}]})
+        result = lf.with_columns(
+            rotated=pl.col("pt").point.rotate(2 * math.pi)
+        ).collect()
 
         rotated = result["rotated"][0]
         assert abs(rotated["x"] - 42.0) < 1e-8
@@ -835,8 +853,8 @@ class TestPointRotateEdgeCases:
 
     def test_rotate_0_is_identity(self) -> None:
         """Rotating by 0 should return the same point."""
-        df = pl.DataFrame({"pt": [{"x": 42.0, "y": 17.5}]})
-        result = df.with_columns(rotated=pl.col("pt").point.rotate(0.0))
+        lf = pl.LazyFrame({"pt": [{"x": 42.0, "y": 17.5}]})
+        result = lf.with_columns(rotated=pl.col("pt").point.rotate(0.0)).collect()
 
         rotated = result["rotated"][0]
         assert abs(rotated["x"] - 42.0) < 1e-10
@@ -849,29 +867,33 @@ class TestPointWithinBboxEdgeCases:
 
     def test_point_exactly_on_corner(self) -> None:
         """Point exactly on corner should be inside (inclusive boundary)."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pt": [{"x": 0.0, "y": 0.0}],
                 "bbox": [{"x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0}],
             }
         )
-        result = df.with_columns(inside=pl.col("pt").point.within_bbox(pl.col("bbox")))
+        result = lf.with_columns(
+            inside=pl.col("pt").point.within_bbox(pl.col("bbox"))
+        ).collect()
         assert result["inside"][0] is True
 
     def test_point_just_outside(self) -> None:
         """Point just outside the bbox should not be inside."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pt": [{"x": 10.001, "y": 5.0}],
                 "bbox": [{"x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0}],
             }
         )
-        result = df.with_columns(inside=pl.col("pt").point.within_bbox(pl.col("bbox")))
+        result = lf.with_columns(
+            inside=pl.col("pt").point.within_bbox(pl.col("bbox"))
+        ).collect()
         assert result["inside"][0] is False
 
     def test_multiple_points_with_nulls(self) -> None:
         """Null points should produce null results."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pt": [
                     {"x": 5.0, "y": 5.0},
@@ -885,7 +907,9 @@ class TestPointWithinBboxEdgeCases:
                 ],
             }
         )
-        result = df.with_columns(inside=pl.col("pt").point.within_bbox(pl.col("bbox")))
+        result = lf.with_columns(
+            inside=pl.col("pt").point.within_bbox(pl.col("bbox"))
+        ).collect()
         assert result["inside"][0] is True
         assert result["inside"][1] is None
         assert result["inside"][2] is False
@@ -897,12 +921,12 @@ class TestPointInterpolationEdgeCases:
 
     def test_interpolate_negative_t(self) -> None:
         """t < 0 should extrapolate backwards."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"p1": [{"x": 10.0, "y": 10.0}], "p2": [{"x": 20.0, "y": 20.0}]}
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             interp=pl.col("p1").point.interpolate(pl.col("p2"), t=-1.0)
-        )
+        ).collect()
         interp = result["interp"][0]
         # t=-1: p1 + (-1)*(p2-p1) = (10,10) + (-10,-10) = (0,0)
         assert abs(interp["x"]) < 1e-10
@@ -997,10 +1021,10 @@ class TestResizeCorrectness:
         """Resize should produce exact target dimensions."""
         arr = _make_solid(100, 200, (128, 64, 32))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").resize(height=50, width=75)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         assert out.shape == (50, 75, 3)
@@ -1009,10 +1033,10 @@ class TestResizeCorrectness:
         """Resize of solid color should approximately preserve that color."""
         arr = _make_solid(100, 100, (200, 100, 50))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").resize(height=50, width=50)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         # A solid color resized should still be that color
@@ -1034,12 +1058,12 @@ class TestMultiRowCorrectness:
         green = _make_solid(10, 10, (0, 255, 0))
         blue = _make_solid(10, 10, (0, 0, 255))
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"img": [encode_png(red), encode_png(green), encode_png(blue)]}
         )
 
         pipe = Pipeline().source("image_bytes").grayscale()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         red_gray = numpy_from_struct(result.row(0)[0])
         green_gray = numpy_from_struct(result.row(1)[0])
@@ -1055,10 +1079,10 @@ class TestMultiRowCorrectness:
         img1 = np.full((10, 10, 3), 100, dtype=np.uint8)
         img2 = np.full((10, 10, 3), 200, dtype=np.uint8)
 
-        df = pl.DataFrame({"img": [encode_png(img1), encode_png(img2)]})
+        lf = pl.LazyFrame({"img": [encode_png(img1), encode_png(img2)]})
 
         pipe = Pipeline().source("image_bytes").reduce("max")
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink()).collect()
 
         assert result["out"][0] == 100.0
         assert result["out"][1] == 200.0
@@ -1078,11 +1102,11 @@ class TestPerceptualHashCorrectness:
         arr = np.random.default_rng(42).integers(0, 256, (32, 32, 3), dtype=np.uint8)
         png = encode_png(arr)
 
-        df = pl.DataFrame({"img": [png, png]})
+        lf = pl.LazyFrame({"img": [png, png]})
 
         # perceptual_hash produces vector domain → use list sink
         pipe = Pipeline().source("image_bytes").perceptual_hash()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink()).collect()
 
         hash1 = result["out"][0].to_list()
         hash2 = result["out"][1].to_list()
@@ -1094,11 +1118,11 @@ class TestPerceptualHashCorrectness:
         black = np.zeros((32, 32, 3), dtype=np.uint8)
         white = np.full((32, 32, 3), 255, dtype=np.uint8)
 
-        df = pl.DataFrame({"img": [encode_png(black), encode_png(white)]})
+        lf = pl.LazyFrame({"img": [encode_png(black), encode_png(white)]})
 
         # perceptual_hash produces vector domain → use list sink
         pipe = Pipeline().source("image_bytes").perceptual_hash()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink()).collect()
 
         hash1 = result["out"][0].to_list()
         hash2 = result["out"][1].to_list()
@@ -1126,7 +1150,7 @@ class TestHistogramCorrectness:
         """
         arr = _make_solid(10, 10, (128, 128, 128))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = (
             Pipeline()
@@ -1134,7 +1158,7 @@ class TestHistogramCorrectness:
             .grayscale()
             .histogram(bins=256, output="counts")
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink()).collect()
         hist = result["out"][0].to_list()
 
         assert len(hist) == 256
@@ -1148,7 +1172,9 @@ class TestHistogramCorrectness:
             .grayscale()
             .histogram(bins=256, output="buckets")
         )
-        result_buckets = df.select(out=pl.col("img").cv.pipe(pipe_buckets).sink())
+        result_buckets = lf.select(
+            out=pl.col("img").cv.pipe(pipe_buckets).sink()
+        ).collect()
         buckets = result_buckets["out"][0]
 
         assert len(buckets) == 256
@@ -1160,7 +1186,7 @@ class TestHistogramCorrectness:
         """With explicit range, histogram correctly maps uniform pixels."""
         arr = _make_solid(10, 10, (128, 128, 128))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         # Explicit range avoids the auto-range collapse bug
         pipe = (
@@ -1169,7 +1195,7 @@ class TestHistogramCorrectness:
             .grayscale()
             .histogram(bins=256, range=(0, 256), output="counts")
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink()).collect()
         hist = result["out"][0].to_list()
         assert len(hist) == 256
         assert hist[128] == 100
@@ -1183,7 +1209,7 @@ class TestHistogramCorrectness:
         arr[0, 2] = [128, 128, 128]
         arr[0, 3] = [255, 255, 255]
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = (
             Pipeline()
@@ -1191,7 +1217,7 @@ class TestHistogramCorrectness:
             .grayscale()
             .histogram(bins=256, range=(0, 256), output="counts")
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink()).collect()
         hist = result["out"][0].to_list()
 
         assert hist[0] == 1
@@ -1203,9 +1229,13 @@ class TestHistogramCorrectness:
     def _gradient_hist(self, encode_png: Callable, **kwargs: object) -> list:
         """Grayscale pixels 0, 64, 128, 255 through ``histogram(**kwargs)``."""
         arr = np.array([[0, 64, 128, 255]], dtype=np.uint8)
-        df = pl.DataFrame({"img": [encode_png(arr)]})
+        lf = pl.LazyFrame({"img": [encode_png(arr)]})
         pipe = Pipeline().source("image_bytes").histogram(output="counts", **kwargs)
-        return df.select(out=pl.col("img").cv.pipe(pipe).sink())["out"][0].to_list()
+        return (
+            lf.select(out=pl.col("img").cv.pipe(pipe).sink())
+            .collect()["out"][0]
+            .to_list()
+        )
 
     def test_values_outside_the_range_are_dropped(self, encode_png: Callable) -> None:
         """numpy's rule: 0 and 255 lie outside ``range=(50, 200)`` and are not
@@ -1236,19 +1266,33 @@ class TestHistogramCorrectness:
     def test_nan_is_in_no_bin(self, encode_png: Callable) -> None:
         """NaN is not counted, as numpy: the shares sum to 1 over the rest."""
         df = self._nan_frame(encode_png)
-        counts = df.select(
-            out=pl.col("img")
-            .cv.pipe(self._nan_pipe().histogram(bins=2, range=(0, 1), output="counts"))
-            .sink()
-        )["out"][0].to_list()
-        assert counts == [3, 0]
-        shares = df.select(
-            out=pl.col("img")
-            .cv.pipe(
-                self._nan_pipe().histogram(bins=2, range=(0, 1), output="normalized")
+        counts = (
+            df.lazy()
+            .select(
+                out=pl.col("img")
+                .cv.pipe(
+                    self._nan_pipe().histogram(bins=2, range=(0, 1), output="counts")
+                )
+                .sink()
             )
-            .sink()
-        )["out"][0].to_list()
+            .collect()["out"][0]
+            .to_list()
+        )
+        assert counts == [3, 0]
+        shares = (
+            df.lazy()
+            .select(
+                out=pl.col("img")
+                .cv.pipe(
+                    self._nan_pipe().histogram(
+                        bins=2, range=(0, 1), output="normalized"
+                    )
+                )
+                .sink()
+            )
+            .collect()["out"][0]
+            .to_list()
+        )
         assert shares == [1.0, 0.0]
 
     def test_edges_must_increase_monotonically(self) -> None:
@@ -1261,7 +1305,7 @@ class TestHistogramCorrectness:
         df = self._nan_frame(encode_png)
         pipe = self._nan_pipe().histogram(bins=2, output="counts")
         with pytest.raises(pl.exceptions.ComputeError, match="not finite"):
-            df.select(out=pl.col("img").cv.pipe(pipe).sink())
+            df.lazy().select(out=pl.col("img").cv.pipe(pipe).sink()).collect()
 
 
 @plugin_required
@@ -1275,7 +1319,7 @@ class TestNonFiniteAndEmptyInputs:
         arr = np.zeros((2, 2), dtype=np.uint8)
         arr[0, 0] = 4  # sqrt(-4) is NaN
         arr[1, 1] = 9
-        df = pl.DataFrame({"img": [encode_png(arr)]})
+        lf = pl.LazyFrame({"img": [encode_png(arr)]})
         pipe = (
             Pipeline()
             .source("image_bytes")
@@ -1286,13 +1330,15 @@ class TestNonFiniteAndEmptyInputs:
             .normalize(method="minmax")
         )
         out = numpy_from_struct(
-            df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).row(0)[0]
+            lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            .collect()
+            .row(0)[0]
         )
         assert np.isnan(out).all(), out
 
     def test_a_per_row_non_finite_angle_is_refused(self, encode_png: Callable) -> None:
         """No warp has a NaN angle; the row fails rather than going blank."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img": [encode_png(_make_solid(4, 4, (9, 9, 9)))],
                 "theta": [float("nan")],
@@ -1306,7 +1352,7 @@ class TestNonFiniteAndEmptyInputs:
             )
         )
         with pytest.raises(pl.exceptions.ComputeError, match="not finite"):
-            df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
     @pytest.mark.parametrize("factor", [0.0, -0.5])
     def test_a_resize_factor_must_be_finite_and_positive(self, factor: float) -> None:
@@ -1336,10 +1382,10 @@ class TestReducePercentileCorrectness:
         row = np.arange(100, dtype=np.uint8)
         arr = np.stack([row, row, row], axis=-1).reshape(10, 10, 3)
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce("p50")
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink()).collect()
 
         # Median of 0-99 = 49.5
         val = result["out"][0]
@@ -1350,13 +1396,13 @@ class TestReducePercentileCorrectness:
         rng = np.random.default_rng(42)
         arr = rng.integers(10, 200, (20, 20, 3), dtype=np.uint8)
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe_min = Pipeline().source("image_bytes").reduce("min")
         pipe_p0 = Pipeline().source("image_bytes").reduce("p0")
 
-        result_min = df.select(out=pl.col("img").cv.pipe(pipe_min).sink())
-        result_p0 = df.select(out=pl.col("img").cv.pipe(pipe_p0).sink())
+        result_min = lf.select(out=pl.col("img").cv.pipe(pipe_min).sink()).collect()
+        result_p0 = lf.select(out=pl.col("img").cv.pipe(pipe_p0).sink()).collect()
 
         assert abs(result_min["out"][0] - result_p0["out"][0]) < 1.0
 
@@ -1365,13 +1411,13 @@ class TestReducePercentileCorrectness:
         rng = np.random.default_rng(42)
         arr = rng.integers(10, 200, (20, 20, 3), dtype=np.uint8)
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe_max = Pipeline().source("image_bytes").reduce("max")
         pipe_p100 = Pipeline().source("image_bytes").reduce("p100")
 
-        result_max = df.select(out=pl.col("img").cv.pipe(pipe_max).sink())
-        result_p100 = df.select(out=pl.col("img").cv.pipe(pipe_p100).sink())
+        result_max = lf.select(out=pl.col("img").cv.pipe(pipe_max).sink()).collect()
+        result_p100 = lf.select(out=pl.col("img").cv.pipe(pipe_p100).sink()).collect()
 
         assert abs(result_max["out"][0] - result_p100["out"][0]) < 1.0
 
@@ -1390,7 +1436,7 @@ class TestContourExtractionCorrectness:
         arr = np.zeros((100, 100, 3), dtype=np.uint8)
         arr[20:80, 20:80] = 255  # White rectangle
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = (
             Pipeline()
@@ -1399,7 +1445,7 @@ class TestContourExtractionCorrectness:
             .threshold(128)
             .extract_contours()
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink()).collect()
 
         # Should have at least 1 contour
         contours = result["out"][0]
@@ -1421,10 +1467,10 @@ class TestSinkFormats:
         """PNG sink should produce valid PNG bytes."""
         arr = _make_solid(10, 10, (128, 64, 32))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").resize(height=5, width=5)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("png"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("png")).collect()
 
         output_bytes = result["out"][0]
         # PNG magic bytes
@@ -1434,10 +1480,10 @@ class TestSinkFormats:
         """JPEG sink should produce valid JPEG bytes."""
         arr = _make_solid(10, 10, (128, 64, 32))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").resize(height=5, width=5)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("jpeg"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("jpeg")).collect()
 
         output_bytes = result["out"][0]
         # JPEG magic bytes (SOI marker)
@@ -1447,10 +1493,10 @@ class TestSinkFormats:
         """Numpy sink should produce struct with data, dtype, shape fields."""
         arr = _make_solid(10, 10, (128, 64, 32))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         struct_val = result["out"][0]
         assert "data" in struct_val
@@ -1477,13 +1523,13 @@ class TestBlurCorrectness:
         arr[::2, ::2] = 255
         arr[1::2, 1::2] = 255
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe_orig = Pipeline().source("image_bytes").reduce("std")
         pipe_blur = Pipeline().source("image_bytes").blur(3.0).reduce("std")
 
-        r_orig = df.select(out=pl.col("img").cv.pipe(pipe_orig).sink())
-        r_blur = df.select(out=pl.col("img").cv.pipe(pipe_blur).sink())
+        r_orig = lf.select(out=pl.col("img").cv.pipe(pipe_orig).sink()).collect()
+        r_blur = lf.select(out=pl.col("img").cv.pipe(pipe_blur).sink()).collect()
 
         # Blurred image should have lower std
         assert r_blur["out"][0] < r_orig["out"][0]
@@ -1492,10 +1538,10 @@ class TestBlurCorrectness:
         """Blurring a solid color image should not change pixel values."""
         arr = _make_solid(20, 20, (128, 128, 128))
         png = encode_png(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("image_bytes").blur(3.0)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = numpy_from_struct(result.row(0)[0])
 
         # Central pixels should still be 128 (edges may differ due to border handling)
@@ -1515,7 +1561,7 @@ class TestDynamicParameterCorrectness:
         """Each row should get its own resize dimensions."""
         arr1 = _make_solid(100, 100, (128, 128, 128))
         arr2 = _make_solid(200, 200, (64, 64, 64))
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img": [encode_png(arr1), encode_png(arr2)],
                 "h": [50, 30],
@@ -1528,7 +1574,7 @@ class TestDynamicParameterCorrectness:
             .source("image_bytes")
             .resize(height=pl.col("h"), width=pl.col("w"))
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         out1 = numpy_from_struct(result.row(0)[0])
         out2 = numpy_from_struct(result.row(1)[0])
@@ -1541,7 +1587,7 @@ class TestDynamicParameterCorrectness:
         # Image with uniform gray of 128
         arr = _make_solid(10, 10, (128, 128, 128))
         png = encode_png(arr)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img": [png, png],
                 "thresh": [100, 200],  # Below and above 128
@@ -1549,7 +1595,7 @@ class TestDynamicParameterCorrectness:
         )
 
         pipe = Pipeline().source("image_bytes").grayscale().threshold(pl.col("thresh"))
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         out1 = numpy_from_struct(result.row(0)[0])
         out2 = numpy_from_struct(result.row(1)[0])

@@ -89,17 +89,17 @@ class TestByteIdentity:
         path = tmp_path / "gradient.jpg"
         path.write_bytes(original)
 
-        df = pl.DataFrame({"path": [str(path)]})
-        passthrough = df.with_columns(
+        lf = pl.LazyFrame({"path": [str(path)]})
+        passthrough = lf.with_columns(
             raw=pl.col("path").cv.read_bytes(allowed_roots=["*"])
-        )["raw"][0]
+        ).collect()["raw"][0]
         assert passthrough == original
 
         # The contrast: decode -> re-encode cannot reproduce the file.
         pipe = Pipeline().source("file_path", allowed_roots=["*"])
-        reencoded = df.with_columns(out=pl.col("path").cv.pipe(pipe).sink("jpeg"))[
-            "out"
-        ][0]
+        reencoded = lf.with_columns(
+            out=pl.col("path").cv.pipe(pipe).sink("jpeg")
+        ).collect()["out"][0]
         assert reencoded != original
 
     def test_png_round_trips_byte_for_byte(self, tmp_path: Path) -> None:
@@ -107,10 +107,10 @@ class TestByteIdentity:
         path = tmp_path / "flat.png"
         path.write_bytes(original)
 
-        df = pl.DataFrame({"path": [str(path)]})
-        got = df.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["*"]))[
-            "raw"
-        ][0]
+        lf = pl.LazyFrame({"path": [str(path)]})
+        got = lf.with_columns(
+            raw=pl.col("path").cv.read_bytes(allowed_roots=["*"])
+        ).collect()["raw"][0]
         assert got == original
 
     def test_non_image_bytes_are_returned_untouched(self, tmp_path: Path) -> None:
@@ -119,11 +119,11 @@ class TestByteIdentity:
         path = tmp_path / "arbitrary.bin"
         path.write_bytes(payload)
 
-        df = pl.DataFrame({"path": [str(path)]})
+        lf = pl.LazyFrame({"path": [str(path)]})
         assert (
-            df.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["*"]))[
-                "raw"
-            ][0]
+            lf.with_columns(
+                raw=pl.col("path").cv.read_bytes(allowed_roots=["*"])
+            ).collect()["raw"][0]
             == payload
         )
 
@@ -132,11 +132,11 @@ class TestByteIdentity:
         path = tmp_path / "uri.png"
         path.write_bytes(original)
 
-        df = pl.DataFrame({"path": [f"file://{path}"]})
+        lf = pl.LazyFrame({"path": [f"file://{path}"]})
         assert (
-            df.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["*"]))[
-                "raw"
-            ][0]
+            lf.with_columns(
+                raw=pl.col("path").cv.read_bytes(allowed_roots=["*"])
+            ).collect()["raw"][0]
             == original
         )
 
@@ -151,22 +151,26 @@ class TestRemoteReads:
     def test_http_bytes_are_identical_to_served_body(self, http_image_server) -> None:
         base, images = http_image_server
         paths = [f"{base}/img/{i}.png" for i in range(4)]
-        df = pl.DataFrame({"path": paths})
+        lf = pl.LazyFrame({"path": paths})
 
-        got = df.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["*"]))[
-            "raw"
-        ].to_list()
+        got = (
+            lf.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["*"]))
+            .collect()["raw"]
+            .to_list()
+        )
         assert got == [images[f"/img/{i}.png"] for i in range(4)]
 
     def test_repeated_urls_resolve_consistently(self, http_image_server) -> None:
         """Distinct paths are deduped for fetching; every row still gets bytes."""
         base, images = http_image_server
         paths = [f"{base}/img/{i % 2}.png" for i in range(8)]
-        df = pl.DataFrame({"path": paths})
+        lf = pl.LazyFrame({"path": paths})
 
-        got = df.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["*"]))[
-            "raw"
-        ].to_list()
+        got = (
+            lf.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["*"]))
+            .collect()["raw"]
+            .to_list()
+        )
         assert got == [images[f"/img/{i % 2}.png"] for i in range(8)]
 
     def test_mixed_local_and_remote_paths(
@@ -177,10 +181,12 @@ class TestRemoteReads:
         local_bytes = _png(5, 5, value=11)
         local.write_bytes(local_bytes)
 
-        df = pl.DataFrame({"path": [f"{base}/img/3.png", str(local)]})
-        got = df.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["*"]))[
-            "raw"
-        ].to_list()
+        lf = pl.LazyFrame({"path": [f"{base}/img/3.png", str(local)]})
+        got = (
+            lf.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["*"]))
+            .collect()["raw"]
+            .to_list()
+        )
         assert got == [images["/img/3.png"], local_bytes]
 
     def test_cloud_options_are_accepted_as_dataclass_and_dict(
@@ -188,21 +194,21 @@ class TestRemoteReads:
     ) -> None:
         """Credentials are inert for http:// but must cross the boundary cleanly."""
         base, images = http_image_server
-        df = pl.DataFrame({"path": [f"{base}/img/1.png"]})
+        lf = pl.LazyFrame({"path": [f"{base}/img/1.png"]})
         expected = images["/img/1.png"]
 
-        as_obj = df.with_columns(
+        as_obj = lf.with_columns(
             raw=pl.col("path").cv.read_bytes(
                 cloud_options=CloudOptions(aws_region="eu-west-1"),
                 allowed_roots=["*"],
             )
-        )["raw"][0]
-        as_dict = df.with_columns(
+        ).collect()["raw"][0]
+        as_dict = lf.with_columns(
             raw=pl.col("path").cv.read_bytes(
                 cloud_options={"aws_region": "eu-west-1", "aws_endpoint": "http://x"},
                 allowed_roots=["*"],
             )
-        )["raw"][0]
+        ).collect()["raw"][0]
         assert as_obj == expected
         assert as_dict == expected
 
@@ -217,20 +223,22 @@ class TestSharedMechanismWithFilePathSource:
     def test_missing_local_file_error_matches_the_source(self, tmp_path: Path) -> None:
         """Both paths report the failure through crate::fetch, so text matches."""
         missing = str(tmp_path / "does_not_exist.png")
-        df = pl.DataFrame({"path": [missing]})
+        lf = pl.LazyFrame({"path": [missing]})
 
         with pytest.raises(
             pl.exceptions.ComputeError, match="Failed to read local file"
         ) as via_read_bytes:
-            df.with_columns(
+            lf.with_columns(
                 raw=pl.col("path").cv.read_bytes(allowed_roots=["*"])
-            ).height
+            ).collect().height
 
         pipe = Pipeline().source("file_path", allowed_roots=["*"])
         with pytest.raises(
             pl.exceptions.ComputeError, match="Failed to read local file"
         ) as via_source:
-            df.with_columns(out=pl.col("path").cv.pipe(pipe).sink("png")).height
+            lf.with_columns(
+                out=pl.col("path").cv.pipe(pipe).sink("png")
+            ).collect().height
 
         marker = "Failed to read local file"
         assert marker in str(via_read_bytes.value)
@@ -240,20 +248,22 @@ class TestSharedMechanismWithFilePathSource:
     def test_remote_error_text_matches_the_source(self, http_image_server) -> None:
         base, _ = http_image_server
         url = f"{base}/img/missing.png"
-        df = pl.DataFrame({"path": [url]})
+        lf = pl.LazyFrame({"path": [url]})
 
         with pytest.raises(
             pl.exceptions.ComputeError, match="Failed to read remote file"
         ) as via_read_bytes:
-            df.with_columns(
+            lf.with_columns(
                 raw=pl.col("path").cv.read_bytes(allowed_roots=["*"])
-            ).height
+            ).collect().height
 
         pipe = Pipeline().source("file_path", allowed_roots=["*"])
         with pytest.raises(
             pl.exceptions.ComputeError, match="Failed to read remote file"
         ) as via_source:
-            df.with_columns(out=pl.col("path").cv.pipe(pipe).sink("png")).height
+            lf.with_columns(
+                out=pl.col("path").cv.pipe(pipe).sink("png")
+            ).collect().height
 
         marker = "Failed to read remote file"
         assert marker in str(via_read_bytes.value)
@@ -265,18 +275,20 @@ class TestSharedMechanismWithFilePathSource:
         """read_bytes -> image_bytes source == file_path source, same pixels."""
         path = tmp_path / "img.png"
         path.write_bytes(_png(16, 10, value=90))
-        df = pl.DataFrame({"path": [str(path)]})
+        lf = pl.LazyFrame({"path": [str(path)]})
 
-        via_path = df.with_columns(
+        via_path = lf.with_columns(
             out=pl.col("path")
             .cv.pipe(Pipeline().source("file_path", allowed_roots=["*"]))
             .sink("png")
-        )["out"][0]
-        via_bytes = df.with_columns(
-            raw=pl.col("path").cv.read_bytes(allowed_roots=["*"])
-        ).with_columns(
-            out=pl.col("raw").cv.pipe(Pipeline().source("image_bytes")).sink("png")
-        )["out"][0]
+        ).collect()["out"][0]
+        via_bytes = (
+            lf.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["*"]))
+            .with_columns(
+                out=pl.col("raw").cv.pipe(Pipeline().source("image_bytes")).sink("png")
+            )
+            .collect()["out"][0]
+        )
         assert via_path == via_bytes
 
 
@@ -291,13 +303,15 @@ class TestCompositionWithMetadata:
         """The gap this closes: header metadata for files named by path."""
         path = tmp_path / "wide.png"
         path.write_bytes(_png(37, 11, value=5))
-        df = pl.DataFrame({"path": [str(path)]})
+        lf = pl.LazyFrame({"path": [str(path)]})
 
-        out = df.with_columns(
-            raw=pl.col("path").cv.read_bytes(allowed_roots=["*"])
-        ).with_columns(
-            w=pl.col("raw").cv.width(),
-            h=pl.col("raw").cv.height(),
+        out = (
+            lf.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["*"]))
+            .with_columns(
+                w=pl.col("raw").cv.width(),
+                h=pl.col("raw").cv.height(),
+            )
+            .collect()
         )
         assert out["w"][0] == 37
         assert out["h"][0] == 11
@@ -310,12 +324,13 @@ class TestCompositionWithMetadata:
             p.write_bytes(_png(w, h, value=100 + i))
             paths.append(str(p))
 
-        df = pl.DataFrame({"path": paths})
+        lf = pl.LazyFrame({"path": paths})
         pipe = Pipeline().source("image_bytes").resize(height=4, width=4)
         result = (
-            df.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["*"]))
+            lf.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["*"]))
             .filter(pl.col("raw").cv.width() > 20)
             .with_columns(thumb=pl.col("raw").cv.pipe(pipe).sink("png"))
+            .collect()
         )
         # Only the two large images survive, and the originals are still intact.
         assert result.height == 2
@@ -361,43 +376,51 @@ class TestErrorHandling:
     def test_null_paths_yield_null_bytes(self, tmp_path: Path) -> None:
         path = tmp_path / "present.png"
         path.write_bytes(_png(6, 6, value=42))
-        df = pl.DataFrame({"path": [str(path), None]})
+        lf = pl.LazyFrame({"path": [str(path), None]})
 
-        got = df.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["*"]))[
-            "raw"
-        ].to_list()
+        got = (
+            lf.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["*"]))
+            .collect()["raw"]
+            .to_list()
+        )
         assert got == [path.read_bytes(), None]
 
     def test_on_error_null_isolates_the_failing_row(self, tmp_path: Path) -> None:
         good = tmp_path / "good.png"
         good.write_bytes(_png(6, 6, value=42))
         missing = str(tmp_path / "gone.png")
-        df = pl.DataFrame({"path": [str(good), missing]})
+        lf = pl.LazyFrame({"path": [str(good), missing]})
 
-        got = df.with_columns(
-            raw=pl.col("path").cv.read_bytes(allowed_roots=["*"], on_error="null")
-        )["raw"].to_list()
+        got = (
+            lf.with_columns(
+                raw=pl.col("path").cv.read_bytes(allowed_roots=["*"], on_error="null")
+            )
+            .collect()["raw"]
+            .to_list()
+        )
         assert got == [good.read_bytes(), None]
 
     def test_on_error_raise_is_the_default(self, tmp_path: Path) -> None:
-        df = pl.DataFrame({"path": [str(tmp_path / "gone.png")]})
+        lf = pl.LazyFrame({"path": [str(tmp_path / "gone.png")]})
         with pytest.raises(pl.exceptions.ComputeError):
-            df.with_columns(
+            lf.with_columns(
                 raw=pl.col("path").cv.read_bytes(allowed_roots=["*"])
-            ).height
+            ).collect().height
 
     def test_all_null_column_yields_all_null_binary(self) -> None:
-        df = pl.DataFrame({"path": [None, None]}, schema={"path": pl.Null})
-        out = df.with_columns(raw=pl.col("path").cv.read_bytes(allowed_roots=["*"]))
+        lf = pl.LazyFrame({"path": [None, None]}, schema={"path": pl.Null})
+        out = lf.with_columns(
+            raw=pl.col("path").cv.read_bytes(allowed_roots=["*"])
+        ).collect()
         assert out["raw"].to_list() == [None, None]
         assert out.schema["raw"] == pl.Binary
 
     def test_non_string_column_is_rejected(self) -> None:
-        df = pl.DataFrame({"path": [1, 2, 3]})
+        lf = pl.LazyFrame({"path": [1, 2, 3]})
         with pytest.raises(pl.exceptions.ComputeError, match="String column") as exc:
-            df.with_columns(
+            lf.with_columns(
                 raw=pl.col("path").cv.read_bytes(allowed_roots=["*"])
-            ).height
+            ).collect().height
         assert "String column" in str(exc.value)
 
 

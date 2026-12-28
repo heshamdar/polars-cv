@@ -48,13 +48,13 @@ class TestBlendExecution:
             (img1.astype(np.uint32) * img2.astype(np.uint32) + 127) // 255
         ).astype(np.uint8)
 
-        df = pl.DataFrame({"img1": [png1], "img2": [png2]})
+        lf = pl.LazyFrame({"img1": [png1], "img2": [png2]})
         pipe1 = Pipeline().source("image_bytes")
         pipe2 = Pipeline().source("image_bytes")
         expr1 = pl.col("img1").cv.pipe(pipe1)
         expr2 = pl.col("img2").cv.pipe(pipe2)
 
-        result = df.select(out=expr1.blend(expr2).sink("tensor"))
+        result = lf.select(out=expr1.blend(expr2).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         np.testing.assert_allclose(actual, expected, atol=1)
@@ -77,13 +77,13 @@ class TestBitwiseXorExecution:
         img1, img2, png1, png2 = sample_pair
         expected = np.bitwise_xor(img1, img2)
 
-        df = pl.DataFrame({"img1": [png1], "img2": [png2]})
+        lf = pl.LazyFrame({"img1": [png1], "img2": [png2]})
         pipe1 = Pipeline().source("image_bytes")
         pipe2 = Pipeline().source("image_bytes")
         expr1 = pl.col("img1").cv.pipe(pipe1)
         expr2 = pl.col("img2").cv.pipe(pipe2)
 
-        result = df.select(out=expr1.bitwise_xor(expr2).sink("tensor"))
+        result = lf.select(out=expr1.bitwise_xor(expr2).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         np.testing.assert_array_equal(actual, expected)
@@ -106,13 +106,13 @@ class TestMaximumMinimumReference:
         img1, img2, png1, png2 = sample_pair
         expected = np.maximum(img1, img2)
 
-        df = pl.DataFrame({"img1": [png1], "img2": [png2]})
+        lf = pl.LazyFrame({"img1": [png1], "img2": [png2]})
         pipe1 = Pipeline().source("image_bytes")
         pipe2 = Pipeline().source("image_bytes")
         expr1 = pl.col("img1").cv.pipe(pipe1)
         expr2 = pl.col("img2").cv.pipe(pipe2)
 
-        result = df.select(out=expr1.maximum(expr2).sink("tensor"))
+        result = lf.select(out=expr1.maximum(expr2).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         np.testing.assert_array_equal(actual, expected)
@@ -125,13 +125,13 @@ class TestMaximumMinimumReference:
         img1, img2, png1, png2 = sample_pair
         expected = np.minimum(img1, img2)
 
-        df = pl.DataFrame({"img1": [png1], "img2": [png2]})
+        lf = pl.LazyFrame({"img1": [png1], "img2": [png2]})
         pipe1 = Pipeline().source("image_bytes")
         pipe2 = Pipeline().source("image_bytes")
         expr1 = pl.col("img1").cv.pipe(pipe1)
         expr2 = pl.col("img2").cv.pipe(pipe2)
 
-        result = df.select(out=expr1.minimum(expr2).sink("tensor"))
+        result = lf.select(out=expr1.minimum(expr2).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         np.testing.assert_array_equal(actual, expected)
@@ -153,7 +153,7 @@ class TestApplyMaskInvert:
         mask = np.zeros((50, 50, 3), dtype=np.uint8)
         mask[15:35, 15:35] = 255
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "image": [encode_png(img)],
                 "mask": [encode_png(mask)],
@@ -166,9 +166,9 @@ class TestApplyMaskInvert:
         img_expr = pl.col("image").cv.pipe(img_pipe)
         mask_expr = pl.col("mask").cv.pipe(mask_pipe)
 
-        result = df.select(
+        result = lf.select(
             out=img_expr.apply_mask(mask_expr, invert=True).sink("tensor")
-        )
+        ).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         # Inverted: center should be zeroed, edges should be preserved
@@ -187,7 +187,7 @@ class TestApplyMaskInvert:
         mask = np.zeros((30, 30, 3), dtype=np.uint8)
         mask[10:20, 10:20] = 255
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "image": [encode_png(img)],
                 "mask": [encode_png(mask)],
@@ -200,10 +200,12 @@ class TestApplyMaskInvert:
         img_expr = pl.col("image").cv.pipe(img_pipe)
         mask_expr = pl.col("mask").cv.pipe(mask_pipe)
 
-        r_normal = df.select(out=img_expr.apply_mask(mask_expr).sink("tensor"))
-        r_invert = df.select(
+        r_normal = lf.select(
+            out=img_expr.apply_mask(mask_expr).sink("tensor")
+        ).collect()
+        r_invert = lf.select(
             out=img_expr.apply_mask(mask_expr, invert=True).sink("tensor")
-        )
+        ).collect()
 
         arr_normal = numpy_from_struct(r_normal.row(0)[0])
         arr_invert = numpy_from_struct(r_invert.row(0)[0])
@@ -301,7 +303,12 @@ class TestApplyMaskScale:
         src = Pipeline().source("image_bytes", dtype="u8")
         img = pl.col("image").cv.pipe(src).pipe(image)
         m = pl.col("mask").cv.pipe(src).pipe(mask.channel_select(0))
-        out = df.select(o=img.apply_mask(m, invert=invert).sink("tensor")).item()
+        out = (
+            df.lazy()
+            .select(o=img.apply_mask(m, invert=invert).sink("tensor"))
+            .collect()
+            .item()
+        )
         return numpy_from_struct(out)
 
     def test_u8_image_u8_mask_is_unchanged(self, df, arrays) -> None:
@@ -356,6 +363,8 @@ class TestApplyMaskScale:
         src = Pipeline().source("image_bytes", dtype="u8")
         flat = pl.col("image").cv.pipe(src.channel_select(0, keepdims=False))
         m = pl.col("mask").cv.pipe(src.channel_select(0))  # [H, W, 1]
-        out = numpy_from_struct(df.select(o=flat.apply_mask(m).sink("tensor")).item())
+        out = numpy_from_struct(
+            df.lazy().select(o=flat.apply_mask(m).sink("tensor")).collect().item()
+        )
         expected = _round_half_away(img[..., 0] * (mask / 255.0)).astype(np.uint8)
         np.testing.assert_array_equal(out, expected)

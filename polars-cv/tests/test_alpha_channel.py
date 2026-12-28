@@ -285,36 +285,44 @@ class TestAlphaDecoding:
     def test_rgba_png_decode_shape(self) -> None:
         """RGBA PNG should decode to [H, W, 4]."""
         png_bytes = _make_rgba_png(10, 8)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
         shape = _extract_shape(result)
         assert shape == [8, 10, 4]
 
     def test_graya_png_decode_shape(self) -> None:
         """GrayA PNG should decode to [H, W, 2]."""
         png_bytes = _make_graya_png(10, 8)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
         shape = _extract_shape(result)
         assert shape == [8, 10, 2]
 
     def test_rgb_png_decode_shape_unchanged(self) -> None:
         """RGB PNG should still decode to [H, W, 3]."""
         png_bytes = _make_rgb_png(10, 8)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
         shape = _extract_shape(result)
         assert shape == [8, 10, 3]
 
     def test_gray_png_decode_shape_unchanged(self) -> None:
         """Grayscale PNG should still decode to [H, W, 1]."""
         png_bytes = _make_gray_png(10, 8)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
         shape = _extract_shape(result)
         assert shape == [8, 10, 1]
 
@@ -323,9 +331,11 @@ class TestAlphaDecoding:
         from polars_cv import numpy_from_struct
 
         png_bytes = _make_rgba_png(4, 4)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
         arr = numpy_from_struct(result["output"][0])
         assert arr.shape[2] == 4
         assert np.all(arr[:, :, 3] == 128)
@@ -338,9 +348,11 @@ class TestAlphaPassthroughOps:
     def test_resize_preserves_rgba(self) -> None:
         """Resize should keep all 4 channels."""
         png_bytes = _make_rgba_png(10, 10)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = Pipeline().source("image_bytes").resize(height=5, width=5)
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
         shape = _extract_shape(result)
         assert shape == [5, 5, 4]
 
@@ -349,18 +361,22 @@ class TestAlphaPassthroughOps:
         from polars_cv import numpy_from_struct
 
         png_bytes = _make_rgba_png(4, 4)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = Pipeline().source("image_bytes").normalize()
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
         arr = numpy_from_struct(result["output"][0])
         assert arr.shape[2] == 4
 
     def test_flip_preserves_rgba(self) -> None:
         """Flip should keep all 4 channels."""
         png_bytes = _make_rgba_png(4, 4)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = Pipeline().source("image_bytes").flip(axes=[1])
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
         shape = _extract_shape(result)
         assert shape == [4, 4, 4]
 
@@ -372,27 +388,33 @@ class TestAlphaDropOps:
     def test_grayscale_drops_alpha(self) -> None:
         """Grayscale on RGBA should produce 1 channel."""
         png_bytes = _make_rgba_png(10, 10)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = Pipeline().source("image_bytes").grayscale()
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
         shape = _extract_shape(result)
         assert shape == [10, 10, 1]
 
     def test_grayscale_graya_drops_alpha(self) -> None:
         """Grayscale on GrayA should produce 1 channel."""
         png_bytes = _make_graya_png(10, 10)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = Pipeline().source("image_bytes").grayscale()
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
         shape = _extract_shape(result)
         assert shape == [10, 10, 1]
 
     def test_canny_drops_alpha(self) -> None:
         """Canny on RGBA should produce 1-channel mask."""
         png_bytes = _make_rgba_png(10, 10)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = Pipeline().source("image_bytes").canny()
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
         shape = _extract_shape(result)
         assert shape == [10, 10, 1]
 
@@ -404,35 +426,41 @@ class TestAlphaColorChannels:
     def test_blur_preserves_rgba(self) -> None:
         """Blur on RGBA should produce 4 channels."""
         png_bytes = _make_rgba_png(10, 10)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = Pipeline().source("image_bytes").blur(sigma=1.0)
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
         shape = _extract_shape(result)
         assert shape == [10, 10, 4]
 
     def test_cvt_color_rgb_to_hsv_preserves_alpha(self) -> None:
         """cvt_color RGB->HSV on RGBA should produce 4 channels."""
         png_bytes = _make_rgba_png(10, 10)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .convert_color(from_space="rgb", to_space="hsv")
         )
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
         shape = _extract_shape(result)
         assert shape == [10, 10, 4]
 
     def test_cvt_color_rgb_to_gray_produces_graya(self) -> None:
         """cvt_color RGB->Gray on RGBA should produce 2 channels (GrayA)."""
         png_bytes = _make_rgba_png(10, 10)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .convert_color(from_space="rgb", to_space="gray")
         )
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
         shape = _extract_shape(result)
         assert shape == [10, 10, 2]
 
@@ -441,13 +469,15 @@ class TestAlphaColorChannels:
         from polars_cv import numpy_from_struct
 
         png_bytes = _make_rgba_png(4, 4)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .convert_color(from_space="rgb", to_space="bgr")
         )
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
         arr = numpy_from_struct(result["output"][0])
         assert arr.shape[2] == 4
         assert np.all(arr[:, :, 3] == 128)
@@ -460,9 +490,11 @@ class TestAlphaEncoding:
     def test_rgba_to_png_roundtrip(self) -> None:
         """RGBA buffer should encode to valid PNG bytes."""
         png_bytes = _make_rgba_png(10, 10)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("png"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("png")
+        ).collect()
         output_bytes = result["output"][0]
         assert isinstance(output_bytes, bytes)
         assert len(output_bytes) > 0
@@ -473,17 +505,21 @@ class TestAlphaEncoding:
         from polars_cv import numpy_from_struct
 
         png_bytes = _make_rgba_png(8, 8)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes]})
         pipe = Pipeline().source("image_bytes")
 
-        result = df.with_columns(tiff=pl.col("image").cv.pipe(pipe).sink("tiff"))
+        result = lf.with_columns(
+            tiff=pl.col("image").cv.pipe(pipe).sink("tiff")
+        ).collect()
         tiff_bytes = result["tiff"][0]
         assert isinstance(tiff_bytes, bytes)
         assert len(tiff_bytes) > 0
 
-        df2 = pl.DataFrame({"image": [tiff_bytes]})
+        df2 = pl.LazyFrame({"image": [tiff_bytes]})
         pipe2 = Pipeline().source("image_bytes")
-        result2 = df2.with_columns(output=pl.col("image").cv.pipe(pipe2).sink("tensor"))
+        result2 = df2.with_columns(
+            output=pl.col("image").cv.pipe(pipe2).sink("tensor")
+        ).collect()
         arr = numpy_from_struct(result2["output"][0])
         assert arr.shape[2] == 4
 

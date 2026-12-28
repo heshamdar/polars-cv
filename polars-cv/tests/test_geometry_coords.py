@@ -27,48 +27,51 @@ _L_XY = [{"x": 0.0, "y": 0.0}, {"x": 10.0, "y": 0.0}, {"x": 10.0, "y": 10.0}]
 @plugin_required
 class TestPointFromCoords:
     def test_yx_and_xy(self) -> None:
-        df = pl.DataFrame({"p": [[2.0, 1.0], None]})
-        assert df.select(
+        lf = pl.LazyFrame({"p": [[2.0, 1.0], None]})
+        assert lf.select(
             point_from_coords(pl.col("p"), order="yx")
-        ).to_series().to_list() == [
+        ).collect().to_series().to_list() == [
             {"x": 1.0, "y": 2.0},
             None,
         ]
-        out = df.select(point_from_coords(pl.col("p"), order="xy"))
+        out = lf.select(point_from_coords(pl.col("p"), order="xy")).collect()
         assert out.schema["p"] == POINT_SCHEMA
         assert out.item(0, 0) == {"x": 2.0, "y": 1.0}
 
     def test_integer_and_array_coordinates(self) -> None:
-        ints = pl.DataFrame({"p": [[3, 4]]})
-        assert ints.select(point_from_coords(pl.col("p"))).item() == {
+        ints = pl.LazyFrame({"p": [[3, 4]]})
+        assert ints.select(point_from_coords(pl.col("p"))).collect().item() == {
             "x": 3.0,
             "y": 4.0,
         }
-        arr = pl.DataFrame({"p": [[3.0, 4.0]]}, schema={"p": pl.Array(pl.Float64, 2)})
-        assert arr.select(point_from_coords(pl.col("p"))).item() == {"x": 3.0, "y": 4.0}
+        arr = pl.LazyFrame({"p": [[3.0, 4.0]]}, schema={"p": pl.Array(pl.Float64, 2)})
+        assert arr.select(point_from_coords(pl.col("p"))).collect().item() == {
+            "x": 3.0,
+            "y": 4.0,
+        }
 
     @pytest.mark.parametrize("bad", [[1.0], [1.0, 2.0, 3.0]])
     def test_a_pair_of_the_wrong_length_is_refused(self, bad: list[float]) -> None:
-        df = pl.DataFrame({"p": [[1.0, 2.0], bad]})
+        lf = pl.LazyFrame({"p": [[1.0, 2.0], bad]})
         with pytest.raises(pl.exceptions.ComputeError, match=r"exactly 2 numbers") as e:
-            df.select(point_from_coords(pl.col("p")))
+            lf.select(point_from_coords(pl.col("p"))).collect()
         assert_names_row(str(e.value), 1, 2)
 
     def test_a_null_coordinate_is_refused(self) -> None:
-        df = pl.DataFrame({"p": [[1.0, None]]})
+        lf = pl.LazyFrame({"p": [[1.0, None]]})
         with pytest.raises(pl.exceptions.ComputeError, match="null"):
-            df.select(point_from_coords(pl.col("p")))
+            lf.select(point_from_coords(pl.col("p"))).collect()
 
     @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
     def test_a_non_finite_coordinate_is_refused(self, bad: float) -> None:
         # Every geometry reader refuses a non-finite coordinate, so building
         # one only moved the error to whichever function read it first.
-        df = pl.DataFrame({"p": [[1.0, bad]]})
+        lf = pl.LazyFrame({"p": [[1.0, bad]]})
         with pytest.raises(pl.exceptions.ComputeError, match="non-finite"):
-            df.select(point_from_coords(pl.col("p")))
-        rings = pl.DataFrame({"c": [[[0.0, 0.0], [bad, 1.0], [1.0, 1.0]]]})
+            lf.select(point_from_coords(pl.col("p"))).collect()
+        rings = pl.LazyFrame({"c": [[[0.0, 0.0], [bad, 1.0], [1.0, 1.0]]]})
         with pytest.raises(pl.exceptions.ComputeError, match="non-finite"):
-            rings.select(contour_from_coords(pl.col("c")))
+            rings.select(contour_from_coords(pl.col("c"))).collect()
 
     def test_an_unknown_order_is_refused(self) -> None:
         with pytest.raises(ValueError, match="order"):
@@ -78,22 +81,24 @@ class TestPointFromCoords:
 @plugin_required
 class TestContourFromCoords:
     def test_a_closed_contour_from_yx_pairs(self) -> None:
-        df = pl.DataFrame({"c": [_L_YX]})
-        out = df.select(contour_from_coords(pl.col("c"), order="yx"))
+        lf = pl.LazyFrame({"c": [_L_YX]})
+        out = lf.select(contour_from_coords(pl.col("c"), order="yx")).collect()
         assert out.schema["c"] == CONTOUR_SCHEMA
         assert out.item() == {"exterior": _L_XY, "holes": [], "is_closed": True}
 
     def test_an_open_polyline(self) -> None:
-        df = pl.DataFrame({"c": [_L_YX]})
-        line = df.select(contour_from_coords(pl.col("c"), order="yx", closed=False))
+        lf = pl.LazyFrame({"c": [_L_YX]})
+        line = lf.select(
+            contour_from_coords(pl.col("c"), order="yx", closed=False)
+        ).collect()
         assert line.item()["is_closed"] is False
-        assert line.select(pl.col("c").contour.perimeter()).item() == pytest.approx(
-            20.0
-        )
+        assert line.lazy().select(
+            pl.col("c").contour.perimeter()
+        ).collect().item() == pytest.approx(20.0)
 
     def test_a_contour_set(self) -> None:
-        df = pl.DataFrame({"c": [[_L_YX, _L_YX[:2]], [], None]})
-        out = df.select(contour_set_from_coords(pl.col("c"), order="yx"))
+        lf = pl.LazyFrame({"c": [[_L_YX, _L_YX[:2]], [], None]})
+        out = lf.select(contour_set_from_coords(pl.col("c"), order="yx")).collect()
         assert out.schema["c"] == CONTOUR_SET_SCHEMA
         rows = out.to_series().to_list()
         assert [len(r) if r is not None else None for r in rows] == [2, 0, None]
@@ -106,41 +111,45 @@ class TestToCoords:
         df = pl.DataFrame(
             {"p": [{"x": 1.0, "y": 2.0}, None]}, schema={"p": POINT_SCHEMA}
         )
-        out = df.select(pl.col("p").point.to_coords(order="yx"))
+        out = df.lazy().select(pl.col("p").point.to_coords(order="yx")).collect()
         assert out.schema["p"] == pl.Array(pl.Float64, 2)
         assert out.to_series().to_list() == [[2.0, 1.0], None]
-        back = out.select(point_from_coords(pl.col("p"), order="yx"))
+        back = out.lazy().select(point_from_coords(pl.col("p"), order="yx")).collect()
         assert back.to_series().to_list() == df.to_series().to_list()
 
     def test_a_contour_and_a_set_round_trip(self) -> None:
-        df = pl.DataFrame({"c": [_L_YX]})
-        contour = df.select(contour_from_coords(pl.col("c"), order="yx"))
-        coords = contour.select(pl.col("c").contour.to_coords(order="yx"))
+        lf = pl.LazyFrame({"c": [_L_YX]})
+        contour = lf.select(contour_from_coords(pl.col("c"), order="yx")).collect()
+        coords = (
+            contour.lazy().select(pl.col("c").contour.to_coords(order="yx")).collect()
+        )
         assert coords.schema["c"] == pl.List(pl.Array(pl.Float64, 2))
         assert coords.item().to_list() == [[0.0, 0.0], [0.0, 10.0], [10.0, 10.0]]
-        sets = pl.DataFrame({"c": [[_L_YX]]}).select(
-            contour_set_from_coords(pl.col("c"), order="xy")
+        sets = (
+            pl.LazyFrame({"c": [[_L_YX]]})
+            .select(contour_set_from_coords(pl.col("c"), order="xy"))
+            .collect()
         )
-        assert sets.select(pl.col("c").contour.to_coords()).schema["c"] == pl.List(
-            pl.List(pl.Array(pl.Float64, 2))
-        )
+        assert sets.lazy().select(pl.col("c").contour.to_coords()).collect().schema[
+            "c"
+        ] == pl.List(pl.List(pl.Array(pl.Float64, 2)))
 
     def test_a_point_set(self) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"p": [[{"x": 1.0, "y": 2.0}, {"x": 3.0, "y": 4.0}]]},
             schema={"p": pl.List(POINT_SCHEMA)},
         )
-        out = df.select(pl.col("p").point.to_coords())
+        out = lf.select(pl.col("p").point.to_coords()).collect()
         assert out.item().to_list() == [[1.0, 2.0], [3.0, 4.0]]
 
     def test_a_contour_with_holes_is_refused(self) -> None:
         square = [{"x": 0.0, "y": 0.0}, {"x": 9.0, "y": 0.0}, {"x": 9.0, "y": 9.0}]
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"c": [{"exterior": square, "holes": [square], "is_closed": True}]},
             schema={"c": CONTOUR_SCHEMA},
         )
         with pytest.raises(pl.exceptions.ComputeError, match="holes"):
-            df.select(pl.col("c").contour.to_coords())
+            lf.select(pl.col("c").contour.to_coords()).collect()
 
 
 class TestBBoxFromCoords:

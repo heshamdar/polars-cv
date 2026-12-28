@@ -45,8 +45,8 @@ class TestGlobalReductions:
         from polars_cv.pipeline import Pipeline
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce("max")
-        df = pl.DataFrame({"image": [known_values_image]})
-        result = df.select(max_val=pl.col("image").cv.pipe(pipe).sink())
+        lf = pl.LazyFrame({"image": [known_values_image]})
+        result = lf.select(max_val=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # Maximum value in our test image is 200
         assert result["max_val"][0] == 200.0
@@ -56,8 +56,8 @@ class TestGlobalReductions:
         from polars_cv.pipeline import Pipeline
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce("min")
-        df = pl.DataFrame({"image": [known_values_image]})
-        result = df.select(min_val=pl.col("image").cv.pipe(pipe).sink())
+        lf = pl.LazyFrame({"image": [known_values_image]})
+        result = lf.select(min_val=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # Minimum value in our test image is 0
         assert result["min_val"][0] == 0.0
@@ -67,8 +67,8 @@ class TestGlobalReductions:
         from polars_cv.pipeline import Pipeline
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce("mean")
-        df = pl.DataFrame({"image": [known_values_image]})
-        result = df.select(mean_val=pl.col("image").cv.pipe(pipe).sink())
+        lf = pl.LazyFrame({"image": [known_values_image]})
+        result = lf.select(mean_val=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # Mean of [0, 100, 200, 50] = 87.5
         expected_mean = (0 + 100 + 200 + 50) / 4.0
@@ -79,8 +79,8 @@ class TestGlobalReductions:
         from polars_cv.pipeline import Pipeline
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce("std")
-        df = pl.DataFrame({"image": [known_values_image]})
-        result = df.select(std_val=pl.col("image").cv.pipe(pipe).sink())
+        lf = pl.LazyFrame({"image": [known_values_image]})
+        result = lf.select(std_val=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # Calculate expected population std
         values = np.array([0, 100, 200, 50], dtype=np.float64)
@@ -92,8 +92,8 @@ class TestGlobalReductions:
         from polars_cv.pipeline import Pipeline
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce("sample_std")
-        df = pl.DataFrame({"image": [known_values_image]})
-        result = df.select(std_val=pl.col("image").cv.pipe(pipe).sink())
+        lf = pl.LazyFrame({"image": [known_values_image]})
+        result = lf.select(std_val=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # Calculate expected sample std
         values = np.array([0, 100, 200, 50], dtype=np.float64)
@@ -105,8 +105,8 @@ class TestGlobalReductions:
         from polars_cv.pipeline import Pipeline
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce("sum")
-        df = pl.DataFrame({"image": [known_values_image]})
-        result = df.select(sum_val=pl.col("image").cv.pipe(pipe).sink())
+        lf = pl.LazyFrame({"image": [known_values_image]})
+        result = lf.select(sum_val=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # Sum of [0, 100, 200, 50] = 350
         expected_sum = float(0 + 100 + 200 + 50)
@@ -141,8 +141,8 @@ class TestAxisReductions:
             .grayscale()
             .reduce("max", axis=0)
         )
-        df = pl.DataFrame({"image": [simple_image]})
-        result = df.select(output=pl.col("image").cv.pipe(pipe).sink("list"))
+        lf = pl.LazyFrame({"image": [simple_image]})
+        result = lf.select(output=pl.col("image").cv.pipe(pipe).sink("list")).collect()
 
         # Max along height: [70, 80, 90]
         output_list = result["output"][0].to_list()
@@ -154,8 +154,8 @@ class TestAxisReductions:
         from polars_cv.pipeline import Pipeline
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce("mean", axis=1)
-        df = pl.DataFrame({"image": [simple_image]})
-        result = df.select(output=pl.col("image").cv.pipe(pipe).sink("list"))
+        lf = pl.LazyFrame({"image": [simple_image]})
+        result = lf.select(output=pl.col("image").cv.pipe(pipe).sink("list")).collect()
 
         # Mean along width: [20, 50, 80]
         output_list = result["output"][0].to_list()
@@ -185,8 +185,8 @@ class TestArgReductions:
         from polars_cv.pipeline import Pipeline
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce_argmax(axis=1)
-        df = pl.DataFrame({"image": [simple_image]})
-        result = df.select(output=pl.col("image").cv.pipe(pipe).sink("list"))
+        lf = pl.LazyFrame({"image": [simple_image]})
+        result = lf.select(output=pl.col("image").cv.pipe(pipe).sink("list")).collect()
 
         # Argmax along axis 1 (width):
         # Row 0: max at col 1 (90) -> 1
@@ -200,8 +200,8 @@ class TestArgReductions:
         from polars_cv.pipeline import Pipeline
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce_argmin(axis=0)
-        df = pl.DataFrame({"image": [simple_image]})
-        result = df.select(output=pl.col("image").cv.pipe(pipe).sink("list"))
+        lf = pl.LazyFrame({"image": [simple_image]})
+        result = lf.select(output=pl.col("image").cv.pipe(pipe).sink("list")).collect()
 
         # Argmin along axis 0 (height):
         # Col 0: min at row 0 (10) -> 0
@@ -226,8 +226,8 @@ class TestExtractShape:
         from polars_cv.pipeline import Pipeline
 
         pipe = Pipeline().source("image_bytes").extract_shape()
-        df = pl.DataFrame({"image": [sample_image]})
-        result = df.select(shape=pl.col("image").cv.pipe(pipe).sink())
+        lf = pl.LazyFrame({"image": [sample_image]})
+        result = lf.select(shape=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # Shape should be [height, width, channels] = [50, 75, 3]
         shape_list = result["shape"][0].to_list()
@@ -243,8 +243,8 @@ class TestExtractShape:
             .resize(height=100, width=200)
             .extract_shape()
         )
-        df = pl.DataFrame({"image": [sample_image]})
-        result = df.select(shape=pl.col("image").cv.pipe(pipe).sink())
+        lf = pl.LazyFrame({"image": [sample_image]})
+        result = lf.select(shape=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         shape_list = result["shape"][0].to_list()
         assert shape_list == [100.0, 200.0, 3.0]
@@ -254,8 +254,8 @@ class TestExtractShape:
         from polars_cv.pipeline import Pipeline
 
         pipe = Pipeline().source("image_bytes").grayscale().extract_shape()
-        df = pl.DataFrame({"image": [sample_image]})
-        result = df.select(shape=pl.col("image").cv.pipe(pipe).sink())
+        lf = pl.LazyFrame({"image": [sample_image]})
+        result = lf.select(shape=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # Grayscale adds a channel dimension of 1
         shape_list = result["shape"][0].to_list()
@@ -278,12 +278,12 @@ class TestStatisticsMethod:
         from polars_cv.pipeline import Pipeline
 
         pipe = Pipeline().source("image_bytes").grayscale()
-        df = pl.DataFrame({"image": [sample_image]})
+        lf = pl.LazyFrame({"image": [sample_image]})
 
         img_expr = pl.col("image").cv.pipe(pipe)
         stats_expr = img_expr.statistics()
 
-        result = df.select(stats=stats_expr.sink())
+        result = lf.select(stats=stats_expr.sink()).collect()
 
         # Should have mean, std, min, max fields
         stats_struct = result["stats"][0]
@@ -297,12 +297,12 @@ class TestStatisticsMethod:
         from polars_cv.pipeline import Pipeline
 
         pipe = Pipeline().source("image_bytes").grayscale()
-        df = pl.DataFrame({"image": [sample_image]})
+        lf = pl.LazyFrame({"image": [sample_image]})
 
         img_expr = pl.col("image").cv.pipe(pipe)
         stats_expr = img_expr.statistics(include=["mean", "sum"])
 
-        result = df.select(stats=stats_expr.sink())
+        result = lf.select(stats=stats_expr.sink()).collect()
 
         stats_struct = result["stats"][0]
         assert "mean" in stats_struct
@@ -339,7 +339,7 @@ class TestStatisticsComposition:
         from polars_cv.pipeline import Pipeline
 
         pipe = Pipeline().source("image_bytes")
-        df = pl.DataFrame({"image": [sample_image]})
+        lf = pl.LazyFrame({"image": [sample_image]})
 
         # Create an aliased image node
         img = pl.col("image").cv.pipe(pipe).alias("img")
@@ -350,7 +350,7 @@ class TestStatisticsComposition:
 
         # Merge and sink together
         merged = gray.merge_pipe(stats)
-        result = df.select(
+        result = lf.select(
             output=merged.sink(
                 {
                     "gray": "tensor",
@@ -358,7 +358,7 @@ class TestStatisticsComposition:
                     "stat_max": None,
                 }
             )
-        )
+        ).collect()
 
         output_struct = result["output"][0]
         assert "gray" in output_struct
@@ -382,8 +382,8 @@ class TestReductionDomainTransitions:
 
         # First verify normal reduction works on buffer
         pipe_valid = Pipeline().source("image_bytes").reduce("mean")
-        df = pl.DataFrame({"image": [image_bytes]})
-        result = df.select(pl.col("image").cv.pipe(pipe_valid).sink())
+        lf = pl.LazyFrame({"image": [image_bytes]})
+        result = lf.select(pl.col("image").cv.pipe(pipe_valid).sink()).collect()
         assert result is not None
 
         # Now test that reduction fails after domain change to contour.
@@ -410,12 +410,12 @@ class TestMultipleRows:
         img2 = np.full((10, 10, 3), 200, dtype=np.uint8)
         img3 = np.full((10, 10, 3), 50, dtype=np.uint8)
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"image": [encode_png(img1), encode_png(img2), encode_png(img3)]}
         )
 
         pipe = Pipeline().source("image_bytes").reduce("mean")
-        result = df.select(mean=pl.col("image").cv.pipe(pipe).sink())
+        result = lf.select(mean=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # All pixels in each image are the same, so mean = pixel value
         assert result["mean"].to_list() == [100.0, 200.0, 50.0]
@@ -445,7 +445,7 @@ def test_each_statistic_computes_its_own_reduction(encode_png: "Callable") -> No
     ramp = (
         (np.arange(256, dtype=np.uint32) ** 2 // 255).astype(np.uint8).reshape(16, 16)
     )
-    df = pl.DataFrame({"image": [encode_png(ramp)]})
+    lf = pl.LazyFrame({"image": [encode_png(ramp)]})
     expected = {
         "mean": float(ramp.mean()),
         "min": float(ramp.min()),
@@ -466,9 +466,9 @@ def test_each_statistic_computes_its_own_reduction(encode_png: "Callable") -> No
     )
 
     gray = Pipeline().source("image_bytes").grayscale()
-    out = df.with_columns(
+    out = lf.with_columns(
         stats=pl.col("image").cv.pipe(gray).statistics(include=sorted(expected)).sink()
-    )
+    ).collect()
     produced = out["stats"].to_list()[0]
 
     for stat, want in expected.items():
@@ -497,7 +497,7 @@ def test_statistics_together_are_each_statistic_alone(
     the buffer after another step, which has a sum of its own."""
     rng = np.random.default_rng(7)
     images = [rng.integers(0, 256, (23, 31, 3), dtype=np.uint8) for _ in range(3)]
-    df = pl.DataFrame({"image": [encode_png(image) for image in images]})
+    lf = pl.LazyFrame({"image": [encode_png(image) for image in images]})
     base = pl.col("image").cv.pipe(
         Pipeline().source("image_bytes", dtype="u8").cast(dtype).scale(1 / 3)
     )
@@ -505,13 +505,13 @@ def test_statistics_together_are_each_statistic_alone(
     names = ["std", "sum", "sample_std", "mean", "min", "max", "median", "count"]
 
     def alone(expr: pl.Expr) -> list[float]:
-        return df.select(out=expr)["out"].to_list()
+        return lf.select(out=expr).collect()["out"].to_list()
 
     scaled = base.pipe(Pipeline().scale(2.0).reduce("sum")).alias("scaled_sum")
     for order in (names, names[::-1]):
         whole = base.pipe(Pipeline().reduce("mean")).alias("whole_mean")
         together = base.statistics(order, mask=mask).merge_pipe(scaled, whole)
-        got = df.select(out=together.sink())["out"].struct.unnest()
+        got = lf.select(out=together.sink()).collect()["out"].struct.unnest()
         for name in order:
             values = base if mask is None else base.masked_select(mask)
             want = alone(values.pipe(Pipeline().reduce(name)).sink())

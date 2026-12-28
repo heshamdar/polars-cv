@@ -33,7 +33,9 @@ def _col(name: str) -> "pl.Expr":
 
 def _numpy(df: pl.DataFrame, lazy) -> np.ndarray:
     """Evaluate a lazy pipeline expression with the numpy sink."""
-    return numpy_from_struct(df.select(output=lazy.sink("tensor")).row(0)[0])
+    return numpy_from_struct(
+        df.lazy().select(output=lazy.sink("tensor")).collect().row(0)[0]
+    )
 
 
 @plugin_required
@@ -357,7 +359,7 @@ class TestBinaryOpsPolarsCV:
         ).astype(np.uint8)
 
         # polars-cv implementation
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img1": [encode_png(img1)],
                 "img2": [encode_png(img2)],
@@ -371,7 +373,7 @@ class TestBinaryOpsPolarsCV:
         expr2 = pl.col("img2").cv.pipe(pipe2)
 
         # This will FAIL until add is implemented in execute.rs
-        result = df.select(output=expr1.add(expr2).sink("tensor"))
+        result = lf.select(output=expr1.add(expr2).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         np.testing.assert_allclose(actual, expected, atol=1)
@@ -395,7 +397,7 @@ class TestBinaryOpsPolarsCV:
         ).astype(np.uint8)
 
         # polars-cv implementation
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img1": [encode_png(img1)],
                 "img2": [encode_png(img2)],
@@ -409,7 +411,7 @@ class TestBinaryOpsPolarsCV:
         expr2 = pl.col("img2").cv.pipe(pipe2)
 
         # This will FAIL until subtract is implemented in execute.rs
-        result = df.select(output=expr1.subtract(expr2).sink("tensor"))
+        result = lf.select(output=expr1.subtract(expr2).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         np.testing.assert_allclose(actual, expected, atol=1)
@@ -433,7 +435,7 @@ class TestBinaryOpsPolarsCV:
         ).astype(np.uint8)
 
         # polars-cv implementation
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img1": [encode_png(img1)],
                 "img2": [encode_png(img2)],
@@ -446,7 +448,7 @@ class TestBinaryOpsPolarsCV:
         expr1 = pl.col("img1").cv.pipe(pipe1)
         expr2 = pl.col("img2").cv.pipe(pipe2)
 
-        result = df.select(output=expr1.multiply(expr2).sink("tensor"))
+        result = lf.select(output=expr1.multiply(expr2).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         np.testing.assert_allclose(actual, expected, atol=1)
@@ -471,7 +473,7 @@ class TestBinaryOpsPolarsCV:
         ).astype(np.uint8)
 
         # polars-cv implementation
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img1": [encode_png(img1)],
                 "img2": [encode_png(img2)],
@@ -484,7 +486,7 @@ class TestBinaryOpsPolarsCV:
         expr1 = pl.col("img1").cv.pipe(pipe1)
         expr2 = pl.col("img2").cv.pipe(pipe2)
 
-        result = df.select(output=expr1.blend(expr2).sink("tensor"))
+        result = lf.select(output=expr1.blend(expr2).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         np.testing.assert_allclose(actual, expected, atol=1)
@@ -509,7 +511,7 @@ class TestBinaryOpsPolarsCV:
             )
 
         # polars-cv implementation
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img1": [encode_png(img1)],
                 "img2": [encode_png(img2)],
@@ -522,7 +524,7 @@ class TestBinaryOpsPolarsCV:
         expr1 = pl.col("img1").cv.pipe(pipe1)
         expr2 = pl.col("img2").cv.pipe(pipe2)
 
-        result = df.select(output=expr1.divide(expr2).sink("tensor"))
+        result = lf.select(output=expr1.divide(expr2).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert actual.dtype == np.float32
@@ -547,7 +549,7 @@ class TestBinaryOpsPolarsCV:
         mask_image = (binary_mask * 255).astype(np.uint8)
 
         # polars-cv implementation
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "image": [encode_png(img)],
                 "mask": [encode_png(np.stack([mask_image] * 3, axis=-1))],
@@ -561,7 +563,9 @@ class TestBinaryOpsPolarsCV:
         mask_expr = pl.col("mask").cv.pipe(mask_pipe)
 
         # This will FAIL until apply_mask is implemented in execute.rs
-        result = df.select(output=img_expr.apply_mask(mask_expr).sink("tensor"))
+        result = lf.select(
+            output=img_expr.apply_mask(mask_expr).sink("tensor")
+        ).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         # Scale expected to match normalized mask behavior (0/1 -> 0/255)

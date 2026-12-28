@@ -95,7 +95,7 @@ class TestExecution:
         return pl.DataFrame({"img": [make_test_png(4, 4, (10, 10, 10))] * N})
 
     def _first_value(self, df: pl.DataFrame, pipe: Pipeline) -> float:
-        out = df.select(o=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        out = df.lazy().select(o=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         from polars_cv import numpy_from_struct
 
         return float(np.asarray(numpy_from_struct(out["o"][0])).ravel()[0])
@@ -124,7 +124,11 @@ class TestExecution:
         assert str(pl.lit(pl.Series("img", [a] * N))) == str(
             pl.lit(pl.Series("img", [b] * N))
         )
-        out = pl.DataFrame({"i": range(N)}).select(o=left.add(right).sink("tensor"))
+        out = (
+            pl.LazyFrame({"i": range(N)})
+            .select(o=left.add(right).sink("tensor"))
+            .collect()
+        )
         from polars_cv import numpy_from_struct
 
         value = float(np.asarray(numpy_from_struct(out["o"][0])).ravel()[0])

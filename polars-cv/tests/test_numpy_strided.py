@@ -94,10 +94,10 @@ class TestEndToEndStridedSink:
         arr = np.arange(2 * 3 * 3, dtype=np.uint8).reshape(2, 3, 3)
         buf = io.BytesIO()
         Image.fromarray(arr, "RGB").save(buf, format="PNG")  # lossless
-        df = pl.DataFrame({"img": [buf.getvalue()]})
+        lf = pl.LazyFrame({"img": [buf.getvalue()]})
 
         pipe = Pipeline().source("image_bytes").transpose([2, 0, 1])
-        out = df.select(o=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        out = lf.select(o=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         row = out["o"][0]
 
         expected = np.transpose(arr, (2, 0, 1))

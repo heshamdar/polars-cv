@@ -578,7 +578,7 @@ class TestShapeSubpipelineStaging:
             "holes": [],
             "is_closed": True,
         }
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img": [buf.getvalue()],
                 "c": pl.Series([contour], dtype=CONTOUR_SCHEMA),
@@ -587,9 +587,9 @@ class TestShapeSubpipelineStaging:
         pipe = Pipeline().source("contour").rasterize(shape=_shape_ref())
 
         def run(flags: OptFlags) -> "np.ndarray":
-            out = df.select(
+            out = lf.select(
                 m=pl.col("c").cv.pipe(pipe).sink("tensor", opt_flags=flags)
-            )["m"][0]
+            ).collect()["m"][0]
             return numpy_from_struct(out)
 
         assert np.array_equal(run(OptFlags.all()), run(OptFlags.none()))

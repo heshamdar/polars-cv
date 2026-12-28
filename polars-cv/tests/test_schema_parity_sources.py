@@ -417,14 +417,14 @@ def test_tensor_source_round_trips(pattern: str) -> None:
     The column is the library's own ``numpy`` sink output: what one
     half writes, the other half must plan for.
     """
-    src = pl.DataFrame(
+    src = pl.LazyFrame(
         {"img": [make_image_png(H, W, 3, seed=1)]}, schema={"img": pl.Binary}
     )
     out = src.select(
         out=pl.col("img")
         .cv.pipe(Pipeline().source("image_bytes").cast("u8"))
         .sink("tensor")
-    )["out"]
+    ).collect()["out"]
     row = out[0]
     df = frame(rows_for(pattern, [row, row, row]), out.dtype)
 

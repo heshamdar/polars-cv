@@ -45,15 +45,20 @@ def test_contains_point_reads_the_point_by_field_name() -> None:
     }
     df = pl.DataFrame({"c": [tall], "p": [{"y": 50.0, "x": 5.0}]})
     assert df.schema["p"] == pl.Struct({"y": pl.Float64, "x": pl.Float64})
-    out = df.select(pl.col("c").contour.contains_point(pl.col("p")))["c"].to_list()
+    out = (
+        df.lazy()
+        .select(pl.col("c").contour.contains_point(pl.col("p")))
+        .collect()["c"]
+        .to_list()
+    )
     assert out == [True]
 
 
 def test_integer_coordinates_are_refused_not_read_as_the_origin() -> None:
-    df = pl.DataFrame({"c": [SQUARE], "p": [{"x": 50, "y": 50}]})
+    lf = pl.LazyFrame({"c": [SQUARE], "p": [{"x": 50, "y": 50}]})
     # Read as (0, 0) this answered True: the origin is on the square.
     with pytest.raises(pl.exceptions.ComputeError, match="f64"):
-        df.select(pl.col("c").contour.contains_point(pl.col("p")))
+        lf.select(pl.col("c").contour.contains_point(pl.col("p"))).collect()
 
 
 @pytest.mark.parametrize(
@@ -65,7 +70,7 @@ def test_integer_coordinates_are_refused_not_read_as_the_origin() -> None:
     ],
 )
 def test_a_null_point_coordinate_is_refused(call) -> None:  # noqa: ANN001
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {
             "c": [SQUARE],
             "p": [{"x": None, "y": 1.0}],
@@ -86,20 +91,20 @@ def test_a_null_point_coordinate_is_refused(call) -> None:  # noqa: ANN001
         },
     )
     with pytest.raises(pl.exceptions.ComputeError, match="null x"):
-        df.select(call())
+        lf.select(call()).collect()
 
 
 def test_a_null_point_row_is_a_null_result() -> None:
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"p": [{"x": 1.0, "y": 2.0}, None]},
         schema={"p": pl.Struct({"x": pl.Float64, "y": pl.Float64})},
     )
-    out = df.select(pl.col("p").point.translate(1.0, 1.0))["p"].to_list()
+    out = lf.select(pl.col("p").point.translate(1.0, 1.0)).collect()["p"].to_list()
     assert out == [{"x": 2.0, "y": 3.0}, None]
 
 
 def test_rotate_with_a_null_origin_is_null() -> None:
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {
             "p": [{"x": 1.0, "y": 0.0}, {"x": 1.0, "y": 0.0}],
             "o": [{"x": 1.0, "y": 1.0}, None],
@@ -109,7 +114,11 @@ def test_rotate_with_a_null_origin_is_null() -> None:
             "o": pl.Struct({"x": pl.Float64, "y": pl.Float64}),
         },
     )
-    out = df.select(pl.col("p").point.rotate(0.0, origin=pl.col("o")))["p"].to_list()
+    out = (
+        lf.select(pl.col("p").point.rotate(0.0, origin=pl.col("o")))
+        .collect()["p"]
+        .to_list()
+    )
     # A zero rotation about any origin leaves the point; a null origin is no
     # origin at all, not (0, 0).
     assert out == [{"x": 1.0, "y": 0.0}, None]
@@ -119,7 +128,7 @@ def test_a_bbox_with_a_null_field_is_refused() -> None:
     bbox = pl.Struct(
         {"x": pl.Float64, "y": pl.Float64, "width": pl.Float64, "height": pl.Float64}
     )
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {
             "p": [{"x": 1.0, "y": 1.0}],
             "b": [{"x": 0.0, "y": 0.0, "width": None, "height": 5.0}],
@@ -127,7 +136,7 @@ def test_a_bbox_with_a_null_field_is_refused() -> None:
         schema={"p": pl.Struct({"x": pl.Float64, "y": pl.Float64}), "b": bbox},
     )
     with pytest.raises(pl.exceptions.ComputeError, match="null width"):
-        df.select(pl.col("p").point.within_bbox(pl.col("b")))
+        lf.select(pl.col("p").point.within_bbox(pl.col("b"))).collect()
 
 
 # --- A length-1 operand broadcasts --------------------------------------------
@@ -159,7 +168,7 @@ def _frame() -> pl.DataFrame:
     from polars_cv.geometry import contour_from_coords
 
     far = [[50.0, 50.0], [50.0, 60.0], [60.0, 60.0], [60.0, 50.0]]
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {
             "p": [{"x": 5.0, "y": 5.0}, {"x": 50.0, "y": 5.0}],
             "ps": [[{"x": 5.0, "y": 5.0}], [{"x": 50.0, "y": 5.0}]],
@@ -172,7 +181,7 @@ def _frame() -> pl.DataFrame:
         },
     )
     c = contour_from_coords(pl.col("c"))
-    return df.with_columns(c=c, cs=pl.concat_list(c))
+    return lf.with_columns(c=c, cs=pl.concat_list(c)).collect()
 
 
 @pytest.mark.parametrize(
@@ -202,7 +211,7 @@ def _frame() -> pl.DataFrame:
     ],
 )
 def test_a_length_one_operand_broadcasts(call, expected) -> None:  # noqa: ANN001
-    out = _frame().select(call().alias("r"))["r"].to_list()
+    out = _frame().lazy().select(call().alias("r")).collect()["r"].to_list()
     assert out == expected
 
 
@@ -216,6 +225,14 @@ def test_a_length_one_order_broadcasts() -> None:
         lambda s: pl.Series([[0]] * len(s), dtype=pl.List(pl.UInt32)),
         return_dtype=pl.List(pl.UInt32),
     )
-    got = df.select(pl.col("cs").contour.correspond(gt, order=literal).alias("r"))
-    want = df.select(pl.col("cs").contour.correspond(gt, order=column).alias("r"))
+    got = (
+        df.lazy()
+        .select(pl.col("cs").contour.correspond(gt, order=literal).alias("r"))
+        .collect()
+    )
+    want = (
+        df.lazy()
+        .select(pl.col("cs").contour.correspond(gt, order=column).alias("r"))
+        .collect()
+    )
     assert got.to_dicts() == want.to_dicts()

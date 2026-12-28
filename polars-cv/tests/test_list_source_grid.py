@@ -21,8 +21,12 @@ LIST_SOURCE = Pipeline().source("list", dtype="f64")
 
 
 def _decode(rows: list) -> list:
-    df = pl.DataFrame({"a": rows}, schema={"a": pl.List(pl.List(pl.Float64))})
-    return df.select(pl.col("a").cv.pipe(LIST_SOURCE).sink("list"))["a"].to_list()
+    lf = pl.LazyFrame({"a": rows}, schema={"a": pl.List(pl.List(pl.Float64))})
+    return (
+        lf.select(pl.col("a").cv.pipe(LIST_SOURCE).sink("list"))
+        .collect()["a"]
+        .to_list()
+    )
 
 
 def test_a_grid_decodes() -> None:
@@ -58,7 +62,7 @@ def test_label_reduce_refuses_a_heatmap_with_a_null_pixel() -> None:
         "holes": [],
         "is_closed": True,
     }
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {
             "c": [[square]],
             # A dropped null used to shift the rest of the row left.
@@ -66,7 +70,7 @@ def test_label_reduce_refuses_a_heatmap_with_a_null_pixel() -> None:
         }
     )
     with pytest.raises(pl.exceptions.ComputeError, match="null"):
-        df.select(pl.col("c").contour.label_reduce(pl.col("h")))
+        lf.select(pl.col("c").contour.label_reduce(pl.col("h"))).collect()
 
 
 def test_require_contiguous_reads_a_rectangular_list() -> None:
@@ -76,22 +80,22 @@ def test_require_contiguous_reads_a_rectangular_list() -> None:
     were read in place.
     """
     pipe = Pipeline().source("list", dtype="f64", require_contiguous=True)
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"a": [[[1.0, 2.0], [3.0, 4.0]]]}, schema={"a": pl.List(pl.List(pl.Float64))}
     )
-    out = df.select(pl.col("a").cv.pipe(pipe).sink("list"))["a"].to_list()
+    out = lf.select(pl.col("a").cv.pipe(pipe).sink("list")).collect()["a"].to_list()
     assert out == [[[1.0, 2.0], [3.0, 4.0]]]
-    jagged = pl.DataFrame(
+    jagged = pl.LazyFrame(
         {"a": [[[1.0, 2.0], [3.0]]]}, schema={"a": pl.List(pl.List(pl.Float64))}
     )
     with pytest.raises(pl.exceptions.ComputeError, match="jagged"):
-        jagged.select(pl.col("a").cv.pipe(pipe).sink("list"))
+        jagged.select(pl.col("a").cv.pipe(pipe).sink("list")).collect()
 
 
 def _as_u8(values: list, dtype: pl.DataType, **source: object) -> list:
-    df = pl.DataFrame({"a": [values]}, schema={"a": pl.List(dtype)})
+    lf = pl.LazyFrame({"a": [values]}, schema={"a": pl.List(dtype)})
     pipe = Pipeline().source("list", dtype="u8", **source)
-    return df.select(pl.col("a").cv.pipe(pipe).sink("list"))["a"].to_list()
+    return lf.select(pl.col("a").cv.pipe(pipe).sink("list")).collect()["a"].to_list()
 
 
 def test_other_dtypes_convert_to_the_declared_one() -> None:

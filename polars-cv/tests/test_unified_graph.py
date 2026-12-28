@@ -169,8 +169,10 @@ class TestUnifiedGraphSingleOutput:
         """Test a basic pipeline through the graph path."""
         pipe = Pipeline().source("blob").transpose([2, 0, 1])
 
-        result = synthetic_image_df.with_columns(
-            processed=pl.col("images").cv.pipe(pipe).sink("tensor")
+        result = (
+            synthetic_image_df.lazy()
+            .with_columns(processed=pl.col("images").cv.pipe(pipe).sink("tensor"))
+            .collect()
         )
 
         assert "processed" in result.columns
@@ -181,8 +183,10 @@ class TestUnifiedGraphSingleOutput:
         """Test resize operation through the graph path."""
         pipe = Pipeline().source("blob").resize(height=32, width=32)
 
-        result = synthetic_image_df.with_columns(
-            resized=pl.col("images").cv.pipe(pipe).sink("tensor")
+        result = (
+            synthetic_image_df.lazy()
+            .with_columns(resized=pl.col("images").cv.pipe(pipe).sink("tensor"))
+            .collect()
         )
 
         assert "resized" in result.columns
@@ -194,8 +198,10 @@ class TestUnifiedGraphSingleOutput:
             Pipeline().source("blob").resize(height=64, width=64).transpose([2, 0, 1])
         )
 
-        result = synthetic_image_df.with_columns(
-            normalized=pl.col("images").cv.pipe(pipe).sink("tensor")
+        result = (
+            synthetic_image_df.lazy()
+            .with_columns(normalized=pl.col("images").cv.pipe(pipe).sink("tensor"))
+            .collect()
         )
 
         assert "normalized" in result.columns
@@ -211,8 +217,10 @@ class TestUnifiedGraphMultiOutput:
 
         small = original.pipe(Pipeline().resize(height=32, width=32)).alias("small")
 
-        result = synthetic_image_df.with_columns(
-            outputs=small.sink({"original": "tensor", "small": "tensor"})
+        result = (
+            synthetic_image_df.lazy()
+            .with_columns(outputs=small.sink({"original": "tensor", "small": "tensor"}))
+            .collect()
         )
 
         assert "outputs" in result.columns
@@ -224,8 +232,10 @@ class TestUnifiedGraphMultiOutput:
 
         chw = raw.pipe(Pipeline().transpose([2, 0, 1])).alias("chw")
 
-        result = synthetic_image_df.with_columns(
-            outputs=chw.sink({"raw": "tensor", "chw": "tensor"})
+        result = (
+            synthetic_image_df.lazy()
+            .with_columns(outputs=chw.sink({"raw": "tensor", "chw": "tensor"}))
+            .collect()
         )
 
         output_schema = result["outputs"].dtype
@@ -242,8 +252,10 @@ class TestContourSourceGraph:
         """Test contour source is properly rasterized through graph."""
         pipe = Pipeline().source("contour").rasterize(width=100, height=100)
 
-        result = contour_df.with_columns(
-            rasterized=pl.col("contour").cv.pipe(pipe).sink("tensor")
+        result = (
+            contour_df.lazy()
+            .with_columns(rasterized=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+            .collect()
         )
 
         assert "rasterized" in result.columns
@@ -259,8 +271,10 @@ class TestContourSourceGraph:
             .resize(height=50, width=50)
         )
 
-        result = contour_df.with_columns(
-            processed=pl.col("contour").cv.pipe(pipe).sink("tensor")
+        result = (
+            contour_df.lazy()
+            .with_columns(processed=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+            .collect()
         )
 
         assert "processed" in result.columns
@@ -277,8 +291,10 @@ class TestExpressionArgumentsGraph:
             .rasterize(width=pl.col("target_width"), height=pl.col("target_height"))
         )
 
-        result = contour_df.with_columns(
-            rasterized=pl.col("contour").cv.pipe(pipe).sink("tensor")
+        result = (
+            contour_df.lazy()
+            .with_columns(rasterized=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+            .collect()
         )
 
         assert "rasterized" in result.columns
@@ -295,7 +311,7 @@ class TestLazyCompositionGraph:
         lazy_expr = pl.col("images").cv.pipe(pipe)
         final_expr = lazy_expr.sink("tensor")
 
-        result = synthetic_image_df.with_columns(output=final_expr)
+        result = synthetic_image_df.lazy().with_columns(output=final_expr).collect()
         assert "output" in result.columns
 
     def test_lazy_multi_sink(self, synthetic_image_df: pl.DataFrame) -> None:
@@ -309,7 +325,7 @@ class TestLazyCompositionGraph:
         # For multi-output (dict format), produces Struct with named fields
         final_expr = aliased.sink({"resized": "tensor"})
 
-        result = synthetic_image_df.with_columns(outputs=final_expr)
+        result = synthetic_image_df.lazy().with_columns(outputs=final_expr).collect()
         assert "outputs" in result.columns
         # Dict format produces Struct column even with one output
         assert result["outputs"].dtype == pl.Struct
@@ -320,13 +336,13 @@ class TestGraphEdgeCases:
 
     def test_empty_dataframe(self) -> None:
         """Test pipeline on empty DataFrame."""
-        df = pl.DataFrame({"images": []}, schema={"images": pl.Binary})
+        lf = pl.LazyFrame({"images": []}, schema={"images": pl.Binary})
 
         pipe = Pipeline().source("blob")
 
-        result = df.with_columns(
+        result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("tensor")
-        )
+        ).collect()
 
         assert len(result) == 0
         assert "processed" in result.columns
@@ -334,7 +350,7 @@ class TestGraphEdgeCases:
     def test_null_values(self) -> None:
         """Test pipeline handles null values gracefully."""
         img = create_synthetic_image_blob(10, 10, 3)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "images": [img, None, img],
             }
@@ -342,9 +358,9 @@ class TestGraphEdgeCases:
 
         pipe = Pipeline().source("blob")
 
-        result = df.with_columns(
+        result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("tensor")
-        )
+        ).collect()
 
         # With struct output, null rows have null 'data' field
         data_nulls = result["processed"].ext.storage().struct.field("data").null_count()
@@ -355,8 +371,10 @@ class TestGraphEdgeCases:
         """Test pipeline with no operations (identity)."""
         pipe = Pipeline().source("blob")
 
-        result = synthetic_image_df.with_columns(
-            identity=pl.col("images").cv.pipe(pipe).sink("tensor")
+        result = (
+            synthetic_image_df.lazy()
+            .with_columns(identity=pl.col("images").cv.pipe(pipe).sink("tensor"))
+            .collect()
         )
 
         # Output should be same shape as input

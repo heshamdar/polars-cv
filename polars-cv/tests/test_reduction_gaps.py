@@ -74,27 +74,27 @@ class TestReduceMeanAxes:
 
     def test_reduce_mean_global(self, img_png: bytes) -> None:
         """Global mean (axis=None) should return a scalar value."""
-        df = pl.DataFrame({"img": [img_png]})
+        lf = pl.LazyFrame({"img": [img_png]})
         pipe = Pipeline().source("image_bytes").reduce("mean")
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink()).collect()
         # Global reduction returns a scalar via native format
         val = result.row(0)[0]
         assert isinstance(val, (int, float))
 
     def test_reduce_mean_axis0(self, img_png: bytes) -> None:
         """Mean along axis 0 should reduce height dimension."""
-        df = pl.DataFrame({"img": [img_png]})
+        lf = pl.LazyFrame({"img": [img_png]})
         pipe = Pipeline().source("image_bytes").reduce("mean", axis=0)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         # Should have reduced the height (axis 0)
         assert arr.shape[0] < 32 or arr.ndim < 3
 
     def test_reduce_mean_axis1(self, img_png: bytes) -> None:
         """Mean along axis 1 should reduce width dimension."""
-        df = pl.DataFrame({"img": [img_png]})
+        lf = pl.LazyFrame({"img": [img_png]})
         pipe = Pipeline().source("image_bytes").reduce("mean", axis=1)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape[0] == 32 or arr.ndim < 3
 
@@ -115,13 +115,13 @@ class TestReduceStdDdof:
 
     def test_std_population_vs_sample(self, img_png: bytes) -> None:
         """Sample std (ddof=1) should be slightly larger than population (ddof=0)."""
-        df = pl.DataFrame({"img": [img_png]})
+        lf = pl.LazyFrame({"img": [img_png]})
 
         pipe_pop = Pipeline().source("image_bytes").reduce("std")
         pipe_sample = Pipeline().source("image_bytes").reduce("sample_std")
 
-        r_pop = df.select(out=pl.col("img").cv.pipe(pipe_pop).sink())
-        r_sample = df.select(out=pl.col("img").cv.pipe(pipe_sample).sink())
+        r_pop = lf.select(out=pl.col("img").cv.pipe(pipe_pop).sink()).collect()
+        r_sample = lf.select(out=pl.col("img").cv.pipe(pipe_sample).sink()).collect()
 
         std_pop = float(r_pop.row(0)[0])
         std_sample = float(r_sample.row(0)[0])
@@ -130,9 +130,9 @@ class TestReduceStdDdof:
 
     def test_std_axis0(self, img_png: bytes) -> None:
         """Per-row std should produce a reduction."""
-        df = pl.DataFrame({"img": [img_png]})
+        lf = pl.LazyFrame({"img": [img_png]})
         pipe = Pipeline().source("image_bytes").reduce("std", axis=0)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         # Should have reduced the height axis
         assert arr.shape[0] < 50 or arr.ndim < 3
@@ -156,18 +156,18 @@ class TestReduceArgmaxArgmin:
 
     def test_argmax_axis0(self, known_img_png: bytes) -> None:
         """argmax along axis=0 should return valid indices."""
-        df = pl.DataFrame({"img": [known_img_png]})
+        lf = pl.LazyFrame({"img": [known_img_png]})
         pipe = Pipeline().source("image_bytes").reduce_argmax(axis=0)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         # Should have shape (width, channels) or similar reduced shape
         assert arr.ndim >= 1
 
     def test_argmin_axis0(self, known_img_png: bytes) -> None:
         """argmin along axis=0 should return valid indices."""
-        df = pl.DataFrame({"img": [known_img_png]})
+        lf = pl.LazyFrame({"img": [known_img_png]})
         pipe = Pipeline().source("image_bytes").reduce_argmin(axis=0)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.ndim >= 1
 
@@ -175,9 +175,9 @@ class TestReduceArgmaxArgmin:
         """argmax along axis=1 should return valid indices."""
         img = np.random.default_rng(42).integers(0, 256, (20, 30, 3), dtype=np.uint8)
         png = encode_png(img)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
         pipe = Pipeline().source("image_bytes").reduce_argmax(axis=1)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.ndim >= 1
 
@@ -195,9 +195,9 @@ class TestExtractShapeRGB:
         """RGB image should report (H, W, 3)."""
         img = np.zeros((64, 128, 3), dtype=np.uint8)
         png = encode_png(img)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
         pipe = Pipeline().source("image_bytes").extract_shape()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink()).collect()
         shape_list = result.row(0)[0]
         # extract_shape returns [height, width, channels]
         assert shape_list[0] == 64
@@ -208,9 +208,9 @@ class TestExtractShapeRGB:
         """After grayscale, shape should show 1 channel."""
         img = np.zeros((64, 128, 3), dtype=np.uint8)
         png = encode_png(img)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
         pipe = Pipeline().source("image_bytes").grayscale().extract_shape()
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink()).collect()
         shape_list = result.row(0)[0]
         assert shape_list[0] == 64
         assert shape_list[1] == 128

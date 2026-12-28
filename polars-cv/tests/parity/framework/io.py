@@ -264,11 +264,13 @@ def _blob_row(arr: np.ndarray) -> bytes:
     has no third-party writer. What the ``blob`` source is checked for is that
     it hands back what the ``blob`` sink wrote, which this exercises.
     """
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"x": [arr]},
         schema={"x": pl.Array(POLARS_DTYPES[dtype_name(arr.dtype)], arr.shape)},
     )
-    out = df.select(pl.col("x").cv.pipe(Pipeline().source("array")).sink("blob"))
+    out = lf.select(
+        pl.col("x").cv.pipe(Pipeline().source("array")).sink("blob")
+    ).collect()
     return out["x"][0]
 
 
@@ -448,8 +450,11 @@ def _decode_array(series: pl.Series, info: OutputInfo) -> list[Any]:
 
 def _decode_blob(series: pl.Series, info: OutputInfo) -> list[Any]:
     # The one sink whose bytes only the engine can read (see _blob_row).
-    out = series.to_frame("b").select(
-        pl.col("b").cv.pipe(Pipeline().source("blob")).sink("tensor")
+    out = (
+        series.to_frame("b")
+        .lazy()
+        .select(pl.col("b").cv.pipe(Pipeline().source("blob")).sink("tensor"))
+        .collect()
     )
     return _decode_numpy(out["b"], info)
 

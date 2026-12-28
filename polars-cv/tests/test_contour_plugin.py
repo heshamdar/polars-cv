@@ -114,24 +114,28 @@ class TestContourArea:
 
     def test_area_square(self, square_df: pl.DataFrame) -> None:
         """Area of 100x100 square should be 10000."""
-        result = square_df.with_columns(area=pl.col("contour").contour.area())
+        result = (
+            square_df.lazy()
+            .with_columns(area=pl.col("contour").contour.area())
+            .collect()
+        )
         assert result["area"][0] == pytest.approx(10000.0)
 
     def test_area_triangle(self, triangle_contour: dict) -> None:
         """Area of right triangle should be 0.5 * base * height."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"contour": [triangle_contour]}, schema={"contour": CONTOUR_SCHEMA}
         )
-        result = df.with_columns(area=pl.col("contour").contour.area())
+        result = lf.with_columns(area=pl.col("contour").contour.area()).collect()
         # Triangle with base 100 and height 100 -> area = 5000
         assert result["area"][0] == pytest.approx(5000.0, rel=0.01)
 
     def test_area_with_hole(self, contour_with_hole: dict) -> None:
         """Area with hole subtracts the hole area from the exterior."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"contour": [contour_with_hole]}, schema={"contour": CONTOUR_SCHEMA}
         )
-        result = df.with_columns(area=pl.col("contour").contour.area())
+        result = lf.with_columns(area=pl.col("contour").contour.area()).collect()
         assert result["area"][0] == pytest.approx(7500.0, rel=0.01)
 
 
@@ -141,15 +145,21 @@ class TestContourPerimeter:
 
     def test_perimeter_square(self, square_df: pl.DataFrame) -> None:
         """Perimeter of 100x100 square should be 400."""
-        result = square_df.with_columns(perimeter=pl.col("contour").contour.perimeter())
+        result = (
+            square_df.lazy()
+            .with_columns(perimeter=pl.col("contour").contour.perimeter())
+            .collect()
+        )
         assert result["perimeter"][0] == pytest.approx(400.0)
 
     def test_perimeter_triangle(self, triangle_contour: dict) -> None:
         """Perimeter of triangle."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"contour": [triangle_contour]}, schema={"contour": CONTOUR_SCHEMA}
         )
-        result = df.with_columns(perimeter=pl.col("contour").contour.perimeter())
+        result = lf.with_columns(
+            perimeter=pl.col("contour").contour.perimeter()
+        ).collect()
         # Triangle with vertices at (50,0), (100,100), (0,100)
         # Sides: ~111.8, 100, ~111.8 -> ~323.6
         assert result["perimeter"][0] > 300.0
@@ -162,13 +172,19 @@ class TestContourWinding:
 
     def test_winding_returns_string(self, square_df: pl.DataFrame) -> None:
         """Winding should return 'cw' or 'ccw'."""
-        result = square_df.with_columns(winding=pl.col("contour").contour.winding())
+        result = (
+            square_df.lazy()
+            .with_columns(winding=pl.col("contour").contour.winding())
+            .collect()
+        )
         assert result["winding"][0] in ("cw", "ccw")
 
     def test_winding_consistency(self, multi_contour_df: pl.DataFrame) -> None:
         """All contours should have a valid winding direction."""
-        result = multi_contour_df.with_columns(
-            winding=pl.col("contour").contour.winding()
+        result = (
+            multi_contour_df.lazy()
+            .with_columns(winding=pl.col("contour").contour.winding())
+            .collect()
         )
         for winding in result["winding"]:
             assert winding in ("cw", "ccw")
@@ -180,23 +196,31 @@ class TestContourIsConvex:
 
     def test_square_is_convex(self, square_df: pl.DataFrame) -> None:
         """Square should be convex."""
-        result = square_df.with_columns(is_convex=pl.col("contour").contour.is_convex())
+        result = (
+            square_df.lazy()
+            .with_columns(is_convex=pl.col("contour").contour.is_convex())
+            .collect()
+        )
         assert result["is_convex"][0] is True
 
     def test_triangle_is_convex(self, triangle_contour: dict) -> None:
         """Triangle should be convex."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"contour": [triangle_contour]}, schema={"contour": CONTOUR_SCHEMA}
         )
-        result = df.with_columns(is_convex=pl.col("contour").contour.is_convex())
+        result = lf.with_columns(
+            is_convex=pl.col("contour").contour.is_convex()
+        ).collect()
         assert result["is_convex"][0] is True
 
     def test_l_shape_not_convex(self, l_shape_contour: dict) -> None:
         """L-shape should not be convex."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"contour": [l_shape_contour]}, schema={"contour": CONTOUR_SCHEMA}
         )
-        result = df.with_columns(is_convex=pl.col("contour").contour.is_convex())
+        result = lf.with_columns(
+            is_convex=pl.col("contour").contour.is_convex()
+        ).collect()
         assert result["is_convex"][0] is False
 
 
@@ -206,14 +230,22 @@ class TestContourCentroid:
 
     def test_centroid_square(self, square_df: pl.DataFrame) -> None:
         """Centroid of 100x100 square at origin should be (50, 50)."""
-        result = square_df.with_columns(centroid=pl.col("contour").contour.centroid())
+        result = (
+            square_df.lazy()
+            .with_columns(centroid=pl.col("contour").contour.centroid())
+            .collect()
+        )
         centroid = result["centroid"][0]
         assert centroid["x"] == pytest.approx(50.0)
         assert centroid["y"] == pytest.approx(50.0)
 
     def test_centroid_returns_struct(self, square_df: pl.DataFrame) -> None:
         """Centroid should return a struct with x and y fields."""
-        result = square_df.with_columns(centroid=pl.col("contour").contour.centroid())
+        result = (
+            square_df.lazy()
+            .with_columns(centroid=pl.col("contour").contour.centroid())
+            .collect()
+        )
         assert result["centroid"].dtype == pl.Struct(
             [pl.Field("x", pl.Float64), pl.Field("y", pl.Float64)]
         )
@@ -225,7 +257,11 @@ class TestContourBoundingBox:
 
     def test_bbox_square(self, square_df: pl.DataFrame) -> None:
         """Bounding box of 100x100 square at origin."""
-        result = square_df.with_columns(bbox=pl.col("contour").contour.bounding_box())
+        result = (
+            square_df.lazy()
+            .with_columns(bbox=pl.col("contour").contour.bounding_box())
+            .collect()
+        )
         bbox = result["bbox"][0]
         assert bbox["x"] == pytest.approx(0.0)
         assert bbox["y"] == pytest.approx(0.0)
@@ -234,7 +270,11 @@ class TestContourBoundingBox:
 
     def test_bbox_returns_struct(self, square_df: pl.DataFrame) -> None:
         """Bounding box should return a struct with x, y, width, height."""
-        result = square_df.with_columns(bbox=pl.col("contour").contour.bounding_box())
+        result = (
+            square_df.lazy()
+            .with_columns(bbox=pl.col("contour").contour.bounding_box())
+            .collect()
+        )
         expected_dtype = pl.Struct(
             [
                 pl.Field("x", pl.Float64),
@@ -252,16 +292,20 @@ class TestContourConvexHull:
 
     def test_convex_hull_returns_contour(self, square_df: pl.DataFrame) -> None:
         """Convex hull should return a contour."""
-        result = square_df.with_columns(hull=pl.col("contour").contour.convex_hull())
+        result = (
+            square_df.lazy()
+            .with_columns(hull=pl.col("contour").contour.convex_hull())
+            .collect()
+        )
         # Should return same type as input
         assert result["hull"].dtype == result["contour"].dtype
 
     def test_convex_hull_l_shape(self, l_shape_contour: dict) -> None:
         """Convex hull of L-shape should be a valid contour."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"contour": [l_shape_contour]}, schema={"contour": CONTOUR_SCHEMA}
         )
-        result = df.with_columns(hull=pl.col("contour").contour.convex_hull())
+        result = lf.with_columns(hull=pl.col("contour").contour.convex_hull()).collect()
         # Just verify it executes without error
         assert result["hull"].is_not_null().all()
 
@@ -272,7 +316,11 @@ class TestContourFlip:
 
     def test_flip_returns_contour(self, square_df: pl.DataFrame) -> None:
         """Flip should return a contour."""
-        result = square_df.with_columns(flipped=pl.col("contour").contour.flip())
+        result = (
+            square_df.lazy()
+            .with_columns(flipped=pl.col("contour").contour.flip())
+            .collect()
+        )
         assert result["flipped"].dtype == result["contour"].dtype
 
 
@@ -282,15 +330,23 @@ class TestContourTranslate:
 
     def test_translate_returns_contour(self, square_df: pl.DataFrame) -> None:
         """Translate should return a contour."""
-        result = square_df.with_columns(
-            translated=pl.col("contour").contour.translate(dx=10.0, dy=20.0)
+        result = (
+            square_df.lazy()
+            .with_columns(
+                translated=pl.col("contour").contour.translate(dx=10.0, dy=20.0)
+            )
+            .collect()
         )
         assert result["translated"].dtype == result["contour"].dtype
 
     def test_translate_moves_points(self, square_df: pl.DataFrame) -> None:
         """Translate should actually move the contour points."""
-        result = square_df.with_columns(
-            translated=pl.col("contour").contour.translate(dx=10.0, dy=20.0)
+        result = (
+            square_df.lazy()
+            .with_columns(
+                translated=pl.col("contour").contour.translate(dx=10.0, dy=20.0)
+            )
+            .collect()
         )
         translated = result["translated"][0]
         exterior = translated["exterior"]
@@ -305,8 +361,12 @@ class TestContourTranslate:
 
     def test_translate_zero_is_identity(self, square_df: pl.DataFrame) -> None:
         """Translate by (0, 0) should not change points."""
-        result = square_df.with_columns(
-            translated=pl.col("contour").contour.translate(dx=0.0, dy=0.0)
+        result = (
+            square_df.lazy()
+            .with_columns(
+                translated=pl.col("contour").contour.translate(dx=0.0, dy=0.0)
+            )
+            .collect()
         )
         translated = result["translated"][0]
         exterior = translated["exterior"]
@@ -321,8 +381,10 @@ class TestContourScale:
 
     def test_scale_returns_contour(self, square_df: pl.DataFrame) -> None:
         """Scale should return a contour."""
-        result = square_df.with_columns(
-            scaled=pl.col("contour").contour.scale(sx=0.5, sy=0.5)
+        result = (
+            square_df.lazy()
+            .with_columns(scaled=pl.col("contour").contour.scale(sx=0.5, sy=0.5))
+            .collect()
         )
         assert result["scaled"].dtype == result["contour"].dtype
 
@@ -330,8 +392,14 @@ class TestContourScale:
         """Scaling by 0.5 should halve the bounding box dimensions."""
         # Original: 100x100 square, centroid at (50, 50)
         # After 0.5 scale: points should be halfway between centroid and original
-        result = square_df.with_columns(
-            scaled=pl.col("contour").contour.scale(sx=0.5, sy=0.5, origin="centroid")
+        result = (
+            square_df.lazy()
+            .with_columns(
+                scaled=pl.col("contour").contour.scale(
+                    sx=0.5, sy=0.5, origin="centroid"
+                )
+            )
+            .collect()
         )
         scaled = result["scaled"][0]
         exterior = scaled["exterior"]
@@ -348,8 +416,14 @@ class TestContourScale:
 
     def test_scale_one_is_identity(self, square_df: pl.DataFrame) -> None:
         """Scaling by (1, 1) should not change points."""
-        result = square_df.with_columns(
-            scaled=pl.col("contour").contour.scale(sx=1.0, sy=1.0, origin="centroid")
+        result = (
+            square_df.lazy()
+            .with_columns(
+                scaled=pl.col("contour").contour.scale(
+                    sx=1.0, sy=1.0, origin="centroid"
+                )
+            )
+            .collect()
         )
         scaled = result["scaled"][0]
         exterior = scaled["exterior"]
@@ -359,8 +433,12 @@ class TestContourScale:
 
     def test_origin_scaling(self, square_df: pl.DataFrame) -> None:
         """Scaling with different origins should change the points."""
-        result = square_df.with_columns(
-            scaled=pl.col("contour").contour.scale(sx=0.1, sy=0.1, origin="origin")
+        result = (
+            square_df.lazy()
+            .with_columns(
+                scaled=pl.col("contour").contour.scale(sx=0.1, sy=0.1, origin="origin")
+            )
+            .collect()
         )
         scaled = result["scaled"][0]
         exterior = scaled["exterior"]
@@ -377,15 +455,19 @@ class TestContourSimplify:
 
     def test_simplify_returns_contour(self, square_df: pl.DataFrame) -> None:
         """Simplify should return a contour."""
-        result = square_df.with_columns(
-            simplified=pl.col("contour").contour.simplify(tolerance=1.0)
+        result = (
+            square_df.lazy()
+            .with_columns(simplified=pl.col("contour").contour.simplify(tolerance=1.0))
+            .collect()
         )
         assert result["simplified"].dtype == result["contour"].dtype
 
     def test_simplify_preserves_corners(self, square_df: pl.DataFrame) -> None:
         """Simplify with low tolerance should preserve corner points."""
-        result = square_df.with_columns(
-            simplified=pl.col("contour").contour.simplify(tolerance=0.1)
+        result = (
+            square_df.lazy()
+            .with_columns(simplified=pl.col("contour").contour.simplify(tolerance=0.1))
+            .collect()
         )
         simplified = result["simplified"][0]
         exterior = simplified["exterior"]
@@ -400,15 +482,23 @@ class TestContourNormalize:
 
     def test_normalize_returns_contour(self, square_df: pl.DataFrame) -> None:
         """Normalize should return a contour."""
-        result = square_df.with_columns(
-            normalized=pl.col("contour").contour.normalize(width=100, height=100)
+        result = (
+            square_df.lazy()
+            .with_columns(
+                normalized=pl.col("contour").contour.normalize(width=100, height=100)
+            )
+            .collect()
         )
         assert result["normalized"].dtype == result["contour"].dtype
 
     def test_normalize_scales_to_unit_range(self, square_df: pl.DataFrame) -> None:
         """Normalize should scale coordinates to [0, 1] range."""
-        result = square_df.with_columns(
-            normalized=pl.col("contour").contour.normalize(width=100, height=100)
+        result = (
+            square_df.lazy()
+            .with_columns(
+                normalized=pl.col("contour").contour.normalize(width=100, height=100)
+            )
+            .collect()
         )
         normalized = result["normalized"][0]
         exterior = normalized["exterior"]
@@ -436,8 +526,12 @@ class TestContourToAbsolute:
 
     def test_to_absolute_returns_contour(self, square_df: pl.DataFrame) -> None:
         """to_absolute should return a contour."""
-        result = square_df.with_columns(
-            absolute=pl.col("contour").contour.to_absolute(width=100, height=100)
+        result = (
+            square_df.lazy()
+            .with_columns(
+                absolute=pl.col("contour").contour.to_absolute(width=100, height=100)
+            )
+            .collect()
         )
         assert result["absolute"].dtype == result["contour"].dtype
 
@@ -448,15 +542,19 @@ class TestContourEnsureWinding:
 
     def test_ensure_winding_ccw_returns_contour(self, square_df: pl.DataFrame) -> None:
         """ensure_winding should return a contour."""
-        result = square_df.with_columns(
-            ensured=pl.col("contour").contour.ensure_winding("ccw")
+        result = (
+            square_df.lazy()
+            .with_columns(ensured=pl.col("contour").contour.ensure_winding("ccw"))
+            .collect()
         )
         assert result["ensured"].dtype == result["contour"].dtype
 
     def test_ensure_winding_cw_returns_contour(self, square_df: pl.DataFrame) -> None:
         """ensure_winding with 'cw' should return a contour."""
-        result = square_df.with_columns(
-            ensured=pl.col("contour").contour.ensure_winding("cw")
+        result = (
+            square_df.lazy()
+            .with_columns(ensured=pl.col("contour").contour.ensure_winding("cw"))
+            .collect()
         )
         assert result["ensured"].dtype == result["contour"].dtype
 
@@ -467,35 +565,35 @@ class TestContourContainsPoint:
 
     def test_point_inside(self, square_contour: dict) -> None:
         """Point at (50, 50) should be inside 100x100 square."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "contour": [square_contour],
                 "point": [{"x": 50.0, "y": 50.0}],
             },
             schema={"contour": CONTOUR_SCHEMA, "point": POINT_SCHEMA},
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             contains=pl.col("contour").contour.contains_point(pl.col("point"))
-        )
+        ).collect()
         assert result["contains"][0] is True
 
     def test_point_outside(self, square_contour: dict) -> None:
         """Point at (150, 50) should be outside 100x100 square."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "contour": [square_contour],
                 "point": [{"x": 150.0, "y": 50.0}],
             },
             schema={"contour": CONTOUR_SCHEMA, "point": POINT_SCHEMA},
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             contains=pl.col("contour").contour.contains_point(pl.col("point"))
-        )
+        ).collect()
         assert result["contains"][0] is False
 
     def test_multiple_points(self, square_contour: dict) -> None:
         """Test multiple points at once."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "contour": [square_contour, square_contour, square_contour],
                 "point": [
@@ -506,9 +604,9 @@ class TestContourContainsPoint:
             },
             schema={"contour": CONTOUR_SCHEMA, "point": POINT_SCHEMA},
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             contains=pl.col("contour").contour.contains_point(pl.col("point"))
-        )
+        ).collect()
         assert result["contains"][0] is True  # Inside
         assert result["contains"][1] is False  # Outside
         # On boundary - could be either depending on implementation
@@ -520,11 +618,11 @@ class TestContourIoU:
 
     def test_iou_identical(self, square_contour: dict) -> None:
         """IoU of identical contours should be 1.0."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [square_contour], "b": [square_contour]},
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(iou=pl.col("a").contour.iou(pl.col("b")))
+        result = lf.with_columns(iou=pl.col("a").contour.iou(pl.col("b"))).collect()
         assert result["iou"][0] == pytest.approx(1.0)
 
 
@@ -534,11 +632,11 @@ class TestContourDice:
 
     def test_dice_identical(self, square_contour: dict) -> None:
         """Dice of identical contours should be 1.0."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [square_contour], "b": [square_contour]},
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(dice=pl.col("a").contour.dice(pl.col("b")))
+        result = lf.with_columns(dice=pl.col("a").contour.dice(pl.col("b"))).collect()
         assert result["dice"][0] == pytest.approx(1.0)
 
 
@@ -548,13 +646,13 @@ class TestContourHausdorff:
 
     def test_hausdorff_identical(self, square_contour: dict) -> None:
         """Hausdorff distance of identical contours should be 0."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [square_contour], "b": [square_contour]},
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             hausdorff=pl.col("a").contour.hausdorff_distance(pl.col("b"))
-        )
+        ).collect()
         assert result["hausdorff"][0] == pytest.approx(0.0)
 
 
@@ -564,10 +662,10 @@ class TestContourNullHandling:
 
     def test_area_with_null(self, square_contour: dict) -> None:
         """Area should return null for null input."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"contour": [square_contour, None]}, schema={"contour": CONTOUR_SCHEMA}
         )
-        result = df.with_columns(area=pl.col("contour").contour.area())
+        result = lf.with_columns(area=pl.col("contour").contour.area()).collect()
         assert result["area"][0] == pytest.approx(10000.0)
         assert result["area"][1] is None
 
@@ -584,10 +682,12 @@ class TestContourNullHandling:
         in, null out. It is also the only answer that survives the set arity,
         where a null row must be a null list rather than a list of null structs.
         """
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"contour": [square_contour, None]}, schema={"contour": CONTOUR_SCHEMA}
         )
-        result = df.with_columns(centroid=pl.col("contour").contour.centroid())
+        result = lf.with_columns(
+            centroid=pl.col("contour").contour.centroid()
+        ).collect()
         # Non-null contour should have valid centroid
         assert result["centroid"][0]["x"] is not None
         assert result["centroid"][0]["y"] is not None
@@ -600,13 +700,17 @@ class TestContourMultipleOperations:
 
     def test_multiple_ops_together(self, multi_contour_df: pl.DataFrame) -> None:
         """Multiple contour operations should work together."""
-        result = multi_contour_df.with_columns(
-            area=pl.col("contour").contour.area(),
-            perimeter=pl.col("contour").contour.perimeter(),
-            centroid=pl.col("contour").contour.centroid(),
-            bbox=pl.col("contour").contour.bounding_box(),
-            is_convex=pl.col("contour").contour.is_convex(),
-            winding=pl.col("contour").contour.winding(),
+        result = (
+            multi_contour_df.lazy()
+            .with_columns(
+                area=pl.col("contour").contour.area(),
+                perimeter=pl.col("contour").contour.perimeter(),
+                centroid=pl.col("contour").contour.centroid(),
+                bbox=pl.col("contour").contour.bounding_box(),
+                is_convex=pl.col("contour").contour.is_convex(),
+                winding=pl.col("contour").contour.winding(),
+            )
+            .collect()
         )
 
         # Verify all columns exist
@@ -651,11 +755,13 @@ def test_graph_and_namespace_scale_agree_for_an_explicit_origin(origin: str) -> 
         ],
         "holes": [],
     }
-    df = pl.DataFrame({"c": [square]}, schema={"c": CONTOUR_SCHEMA})
+    lf = pl.LazyFrame({"c": [square]}, schema={"c": CONTOUR_SCHEMA})
 
-    namespace = df.select(r=pl.col("c").contour.scale(2.0, 2.0, origin=origin))[
-        "r"
-    ].to_list()[0]
+    namespace = (
+        lf.select(r=pl.col("c").contour.scale(2.0, 2.0, origin=origin))
+        .collect()["r"]
+        .to_list()[0]
+    )
     namespace_pts = sorted((p["x"], p["y"]) for p in namespace["exterior"])
 
     pipe = (
@@ -665,7 +771,7 @@ def test_graph_and_namespace_scale_agree_for_an_explicit_origin(origin: str) -> 
         .extract_contours()
         .scale_contour(sx=2.0, sy=2.0, origin=origin)
     )
-    graph = df.select(r=pl.col("c").cv.pipe(pipe).sink())["r"].to_list()[0]
+    graph = lf.select(r=pl.col("c").cv.pipe(pipe).sink()).collect()["r"].to_list()[0]
     graph_pts = sorted((p["x"], p["y"]) for p in graph[0]["exterior"])
 
     # The graph path rasterizes and re-extracts, so vertices land on pixel
@@ -726,18 +832,18 @@ class TestNonFiniteCoordinates:
         expr = make(pl.col("c").contour, pl.col("o"), pl.col("p"))
         # Refused on every engine, naming the row within its batch.
         with pytest.raises(pl.exceptions.ComputeError, match=r"non-finite x") as err:
-            df.select(expr)
+            df.lazy().select(expr).collect()
         assert_names_row(str(err.value), 1, 2)
 
     def test_a_point_with_a_nan_coordinate_is_refused(
         self, square_contour: dict
     ) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"c": [square_contour], "p": [{"x": float("nan"), "y": 1.0}]},
             schema={"c": CONTOUR_SCHEMA, "p": POINT_SCHEMA},
         )
         with pytest.raises(pl.exceptions.ComputeError, match="non-finite x"):
-            df.select(pl.col("c").contour.contains_point(pl.col("p")))
+            lf.select(pl.col("c").contour.contains_point(pl.col("p"))).collect()
 
 
 @plugin_required
@@ -765,10 +871,18 @@ class TestBoundaryDistances:
     def test_one_outline_at_two_densities_is_at_distance_zero(self) -> None:
         df = self._df()
         assert (
-            df.select(pl.col("a").contour.hausdorff_distance(pl.col("b"))).item()
+            df.lazy()
+            .select(pl.col("a").contour.hausdorff_distance(pl.col("b")))
+            .collect()
+            .item()
             == 50.0
         )
-        got = df.select(pl.col("a").contour.boundary_distances(pl.col("b"))).item()
+        got = (
+            df.lazy()
+            .select(pl.col("a").contour.boundary_distances(pl.col("b")))
+            .collect()
+            .item()
+        )
         assert got == {
             "mean_a_to_b": 0.0,
             "mean_b_to_a": 0.0,
@@ -784,35 +898,44 @@ class TestBoundaryDistances:
             {"x": 9.0, "y": 9.0},
             {"x": 1.0, "y": 9.0},
         ]
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": [{"exterior": inner, "holes": [], "is_closed": True}],
                 "b": [self._square(1)],
             },
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        got = df.select(
-            pl.col("a")
-            .contour.scale(10.0, 10.0, origin="origin")
-            .contour.boundary_distances(pl.col("b"), sample_step=1.0)
-        ).item()
+        got = (
+            lf.select(
+                pl.col("a")
+                .contour.scale(10.0, 10.0, origin="origin")
+                .contour.boundary_distances(pl.col("b"), sample_step=1.0)
+            )
+            .collect()
+            .item()
+        )
         assert got["mean_a_to_b"] == pytest.approx(10.0)
 
     def test_a_per_row_step(self) -> None:
         df = self._df().with_columns(step=pl.Series([2.0]))
-        got = df.select(
-            pl.col("a").contour.boundary_distances(
-                pl.col("b"), sample_step=pl.col("step")
+        got = (
+            df.lazy()
+            .select(
+                pl.col("a").contour.boundary_distances(
+                    pl.col("b"), sample_step=pl.col("step")
+                )
             )
-        ).item()
+            .collect()
+            .item()
+        )
         assert got["hd"] == pytest.approx(0.0)
 
     @pytest.mark.parametrize("step", [0.0, -1.0])
     def test_a_non_positive_step_is_refused(self, step: float) -> None:
         with pytest.raises(Exception, match="sample_step"):
-            self._df().select(
+            self._df().lazy().select(
                 pl.col("a").contour.boundary_distances(pl.col("b"), sample_step=step)
-            )
+            ).collect()
 
     @staticmethod
     def _truncated() -> pl.DataFrame:
@@ -825,11 +948,15 @@ class TestBoundaryDistances:
         from polars_cv.geometry import contour_from_coords
 
         outline = [[20.0, 0.0], [20.0, 50.0], [80.0, 50.0], [80.0, 0.0]]  # [y, x]
-        return pl.DataFrame(
-            {"pred": [outline], "gt": [outline], "w": [100.0], "h": [100.0]}
-        ).with_columns(
-            pred=contour_from_coords(pl.col("pred"), order="yx"),
-            gt=contour_from_coords(pl.col("gt"), order="yx", closed=False),
+        return (
+            pl.LazyFrame(
+                {"pred": [outline], "gt": [outline], "w": [100.0], "h": [100.0]}
+            )
+            .with_columns(
+                pred=contour_from_coords(pl.col("pred"), order="yx"),
+                gt=contour_from_coords(pl.col("gt"), order="yx", closed=False),
+            )
+            .collect()
         )
 
     @staticmethod
@@ -843,15 +970,25 @@ class TestBoundaryDistances:
 
     def test_frame_boundary_is_not_measured(self) -> None:
         df = self._truncated()
-        without = df.select(
-            pl.col("pred").contour.boundary_distances(pl.col("gt"), sample_step=1.0)
-        ).item()
-        assert without["hd"] == pytest.approx(30.0)  # the frame side, as error
-        got = df.select(
-            pl.col("pred").contour.boundary_distances(
-                pl.col("gt"), sample_step=1.0, frame=self._frame()
+        without = (
+            df.lazy()
+            .select(
+                pl.col("pred").contour.boundary_distances(pl.col("gt"), sample_step=1.0)
             )
-        ).item()
+            .collect()
+            .item()
+        )
+        assert without["hd"] == pytest.approx(30.0)  # the frame side, as error
+        got = (
+            df.lazy()
+            .select(
+                pl.col("pred").contour.boundary_distances(
+                    pl.col("gt"), sample_step=1.0, frame=self._frame()
+                )
+            )
+            .collect()
+            .item()
+        )
         assert got == {
             "mean_a_to_b": 0.0,
             "mean_b_to_a": 0.0,
@@ -870,17 +1007,24 @@ class TestBoundaryDistances:
 
         pred = [[20.0, 0.0], [20.0, 50.0], [80.0, 50.0], [80.0, 0.0]]  # [y, x]
         gt = [[20.0, gt_x], [20.0, 50.0], [80.0, 50.0], [80.0, gt_x]]
-        df = pl.DataFrame(
-            {"pred": [pred], "gt": [gt], "w": [100.0], "h": [100.0]}
-        ).with_columns(
-            pred=contour_from_coords(pl.col("pred"), order="yx"),
-            gt=contour_from_coords(pl.col("gt"), order="yx"),
-        )
-        got = df.select(
-            pl.col("pred").contour.boundary_distances(
-                pl.col("gt"), sample_step=1.0, frame=self._frame()
+        df = (
+            pl.LazyFrame({"pred": [pred], "gt": [gt], "w": [100.0], "h": [100.0]})
+            .with_columns(
+                pred=contour_from_coords(pl.col("pred"), order="yx"),
+                gt=contour_from_coords(pl.col("gt"), order="yx"),
             )
-        ).item()
+            .collect()
+        )
+        got = (
+            df.lazy()
+            .select(
+                pl.col("pred").contour.boundary_distances(
+                    pl.col("gt"), sample_step=1.0, frame=self._frame()
+                )
+            )
+            .collect()
+            .item()
+        )
         assert got["mean_b_to_a"] <= gt_x + 1e-9
         assert got["hd"] == pytest.approx(gt_x)
         assert got["hd95"] <= gt_x + 1e-9
@@ -892,19 +1036,28 @@ class TestBoundaryDistances:
         from polars_cv.geometry import contour_set_from_coords
 
         sq = lambda x: [[x, 0], [x + 10, 0], [x + 10, 10], [x, 10]]  # noqa: E731
-        df = pl.DataFrame(
-            {"a": [[sq(0), sq(50)], [sq(0)], []], "b": [[sq(0)], [sq(0)], [sq(0)]]},
-            schema={
-                "a": pl.List(pl.List(pl.List(pl.Float64))),
-                "b": pl.List(pl.List(pl.List(pl.Float64))),
-            },
-        ).with_columns(
-            a=contour_set_from_coords(pl.col("a")),
-            b=contour_set_from_coords(pl.col("b")),
+        df = (
+            pl.LazyFrame(
+                {"a": [[sq(0), sq(50)], [sq(0)], []], "b": [[sq(0)], [sq(0)], [sq(0)]]},
+                schema={
+                    "a": pl.List(pl.List(pl.List(pl.Float64))),
+                    "b": pl.List(pl.List(pl.List(pl.Float64))),
+                },
+            )
+            .with_columns(
+                a=contour_set_from_coords(pl.col("a")),
+                b=contour_set_from_coords(pl.col("b")),
+            )
+            .collect()
         )
-        got = df.select(
-            pl.col("a").contour.set_boundary_distances(pl.col("b"), sample_step=1.0)
-        ).to_series()
+        got = (
+            df.lazy()
+            .select(
+                pl.col("a").contour.set_boundary_distances(pl.col("b"), sample_step=1.0)
+            )
+            .collect()
+            .to_series()
+        )
         assert got.dtype == pl.Struct(
             {
                 k: pl.Float64
@@ -920,7 +1073,9 @@ class TestBoundaryDistances:
         single = (
             df.slice(1, 1)
             .with_columns(a=pl.col("a").list.first(), b=pl.col("b").list.first())
+            .lazy()
             .select(pl.col("a").contour.set_boundary_distances(pl.col("b")))
+            .collect()
             .item()
         )
         assert single["hd"] == 0.0
@@ -934,11 +1089,13 @@ class TestBoundaryDistances:
         )
         got = (
             self._truncated()
+            .lazy()
             .select(
                 pl.col("pred").contour.boundary_distances(
                     pl.col("gt"), sample_step=1.0, frame=frame
                 )
             )
+            .collect()
             .item()
         )
         assert got["hd"] == 0.0
@@ -946,19 +1103,21 @@ class TestBoundaryDistances:
     def test_a_null_frame_is_a_null_result(self) -> None:
         got = (
             self._truncated()
+            .lazy()
             .select(
                 pl.col("pred").contour.boundary_distances(
                     pl.col("gt"), frame=pl.when(False).then(self._frame())
                 )
             )
+            .collect()
             .item()
         )
         assert got is None
 
     def test_an_empty_frame_is_refused(self) -> None:
         with pytest.raises(pl.exceptions.ComputeError, match="positive width"):
-            self._truncated().select(
+            self._truncated().lazy().select(
                 pl.col("pred").contour.boundary_distances(
                     pl.col("gt"), frame=self._frame(inset=50.0)
                 )
-            )
+            ).collect()

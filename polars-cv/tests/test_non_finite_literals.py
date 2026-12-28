@@ -134,10 +134,10 @@ def test_every_float_literal_is_checked_by_its_op(
         assert "expected value" not in str(e), e
         assert op in str(e) or field in str(e), f"refused without naming it: {e}"
         return
-    df = pl.DataFrame({"img": [make_rect_png(100, 200, 3)]})
+    lf = pl.LazyFrame({"img": [make_rect_png(100, 200, 3)]})
     sink = "tensor" if pipe.current_domain() == "buffer" else None
     try:
-        df.select(pl.col("img").cv.pipe(pipe).sink(sink))
+        lf.select(pl.col("img").cv.pipe(pipe).sink(sink)).collect()
     except pl.exceptions.ComputeError as e:
         assert "panicked" not in str(e), e
 
@@ -171,8 +171,8 @@ def test_a_nan_table_entry_is_a_nan() -> None:
     table = [[0.5], [math.nan], [math.inf]]
     pipe = Pipeline().source("raw", dtype="u8").apply_lut(table, out_dtype="f32")
     data = np.array([[0, 1, 2]], np.uint8)
-    df = pl.DataFrame({"b": [data.tobytes()]})
-    out = df.select(pl.col("b").cv.pipe(pipe).sink("tensor"))
+    lf = pl.LazyFrame({"b": [data.tobytes()]})
+    out = lf.select(pl.col("b").cv.pipe(pipe).sink("tensor")).collect()
     (got,) = numpy_from_column(out.to_series(), copy=True)
     assert got.ravel()[0] == 0.5
     assert math.isnan(got.ravel()[1]) and got.ravel()[2] == math.inf
@@ -208,13 +208,13 @@ def test_the_same_value_per_row_reaches_the_ops_own_check() -> None:
         "holes": [],
         "is_closed": True,
     }
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"c": [[square]], "d": [math.nan]},
         schema={"c": CONTOUR_SET_SCHEMA, "d": pl.Float64},
     )
     pipe = Pipeline().source("contour").offset(pl.col("d"))
     with pytest.raises(pl.exceptions.ComputeError, match="distance must be finite"):
-        df.select(pl.col("c").cv.pipe(pipe).sink())
+        lf.select(pl.col("c").cv.pipe(pipe).sink()).collect()
 
 
 @pytest.mark.parametrize(
@@ -227,11 +227,11 @@ def test_clamp_refuses_bounds_no_row_can_clamp_to(lo: float, hi: float, match: s
     at build for literals and with the row for expressions."""
     with pytest.raises(ValueError, match=match):
         Pipeline().source("raw", dtype="f32").clamp(lo, hi)
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"b": [np.zeros(4, np.float32).tobytes()], "lo": [lo], "hi": [hi]},
         schema={"b": pl.Binary, "lo": pl.Float32, "hi": pl.Float32},
     )
     pipe = Pipeline().source("raw", dtype="f32").clamp(pl.col("lo"), pl.col("hi"))
     with pytest.raises(pl.exceptions.ComputeError, match=match) as raised:
-        df.select(pl.col("b").cv.pipe(pipe).sink("tensor"))
+        lf.select(pl.col("b").cv.pipe(pipe).sink("tensor")).collect()
     assert "panicked" not in str(raised.value)

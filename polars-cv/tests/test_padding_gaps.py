@@ -61,13 +61,13 @@ class TestPadReflectPlugin:
     def test_reflect_shape(self, encode_png: Callable, small_image: np.ndarray) -> None:
         """Reflect padding should produce correct output shape."""
         png = encode_png(small_image)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .pad(top=2, bottom=2, left=3, right=3, mode="reflect")
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape[0] == small_image.shape[0] + 4  # 4+4=8
         assert arr.shape[1] == small_image.shape[1] + 6  # 6+6=12
@@ -77,13 +77,13 @@ class TestPadReflectPlugin:
     ) -> None:
         """Center region of reflected output should match original."""
         png = encode_png(small_image)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .pad(top=2, bottom=2, left=3, right=3, mode="reflect")
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         np.testing.assert_array_equal(arr[2:6, 3:9], small_image)
 
@@ -97,13 +97,13 @@ class TestPadSymmetricPlugin:
     ) -> None:
         """Symmetric padding should produce correct output shape."""
         png = encode_png(small_image)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .pad(top=1, bottom=1, left=1, right=1, mode="symmetric")
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape[0] == small_image.shape[0] + 2
         assert arr.shape[1] == small_image.shape[1] + 2
@@ -113,13 +113,13 @@ class TestPadSymmetricPlugin:
     ) -> None:
         """Center region of symmetric output should match original."""
         png = encode_png(small_image)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .pad(top=1, bottom=1, left=1, right=1, mode="symmetric")
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         np.testing.assert_array_equal(arr[1:5, 1:7], small_image)
 
@@ -137,13 +137,13 @@ class TestPadAsymmetric:
         """Pad with all different amounts should produce correct shape."""
         img = np.zeros((20, 30, 3), dtype=np.uint8)
         png = encode_png(img)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .pad(top=5, bottom=10, left=15, right=20, mode="constant", value=0)
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape == (35, 65, 3)  # 20+5+10, 30+15+20
 
@@ -163,25 +163,25 @@ class TestPadToSizePositions:
 
     def test_center(self, small_png: bytes) -> None:
         """Center position should pad equally (or ±1) on each side."""
-        df = pl.DataFrame({"img": [small_png]})
+        lf = pl.LazyFrame({"img": [small_png]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .pad_to_size(height=40, width=50, position="center")
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape == (40, 50, 3)
 
     def test_top_left(self, small_png: bytes) -> None:
         """top-left position should pad only bottom and right."""
-        df = pl.DataFrame({"img": [small_png]})
+        lf = pl.LazyFrame({"img": [small_png]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .pad_to_size(height=40, width=50, position="top-left")
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape == (40, 50, 3)
         # Top-left pixel should be original content (128)
@@ -189,13 +189,13 @@ class TestPadToSizePositions:
 
     def test_bottom_right(self, small_png: bytes) -> None:
         """bottom-right position should pad only top and left."""
-        df = pl.DataFrame({"img": [small_png]})
+        lf = pl.LazyFrame({"img": [small_png]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .pad_to_size(height=40, width=50, position="bottom-right")
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape == (40, 50, 3)
         # Bottom-right pixel should be original content (128)
@@ -215,9 +215,9 @@ class TestLetterboxEdgeCases:
         """Letterboxing to exact current size should be (near) identity."""
         img = np.full((100, 100, 3), 42, dtype=np.uint8)
         png = encode_png(img)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
         pipe = Pipeline().source("image_bytes").letterbox(height=100, width=100)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape == (100, 100, 3)
         # Should be approximately the original image
@@ -227,9 +227,9 @@ class TestLetterboxEdgeCases:
         """Letterbox a very wide target should pad top/bottom."""
         img = np.full((100, 100, 3), 128, dtype=np.uint8)
         png = encode_png(img)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
         pipe = Pipeline().source("image_bytes").letterbox(height=100, width=400)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape == (100, 400, 3)
 
@@ -237,11 +237,11 @@ class TestLetterboxEdgeCases:
         """Letterbox with custom fill_value should use that value in padding."""
         img = np.full((50, 100, 3), 200, dtype=np.uint8)
         png = encode_png(img)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
         pipe = (
             Pipeline().source("image_bytes").letterbox(height=100, width=100, value=42)
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape == (100, 100, 3)
         # Top or bottom rows should be the fill value (42)

@@ -43,11 +43,11 @@ def _contour(points, holes=None) -> dict:
 
 def _pair(a, b, expr: pl.Expr, holes_a=None, holes_b=None):
     """Evaluate a two-operand ``.contour`` expression over columns ``a``, ``b``."""
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"a": [_contour(a, holes_a)], "b": [_contour(b, holes_b)]},
         schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
     )
-    return df.select(expr).item()
+    return lf.select(expr).collect().item()
 
 
 def _iou(a, b, **kw) -> float:
@@ -63,11 +63,11 @@ def _hausdorff(a, b) -> float:
 
 
 def _contains(points, point: tuple[float, float]) -> bool:
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"c": [_contour(points)], "p": [{"x": point[0], "y": point[1]}]},
         schema={"c": CONTOUR_SCHEMA, "p": POINT_SCHEMA},
     )
-    return df.select(pl.col("c").contour.contains_point(pl.col("p"))).item()
+    return lf.select(pl.col("c").contour.contains_point(pl.col("p"))).collect().item()
 
 
 def _scipy_hausdorff(a: np.ndarray, b: np.ndarray) -> float:

@@ -37,7 +37,7 @@ class TestTensorStructNullRows:
         assert out["o"].null_count() == 2
 
     def test_drop_nulls_keeps_only_real_rows(self, sink: str) -> None:
-        out = self._frame().select(o=self._expr(sink)).drop_nulls()
+        out = self._frame().lazy().select(o=self._expr(sink)).collect().drop_nulls()
         assert out.height == 1
         assert numpy_from_struct(out["o"][0]).shape == (4, 4, 3)
 

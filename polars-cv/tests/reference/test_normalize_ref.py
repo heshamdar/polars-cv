@@ -60,7 +60,7 @@ def _df(arrs: list[np.ndarray | None], dtype: str) -> pl.DataFrame:
 
 
 def _run(df: pl.DataFrame, pipe: Pipeline) -> list[np.ndarray | None]:
-    out = df.select(o=pl.col("a").cv.pipe(pipe).sink("tensor"))["o"]
+    out = df.lazy().select(o=pl.col("a").cv.pipe(pipe).sink("tensor")).collect()["o"]
     return [None if row is None else numpy_from_struct(row) for row in out.to_list()]
 
 

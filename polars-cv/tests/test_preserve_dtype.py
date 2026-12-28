@@ -35,8 +35,8 @@ def _png_from(arr: np.ndarray) -> bytes:
 
 
 def _run(pipe: Pipeline, png: bytes) -> np.ndarray:
-    df = pl.DataFrame({"img": [png]})
-    out = df.with_columns(o=pl.col("img").cv.pipe(pipe).sink("tensor"))
+    lf = pl.LazyFrame({"img": [png]})
+    out = lf.with_columns(o=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
     return numpy_from_struct(out["o"][0])
 
 
@@ -146,7 +146,7 @@ class TestPreserveDtypeExecution:
         rng = np.random.default_rng(17)
         arr = rng.integers(0, 256, (8, 8, 3), dtype=np.uint8)
         png = _png_from(arr)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         expr = (
             pl.col("img")
@@ -154,7 +154,7 @@ class TestPreserveDtypeExecution:
             .adjust_brightness(factor=1.2, preserve_dtype=True)
             .sink("tensor")
         )
-        out = numpy_from_struct(df.with_columns(o=expr)["o"][0])
+        out = numpy_from_struct(lf.with_columns(o=expr).collect()["o"][0])
         assert out.dtype == np.uint8
 
     def test_f64_input_unfused_path(self) -> None:

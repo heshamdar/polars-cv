@@ -61,11 +61,15 @@ def test_an_op_maps_a_vector_as_a_1d_buffer(op: str, kind: str) -> None:
     _, kwargs = OP_CASES[op]
     mapped = getattr(vector, op)(**kwargs)
     assert mapped.current_domain() == "vector"
-    got = FRAME.select(v=pl.col("i").cv.pipe(mapped).sink())["v"]
+    got = FRAME.lazy().select(v=pl.col("i").cv.pipe(mapped).sink()).collect()["v"]
 
-    values = FRAME.select(v=pl.col("i").cv.pipe(vector).sink())
+    values = FRAME.lazy().select(v=pl.col("i").cv.pipe(vector).sink()).collect()
     as_buffer = getattr(Pipeline().source("list", dtype=dtype), op)(**kwargs)
-    want = values.select(v=pl.col("v").cv.pipe(as_buffer).sink("list"))["v"]
+    want = (
+        values.lazy()
+        .select(v=pl.col("v").cv.pipe(as_buffer).sink("list"))
+        .collect()["v"]
+    )
     assert got.dtype == want.dtype
     np.testing.assert_array_equal(
         got.explode().to_numpy(), want.explode().to_numpy(), strict=True
@@ -101,13 +105,17 @@ def test_a_binary_op_reads_a_vector_in_either_form(op: str, optimize: bool) -> N
         "buffer_list": (mapped, shape),
         "cast_list": (cast, shape),
     }
-    got = FRAME.select(
-        **{
-            name: getattr(a, op)(b).sink(opt_flags=optimize)
-            for name, (a, b) in pairs.items()
-        }
+    got = (
+        FRAME.lazy()
+        .select(
+            **{
+                name: getattr(a, op)(b).sink(opt_flags=optimize)
+                for name, (a, b) in pairs.items()
+            }
+        )
+        .collect()
     )
-    values = FRAME.select(shape=shape.sink(), mapped=mapped.sink())
+    values = FRAME.lazy().select(shape=shape.sink(), mapped=mapped.sink()).collect()
     as_buffer = {
         name: pl.col(name).cv.pipe(Pipeline().source("list", dtype="f64"))
         for name in ("shape", "mapped")
@@ -118,17 +126,25 @@ def test_a_binary_op_reads_a_vector_in_either_form(op: str, optimize: bool) -> N
         "buffer_list": ("mapped", "shape"),
         "cast_list": ("shape", "shape"),
     }.items():
-        want = values.select(v=getattr(as_buffer[a], op)(as_buffer[b]).sink("list"))
+        want = (
+            values.lazy()
+            .select(v=getattr(as_buffer[a], op)(as_buffer[b]).sink("list"))
+            .collect()
+        )
         assert got[name].to_list() == want["v"].to_list(), name
 
 
 @plugin_required
 def test_a_histogram_normalizes_and_reduces_in_the_pipeline() -> None:
     counts, _ = VECTORS["counts"]
-    out = FRAME.select(
-        counts=pl.col("i").cv.pipe(counts).sink(),
-        unit=pl.col("i").cv.pipe(counts.normalize(method="minmax")).sink(),
-        most=pl.col("i").cv.pipe(counts.scale(0.5).reduce("max")).sink(),
+    out = (
+        FRAME.lazy()
+        .select(
+            counts=pl.col("i").cv.pipe(counts).sink(),
+            unit=pl.col("i").cv.pipe(counts.normalize(method="minmax")).sink(),
+            most=pl.col("i").cv.pipe(counts.scale(0.5).reduce("max")).sink(),
+        )
+        .collect()
     )
     for n, unit, most in out.iter_rows():
         n = np.asarray(n, np.float64)

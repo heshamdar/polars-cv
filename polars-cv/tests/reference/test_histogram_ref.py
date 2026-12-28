@@ -40,8 +40,8 @@ def _hist(
     if channel is not None:
         pipe = pipe.channel_select(channel)
     pipe = pipe.histogram(bins=bins, range=range, output=output)
-    df = pl.DataFrame({"img": [_png(arr)]})
-    out = df.select(o=pl.col("img").cv.pipe(pipe).sink())
+    lf = pl.LazyFrame({"img": [_png(arr)]})
+    out = lf.select(o=pl.col("img").cv.pipe(pipe).sink()).collect()
     return np.asarray(out["o"][0])
 
 
@@ -51,8 +51,8 @@ def _quantized(arr: np.ndarray, bins: int) -> np.ndarray:
         .source("image_bytes")
         .histogram(bins=bins, range=(0, 256), output="quantized")
     )
-    df = pl.DataFrame({"img": [_png(arr)]})
-    out = df.select(o=pl.col("img").cv.pipe(pipe).sink("tensor"))
+    lf = pl.LazyFrame({"img": [_png(arr)]})
+    out = lf.select(o=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
     return numpy_from_struct(out.row(0)[0])
 
 

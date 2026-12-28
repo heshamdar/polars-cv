@@ -217,11 +217,15 @@ def test_histogram_buckets_go_only_to_a_sink_that_writes_them(sink: str) -> None
     as the pipeline is built, rather than silently swapped for the struct."""
     buf = io.BytesIO()
     Image.fromarray(np.arange(64, dtype=np.uint8).reshape(8, 8)).save(buf, "PNG")
-    df = pl.DataFrame({"i": [buf.getvalue()]})
+    lf = pl.LazyFrame({"i": [buf.getvalue()]})
     pipe = Pipeline().source("image_bytes").histogram(bins=4, output="buckets")
     kwargs = {"shape": [4]} if sink == "array" else {}
     if sink is None:
-        out = df.select(pl.col("i").cv.pipe(pipe).sink(sink, **kwargs)).to_series()
+        out = (
+            lf.select(pl.col("i").cv.pipe(pipe).sink(sink, **kwargs))
+            .collect()
+            .to_series()
+        )
         assert out.dtype == pl.List(
             pl.Struct(
                 {

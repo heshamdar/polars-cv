@@ -74,7 +74,7 @@ class TestLabelReduce:
             .source("array")
             .label_reduce(pl.col("c"), reduction=reduction, region_mode="bbox")
         )
-        got = _frame().select(pl.col("a").cv.pipe(pipe).sink()).item()
+        got = _frame().lazy().select(pl.col("a").cv.pipe(pipe).sink()).collect().item()
         np.testing.assert_allclose(got, [NUMPY[reduction](s) for s in SLICES])
 
     @pytest.mark.parametrize("reduction", sorted(NUMPY))
@@ -82,7 +82,7 @@ class TestLabelReduce:
         """Over no pixels, as every reduction: NaN, but 0 for a sum or a
         count. A region outside the image, and one with no points."""
         empty = {"exterior": [], "holes": [], "is_closed": True}
-        frame = pl.DataFrame(
+        frame = pl.LazyFrame(
             {
                 "a": pl.Series("a", IMG[np.newaxis]),
                 "c": [[_square(90, 90, 94, 94), empty]],
@@ -90,7 +90,7 @@ class TestLabelReduce:
             schema_overrides={"c": CONTOUR_SET_SCHEMA},
         )
         pipe = Pipeline().source("array").label_reduce(pl.col("c"), reduction=reduction)
-        got = frame.select(pl.col("a").cv.pipe(pipe).sink()).item()
+        got = frame.select(pl.col("a").cv.pipe(pipe).sink()).collect().item()
         want = 0.0 if reduction in ("sum", "count") else np.nan
         np.testing.assert_array_equal(got, [want, want])
         # +0, as NumPy's sum of nothing (it was -0, Rust's `Sum` identity).
@@ -103,17 +103,19 @@ class TestLabelReduce:
             .source("array")
             .label_reduce(pl.col("c"), reduction=f"p{q:g}", region_mode="bbox")
         )
-        got = _frame().select(pl.col("a").cv.pipe(pipe).sink()).item()
+        got = _frame().lazy().select(pl.col("a").cv.pipe(pipe).sink()).collect().item()
         np.testing.assert_allclose(got, [np.percentile(s, q) for s in SLICES])
 
     def test_the_contour_accessor_takes_the_same_reductions(self) -> None:
         got = (
             _frame()
+            .lazy()
             .select(
                 pl.col("c").contour.label_reduce(
                     pl.col("a"), reduction="p90", region_mode="bbox"
                 )
             )
+            .collect()
             .item()
         )
         np.testing.assert_allclose(got, [np.percentile(s, 90.0) for s in SLICES])
@@ -148,11 +150,11 @@ def _reduced(arr: np.ndarray, pipe: Pipeline) -> np.ndarray:
     dtype = {np.uint8: pl.UInt8, np.int16: pl.Int16, np.float32: pl.Float32}[
         arr.dtype.type
     ]
-    frame = pl.DataFrame(
+    frame = pl.LazyFrame(
         {"a": pl.Series("a", arr[np.newaxis], dtype=pl.Array(dtype, arr.shape))}
     )
     sink = None if pipe.current_domain() == "scalar" else "list"
-    out = frame.select(pl.col("a").cv.pipe(pipe).sink(sink)).item()
+    out = frame.select(pl.col("a").cv.pipe(pipe).sink(sink)).collect().item()
     return np.asarray(out.to_list() if isinstance(out, pl.Series) else out, np.float64)
 
 
@@ -195,7 +197,7 @@ class TestAxes:
         pipe = Pipeline().source("array").reduce(pl.format("p{}", pl.col("q")))
         frame = _frame().with_columns(q=pl.lit(150.0))
         with pytest.raises(pl.exceptions.ComputeError, match=r"outside \[0, 100\]"):
-            frame.select(pl.col("a").cv.pipe(pipe).sink())
+            frame.lazy().select(pl.col("a").cv.pipe(pipe).sink()).collect()
 
 
 RNG = np.random.default_rng(11)
@@ -217,7 +219,12 @@ def _masked(reduction: str, axis: int | None = None, **frame):
     img = pl.col("a").cv.pipe(Pipeline().source("array"))
     mask = pl.col("m").cv.pipe(Pipeline().source("array"))
     expr = img.reduce(reduction, axis=axis, mask=mask)
-    out = _masked_frame(**frame).select(expr.sink(None if axis is None else "tensor"))
+    out = (
+        _masked_frame(**frame)
+        .lazy()
+        .select(expr.sink(None if axis is None else "tensor"))
+        .collect()
+    )
     if axis is None:
         return out.item()
     from polars_cv import numpy_from_struct
@@ -268,7 +275,12 @@ class TestMasked:
         )
         img = pl.col("a").cv.pipe(Pipeline().source("array"))
         mask = pl.col("m").cv.pipe(Pipeline().source("array"))
-        got = frame.select(img.reduce(pl.col("r"), mask=mask).sink()).to_series()
+        got = (
+            frame.lazy()
+            .select(img.reduce(pl.col("r"), mask=mask).sink())
+            .collect()
+            .to_series()
+        )
         np.testing.assert_allclose(
             got.to_list(),
             [_numpy_masked(IMG, MASK > 0, "p90"), _numpy_masked(IMG, MASK > 0, "mean")],
@@ -309,7 +321,12 @@ class TestMasked:
 def _selected(**frame) -> np.ndarray:
     img = pl.col("a").cv.pipe(Pipeline().source("array"))
     mask = pl.col("m").cv.pipe(Pipeline().source("array"))
-    out = _masked_frame(**frame).select(img.masked_select(mask).sink("tensor"))
+    out = (
+        _masked_frame(**frame)
+        .lazy()
+        .select(img.masked_select(mask).sink("tensor"))
+        .collect()
+    )
     from polars_cv import numpy_from_struct
 
     return numpy_from_struct(out.item())
@@ -354,7 +371,9 @@ class TestStatistics:
         include = ["mean", "median", "p10", "p90", "count", "std"]
         got = (
             _masked_frame()
+            .lazy()
             .select(self._img().statistics(include=include, mask=self._mask()).sink())
+            .collect()
             .item()
         )
         sel = IMG[MASK > 0]
@@ -386,7 +405,9 @@ class TestStatistics:
     def test_unmasked_median_and_percentiles(self) -> None:
         got = (
             _masked_frame()
+            .lazy()
             .select(self._img().statistics(include=["median", "p25", "p62.5"]).sink())
+            .collect()
             .item()
         )
         np.testing.assert_allclose(got["median"], np.median(IMG))
@@ -394,7 +415,13 @@ class TestStatistics:
         np.testing.assert_allclose(got["p62.5"], np.percentile(IMG, 62.5))
 
     def test_count_without_a_mask_counts_every_value(self) -> None:
-        got = _frame().select(self._img().statistics(include=["count"]).sink()).item()
+        got = (
+            _frame()
+            .lazy()
+            .select(self._img().statistics(include=["count"]).sink())
+            .collect()
+            .item()
+        )
         assert got["count"] == IMG.size
 
     @pytest.mark.parametrize("name", ["p101", "p", "px", "mode"])
@@ -410,17 +437,21 @@ class TestRegionStats:
         heat = pl.col("a").cv.pipe(Pipeline().source("array"))
         other = pl.col("b").cv.pipe(Pipeline().source("array"))
         frame = _frame().with_columns(b=pl.Series("b", (IMG * 2)[np.newaxis]))
-        out = frame.select(
-            stats=region_stats(
-                pl.col("c"),
-                {
-                    "heat_max": (heat, "max"),
-                    "heat_p90": (heat, "p90"),
-                    "other_min": (other, "min"),
-                    "area": (heat, "count"),
-                },
-                region_mode="bbox",
-            ).sink()
+        out = (
+            frame.lazy()
+            .select(
+                stats=region_stats(
+                    pl.col("c"),
+                    {
+                        "heat_max": (heat, "max"),
+                        "heat_p90": (heat, "p90"),
+                        "other_min": (other, "min"),
+                        "area": (heat, "count"),
+                    },
+                    region_mode="bbox",
+                ).sink()
+            )
+            .collect()
         )
         got = out.item()
         assert set(got) == {"heat_max", "heat_p90", "other_min", "area"}
@@ -466,11 +497,18 @@ class TestRegionStats:
 
         cases = [(c, m) for c in sizes for m in ("interior", "boundary", "bbox")]
         nodes = [reduced(c, m) for c, m in cases]
-        together = frame.select(
-            s=nodes[0].merge_pipe(*nodes[1:]).sink({f"{c}_{m}": None for c, m in cases})
-        ).item()
+        together = (
+            frame.lazy()
+            .select(
+                s=nodes[0]
+                .merge_pipe(*nodes[1:])
+                .sink({f"{c}_{m}": None for c, m in cases})
+            )
+            .collect()
+            .item()
+        )
         for c, m in cases:
-            alone = frame.select(reduced(c, m).sink()).item()
+            alone = frame.lazy().select(reduced(c, m).sink()).collect().item()
             np.testing.assert_array_equal(
                 together[f"{c}_{m}"], alone, err_msg=f"{c}_{m}"
             )
@@ -488,7 +526,10 @@ class TestNormalizeWindows:
 
         frame = _frame().with_columns(**{k: pl.lit(v) for k, v in columns.items()})
         return numpy_from_struct(
-            frame.select(pl.col("a").cv.pipe(pipe).sink("tensor")).item()
+            frame.lazy()
+            .select(pl.col("a").cv.pipe(pipe).sink("tensor"))
+            .collect()
+            .item()
         )
 
     @pytest.mark.parametrize(("low", "high"), [(2.0, 98.0), (0.0, 100.0), (25.0, 30.0)])
@@ -509,12 +550,14 @@ class TestNormalizeWindows:
 
         img = np.arange(16, dtype=np.float32).reshape(4, 4)
         img[1, 2] = np.nan
-        frame = pl.DataFrame({"a": pl.Series("a", img[np.newaxis])})
+        frame = pl.LazyFrame({"a": pl.Series("a", img[np.newaxis])})
         for pipe in (
             Pipeline().source("array").normalize_percentile(low=2.0, high=98.0),
             Pipeline().source("array").normalize(method="minmax"),
         ):
-            out = frame.select(pl.col("a").cv.pipe(pipe).sink("tensor")).item()
+            out = (
+                frame.select(pl.col("a").cv.pipe(pipe).sink("tensor")).collect().item()
+            )
             assert np.isnan(numpy_from_struct(out)).all(), pipe
 
     def test_range_window_per_row(self) -> None:
@@ -552,7 +595,9 @@ class TestNormalizePercentileMasked:
         image = pl.col("a").cv.pipe(Pipeline().source("array"))
         selector = pl.col("m").cv.pipe(Pipeline().source("array"))
         expr = image.normalize_percentile(low=low, high=high, mask=selector, **kw)
-        return numpy_from_struct(frame.select(expr.sink("tensor")).item())
+        return numpy_from_struct(
+            frame.lazy().select(expr.sink("tensor")).collect().item()
+        )
 
     @pytest.mark.parametrize(("low", "high"), [(2.0, 98.0), (0.0, 100.0), (25.0, 30.0)])
     def test_the_window_is_the_masked_pixels_percentiles(
@@ -572,7 +617,10 @@ class TestNormalizePercentileMasked:
         frame = _masked_frame(mask=every)
         whole = Pipeline().source("array").normalize_percentile(low=5.0, high=95.0)
         want = numpy_from_struct(
-            frame.select(pl.col("a").cv.pipe(whole).sink("tensor")).item()
+            frame.lazy()
+            .select(pl.col("a").cv.pipe(whole).sink("tensor"))
+            .collect()
+            .item()
         )
         np.testing.assert_array_equal(self._run(5.0, 95.0, mask=every), want)
 
@@ -643,7 +691,7 @@ class TestOnePercentileRule:
             pl.exceptions.ComputeError,
             match=r"reduce: reduction: .*'p150.0': q = 150 is outside \[0, 100\]",
         ):
-            frame.select(pl.col("a").cv.pipe(pipe).sink())
+            frame.lazy().select(pl.col("a").cv.pipe(pipe).sink()).collect()
 
 
 class TestNormalizePreset:
@@ -656,8 +704,8 @@ class TestNormalizePreset:
     def _run(self, pipe: Pipeline) -> np.ndarray:
         from polars_cv import numpy_from_struct
 
-        frame = pl.DataFrame({"a": pl.Series("a", self.RGB[np.newaxis])})
-        out = frame.select(pl.col("a").cv.pipe(pipe).sink("tensor")).item()
+        frame = pl.LazyFrame({"a": pl.Series("a", self.RGB[np.newaxis])})
+        out = frame.select(pl.col("a").cv.pipe(pipe).sink("tensor")).collect().item()
         return numpy_from_struct(out)
 
     def test_matches_numpy(self) -> None:

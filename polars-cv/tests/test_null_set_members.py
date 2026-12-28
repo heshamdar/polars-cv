@@ -97,7 +97,7 @@ def _frame(with_null: bool) -> pl.DataFrame:
 
 
 def _result(expr: pl.Expr, with_null: bool) -> object:
-    return _frame(with_null).select(r=expr)["r"].to_list()[0]
+    return _frame(with_null).lazy().select(r=expr).collect()["r"].to_list()[0]
 
 
 Case = Callable[[], pl.Expr]
@@ -275,25 +275,29 @@ def test_correspond_by_coverage_reports_positions_in_the_set_as_stored() -> None
 
 
 def test_a_null_on_the_right_is_never_matched_and_its_column_is_null() -> None:
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"pred": [[C]], "gt": [[A, None, C]]},
         schema={"pred": CONTOUR_SET_SCHEMA, "gt": CONTOUR_SET_SCHEMA},
     )
-    got = df.select(
-        m=pl.col("pred").contour.correspond(pl.col("gt"), threshold=0.5),
-        iou=pl.col("pred").contour.pairwise_iou(pl.col("gt")),
-    ).row(0, named=True)
+    got = (
+        lf.select(
+            m=pl.col("pred").contour.correspond(pl.col("gt"), threshold=0.5),
+            iou=pl.col("pred").contour.pairwise_iou(pl.col("gt")),
+        )
+        .collect()
+        .row(0, named=True)
+    )
     assert got["m"]["right_idx"] == [2]
     assert got["iou"][0][1] is None
 
 
 def test_nms_refuses_a_null_box() -> None:
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"b": [[BOX_A, None]], "s": [[0.5, 0.4]]},
         schema={"b": pl.List(BBOX_SCHEMA), "s": pl.List(pl.Float64)},
     )
     with pytest.raises(pl.exceptions.ComputeError, match="box 1 of the row is null"):
-        df.select(pl.col("b").bbox.nms(pl.col("s")))
+        lf.select(pl.col("b").bbox.nms(pl.col("s"))).collect()
 
 
 def test_a_member_wise_pipeline_step_refuses_a_set_with_a_null_member() -> None:
@@ -301,18 +305,18 @@ def test_a_member_wise_pipeline_step_refuses_a_set_with_a_null_member() -> None:
     with pytest.raises(
         pl.exceptions.ComputeError, match=r"1 contour\(s\) of the row's set are null"
     ):
-        _frame(True).select(expr)
-    assert len(_frame(False).select(r=expr)["r"][0]) == 2
+        _frame(True).lazy().select(expr).collect()
+    assert len(_frame(False).lazy().select(r=expr).collect()["r"][0]) == 2
 
 
 def test_a_pipelines_raw_contour_set_refuses_a_null_member() -> None:
     expr = pl.col("s").cv.pipe(Pipeline().source("contour")).sink()
     with pytest.raises(pl.exceptions.ComputeError, match="no null member to put"):
-        _frame(True).select(expr)
+        _frame(True).lazy().select(expr).collect()
 
 
 def test_crops_refuses_a_null_region() -> None:
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"img": [make_image_png(32, 32, 3, seed=3)], "r": [[BOX_A, None]]},
         schema={"img": pl.Binary, "r": pl.List(BBOX_SCHEMA)},
     )
@@ -320,4 +324,4 @@ def test_crops_refuses_a_null_region() -> None:
         Pipeline().source("image_bytes").crops(regions=pl.col("r"), height=8, width=8)
     )
     with pytest.raises(pl.exceptions.ComputeError, match="region 1 of the row is null"):
-        df.select(pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf.select(pl.col("img").cv.pipe(pipe).sink("tensor")).collect()

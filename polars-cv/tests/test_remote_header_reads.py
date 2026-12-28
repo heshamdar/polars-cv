@@ -110,8 +110,9 @@ def server():
 
 def _info(url: str) -> dict:
     return (
-        pl.DataFrame({"p": [url]})
+        pl.LazyFrame({"p": [url]})
         .select(pl.col("p").cv.image_info(allowed_roots=["*"]))
+        .collect()
         .item()
     )
 
@@ -180,8 +181,10 @@ def test_a_pipeline_still_reads_the_whole_object(server) -> None:
     base, files, log, _ = server
     log.clear()
     pipe = polars_cv.Pipeline().source("file_path", allowed_roots=["*"])
-    out = pl.DataFrame({"p": [f"{base}/big.png"]}).select(
-        pl.col("p").cv.pipe(pipe).sink("tensor")
+    out = (
+        pl.LazyFrame({"p": [f"{base}/big.png"]})
+        .select(pl.col("p").cv.pipe(pipe).sink("tensor"))
+        .collect()
     )
     assert polars_cv.numpy_from_struct(out.item()).shape == (500, 600, 3)
     assert log == [("/big.png", None, len(files["/big.png"]))]

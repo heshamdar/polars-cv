@@ -82,13 +82,13 @@ class TestPerceptualHashPipeline:
         image_bytes = create_test_image(64, 64, (255, 0, 0))
 
         # Create DataFrame with image
-        df = pl.DataFrame({"image": [image_bytes]})
+        lf = pl.LazyFrame({"image": [image_bytes]})
 
         # Build pipeline with perceptual hash
         pipe = Pipeline().source("image_bytes").perceptual_hash()
 
         # Execute pipeline
-        result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink())
+        result = lf.with_columns(hash=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # Verify output
         hash_value = result["hash"][0]
@@ -102,7 +102,7 @@ class TestPerceptualHashPipeline:
     def test_all_hash_algorithms(self) -> None:
         """Test that all hash algorithms work."""
         image_bytes = create_test_image(64, 64, (0, 255, 0))
-        df = pl.DataFrame({"image": [image_bytes]})
+        lf = pl.LazyFrame({"image": [image_bytes]})
 
         algorithms = [
             HashAlgorithm.AVERAGE,
@@ -113,7 +113,9 @@ class TestPerceptualHashPipeline:
 
         for algo in algorithms:
             pipe = Pipeline().source("image_bytes").perceptual_hash(algorithm=algo)
-            result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink())
+            result = lf.with_columns(
+                hash=pl.col("image").cv.pipe(pipe).sink()
+            ).collect()
             hash_value = result["hash"][0]
 
             assert hash_value is not None, f"Algorithm {algo} returned None"
@@ -123,10 +125,10 @@ class TestPerceptualHashPipeline:
         """Test that identical images produce identical hashes."""
         image_bytes = create_gradient_image(128, 128, "horizontal")
 
-        df = pl.DataFrame({"image": [image_bytes, image_bytes]})
+        lf = pl.LazyFrame({"image": [image_bytes, image_bytes]})
 
         pipe = Pipeline().source("image_bytes").perceptual_hash()
-        result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink())
+        result = lf.with_columns(hash=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # List columns return Series when indexed, so convert to list
         hash1 = result["hash"][0].to_list()
@@ -161,10 +163,10 @@ class TestPerceptualHashPipeline:
         buffer2 = BytesIO()
         img2.save(buffer2, format="PNG")
 
-        df = pl.DataFrame({"image": [buffer1.getvalue(), buffer2.getvalue()]})
+        lf = pl.LazyFrame({"image": [buffer1.getvalue(), buffer2.getvalue()]})
 
         pipe = Pipeline().source("image_bytes").perceptual_hash()
-        result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink())
+        result = lf.with_columns(hash=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # List columns return Series when indexed, so convert to list
         hash1 = result["hash"][0].to_list()
@@ -179,7 +181,7 @@ class TestPerceptualHashPipeline:
         """Test perceptual hash after preprocessing operations."""
         image_bytes = create_gradient_image(256, 256)
 
-        df = pl.DataFrame({"image": [image_bytes]})
+        lf = pl.LazyFrame({"image": [image_bytes]})
 
         # Apply preprocessing before hashing
         pipe = (
@@ -190,7 +192,7 @@ class TestPerceptualHashPipeline:
             .perceptual_hash()
         )
 
-        result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink())
+        result = lf.with_columns(hash=pl.col("image").cv.pipe(pipe).sink()).collect()
         hash_value = result["hash"][0]
 
         assert hash_value is not None
@@ -200,12 +202,12 @@ class TestPerceptualHashPipeline:
         """Test with larger hash sizes."""
         image_bytes = create_test_image(128, 128, (128, 128, 128))
 
-        df = pl.DataFrame({"image": [image_bytes]})
+        lf = pl.LazyFrame({"image": [image_bytes]})
 
         # Use 256-bit hash (32 bytes)
         pipe = Pipeline().source("image_bytes").perceptual_hash(hash_size=256)
 
-        result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink())
+        result = lf.with_columns(hash=pl.col("image").cv.pipe(pipe).sink()).collect()
         hash_value = result["hash"][0]
 
         assert hash_value is not None
@@ -215,12 +217,12 @@ class TestPerceptualHashPipeline:
         """Test that string algorithm names work."""
         image_bytes = create_test_image(64, 64, (100, 100, 100))
 
-        df = pl.DataFrame({"image": [image_bytes]})
+        lf = pl.LazyFrame({"image": [image_bytes]})
 
         # Use string instead of enum
         pipe = Pipeline().source("image_bytes").perceptual_hash(algorithm="perceptual")
 
-        result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink())
+        result = lf.with_columns(hash=pl.col("image").cv.pipe(pipe).sink()).collect()
         hash_value = result["hash"][0]
 
         assert hash_value is not None
@@ -236,10 +238,10 @@ class TestPerceptualHashPipeline:
             create_gradient_image(64, 64, "vertical"),
         ]
 
-        df = pl.DataFrame({"image": images})
+        lf = pl.LazyFrame({"image": images})
 
         pipe = Pipeline().source("image_bytes").perceptual_hash()
-        result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink())
+        result = lf.with_columns(hash=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # All rows should have hashes
         assert result["hash"].null_count() == 0
@@ -286,10 +288,10 @@ class TestHashSimilarity:
         resized_img.save(buffer, format="PNG")
         resized = buffer.getvalue()
 
-        df = pl.DataFrame({"image": [original, resized]})
+        lf = pl.LazyFrame({"image": [original, resized]})
 
         pipe = Pipeline().source("image_bytes").perceptual_hash()
-        result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink())
+        result = lf.with_columns(hash=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # List columns return Series when indexed, so convert to list
         hash1 = result["hash"][0].to_list()
@@ -319,10 +321,10 @@ class TestHashSimilarity:
         img.save(jpeg_buffer, format="JPEG", quality=90)
         jpeg_bytes = jpeg_buffer.getvalue()
 
-        df = pl.DataFrame({"image": [png_bytes, jpeg_bytes]})
+        lf = pl.LazyFrame({"image": [png_bytes, jpeg_bytes]})
 
         pipe = Pipeline().source("image_bytes").perceptual_hash()
-        result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink())
+        result = lf.with_columns(hash=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # List columns return Series when indexed, so convert to list
         hash1 = result["hash"][0].to_list()
@@ -341,7 +343,7 @@ class TestHashAlgorithmComparison:
         """Test that different algorithms produce different hash values."""
         image_bytes = create_gradient_image(128, 128, "horizontal")
 
-        df = pl.DataFrame({"image": [image_bytes]})
+        lf = pl.LazyFrame({"image": [image_bytes]})
 
         algorithms = [
             HashAlgorithm.AVERAGE,
@@ -353,7 +355,9 @@ class TestHashAlgorithmComparison:
         hashes = {}
         for algo in algorithms:
             pipe = Pipeline().source("image_bytes").perceptual_hash(algorithm=algo)
-            result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink())
+            result = lf.with_columns(
+                hash=pl.col("image").cv.pipe(pipe).sink()
+            ).collect()
             hashes[algo] = result["hash"][0]
 
         # At least some algorithms should produce different hashes

@@ -46,10 +46,15 @@ def _frame(images: list[np.ndarray]) -> pl.DataFrame:
 
 
 def _run(image: np.ndarray, table, **kw) -> np.ndarray:
-    out = _frame([image]).select(
-        pl.col("m")
-        .cv.pipe(Pipeline().source("array").apply_lut(table, **kw))
-        .sink("tensor")
+    out = (
+        _frame([image])
+        .lazy()
+        .select(
+            pl.col("m")
+            .cv.pipe(Pipeline().source("array").apply_lut(table, **kw))
+            .sink("tensor")
+        )
+        .collect()
     )
     (result,) = numpy_from_column(out.to_series(), copy=True)
     assert result is not None
@@ -155,7 +160,7 @@ def test_an_index_past_the_table_is_a_row_error() -> None:
         pl.exceptions.ComputeError,
         match=r'value 3 is past.*3 entries.*clamp\(0, 2, out_dtype="u8"\)',
     ):
-        df.select(pl.col("m").cv.pipe(pipe).sink("tensor"))
+        df.lazy().select(pl.col("m").cv.pipe(pipe).sink("tensor")).collect()
     # Clamping is explicit, and then every value has an entry.
     clamped = (
         Pipeline()
@@ -163,7 +168,7 @@ def test_an_index_past_the_table_is_a_row_error() -> None:
         .clamp(0, 2, out_dtype="u8")
         .apply_lut([[10], [20], [30]])
     )
-    out = df.select(pl.col("m").cv.pipe(clamped).sink("list"))
+    out = df.lazy().select(pl.col("m").cv.pipe(clamped).sink("list")).collect()
     assert out.item().to_list() == [[10, 20, 30, 30]]
 
 
@@ -175,7 +180,13 @@ def test_an_index_past_the_table_is_a_row_error() -> None:
 def test_on_error_null_nulls_only_the_offending_row() -> None:
     df = _frame([np.array([[0, 1]], np.uint8), np.array([[0, 9]], np.uint8)])
     pipe = Pipeline().source("array").apply_lut([[5], [6]]).on_error("null")
-    out = df.select(pl.col("m").cv.pipe(pipe).sink("list")).to_series().to_list()
+    out = (
+        df.lazy()
+        .select(pl.col("m").cv.pipe(pipe).sink("list"))
+        .collect()
+        .to_series()
+        .to_list()
+    )
     assert out == [[[5, 6]], None]
 
 
@@ -235,9 +246,13 @@ def test_the_plan_publishes_the_table_dtype_and_k_channels() -> None:
     palette = pipe.apply_lut([[0, 0, 0], [1, 2, 3]], out_dtype="f32")
     assert palette.output_dtype() == "f32"
     df = _frame([np.zeros((3, 4, 1), np.uint8)])
-    out = df.select(
-        pl.col("m")
-        .cv.pipe(Pipeline().source("array").apply_lut([[0, 0, 0]], out_dtype="i16"))
-        .sink("array", shape=[3, 4, 3])
+    out = (
+        df.lazy()
+        .select(
+            pl.col("m")
+            .cv.pipe(Pipeline().source("array").apply_lut([[0, 0, 0]], out_dtype="i16"))
+            .sink("array", shape=[3, 4, 3])
+        )
+        .collect()
     )
     assert out.schema["m"] == pl.Array(pl.Int16, (3, 4, 3))

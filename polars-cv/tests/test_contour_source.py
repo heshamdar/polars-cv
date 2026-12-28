@@ -84,9 +84,9 @@ def _square_with_hole(x: float, y: float, size: float, hole: float) -> dict:
 def _rasterize(column: pl.Series, **canvas) -> np.ndarray:
     """Rasterize a geometry column through `source("contour").rasterize()`."""
     pipe = Pipeline().source("contour").rasterize(**canvas)
-    frame = pl.DataFrame({"c": column})
+    frame = pl.LazyFrame({"c": column})
     return numpy_from_struct(
-        frame.select(m=pl.col("c").cv.pipe(pipe).sink("tensor"))["m"][0]
+        frame.select(m=pl.col("c").cv.pipe(pipe).sink("tensor")).collect()["m"][0]
     )
 
 
@@ -117,8 +117,8 @@ def test_contour_schema_is_what_rust_emits(encode_png: "Callable") -> None:
         .threshold(128)
         .extract_contours(mode="external", method="simple")
     )
-    frame = pl.DataFrame({"img": [encode_png(image)]})
-    produced = frame.select(c=pl.col("img").cv.pipe(pipe).sink())["c"]
+    frame = pl.LazyFrame({"img": [encode_png(image)]})
+    produced = frame.select(c=pl.col("img").cv.pipe(pipe).sink()).collect()["c"]
 
     assert produced.dtype == CONTOUR_SET_SCHEMA, (
         f"extract_contours().sink() produced {produced.dtype}, but "
@@ -142,7 +142,11 @@ class TestContourSourceExplicitDims:
         ).cast({"contour": CONTOUR_SCHEMA})
 
         pipe = Pipeline().source("contour").rasterize(width=100, height=100)
-        result = df.with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+        result = (
+            df.lazy()
+            .with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+            .collect()
+        )
 
         assert isinstance(result["mask"].dtype, polars_cv.NdArrayType)
         assert isinstance(result["mask"].ext.storage().dtype, pl.Struct)
@@ -167,7 +171,11 @@ class TestContourSourceExplicitDims:
             .source("contour")
             .rasterize(width=100, height=100, fill_value=128, background=64)
         )
-        result = df.with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+        result = (
+            df.lazy()
+            .with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+            .collect()
+        )
 
         arr = numpy_from_struct(result["mask"][0])
 
@@ -188,7 +196,11 @@ class TestContourSourceExplicitDims:
         ).cast({"contour": CONTOUR_SCHEMA})
 
         pipe = Pipeline().source("contour").rasterize(width=100, height=100)
-        result = df.with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+        result = (
+            df.lazy()
+            .with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+            .collect()
+        )
 
         assert result["mask"].len() == 2
 
@@ -209,7 +221,11 @@ class TestContourSourceExplicitDims:
 
         # Rasterize and then blur
         pipe = Pipeline().source("contour").rasterize(width=100, height=100).blur(2.0)
-        result = df.with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+        result = (
+            df.lazy()
+            .with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+            .collect()
+        )
 
         arr = numpy_from_struct(result["mask"][0])
         assert arr.shape == (100, 100, 1)
@@ -232,7 +248,11 @@ class TestContourSourceExplicitDims:
             .rasterize(width=100, height=100)
             .resize(width=50, height=50)
         )
-        result = df.with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+        result = (
+            df.lazy()
+            .with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+            .collect()
+        )
 
         arr = numpy_from_struct(result["mask"][0])
         assert arr.shape == (50, 50, 1)
@@ -259,7 +279,11 @@ class TestContourSourceDynamicDims:
             .source("contour")
             .rasterize(width=pl.col("w"), height=pl.col("h"))
         )
-        result = df.with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+        result = (
+            df.lazy()
+            .with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+            .collect()
+        )
 
         # First row: 50x50
         arr1 = numpy_from_struct(result["mask"][0])
@@ -286,7 +310,11 @@ class TestContourSourceValidation:
         df = pl.DataFrame({"contour": [create_square_contour(10, 10, 50)]}).cast(
             {"contour": CONTOUR_SCHEMA}
         )
-        areas = df.select(a=pl.col("contour").cv.pipe(pipe.area()).sink())["a"]
+        areas = (
+            df.lazy()
+            .select(a=pl.col("contour").cv.pipe(pipe.area()).sink())
+            .collect()["a"]
+        )
         # One value per member of the row's set.
         assert areas.to_list() == [[2500.0]]
 
@@ -322,7 +350,11 @@ class TestContourSourceNullHandling:
         ).cast({"contour": CONTOUR_SCHEMA})
 
         pipe = Pipeline().source("contour").rasterize(width=100, height=100)
-        result = df.with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+        result = (
+            df.lazy()
+            .with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+            .collect()
+        )
 
         # First and third rows should have data
         assert result["mask"][0].get("data") is not None
@@ -463,8 +495,10 @@ class TestContourSetSource:
             dtype=CONTOUR_SET_SCHEMA,
         )
         pipe = Pipeline().source("contour").rasterize(width=32, height=32)
-        result = pl.DataFrame({"c": column}).with_columns(
-            m=pl.col("c").cv.pipe(pipe).sink("tensor")
+        result = (
+            pl.LazyFrame({"c": column})
+            .with_columns(m=pl.col("c").cv.pipe(pipe).sink("tensor"))
+            .collect()
         )
 
         assert result["m"][0].get("data") is not None
@@ -515,8 +549,8 @@ class TestMaskContourRoundTrip:
             .threshold(128)
             .extract_contours(mode="external", method="simple")
         )
-        frame = pl.DataFrame({"img": [self._image(encode_png)]})
-        return frame.select(c=pl.col("img").cv.pipe(pipe).sink())["c"]
+        frame = pl.LazyFrame({"img": [self._image(encode_png)]})
+        return frame.select(c=pl.col("img").cv.pipe(pipe).sink()).collect()["c"]
 
     def test_the_sinks_output_feeds_the_source_unchanged(
         self, encode_png: "Callable"
@@ -556,7 +590,7 @@ class TestMaskContourRoundTrip:
         it out through Polars and in again. Neither is allowed to be the odd one
         out.
         """
-        frame = pl.DataFrame({"img": [self._image(encode_png)]})
+        frame = pl.LazyFrame({"img": [self._image(encode_png)]})
         in_graph = numpy_from_struct(
             frame.select(
                 m=pl.col("img")
@@ -569,7 +603,7 @@ class TestMaskContourRoundTrip:
                     .rasterize(width=self.CANVAS, height=self.CANVAS)
                 )
                 .sink("tensor")
-            )["m"][0]
+            ).collect()["m"][0]
         )
         via_column = _rasterize(
             self._contour_sets(encode_png), width=self.CANVAS, height=self.CANVAS
@@ -592,7 +626,11 @@ class TestContourSourceIntegration:
         pipe = (
             Pipeline().source("contour").rasterize(width=100, height=100).threshold(128)
         )
-        result = df.with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+        result = (
+            df.lazy()
+            .with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+            .collect()
+        )
 
         arr = numpy_from_struct(result["mask"][0])
 

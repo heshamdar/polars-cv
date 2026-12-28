@@ -87,8 +87,8 @@ def _turbo_scaled(data: bytes, mode: str, size: tuple[int, int]) -> bytes:
 
 def _run(data: bytes, build, **source) -> np.ndarray:
     pipe = build(Pipeline().source("image_bytes", **source))
-    df = pl.DataFrame({"img": [data]}, schema={"img": pl.Binary})
-    out = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+    lf = pl.LazyFrame({"img": [data]}, schema={"img": pl.Binary})
+    out = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
     return numpy_from_struct(out["out"][0])
 
 
@@ -172,7 +172,7 @@ class TestOffAndExactCases:
 
     def test_a_per_row_resize_takes_no_shortcut(self) -> None:
         data = _jpeg(1600, 1200)
-        df = pl.DataFrame({"img": [data], "h": [224], "w": [224]})
+        lf = pl.LazyFrame({"img": [data], "h": [224], "w": [224]})
 
         def run(**source) -> np.ndarray:
             pipe = (
@@ -180,7 +180,7 @@ class TestOffAndExactCases:
                 .source("image_bytes", **source)
                 .resize(height=pl.col("h"), width=pl.col("w"))
             )
-            out = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            out = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
             return numpy_from_struct(out["out"][0])
 
         assert np.array_equal(run(decode_from_plan="approximate"), run())
@@ -341,8 +341,10 @@ class TestApproximate:
             pipe = _resize(
                 Pipeline().source(fmt, decode_from_plan="approximate", **source)
             )
-            out = pl.DataFrame([column]).select(
-                out=pl.col("c").cv.pipe(pipe).sink("tensor")
+            out = (
+                pl.LazyFrame([column])
+                .select(out=pl.col("c").cv.pipe(pipe).sink("tensor"))
+                .collect()
             )
             got = numpy_from_struct(out["out"][0])
             assert got.shape == off.shape

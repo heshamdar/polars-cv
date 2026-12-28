@@ -211,7 +211,7 @@ class TestMaximumMinimumPolarsCV:
         expected = np.maximum(img1, img2)
 
         # polars-cv implementation
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img1": [encode_png(img1)],
                 "img2": [encode_png(img2)],
@@ -224,7 +224,7 @@ class TestMaximumMinimumPolarsCV:
         expr1 = pl.col("img1").cv.pipe(pipe1)
         expr2 = pl.col("img2").cv.pipe(pipe2)
 
-        result = df.select(output=expr1.maximum(expr2).sink("tensor"))
+        result = lf.select(output=expr1.maximum(expr2).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         np.testing.assert_array_equal(actual, expected)
@@ -243,7 +243,7 @@ class TestMaximumMinimumPolarsCV:
         expected = np.minimum(img1, img2)
 
         # polars-cv implementation
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img1": [encode_png(img1)],
                 "img2": [encode_png(img2)],
@@ -256,7 +256,7 @@ class TestMaximumMinimumPolarsCV:
         expr1 = pl.col("img1").cv.pipe(pipe1)
         expr2 = pl.col("img2").cv.pipe(pipe2)
 
-        result = df.select(output=expr1.minimum(expr2).sink("tensor"))
+        result = lf.select(output=expr1.minimum(expr2).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         np.testing.assert_array_equal(actual, expected)
@@ -282,7 +282,7 @@ class TestMaximumMinimumPolarsCV:
         # max(min(img1, img3), img2) = clamp img1 to [img2, img3]
         expected = np.maximum(np.minimum(img1_rgb, img3_rgb), img2_rgb)
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img1": [encode_png(img1_rgb)],
                 "img2": [encode_png(img2_rgb)],
@@ -297,7 +297,9 @@ class TestMaximumMinimumPolarsCV:
         expr3 = pl.col("img3").cv.pipe(pipe)
 
         # Chain: minimum(img1, img3) then maximum with img2
-        result = df.select(output=expr1.minimum(expr3).maximum(expr2).sink("tensor"))
+        result = lf.select(
+            output=expr1.minimum(expr3).maximum(expr2).sink("tensor")
+        ).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         np.testing.assert_array_equal(actual, expected)
@@ -312,13 +314,13 @@ class TestMaximumMinimumPolarsCV:
 
         img1, _ = sample_images
 
-        df = pl.DataFrame({"img": [encode_png(img1)]})
+        lf = pl.LazyFrame({"img": [encode_png(img1)]})
 
         pipe = Pipeline().source("image_bytes")
 
         expr = pl.col("img").cv.pipe(pipe)
 
-        result = df.select(output=expr.maximum(expr).sink("tensor"))
+        result = lf.select(output=expr.maximum(expr).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         np.testing.assert_array_equal(actual, img1)
@@ -348,7 +350,7 @@ class TestHistogramPolarsCV:
         # polars-cv implementation
         # Encode as grayscale PNG
         gray_rgb = np.stack([grayscale_image] * 3, axis=-1)
-        df = pl.DataFrame({"img": [encode_png(gray_rgb)]})
+        lf = pl.LazyFrame({"img": [encode_png(gray_rgb)]})
 
         # Histogram should transition to vector domain and return counts
         pipe = (
@@ -358,7 +360,7 @@ class TestHistogramPolarsCV:
             .histogram(bins=256, output="counts")
         )
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink()).collect()
 
         # Extract the list result
         actual_counts = np.array(result.row(0)[0])
@@ -381,7 +383,7 @@ class TestHistogramPolarsCV:
 
         # polars-cv implementation
         gray_rgb = np.stack([grayscale_image] * 3, axis=-1)
-        df = pl.DataFrame({"img": [encode_png(gray_rgb)]})
+        lf = pl.LazyFrame({"img": [encode_png(gray_rgb)]})
 
         pipe = (
             Pipeline()
@@ -390,7 +392,7 @@ class TestHistogramPolarsCV:
             .histogram(bins=256, output="normalized")
         )
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink()).collect()
         actual_normalized = np.array(result.row(0)[0])
 
         np.testing.assert_allclose(actual_normalized, expected_normalized, rtol=1e-10)
@@ -413,7 +415,7 @@ class TestHistogramPolarsCV:
 
         # polars-cv implementation
         gray_rgb = np.stack([grayscale_image] * 3, axis=-1)
-        df = pl.DataFrame({"img": [encode_png(gray_rgb)]})
+        lf = pl.LazyFrame({"img": [encode_png(gray_rgb)]})
 
         pipe = (
             Pipeline()
@@ -422,7 +424,7 @@ class TestHistogramPolarsCV:
             .histogram(bins=bins, range=(0, 256), output="counts")
         )
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink()).collect()
         actual_counts = np.array(result.row(0)[0])
 
         assert len(actual_counts) == bins
@@ -444,7 +446,7 @@ class TestHistogramPolarsCV:
 
         # polars-cv implementation
         gray_rgb = np.stack([grayscale_image] * 3, axis=-1)
-        df = pl.DataFrame({"img": [encode_png(gray_rgb)]})
+        lf = pl.LazyFrame({"img": [encode_png(gray_rgb)]})
 
         pipe = (
             Pipeline()
@@ -453,7 +455,7 @@ class TestHistogramPolarsCV:
             .histogram(bins=bins, range=value_range, output="counts")
         )
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink()).collect()
         actual_counts = np.array(result.row(0)[0])
 
         expected, _ = np.histogram(grayscale_image, bins=bins, range=value_range)
@@ -477,7 +479,7 @@ class TestHistogramPolarsCV:
 
         # polars-cv implementation
         gray_rgb = np.stack([grayscale_image] * 3, axis=-1)
-        df = pl.DataFrame({"img": [encode_png(gray_rgb)]})
+        lf = pl.LazyFrame({"img": [encode_png(gray_rgb)]})
 
         pipe = (
             Pipeline()
@@ -486,7 +488,7 @@ class TestHistogramPolarsCV:
             .histogram(bins=bins, range=(0, 256), output="edges")
         )
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink()).collect()
         actual_edges = np.array(result.row(0)[0])
 
         assert len(actual_edges) == bins + 1
@@ -510,7 +512,7 @@ class TestHistogramPolarsCV:
 
         # polars-cv implementation
         gray_rgb = np.stack([grayscale_image] * 3, axis=-1)
-        df = pl.DataFrame({"img": [encode_png(gray_rgb)]})
+        lf = pl.LazyFrame({"img": [encode_png(gray_rgb)]})
 
         pipe = (
             Pipeline()
@@ -519,7 +521,7 @@ class TestHistogramPolarsCV:
             .histogram(bins=bins, range=(0, 256), output="quantized")
         )
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         # Grayscale output has shape (H, W, 1), squeeze to (H, W)
@@ -541,7 +543,7 @@ class TestHistogramPolarsCV:
         # Image with values 10, 20, 30, 40
         arr = np.array([[10, 20], [30, 40]], dtype=np.uint8)
         arr = np.stack([arr] * 3, axis=-1)
-        df = pl.DataFrame({"img": [encode_png(arr)]})
+        lf = pl.LazyFrame({"img": [encode_png(arr)]})
 
         # Edges: [0, 15, 25, 50]
         # Bins: [0, 15), [15, 25), [25, 50]
@@ -556,7 +558,7 @@ class TestHistogramPolarsCV:
             .histogram(bins=edges, output="counts")
         )
 
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink()).collect()
         counts = result["out"][0].to_list()
 
         assert len(counts) == 3
@@ -571,7 +573,7 @@ class TestHistogramPolarsCV:
 
         arr = np.array([[10, 20], [30, 40]], dtype=np.uint8)
         arr = np.stack([arr] * 3, axis=-1)
-        df = pl.DataFrame({"img": [encode_png(arr)]})
+        lf = pl.LazyFrame({"img": [encode_png(arr)]})
 
         edges = [10.0, 20.0, 30.0, 40.0]
 
@@ -585,7 +587,7 @@ class TestHistogramPolarsCV:
             .grayscale()
             .histogram(bins=edges, closed="left", output="counts")
         )
-        result_left = df.select(out=pl.col("img").cv.pipe(pipe_left).sink())
+        result_left = lf.select(out=pl.col("img").cv.pipe(pipe_left).sink()).collect()
         assert result_left["out"][0].to_list() == [1, 1, 2]
 
         # Right closed: [10, 20], (20, 30], (30, 40]
@@ -598,7 +600,7 @@ class TestHistogramPolarsCV:
             .grayscale()
             .histogram(bins=edges, closed="right", output="counts")
         )
-        result_right = df.select(out=pl.col("img").cv.pipe(pipe_right).sink())
+        result_right = lf.select(out=pl.col("img").cv.pipe(pipe_right).sink()).collect()
         assert result_right["out"][0].to_list() == [2, 1, 1]
 
     def test_histogram_buckets_output(
@@ -610,7 +612,7 @@ class TestHistogramPolarsCV:
 
         arr = np.array([[10, 20], [30, 40]], dtype=np.uint8)
         arr = np.stack([arr] * 3, axis=-1)
-        df = pl.DataFrame({"img": [encode_png(arr)]})
+        lf = pl.LazyFrame({"img": [encode_png(arr)]})
 
         edges = [0.0, 25.0, 50.0]
         pipe = (
@@ -620,7 +622,7 @@ class TestHistogramPolarsCV:
             .histogram(bins=edges, output="buckets")
         )
 
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink()).collect()
         buckets = result["out"][0]
 
         assert len(buckets) == 2
@@ -654,14 +656,16 @@ class TestChannelMergePolarsCV:
         from polars_cv import Pipeline, numpy_from_struct
 
         img, _ = sample_images  # (100, 100, 3) uint8
-        df = pl.DataFrame({"img": [encode_png(img)]})
+        lf = pl.LazyFrame({"img": [encode_png(img)]})
 
         base = Pipeline().source("image_bytes")
 
         def sel(index: int) -> pl.Expr:
             return pl.col("img").cv.pipe(base.channel_select(index=index))
 
-        result = df.select(out=sel(0).channel_merge(sel(1), sel(2)).sink("tensor"))
+        result = lf.select(
+            out=sel(0).channel_merge(sel(1), sel(2)).sink("tensor")
+        ).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert actual.shape == img.shape
@@ -676,14 +680,16 @@ class TestChannelMergePolarsCV:
         from polars_cv import Pipeline, numpy_from_struct
 
         img, _ = sample_images
-        df = pl.DataFrame({"img": [encode_png(img)]})
+        lf = pl.LazyFrame({"img": [encode_png(img)]})
 
         base = Pipeline().source("image_bytes")
 
         def sel(index: int) -> pl.Expr:
             return pl.col("img").cv.pipe(base.channel_select(index=index))
 
-        result = df.select(out=sel(2).channel_merge(sel(1), sel(0)).sink("tensor"))
+        result = lf.select(
+            out=sel(2).channel_merge(sel(1), sel(0)).sink("tensor")
+        ).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         np.testing.assert_array_equal(actual, img[:, :, ::-1])
@@ -698,17 +704,17 @@ class TestChannelMergePolarsCV:
         from polars_cv import Pipeline, numpy_from_struct
 
         img, _ = sample_images
-        df = pl.DataFrame({"img": [encode_png(img)]})
+        lf = pl.LazyFrame({"img": [encode_png(img)]})
         photo = pl.col("img").cv.pipe(Pipeline().source("image_bytes", dtype="u8"))
         alpha = photo.pipe(Pipeline().channel_select(1))
         gray = photo.pipe(Pipeline().grayscale())  # [H, W, 1]
 
         rgba = numpy_from_struct(
-            df.select(o=photo.channel_merge(alpha).sink("tensor")).item()
+            lf.select(o=photo.channel_merge(alpha).sink("tensor")).collect().item()
         )
         np.testing.assert_array_equal(rgba, np.dstack([img, img[:, :, 1]]))
         both = alpha.channel_merge(gray, photo).sink("tensor")
-        out = numpy_from_struct(df.select(o=both).item())
+        out = numpy_from_struct(lf.select(o=both).collect().item())
         assert out.shape == (*img.shape[:2], 5)
         np.testing.assert_array_equal(out[..., 0], img[:, :, 1])
         np.testing.assert_array_equal(out[..., 2:], img)

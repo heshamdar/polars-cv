@@ -117,13 +117,13 @@ class TestPerceptualHashReference:
         """polars-cv hash bytes of each image."""
         from polars_cv import Pipeline
 
-        df = pl.DataFrame({"img": [pil_to_png_bytes(i) for i in images]})
+        lf = pl.LazyFrame({"img": [pil_to_png_bytes(i) for i in images]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .perceptual_hash(algorithm=algorithm, hash_size=hash_size)
         )
-        rows = df.select(h=pl.col("img").cv.pipe(pipe).sink())["h"].to_list()
+        rows = lf.select(h=pl.col("img").cv.pipe(pipe).sink()).collect()["h"].to_list()
         return [bytes(r) for r in rows]
 
     @staticmethod
@@ -577,9 +577,9 @@ def _smooth_images(n: int, size: tuple[int, int] = (240, 320)) -> list[np.ndarra
 def _pcv_phash(arrays: list[np.ndarray], hash_size: int = 64) -> list[int]:
     from polars_cv import Pipeline
 
-    df = pl.DataFrame({"img": [pil_to_png_bytes(numpy_to_pil(a)) for a in arrays]})
+    lf = pl.LazyFrame({"img": [pil_to_png_bytes(numpy_to_pil(a)) for a in arrays]})
     pipe = Pipeline().source("image_bytes").perceptual_hash(hash_size=hash_size)
-    rows = df.select(h=pl.col("img").cv.pipe(pipe).sink())["h"].to_list()
+    rows = lf.select(h=pl.col("img").cv.pipe(pipe).sink()).collect()["h"].to_list()
     return [int.from_bytes(bytes(r), "big") for r in rows]
 
 
@@ -696,7 +696,7 @@ def test_every_algorithm_packs_bits_msb_first() -> None:
     img[40:90, 30:70] = 30
     buf = io.BytesIO()
     Image.fromarray(img).save(buf, "PNG")
-    df = pl.DataFrame({"i": [buf.getvalue()]})
+    lf = pl.LazyFrame({"i": [buf.getvalue()]})
     refs = {
         "perceptual": imagehash.phash,
         "average": imagehash.average_hash,
@@ -704,7 +704,7 @@ def test_every_algorithm_packs_bits_msb_first() -> None:
     }
     for algorithm, ref in refs.items():
         pipe = Pipeline().source("image_bytes").perceptual_hash(algorithm=algorithm)
-        h = df.select(pl.col("i").cv.pipe(pipe).sink()).item().to_list()
+        h = lf.select(pl.col("i").cv.pipe(pipe).sink()).collect().item().to_list()
         bits = np.unpackbits(np.array(h, dtype=np.uint8))
         expected = ref(Image.open(io.BytesIO(buf.getvalue()))).hash.flatten()
         assert int((bits != expected).sum()) <= 2, algorithm

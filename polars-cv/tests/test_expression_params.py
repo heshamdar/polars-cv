@@ -74,9 +74,12 @@ class TestContourExpressionParams:
 
     def test_normalize_uses_per_row_dimensions(self) -> None:
         df = _two_rows(c=[SQUARE, SQUARE], w=[100.0, 200.0], h=[100.0, 50.0])
-        out = df.with_columns(
-            n=pl.col("c").contour.normalize(pl.col("w"), pl.col("h"))
-        )["n"].to_list()
+        out = (
+            df.lazy()
+            .with_columns(n=pl.col("c").contour.normalize(pl.col("w"), pl.col("h")))
+            .collect()["n"]
+            .to_list()
+        )
 
         # Corner (100, 100) divided by each row's own (w, h).
         assert out[0]["exterior"][2] == {"x": 1.0, "y": 1.0}
@@ -84,64 +87,96 @@ class TestContourExpressionParams:
 
     def test_normalize_literal_still_works(self) -> None:
         df = _two_rows(c=[SQUARE, SQUARE])
-        out = df.with_columns(n=pl.col("c").contour.normalize(100, 100))["n"].to_list()
+        out = (
+            df.lazy()
+            .with_columns(n=pl.col("c").contour.normalize(100, 100))
+            .collect()["n"]
+            .to_list()
+        )
         assert out[0]["exterior"][2] == {"x": 1.0, "y": 1.0}
 
     def test_normalize_mixed_literal_and_expression(self) -> None:
         df = _two_rows(c=[SQUARE, SQUARE], h=[100.0, 50.0])
-        out = df.with_columns(n=pl.col("c").contour.normalize(100, pl.col("h")))[
-            "n"
-        ].to_list()
+        out = (
+            df.lazy()
+            .with_columns(n=pl.col("c").contour.normalize(100, pl.col("h")))
+            .collect()["n"]
+            .to_list()
+        )
         assert out[0]["exterior"][2]["y"] == 1.0
         assert out[1]["exterior"][2]["y"] == 2.0
 
     def test_to_absolute_uses_per_row_dimensions(self) -> None:
         df = _two_rows(c=[SQUARE, SQUARE], w=[1.0, 2.0], h=[1.0, 3.0])
-        out = df.with_columns(
-            a=pl.col("c").contour.to_absolute(pl.col("w"), pl.col("h"))
-        )["a"].to_list()
+        out = (
+            df.lazy()
+            .with_columns(a=pl.col("c").contour.to_absolute(pl.col("w"), pl.col("h")))
+            .collect()["a"]
+            .to_list()
+        )
         assert out[0]["exterior"][2] == {"x": 100.0, "y": 100.0}
         assert out[1]["exterior"][2] == {"x": 200.0, "y": 300.0}
 
     def test_translate_uses_per_row_offsets(self) -> None:
         df = _two_rows(c=[SQUARE, SQUARE], dx=[5.0, -5.0], dy=[1.0, 2.0])
-        out = df.with_columns(
-            t=pl.col("c").contour.translate(pl.col("dx"), pl.col("dy"))
-        )["t"].to_list()
+        out = (
+            df.lazy()
+            .with_columns(t=pl.col("c").contour.translate(pl.col("dx"), pl.col("dy")))
+            .collect()["t"]
+            .to_list()
+        )
         assert out[0]["exterior"][0] == {"x": 5.0, "y": 1.0}
         assert out[1]["exterior"][0] == {"x": -5.0, "y": 2.0}
 
     def test_scale_uses_per_row_factors(self) -> None:
         df = _two_rows(c=[SQUARE, SQUARE], sx=[2.0, 3.0], sy=[1.0, 1.0])
-        out = df.with_columns(
-            s=pl.col("c").contour.scale(pl.col("sx"), pl.col("sy"), origin="origin")
-        )["s"].to_list()
+        out = (
+            df.lazy()
+            .with_columns(
+                s=pl.col("c").contour.scale(pl.col("sx"), pl.col("sy"), origin="origin")
+            )
+            .collect()["s"]
+            .to_list()
+        )
         assert out[0]["exterior"][2]["x"] == 200.0
         assert out[1]["exterior"][2]["x"] == 300.0
 
     def test_simplify_uses_per_row_tolerance(self) -> None:
         df = _two_rows(c=[JAGGED, JAGGED], tol=[0.1, 3.0])
-        out = df.with_columns(s=pl.col("c").contour.simplify(pl.col("tol")))[
-            "s"
-        ].to_list()
+        out = (
+            df.lazy()
+            .with_columns(s=pl.col("c").contour.simplify(pl.col("tol")))
+            .collect()["s"]
+            .to_list()
+        )
         # The tight tolerance keeps the near-collinear vertex; the loose one drops it.
         assert len(out[0]["exterior"]) == 5
         assert len(out[1]["exterior"]) == 4
 
     def test_area_signed_flag_is_per_row(self) -> None:
         df = _two_rows(c=[SQUARE_CW, SQUARE_CW], signed=[True, False])
-        out = df.with_columns(a=pl.col("c").contour.area(signed=pl.col("signed")))[
-            "a"
-        ].to_list()
+        out = (
+            df.lazy()
+            .with_columns(a=pl.col("c").contour.area(signed=pl.col("signed")))
+            .collect()["a"]
+            .to_list()
+        )
         assert out[0] == -10000.0  # signed: CW winding is negative
         assert out[1] == 10000.0  # unsigned: absolute area
 
     def test_scale_origin_stays_literal(self) -> None:
         """`origin` selects behaviour rather than carrying a value."""
         df = _two_rows(c=[SQUARE, SQUARE], sx=[2.0, 2.0], sy=[2.0, 2.0])
-        out = df.with_columns(
-            s=pl.col("c").contour.scale(pl.col("sx"), pl.col("sy"), origin="centroid")
-        )["s"].to_list()
+        out = (
+            df.lazy()
+            .with_columns(
+                s=pl.col("c").contour.scale(
+                    pl.col("sx"), pl.col("sy"), origin="centroid"
+                )
+            )
+            .collect()["s"]
+            .to_list()
+        )
         # Scaling 2x about the centroid (50, 50) maps (0, 0) to (-50, -50).
         assert out[0]["exterior"][0] == {"x": -50.0, "y": -50.0}
 
@@ -152,39 +187,56 @@ class TestPointExpressionParams:
 
     def test_normalize_uses_per_row_dimensions(self) -> None:
         df = _two_rows(p=[{"x": 50.0, "y": 25.0}] * 2, w=[100.0, 50.0], h=[100.0, 25.0])
-        out = df.with_columns(n=pl.col("p").point.normalize(pl.col("w"), pl.col("h")))[
-            "n"
-        ].to_list()
+        out = (
+            df.lazy()
+            .with_columns(n=pl.col("p").point.normalize(pl.col("w"), pl.col("h")))
+            .collect()["n"]
+            .to_list()
+        )
         assert out[0] == {"x": 0.5, "y": 0.25}
         assert out[1] == {"x": 1.0, "y": 1.0}
 
     def test_to_absolute_uses_per_row_dimensions(self) -> None:
         df = _two_rows(p=[{"x": 0.5, "y": 0.5}] * 2, w=[100.0, 200.0], h=[10.0, 20.0])
-        out = df.with_columns(
-            a=pl.col("p").point.to_absolute(pl.col("w"), pl.col("h"))
-        )["a"].to_list()
+        out = (
+            df.lazy()
+            .with_columns(a=pl.col("p").point.to_absolute(pl.col("w"), pl.col("h")))
+            .collect()["a"]
+            .to_list()
+        )
         assert out[0] == {"x": 50.0, "y": 5.0}
         assert out[1] == {"x": 100.0, "y": 10.0}
 
     def test_translate_uses_per_row_offsets(self) -> None:
         df = _two_rows(p=[{"x": 1.0, "y": 1.0}] * 2, dx=[1.0, 10.0], dy=[2.0, 20.0])
-        out = df.with_columns(
-            t=pl.col("p").point.translate(pl.col("dx"), pl.col("dy"))
-        )["t"].to_list()
+        out = (
+            df.lazy()
+            .with_columns(t=pl.col("p").point.translate(pl.col("dx"), pl.col("dy")))
+            .collect()["t"]
+            .to_list()
+        )
         assert out[0] == {"x": 2.0, "y": 3.0}
         assert out[1] == {"x": 11.0, "y": 21.0}
 
     def test_scale_uses_per_row_factors(self) -> None:
         df = _two_rows(p=[{"x": 3.0, "y": 4.0}] * 2, sx=[2.0, 0.5], sy=[1.0, 2.0])
-        out = df.with_columns(s=pl.col("p").point.scale(pl.col("sx"), pl.col("sy")))[
-            "s"
-        ].to_list()
+        out = (
+            df.lazy()
+            .with_columns(s=pl.col("p").point.scale(pl.col("sx"), pl.col("sy")))
+            .collect()["s"]
+            .to_list()
+        )
         assert out[0] == {"x": 6.0, "y": 4.0}
         assert out[1] == {"x": 1.5, "y": 8.0}
 
     def test_rotate_uses_per_row_angle(self) -> None:
         df = _two_rows(p=[{"x": 1.0, "y": 0.0}] * 2, ang=[0.0, math.pi / 2])
-        out = df.with_columns(r=pl.col("p").point.rotate(pl.col("ang")))["r"].to_list()
+        out = (
+            df.lazy()
+            .with_columns(r=pl.col("p").point.rotate(pl.col("ang")))
+            .collect()["r"]
+            .to_list()
+        )
         assert out[0]["x"] == pytest.approx(1.0)
         assert out[1]["x"] == pytest.approx(0.0, abs=1e-9)
         assert out[1]["y"] == pytest.approx(1.0)
@@ -201,9 +253,12 @@ class TestPointExpressionParams:
             o=[{"x": 5.0, "y": 5.0}] * 2,
             ang=[0.0, math.pi],
         )
-        out = df.with_columns(
-            r=pl.col("p").point.rotate(pl.col("ang"), origin=pl.col("o"))
-        )["r"].to_list()
+        out = (
+            df.lazy()
+            .with_columns(r=pl.col("p").point.rotate(pl.col("ang"), origin=pl.col("o")))
+            .collect()["r"]
+            .to_list()
+        )
         assert out[0]["x"] == pytest.approx(0.0)
         assert out[1]["x"] == pytest.approx(10.0)
         assert out[1]["y"] == pytest.approx(10.0)
@@ -214,9 +269,12 @@ class TestPointExpressionParams:
             q=[{"x": 10.0, "y": 20.0}] * 2,
             t=[0.25, 0.75],
         )
-        out = df.with_columns(
-            i=pl.col("p").point.interpolate(pl.col("q"), t=pl.col("t"))
-        )["i"].to_list()
+        out = (
+            df.lazy()
+            .with_columns(i=pl.col("p").point.interpolate(pl.col("q"), t=pl.col("t")))
+            .collect()["i"]
+            .to_list()
+        )
         assert out[0] == {"x": 2.5, "y": 5.0}
         assert out[1] == {"x": 7.5, "y": 15.0}
 
@@ -236,9 +294,14 @@ class TestDetectionMatchingThreshold:
         pred, gt = self._boxes()
         # IoU here is 1/3; a 0.2 threshold matches, a 0.9 threshold does not.
         df = _two_rows(p=[pred, pred], g=[gt, gt], thr=[0.2, 0.9])
-        out = df.with_columns(
-            m=pl.col("p").bbox.correspond(pl.col("g"), threshold=pl.col("thr"))
-        )["m"].to_list()
+        out = (
+            df.lazy()
+            .with_columns(
+                m=pl.col("p").bbox.correspond(pl.col("g"), threshold=pl.col("thr"))
+            )
+            .collect()["m"]
+            .to_list()
+        )
         assert out[0]["right_idx"] == [0]
         assert out[1]["right_idx"] == [None]
 
@@ -246,11 +309,16 @@ class TestDetectionMatchingThreshold:
         """A dynamic threshold and the optional `order` operand coexist."""
         pred, gt = self._boxes()
         df = _two_rows(p=[pred, pred], g=[gt, gt], s=[[0], [0]], thr=[0.2, 0.9])
-        out = df.with_columns(
-            m=pl.col("p").bbox.correspond(
-                pl.col("g"), threshold=pl.col("thr"), order=pl.col("s")
+        out = (
+            df.lazy()
+            .with_columns(
+                m=pl.col("p").bbox.correspond(
+                    pl.col("g"), threshold=pl.col("thr"), order=pl.col("s")
+                )
             )
-        )["m"].to_list()
+            .collect()["m"]
+            .to_list()
+        )
         assert out[0]["right_idx"] == [0]
         assert out[1]["right_idx"] == [None]
 
@@ -258,9 +326,9 @@ class TestDetectionMatchingThreshold:
         pred, gt = self._boxes()
         df = _two_rows(p=[pred, pred], g=[gt, gt], thr=[0.5, 1.5])
         with pytest.raises(Exception, match=r"threshold must be in \[0, 1\]") as err:
-            df.with_columns(
+            df.lazy().with_columns(
                 m=pl.col("p").bbox.correspond(pl.col("g"), threshold=pl.col("thr"))
-            )
+            ).collect()
         assert_names_row(str(err.value), 1, 2)
 
 
@@ -271,9 +339,12 @@ class TestGeometryParamEdgeCases:
     def test_aggregation_broadcasts_to_every_row(self) -> None:
         """A length-1 series from an aggregation applies to all rows."""
         df = _two_rows(c=[SQUARE, SQUARE], w=[100.0, 200.0])
-        out = df.with_columns(n=pl.col("c").contour.normalize(pl.col("w").max(), 100))[
-            "n"
-        ].to_list()
+        out = (
+            df.lazy()
+            .with_columns(n=pl.col("c").contour.normalize(pl.col("w").max(), 100))
+            .collect()["n"]
+            .to_list()
+        )
         # max() == 200 for both rows, so both normalize identically.
         assert out[0]["exterior"][2]["x"] == 0.5
         assert out[1]["exterior"][2]["x"] == 0.5
@@ -281,20 +352,26 @@ class TestGeometryParamEdgeCases:
     def test_null_parameter_is_an_error(self) -> None:
         df = _two_rows(c=[SQUARE, SQUARE], w=[100.0, None])
         with pytest.raises(Exception, match="null"):
-            df.with_columns(n=pl.col("c").contour.normalize(pl.col("w"), 100))
+            df.lazy().with_columns(
+                n=pl.col("c").contour.normalize(pl.col("w"), 100)
+            ).collect()
 
     def test_zero_dimension_names_the_row(self) -> None:
         df = _two_rows(p=[{"x": 1.0, "y": 1.0}] * 2, w=[100.0, 0.0])
         with pytest.raises(Exception, match="non-zero"):
-            df.with_columns(n=pl.col("p").point.normalize(pl.col("w"), 100))
+            df.lazy().with_columns(
+                n=pl.col("p").point.normalize(pl.col("w"), 100)
+            ).collect()
 
     def test_integer_column_is_accepted_for_a_float_parameter(self) -> None:
         """Parameter columns go through `ParamCol`, which spans every numeric dtype."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"c": [SQUARE, SQUARE], "w": pl.Series([100, 200], dtype=pl.Int32)}
         )
-        out = df.with_columns(n=pl.col("c").contour.normalize(pl.col("w"), 100))[
-            "n"
-        ].to_list()
+        out = (
+            lf.with_columns(n=pl.col("c").contour.normalize(pl.col("w"), 100))
+            .collect()["n"]
+            .to_list()
+        )
         assert out[0]["exterior"][2]["x"] == 1.0
         assert out[1]["exterior"][2]["x"] == 0.5

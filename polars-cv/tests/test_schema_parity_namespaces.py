@@ -356,11 +356,11 @@ def test_contour_results_publish_the_canonical_struct(name: str) -> None:
 def test_a_line_stays_a_line_from_a_column_without_is_closed() -> None:
     """``boundary()`` of a column with only ``exterior`` gives open lines."""
     point = pl.Struct({"x": pl.Float64, "y": pl.Float64})
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"c": [{"exterior": _square(0, 0, 4)["exterior"]}]},
         schema={"c": pl.Struct({"exterior": pl.List(point)})},
     )
-    lines = df.select(pl.col("c").contour.boundary()).item()
+    lines = lf.select(pl.col("c").contour.boundary()).collect().item()
     assert [line["is_closed"] for line in lines] == [False]
 
 
@@ -374,11 +374,11 @@ def test_a_hole_a_union_makes_survives_a_column_without_holes() -> None:
 
     u = ring([(0, 0), (9, 0), (9, 9), (6, 9), (6, 3), (3, 3), (3, 9), (0, 9)])
     bar = ring([(0, 6), (9, 6), (9, 9), (0, 9)])
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"c": [[u, bar]]},
         schema={"c": pl.List(pl.Struct({"exterior": pl.List(point)}))},
     )
-    (merged,) = df.select(pl.col("c").contour.union_all()).item()
+    (merged,) = lf.select(pl.col("c").contour.union_all()).collect().item()
     assert len(merged["holes"]) == 1
 
 
@@ -596,19 +596,25 @@ def test_point_broadcast_either_way(name: str) -> None:
         ("p", "s", build(pl.col("p"), pl.col("s"))),
     ):
         got = assert_plan_equals_exec(df, by_row).to_list()[0]
-        want = exploded.select(build(pl.col(left), pl.col(right))).to_series().to_list()
+        want = (
+            exploded.lazy()
+            .select(build(pl.col(left), pl.col(right)))
+            .collect()
+            .to_series()
+            .to_list()
+        )
         assert got == want, f"{name}({left}, {right})"
 
 
 @plugin_required
 @pytest.mark.parametrize("name", sorted(POINT_BROADCAST_CASES))
 def test_point_broadcast_refuses_a_set_on_both_sides(name: str) -> None:
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"s": [[{"x": 1.0, "y": 2.0}]], "t": [[{"x": 0.0, "y": 0.0}]]},
         schema={"s": POINT_SET_SCHEMA, "t": POINT_SET_SCHEMA},
     )
     with pytest.raises(Exception, match="both"):
-        df.select(POINT_BROADCAST_CASES[name](pl.col("s"), pl.col("t")))
+        lf.select(POINT_BROADCAST_CASES[name](pl.col("s"), pl.col("t"))).collect()
 
 
 @plugin_required
@@ -620,14 +626,16 @@ def test_a_point_set_measured_against_a_contour() -> None:
         {"x": 10.0, "y": 10.0},
         {"x": 0.0, "y": 10.0},
     ]
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {
             "c": [{"exterior": square, "holes": [], "is_closed": True}],
             "pts": [[{"x": 5.0, "y": 20.0}, {"x": 5.0, "y": 30.0}]],
         },
         schema={"c": CONTOUR_SCHEMA, "pts": POINT_SET_SCHEMA},
     )
-    got = df.select(pl.col("pts").point.distance_to_contour(pl.col("c"))).item()
+    got = (
+        lf.select(pl.col("pts").point.distance_to_contour(pl.col("c"))).collect().item()
+    )
     assert got.to_list() == [10.0, 20.0]
 
 
@@ -635,9 +643,9 @@ def test_a_point_set_measured_against_a_contour() -> None:
 def test_point_coordinates_read_any_spelling() -> None:
     """`x()`/`y()` read the coordinate fields the plugin's point reader does,
     ``X``/``Y`` included."""
-    df = pl.DataFrame({"p": [{"X": 1.0, "Y": 2.0}]})
-    assert df.select(pl.col("p").point.x()).item() == 1.0
-    assert df.select(pl.col("p").point.y()).item() == 2.0
+    lf = pl.LazyFrame({"p": [{"X": 1.0, "Y": 2.0}]})
+    assert lf.select(pl.col("p").point.x()).collect().item() == 1.0
+    assert lf.select(pl.col("p").point.y()).collect().item() == 2.0
 
 
 @plugin_required
@@ -834,14 +842,18 @@ def test_each_contour_set_operation_is_its_pipeline_op() -> None:
 def test_a_contour_set_operation_keeps_the_accessors_error_policy() -> None:
     """``on_error("null")`` nulls a row the op refuses (a line), as for every
     accessor; by default the row fails the expression."""
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"a": [_square(0, 0, 4), _open_line(6.0)], "b": [_square(2, 2, 4)] * 2},
         schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
     )
-    out = df.select(pl.col("a").contour.on_error("null").union(pl.col("b"))).to_series()
+    out = (
+        lf.select(pl.col("a").contour.on_error("null").union(pl.col("b")))
+        .collect()
+        .to_series()
+    )
     assert out.null_count() == 1 and out[0] is not None
     with pytest.raises(pl.exceptions.ComputeError, match="open contour"):
-        df.select(pl.col("a").contour.union(pl.col("b")))
+        lf.select(pl.col("a").contour.union(pl.col("b"))).collect()
 
 
 @plugin_required
@@ -864,7 +876,7 @@ def test_a_wrong_column_type_raises_under_every_error_policy(operand: str) -> No
         ),
     ):
         with pytest.raises(pl.exceptions.PolarsError, match="exterior"):
-            df.select(build())
+            df.lazy().select(build()).collect()
 
 
 def test_a_set_operation_names_an_operand_that_is_not_an_expression() -> None:

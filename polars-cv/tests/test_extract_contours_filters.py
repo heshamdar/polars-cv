@@ -30,7 +30,7 @@ def _blobs(size: int) -> bytes:
 
 
 def _areas(df: pl.DataFrame, pipe: Pipeline) -> list[list[float]]:
-    out = df.select(pl.col("img").cv.pipe(pipe).sink().contour.area())
+    out = df.lazy().select(pl.col("img").cv.pipe(pipe).sink().contour.area()).collect()
     return [sorted(row) for row in out.to_series().to_list()]
 
 
@@ -65,10 +65,10 @@ class TestMinAreaFraction:
             _BASE.extract_contours(min_area_fraction=fraction)
 
     def test_a_per_row_fraction_outside_zero_one_is_refused(self) -> None:
-        df = pl.DataFrame({"img": [_blobs(40)], "f": [2.0]})
+        lf = pl.LazyFrame({"img": [_blobs(40)], "f": [2.0]})
         pipe = _BASE.extract_contours(min_area_fraction=pl.col("f"))
         with pytest.raises(pl.exceptions.ComputeError, match="min_area_fraction"):
-            df.select(pl.col("img").cv.pipe(pipe).sink())
+            lf.select(pl.col("img").cv.pipe(pipe).sink()).collect()
 
 
 def _square(x0: float, size: float) -> dict:
@@ -94,25 +94,29 @@ class TestLargest:
     def test_largest_first_and_ties_in_input_order(self) -> None:
         from polars_cv import CONTOUR_SET_SCHEMA
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"c": [[_square(0, 1), _square(10, 3), _square(20, 2), _square(30, 3)]]},
             schema={"c": CONTOUR_SET_SCHEMA},
         )
-        out = df.select(pl.col("c").contour.largest(k=3)).item()
+        out = lf.select(pl.col("c").contour.largest(k=3)).collect().item()
         assert [c["exterior"][0]["x"] for c in out] == [10.0, 30.0, 20.0]
 
     def test_on_a_column_of_sets_and_of_single_contours(self) -> None:
         from polars_cv import CONTOUR_SCHEMA, CONTOUR_SET_SCHEMA
 
-        sets = pl.DataFrame(
+        sets = pl.LazyFrame(
             {"c": [[_square(0, 1), _square(10, 3)], [], None]},
             schema={"c": CONTOUR_SET_SCHEMA},
         )
-        got = sets.select(pl.col("c").contour.largest().contour.area()).to_series()
+        got = (
+            sets.select(pl.col("c").contour.largest().contour.area())
+            .collect()
+            .to_series()
+        )
         assert got.to_list() == [[9.0], [], None]
         # A lone contour is a set of one, so the result is always a set.
-        single = pl.DataFrame({"c": [_square(0, 2)]}, schema={"c": CONTOUR_SCHEMA})
-        out = single.select(pl.col("c").contour.largest())
+        single = pl.LazyFrame({"c": [_square(0, 2)]}, schema={"c": CONTOUR_SCHEMA})
+        out = single.select(pl.col("c").contour.largest()).collect()
         assert out.schema["c"] == pl.List(CONTOUR_SCHEMA)
 
     def test_a_per_row_k(self) -> None:
@@ -138,10 +142,10 @@ class TestTheInputIsASingleChannelU8Mask:
         # A PNG's channel count is known only once it decodes.
         rgb = np.zeros((16, 16, 3), np.uint8)
         rgb[4:12, 4:12] = 255
-        df = pl.DataFrame({"img": [_png(rgb)]})
+        lf = pl.LazyFrame({"img": [_png(rgb)]})
         pipe = Pipeline().source("image_bytes").extract_contours()
         with pytest.raises(pl.exceptions.ComputeError, match="single-channel"):
-            df.select(pl.col("img").cv.pipe(pipe).sink())
+            lf.select(pl.col("img").cv.pipe(pipe).sink()).collect()
 
     def test_a_single_channel_u8_mask_still_extracts(self) -> None:
         df = pl.DataFrame({"img": [_blobs(40)]})

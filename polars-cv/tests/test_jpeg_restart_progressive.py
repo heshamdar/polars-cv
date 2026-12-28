@@ -46,10 +46,10 @@ def test_progressive_jpeg_with_restart_markers_decodes_like_libjpeg_turbo(
 ) -> None:
     data = (_FIXTURES / name).read_bytes()
     assert {0xC2, 0xDD} <= _markers(data), "a progressive file with restarts"
-    df = pl.DataFrame({"img": [data]}, schema={"img": pl.Binary})
-    out = df.select(
+    lf = pl.LazyFrame({"img": [data]}, schema={"img": pl.Binary})
+    out = lf.select(
         out=pl.col("img").cv.pipe(Pipeline().source("image_bytes")).sink("tensor")
-    )
+    ).collect()
     got = numpy_from_struct(out["out"][0]).astype(np.float64)
     want = np.asarray(Image.open(io.BytesIO(data)).convert("RGB"), np.float64)
     assert got.shape == want.shape

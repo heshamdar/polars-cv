@@ -261,13 +261,13 @@ class TestPadPolarsCV:
         """Pad with constant zero fill."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame({"img": [encode_png(small_image)]})
+        lf = pl.LazyFrame({"img": [encode_png(small_image)]})
 
         pipe = (
             Pipeline().source("image_bytes").pad(top=10, bottom=10, left=20, right=20)
         )
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert actual.shape == (70, 140, 3)
@@ -285,11 +285,11 @@ class TestPadPolarsCV:
         """Pad with non-zero constant value."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame({"img": [encode_png(small_image)]})
+        lf = pl.LazyFrame({"img": [encode_png(small_image)]})
 
         pipe = Pipeline().source("image_bytes").pad(top=10, bottom=10, value=128)
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert actual.shape == (70, 100, 3)
@@ -304,11 +304,11 @@ class TestPadPolarsCV:
         """Pad with edge replication."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame({"img": [encode_png(small_image)]})
+        lf = pl.LazyFrame({"img": [encode_png(small_image)]})
 
         pipe = Pipeline().source("image_bytes").pad(top=5, bottom=5, mode="edge")
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert actual.shape == (60, 100, 3)
@@ -326,11 +326,11 @@ class TestPadToSizePolarsCV:
         """Pad to target size with centered positioning."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame({"img": [encode_png(small_image)]})
+        lf = pl.LazyFrame({"img": [encode_png(small_image)]})
 
         pipe = Pipeline().source("image_bytes").pad_to_size(height=100, width=200)
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert actual.shape == (100, 200, 3)
@@ -343,7 +343,7 @@ class TestPadToSizePolarsCV:
         """Flip then pad."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame({"img": [encode_png(small_image)]})
+        lf = pl.LazyFrame({"img": [encode_png(small_image)]})
 
         pipe = (
             Pipeline()
@@ -353,7 +353,7 @@ class TestPadToSizePolarsCV:
             .pad_to_size(height=100, width=200)
         )
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert actual.shape == (100, 200, 3)
@@ -366,7 +366,7 @@ class TestPadToSizePolarsCV:
         """Pad to target size with top-left positioning."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame({"img": [encode_png(small_image)]})
+        lf = pl.LazyFrame({"img": [encode_png(small_image)]})
 
         pipe = (
             Pipeline()
@@ -374,7 +374,7 @@ class TestPadToSizePolarsCV:
             .pad_to_size(height=100, width=200, position="top-left")
         )
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert actual.shape == (100, 200, 3)
@@ -395,12 +395,12 @@ class TestLetterboxPolarsCV:
         rng = np.random.default_rng(42)
         wide_img = rng.integers(0, 256, (100, 200, 3), dtype=np.uint8)
 
-        df = pl.DataFrame({"img": [encode_png(wide_img)]})
+        lf = pl.LazyFrame({"img": [encode_png(wide_img)]})
 
         # Letterbox to 100x100
         pipe = Pipeline().source("image_bytes").letterbox(height=100, width=100)
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert actual.shape == (100, 100, 3)
@@ -418,11 +418,11 @@ class TestLetterboxPolarsCV:
         rng = np.random.default_rng(42)
         tall_img = rng.integers(0, 256, (200, 100, 3), dtype=np.uint8)
 
-        df = pl.DataFrame({"img": [encode_png(tall_img)]})
+        lf = pl.LazyFrame({"img": [encode_png(tall_img)]})
 
         pipe = Pipeline().source("image_bytes").letterbox(height=100, width=100)
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert actual.shape == (100, 100, 3)
@@ -435,14 +435,14 @@ class TestLetterboxPolarsCV:
         """Letterbox with non-zero fill value."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame({"img": [encode_png(small_image)]})
+        lf = pl.LazyFrame({"img": [encode_png(small_image)]})
 
         # 50x100 to 100x100: resize to 50x100, pad height by 50 (25 top, 25 bottom)
         pipe = (
             Pipeline().source("image_bytes").letterbox(height=100, width=100, value=128)
         )
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert actual.shape == (100, 100, 3)

@@ -43,7 +43,7 @@ def _ops(graph: dict) -> list[str]:
 def _assert_same_outputs(df: pl.DataFrame, expr: LazyPipelineExpr, fmt: dict) -> None:
     """Every output, with CSE on and off (and with every pass off), equal."""
     runs = {
-        name: df.select(o=expr.sink(fmt, opt_flags=flags)).unnest("o")
+        name: df.lazy().select(o=expr.sink(fmt, opt_flags=flags)).collect().unnest("o")
         for name, flags in (
             ("all", True),
             ("none", False),
@@ -152,7 +152,7 @@ class TestWithPerRowParameters:
         a = img.pipe(base.invert()).alias("a")
         b = img.pipe(base.flip_h()).alias("b")
         fmt = {"a": "tensor", "b": "tensor"}
-        out = df.select(o=a.merge_pipe(b).sink(fmt)).unnest("o")
+        out = df.lazy().select(o=a.merge_pipe(b).sink(fmt)).collect().unnest("o")
         assert out["a"].is_null().to_list() == [False, True, False]
         assert out["b"].is_null().to_list() == [False, True, False]
         _assert_same_outputs(df, a.merge_pipe(b), fmt)
@@ -166,7 +166,7 @@ class TestWithPerRowParameters:
         b = img.pipe(U8.grayscale().invert())
         fmt = {"a": "tensor", "b": "tensor"}
         expr = a.alias("a").merge_pipe(b.alias("b"))
-        out = df.select(o=expr.sink(fmt)).unnest("o")
+        out = df.lazy().select(o=expr.sink(fmt)).collect().unnest("o")
         assert out["a"].is_null().to_list() == [False, True, False]
         assert out["b"].is_null().to_list() == [False, False, False]
         _assert_same_outputs(df, expr, fmt)
@@ -190,7 +190,7 @@ class TestWithErrorPolicy:
         a = img.pipe(base.grayscale()).alias("a")
         b = img.pipe(base.flip_v()).alias("b")
         fmt = {"a": "tensor", "b": "tensor"}
-        out = bad.select(o=a.merge_pipe(b).sink(fmt)).unnest("o")
+        out = bad.lazy().select(o=a.merge_pipe(b).sink(fmt)).collect().unnest("o")
         assert out["a"].is_null().to_list() == [False, True, False]
         assert out["b"].is_null().to_list() == [False, True, False]
         _assert_same_outputs(bad, a.merge_pipe(b), fmt)
@@ -272,8 +272,13 @@ class TestDagShapes:
         b = pl.col("image").cv.pipe(U8.invert()).alias("b")
         expr = a.merge_pipe(b)
         assert len(_physical(expr, "tensor")["nodes"]) == 1
-        on = df.select(o=expr.sink("tensor")).unnest("o")
-        off = df.select(o=expr.sink("tensor", opt_flags=False)).unnest("o")
+        on = df.lazy().select(o=expr.sink("tensor")).collect().unnest("o")
+        off = (
+            df.lazy()
+            .select(o=expr.sink("tensor", opt_flags=False))
+            .collect()
+            .unnest("o")
+        )
         for alias in ("a", "b"):
             assert [numpy_from_struct(x).tobytes() for x in on[alias]] == [
                 numpy_from_struct(x).tobytes() for x in off[alias]
@@ -335,7 +340,7 @@ class TestDeterminism:
 def test_streaming_matches_in_memory(df: pl.DataFrame) -> None:
     expr, fmt = _branching()
     big = pl.concat([df] * 40)
-    eager = big.select(o=expr.sink(fmt)).unnest("o")
+    eager = big.lazy().select(o=expr.sink(fmt)).collect().unnest("o")
     streamed = (
         big.lazy().select(o=expr.sink(fmt)).unnest("o").collect(engine="streaming")
     )
@@ -507,9 +512,9 @@ def test_random_graphs_share_fully_and_compute_the_same(
         Image.fromarray(a).save(buf, format="PNG")
         return buf.getvalue()
 
-    frame = pl.DataFrame({"image": [png(a) for a in images]})
-    on = frame.select(o=expr.sink(fmt)).unnest("o")
-    off = frame.select(o=expr.sink(fmt, opt_flags=False)).unnest("o")
+    frame = pl.LazyFrame({"image": [png(a) for a in images]})
+    on = frame.select(o=expr.sink(fmt)).collect().unnest("o")
+    off = frame.select(o=expr.sink(fmt, opt_flags=False)).collect().unnest("o")
     for alias in fmt:
         assert [numpy_from_struct(x).tobytes() for x in on[alias]] == [
             numpy_from_struct(x).tobytes() for x in off[alias]
@@ -652,7 +657,7 @@ class TestExpressionArguments:
         a = _resized(pl.col("w")).alias("a")
         b = _resized(pl.col("w") + 1).alias("b")
         fmt = {"a": "tensor", "b": "tensor"}
-        out = df.select(o=a.merge_pipe(b).sink(fmt)).unnest("o")
+        out = df.lazy().select(o=a.merge_pipe(b).sink(fmt)).collect().unnest("o")
         widths = [
             (numpy_from_struct(x).shape[1], numpy_from_struct(y).shape[1])
             for x, y in zip(out["a"], out["b"], strict=True)
