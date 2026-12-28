@@ -82,9 +82,9 @@ animated ones by Pillow, where they have an orientation tag. It was taken for
 missing, by `image_info()` too.
 
 **`convolve2d(border="reflect")` with a kernel over twice as wide as the image**
-reads other pixels at the edge, and **a tiled RGB TIFF with an unlabelled
-fourth band** has the right ones. The changelog's "Fixed" section has the rarer
-cases.
+reads other pixels at the edge, and **an RGB TIFF with an unlabelled fourth
+band**, tiled or with a predictor, has the right ones. The changelog's "Fixed"
+section has the rarer cases.
 
 ### Encoded files
 

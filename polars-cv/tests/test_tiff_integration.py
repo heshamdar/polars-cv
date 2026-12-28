@@ -7,13 +7,17 @@ native floating-point TIFF encoding works correctly.
 
 import io
 import struct
+from pathlib import Path
 
 import numpy as np
 import polars as pl
 import pytest
 
-from polars_cv import Pipeline
+from polars_cv import Pipeline, numpy_from_struct
 
+from .conftest import plugin_required
+
+FIXTURES = Path(__file__).parent / "fixtures" / "tiff"
 COMPRESSION, PREDICTOR, EXTRA_SAMPLES = 259, 317, 338
 
 
@@ -45,6 +49,34 @@ def test_other_readers_get_the_pixels(dtype: str, channels: int) -> None:
     assert tags[COMPRESSION] == 8
     assert tags[PREDICTOR] == (1 if dtype == "f32" else 2)
     assert EXTRA_SAMPLES not in tags
+
+
+@plugin_required
+@pytest.mark.parametrize(
+    ("name", "height", "dtype", "off"),
+    [
+        ("jpeg_tiles", 20, "u8", 2),
+        ("packbits_tiles", 20, "u16", 0),
+        ("packbits_predictor", 20, "u8", 0),
+        ("float_predictor", 20, "f32", 0),
+        ("low_in_its_tiles", 3, "u8", 0),
+    ],
+)
+def test_bands_beyond_the_colours_are_left_out(
+    name: str, height: int, dtype: str, off: int
+) -> None:
+    """Near infrared and the like, as GDAL and tifffile write it beside RGB
+    (``fixtures/tiff/generate.py``). The colours came out wrong."""
+    blob = (FIXTURES / f"{name}.tif").read_bytes()
+    pipe = Pipeline().source("image_bytes", dtype=dtype)
+    df = pl.DataFrame({"image": [blob]})
+    row = df.select(pl.col("image").cv.pipe(pipe).sink("tensor"))["image"][0]
+    image = numpy_from_struct(row)
+
+    y, x, band = np.ogrid[:height, :24, :3]
+    want = 10 + 20 * band + 2 * y + (band + 1) * x
+    assert image.shape == want.shape
+    np.testing.assert_allclose(image.astype(float), want, rtol=0, atol=off)
 
 
 class TestTiffSinkSupport:

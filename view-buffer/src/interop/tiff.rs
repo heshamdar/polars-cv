@@ -6,7 +6,7 @@
 //! on photos (LZW: 40 ns per RGB pixel against 3) and write larger files; and the
 //! common ones are unpacked here, in a quarter of the time that the crate takes.
 
-use std::io::{Cursor, Write};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 
 use num_traits::{FromBytes, ToBytes, WrappingAdd, WrappingSub, Zero};
 use tiff::decoder::{ChunkType, Decoder, DecodingResult, Limits};
@@ -15,7 +15,7 @@ use tiff::tags::{
     ByteOrder, CompressionMethod, ExtraSamples, PhotometricInterpretation, PlanarConfiguration,
     Predictor, ResolutionUnit, SampleFormat, Tag, Type,
 };
-use tiff::{ColorType, TiffError, TiffFormatError, TiffResult};
+use tiff::{ColorType, TiffError, TiffFormatError, TiffResult, TiffUnsupportedError};
 
 use crate::core::buffer::ViewBuffer;
 use crate::core::dtype::{DType, ViewType};
@@ -184,7 +184,7 @@ fn floats<T: ViewType + ToBytes>(rows: &[&[T]]) -> Vec<u8> {
     zlib.finish().expect("writing to a Vec")
 }
 
-/// What [`Decoder::read_image`] gives for `file`.
+/// The image of `file`, without the bands that an RGB one has beyond its colours.
 ///
 /// The usual kinds of compressed file are unpacked here. The crate decodes the
 /// others, and decodes or refuses what is damaged.
@@ -192,13 +192,16 @@ pub(super) fn read_image(
     decoder: &mut Decoder<Cursor<&[u8]>>,
     file: &[u8],
 ) -> TiffResult<DecodingResult> {
-    match unpack(decoder, file) {
-        Some(image) => Ok(image),
-        None => {
-            check_claims(decoder, file)?;
-            decoder.read_image()
-        }
+    if let Some(image) = unpack(decoder, file) {
+        return Ok(image);
     }
+    check_claims(decoder, file)?;
+    read_unusual(decoder, file)
+}
+
+/// The number that a tag has, or the one that it stands for where the file has none.
+fn number(decoder: &mut Decoder<Cursor<&[u8]>>, tag: Tag, default: u16) -> TiffResult<u16> {
+    Ok(decoder.find_tag_unsigned(tag)?.unwrap_or(default))
 }
 
 /// Refuses strips and tiles that would take more memory than the crate gives a whole
@@ -211,13 +214,11 @@ pub(super) fn read_image(
 /// image comes out skewed if they have not.
 fn check_claims(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> TiffResult<()> {
     let most = Limits::default().decoding_buffer_size as u64;
-    let mut tag = |tag, default: u16| -> TiffResult<u16> {
-        Ok(decoder.find_tag_unsigned(tag)?.unwrap_or(default))
-    };
-    let is_jpeg = tag(Tag::Compression, 1)? == CompressionMethod::ModernJPEG.to_u16();
-    let is_chunky = tag(Tag::PlanarConfiguration, 1)? == PlanarConfiguration::Chunky.to_u16();
-    let samples = match is_chunky {
-        true => tag(Tag::SamplesPerPixel, 1)?,
+    let method = number(decoder, Tag::Compression, 1)?;
+    let is_jpeg = method == CompressionMethod::ModernJPEG.to_u16();
+    let planar = number(decoder, Tag::PlanarConfiguration, 1)?;
+    let samples = match planar == PlanarConfiguration::Chunky.to_u16() {
+        true => number(decoder, Tag::SamplesPerPixel, 1)?,
         false => 1,
     };
     let bits = decoder.find_tag_unsigned_vec::<u8>(Tag::BitsPerSample)?;
@@ -270,11 +271,175 @@ fn check_claims(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> TiffResult
     Ok(())
 }
 
-fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingResult> {
-    let mut tag = |tag, default: u16| -> Option<u16> {
-        let value = decoder.find_tag_unsigned(tag).ok()?;
-        Some(value.unwrap_or(default))
+/// Has the crate read a file: all of it at once, or one strip or tile at a time if it is an
+/// RGB image with more bands than colours and has tiles or a predictor.
+///
+/// The crate (0.11.3) leaves those bands out, but not rightly when it reads all at once. It
+/// takes a row of a tile to be as long as one of the image: what the tile has beyond the
+/// edge lands at the start of the next row (image-rs/image-tiff#400), and in a file of the
+/// other byte order the tiles beside it are turned once more. It also undoes the horizontal
+/// predictor when the bands are gone (#425), and takes the first samples of a row for the
+/// colours after the float predictor. A tile by itself has no other beside it, and an image
+/// that says that it is gray has all its bands, which are left out here.
+fn read_unusual(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> TiffResult<DecodingResult> {
+    let samples = usize::from(number(decoder, Tag::SamplesPerPixel, 1)?);
+    let planar = number(decoder, Tag::PlanarConfiguration, 1)?;
+    let is_predicted = number(decoder, Tag::Predictor, 1)? != Predictor::None.to_u16();
+    let is_tiled = decoder.get_chunk_type() == ChunkType::Tile;
+    let (channels, size) = match decoder.colortype()? {
+        ColorType::RGB(bits @ (8 | 16 | 32 | 64)) => (3, usize::from(bits / 8)),
+        ColorType::RGBA(bits @ (8 | 16 | 32 | 64)) => (4, usize::from(bits / 8)),
+        _ => return decoder.read_image(),
     };
+    let has_more = planar == PlanarConfiguration::Chunky.to_u16() && samples > channels;
+    let layout = decoder.image_buffer_layout()?;
+    // Samples of no known type too: the crate refuses those, and says why.
+    if !has_more || !is_tiled && !is_predicted || layout.sample_type.is_none() {
+        return decoder.read_image();
+    }
+
+    let mut image = DecodingResult::U8(Vec::new());
+    image.resize_to(&layout, &Limits::default())?;
+    let mut buffer = image.as_buffer(0);
+    let bytes = buffer.as_bytes_mut();
+    let row = bytes.len() / decoder.dimensions()?.1 as usize;
+    let pixel = channels * size;
+    if is_predicted {
+        let mut decoder = Gray::decoder(decoder, file)?;
+        read_tiles(&mut decoder, samples * size, bytes, row, pixel)?;
+    } else {
+        read_tiles(decoder, pixel, bytes, row, pixel)?;
+    }
+    Ok(image)
+}
+
+/// Reads one strip or tile after the other into an image whose rows have `row` bytes. The
+/// crate gives `packed_pixel` bytes for a pixel, of which the image has the first `pixel`.
+fn read_tiles(
+    decoder: &mut Decoder<impl Read + Seek>,
+    packed_pixel: usize,
+    image: &mut [u8],
+    row: usize,
+    pixel: usize,
+) -> TiffResult<()> {
+    let (width, height) = decoder.chunk_dimensions();
+    let (width, height) = (width as usize, height as usize);
+    let across = (row / pixel).div_ceil(width);
+    // Room for the first, of which none has more: what is beyond the edges of the image is
+    // left out. Zeros of the system take no memory before something is read into them.
+    let length = decoder.image_chunk_buffer_layout(0)?.len;
+    if length > Limits::default().decoding_buffer_size {
+        return Err(TiffError::LimitsExceeded);
+    }
+    let mut tile = vec![0; length];
+    for (down, out) in image.chunks_mut(row.saturating_mul(height)).enumerate() {
+        for column in 0..across {
+            let index = u32::try_from(down * across + column)?;
+            decoder.read_chunk_bytes(index, &mut tile)?;
+            let tile_row = decoder.chunk_data_dimensions(index).0 as usize * packed_pixel;
+            let from = column * width * pixel;
+            let out = out.chunks_exact_mut(row).map(|out| &mut out[from..]);
+            place(tile.chunks_exact(tile_row), packed_pixel, out, pixel);
+        }
+    }
+    Ok(())
+}
+
+/// Copies the rows of a tile into those of an image, as far as these go, and of a pixel of
+/// `packed_pixel` bytes the first `pixel`.
+fn place<'a>(
+    tile: impl Iterator<Item = &'a [u8]>,
+    packed_pixel: usize,
+    image: impl Iterator<Item = &'a mut [u8]>,
+    pixel: usize,
+) {
+    for (out, line) in image.zip(tile) {
+        if packed_pixel == pixel {
+            let used = out.len().min(line.len());
+            out[..used].copy_from_slice(&line[..used]);
+            continue;
+        }
+        let pixels = line.chunks_exact(packed_pixel);
+        for (out, packed) in out.chunks_exact_mut(pixel).zip(pixels) {
+            out.copy_from_slice(&packed[..pixel]);
+        }
+    }
+}
+
+/// A TIFF whose RGB image says that it is gray. To the crate all of its samples are then
+/// bands without a meaning, of which it leaves out none.
+struct Gray<'f> {
+    file: Cursor<&'f [u8]>,
+    /// Where the directory says that the image is RGB, until that is read.
+    at: u64,
+}
+
+impl<'f> Gray<'f> {
+    /// A decoder of `file` at its first image, as `decoder` is, an RGB one.
+    fn decoder(decoder: &mut Decoder<Cursor<&[u8]>>, file: &'f [u8]) -> TiffResult<Decoder<Self>> {
+        let directory = decoder.ifd_pointer().map_or(0, |at| at.0);
+        let is_little = decoder.byte_order() == ByteOrder::LittleEndian;
+        let at = Self::place(file, directory as usize, is_little);
+        let mut gray = Decoder::new(Self {
+            file: Cursor::new(file),
+            at: at.unwrap_or(file.len()) as u64,
+        })?;
+        match gray.colortype()? {
+            ColorType::Multiband { .. } => Ok(gray),
+            // The directory of a damaged file can say twice what the image is.
+            _ => Err(TiffUnsupportedError::UnknownInterpretation.into()),
+        }
+    }
+
+    /// Where the `directory` has the byte that says RGB.
+    fn place(file: &[u8], directory: usize, is_little: bool) -> Option<usize> {
+        let tag = Tag::PhotometricInterpretation.to_u16();
+        let tag = match is_little {
+            true => tag.to_le_bytes(),
+            false => tag.to_be_bytes(),
+        };
+        // The number of entries, and in each its tag and type in two bytes each, the number of
+        // its values, and the value: in a BigTIFF all but those two in eight bytes.
+        let is_big = file.get(2..4)?.contains(&43);
+        let (count, field) = if is_big { (8, 8) } else { (2, 4) };
+        let entry = 4 + 2 * field;
+        let entries = directory.checked_add(count)?;
+        let mut tags = file.get(entries..)?.chunks_exact(entry);
+        let value = entries + tags.position(|entry| entry[..2] == tag)? * entry + 4 + field;
+        // Of a number that is in the entry itself, the first byte that is 2 is the low one,
+        // whatever its type.
+        let rgb = PhotometricInterpretation::RGB.to_u16() as u8;
+        let byte = file[value..]
+            .iter()
+            .take(field)
+            .position(|&byte| byte == rgb)?;
+        Some(value + byte)
+    }
+}
+
+impl Read for Gray<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let from = self.file.position();
+        let read = self.file.read(out)?;
+        let at = self.at.checked_sub(from).unwrap_or(u64::MAX);
+        if at < read as u64 {
+            out[at as usize] = PhotometricInterpretation::BlackIsZero.to_u16() as u8;
+            // Once: the directory is read first. In a damaged file another tag's value can
+            // have the same byte, or a strip, and `check_claims` has seen these as they are.
+            self.at = u64::MAX;
+        }
+        Ok(read)
+    }
+}
+
+impl Seek for Gray<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.file.seek(to)
+    }
+}
+
+fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingResult> {
+    let mut tag = |tag, default| number(decoder, tag, default).ok();
     let method = CompressionMethod::from_u16(tag(Tag::Compression, 1)?)?;
     let predictor = Predictor::from_u16(tag(Tag::Predictor, 1)?)?;
     let samples = usize::from(tag(Tag::SamplesPerPixel, 1)?);
@@ -301,24 +466,15 @@ fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingR
     if planar != PlanarConfiguration::Chunky.to_u16() || predictor == Predictor::FloatingPoint {
         return None;
     }
-    // Bands beyond the colours are left out. The crate (0.11.3) does so too, but
-    // gives wrong pixels for tiles, and for the horizontal predictor
-    // (image-rs/image-tiff#400 and #425).
-    let has_more = samples > channels;
-    let (mut lzw, is_packed) = match method {
-        CompressionMethod::LZW => (Some(Lzw::default()), true),
-        CompressionMethod::Deflate | CompressionMethod::OldDeflate => (None, true),
-        CompressionMethod::None if has_more => (None, false),
+    let mut lzw = match method {
+        CompressionMethod::LZW => Some(Lzw::default()),
+        CompressionMethod::Deflate | CompressionMethod::OldDeflate => None,
         _ => return None,
     };
     // A strip or tile into what it is to fill.
     let mut unpack = |packed: &[u8], out: &mut [u8]| match &mut lzw {
         Some(lzw) => lzw.unpack(packed, out),
-        None if is_packed => inflate(packed, out),
-        None => {
-            out.copy_from_slice(packed.get(..out.len())?);
-            Some(())
-        }
+        None => inflate(packed, out),
     };
 
     let limits = Limits::default();
@@ -364,7 +520,7 @@ fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingR
         let out = &mut bytes[index / across * height * row..][..rows * row];
         // Tiles go on past the edges of the image, strips do not.
         let tile_rows = if is_tiled { height } else { rows };
-        let is_part = (tile_row, tile_rows) == (row, rows) && !has_more;
+        let is_part = (tile_row, tile_rows) == (row, rows) && packed_pixel == pixel;
         if !is_part && tile.is_empty() {
             let size = tile_rows.checked_mul(tile_row)?;
             if size > limits.intermediate_buffer_size {
@@ -392,19 +548,8 @@ fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingR
             continue;
         }
         let from = index % across * width * pixel;
-        let lines = tile.chunks_exact(tile_row);
-        for (out, line) in out.chunks_exact_mut(row).zip(lines) {
-            let out = &mut out[from..];
-            if !has_more {
-                let used = out.len().min(tile_row);
-                out[..used].copy_from_slice(&line[..used]);
-                continue;
-            }
-            let pixels = line.chunks_exact(packed_pixel);
-            for (out, packed) in out.chunks_exact_mut(pixel).zip(pixels) {
-                out.copy_from_slice(&packed[..pixel]);
-            }
-        }
+        let out = out.chunks_exact_mut(row).map(|out| &mut out[from..]);
+        place(tile.chunks_exact(tile_row), packed_pixel, out, pixel);
     }
     if is_inverted {
         bytes.iter_mut().for_each(|byte| *byte = !*byte);
@@ -550,6 +695,9 @@ mod tests {
         tile: (Option<usize>, usize),
         /// Whether all have the bytes of the first.
         shared: bool,
+        is_big: bool,
+        /// Whether it says that its bands are not apart, which goes without saying.
+        says_chunky: bool,
     }
 
     impl File {
@@ -567,15 +715,22 @@ mod tests {
                 }
                 u64::from_le_bytes(value)
             };
+            let is_float = self.predictor == Predictor::FloatingPoint;
+            let order = if is_float {
+                ByteOrder::BigEndian
+            } else {
+                self.order
+            };
             let mut tile = Vec::new();
             for y in top..top + rows {
+                let start = tile.len();
                 for x in left..left + width {
                     for channel in 0..self.channels {
                         let mut value = at(y, x, channel);
                         if self.predictor == Predictor::Horizontal && x > left {
                             value = value.wrapping_sub(at(y, x - 1, channel));
                         }
-                        match self.order {
+                        match order {
                             ByteOrder::LittleEndian => {
                                 tile.extend(&value.to_le_bytes()[..self.sample]);
                             }
@@ -585,12 +740,29 @@ mod tests {
                         }
                     }
                 }
+                if is_float {
+                    // The first byte of every sample, the second of every one, and so on.
+                    let row = tile.split_off(start);
+                    let bytes =
+                        (0..self.sample).flat_map(|k| row.iter().skip(k).step_by(self.sample));
+                    let bytes: Vec<u8> = bytes.copied().collect();
+                    let before = std::iter::repeat_n(&0, self.channels).chain(&bytes);
+                    tile.extend(
+                        bytes
+                            .iter()
+                            .zip(before)
+                            .map(|(byte, before)| byte.wrapping_sub(before)),
+                    );
+                }
             }
             tile
         }
 
         /// A tile of `width` as a JPEG.
         fn jpeg(&self, tile: Vec<u8>, width: usize) -> Vec<u8> {
+            if self.channels > 3 {
+                return jpeg_of_bands(&tile, width, self.channels);
+            }
             let shape = vec![tile.len() / width / self.channels, width, self.channels];
             let tile = ViewBuffer::from_vec_with_shape(tile, shape);
             ImageAdapter::encode_jpeg(&tile, 90, ChromaResolution::Full).unwrap()
@@ -612,8 +784,15 @@ mod tests {
                 ByteOrder::LittleEndian => b"II".to_vec(),
                 ByteOrder::BigEndian => b"MM".to_vec(),
             };
-            file.extend(short(42));
-            file.extend([0; 4]);
+            // The size of an offset, and nothing.
+            let version = if self.is_big {
+                [43, 8, 0].as_slice()
+            } else {
+                &[42]
+            };
+            version.iter().for_each(|&value| file.extend(short(value)));
+            let start = file.len();
+            file.extend([0; 8]);
             let (mut offsets, mut sizes) = (Vec::new(), Vec::new());
             let (width, rows) = (self.tile.0.unwrap_or(self.width), self.tile.1);
             for top in (0..self.height).step_by(rows) {
@@ -653,6 +832,9 @@ mod tests {
                 (Tag::Predictor, vec![self.predictor.to_u16().into()]),
                 (Tag::SampleFormat, formats),
             ];
+            if self.says_chunky {
+                tags.push((Tag::PlanarConfiguration, vec![1]));
+            }
             if !self.extra.is_empty() {
                 let extra = self.extra.iter().map(|extra| extra.to_u16().into());
                 tags.push((Tag::ExtraSamples, extra.collect()));
@@ -671,7 +853,16 @@ mod tests {
                 ]),
             }
             tags.sort_by_key(|(tag, _)| tag.to_u16());
-            let mut directory = short(tags.len() as u16).to_vec();
+            // Numbers of 4 bytes, or of 8 in a BigTIFF.
+            let field = if self.is_big { 8 } else { 4 };
+            let number = |value: usize| match self.order {
+                ByteOrder::LittleEndian => [&long(value)[..], &[0; 4]].concat()[..field].to_vec(),
+                ByteOrder::BigEndian => [&[0; 4], &long(value)[..]].concat()[8 - field..].to_vec(),
+            };
+            let mut directory = match self.is_big {
+                true => number(tags.len()),
+                false => short(tags.len() as u16).to_vec(),
+            };
             for (tag, values) in tags {
                 let is_short = values.iter().all(|&value| value < 1 << 16);
                 let kind = if is_short { Type::SHORT } else { Type::LONG };
@@ -681,21 +872,62 @@ mod tests {
                 };
                 directory.extend(short(tag.to_u16()));
                 directory.extend(short(kind.to_u16()));
-                directory.extend(long(values.len()));
-                if bytes.len() > 4 {
-                    directory.extend(long(file.len()));
+                directory.extend(number(values.len()));
+                if bytes.len() > field {
+                    directory.extend(number(file.len()));
                     file.append(&mut bytes);
                 } else {
-                    bytes.resize(4, 0);
+                    bytes.resize(field, 0);
                     directory.extend(bytes);
                 }
             }
-            let at = long(file.len());
-            file[4..8].copy_from_slice(&at);
+            let at = number(file.len());
+            file[start..start + field].copy_from_slice(&at);
             file.extend(directory);
-            file.extend([0; 4]);
+            file.extend([0; 8]);
             file
         }
+    }
+
+    /// The bands of a tile, each as a gray JPEG.
+    fn gray_jpegs(tile: &[u8], width: usize, bands: usize) -> Vec<Vec<u8>> {
+        let gray = |band: usize| {
+            let band: Vec<u8> = tile.iter().skip(band).step_by(bands).copied().collect();
+            let shape = vec![band.len() / width, width, 1];
+            let band = ViewBuffer::from_vec_with_shape(band, shape);
+            ImageAdapter::encode_jpeg(&band, 90, ChromaResolution::Full).unwrap()
+        };
+        (0..bands).map(gray).collect()
+    }
+
+    /// One JPEG of all the bands, up to four, as GDAL has them: without a colour model. They
+    /// are the scans of [`gray_jpegs`].
+    fn jpeg_of_bands(tile: &[u8], width: usize, bands: usize) -> Vec<u8> {
+        let mut jpeg = vec![0xFF, 0xD8];
+        for (band, gray) in gray_jpegs(tile, width, bands).iter().enumerate() {
+            let mut at = 2;
+            while gray[at + 1] != 0xDA {
+                let end = at + 2 + usize::from(u16::from_be_bytes([gray[at + 2], gray[at + 3]]));
+                let mut segment = gray[at..end].to_vec();
+                if segment[1] == 0xC0 {
+                    // The bands from 1 on, each as the one of the gray JPEG.
+                    segment[3] = 8 + 3 * bands as u8;
+                    segment[9] = bands as u8;
+                    segment.truncate(10);
+                    (1..=bands as u8).for_each(|band| segment.extend([band, 0x11, gray[at + 12]]));
+                }
+                // The Huffman tables may be another band's own.
+                if segment[1] == 0xC4 || band == 0 && matches!(segment[1], 0xC0 | 0xDB) {
+                    jpeg.extend(segment);
+                }
+                at = end;
+            }
+            let scan = jpeg.len();
+            jpeg.extend(&gray[at..gray.len() - 2]);
+            jpeg[scan + 5] = band as u8 + 1;
+        }
+        jpeg.extend([0xFF, 0xD9]);
+        jpeg
     }
 
     /// The type and the bytes of what is unpacked here, and of what the crate reads.
@@ -706,7 +938,7 @@ mod tests {
             (kind, image.as_buffer(0).as_bytes().to_vec())
         };
         let ours = decoder().and_then(|mut decoder| unpack(&mut decoder, file));
-        let theirs = decoder().and_then(|mut decoder| decoder.read_image().ok());
+        let theirs = decoder().and_then(|mut decoder| read_unusual(&mut decoder, file).ok());
         [ours.map(bytes), theirs.map(bytes)]
     }
 
@@ -745,18 +977,8 @@ mod tests {
             extra,
             tile: (tile, tile.map_or(1 + random(130), |_| 16 * (1 + random(5)))),
             shared: false,
-        }
-    }
-
-    /// Whether a file, an RGB one, has bands that are left out: the crate has those
-    /// wrong.
-    fn has_more_bands(file: &[u8]) -> bool {
-        let mut decoder = Decoder::new(Cursor::new(file)).unwrap();
-        let samples: u16 = decoder.get_tag_unsigned(Tag::SamplesPerPixel).unwrap();
-        match decoder.colortype().unwrap() {
-            ColorType::RGB(_) => samples > 3,
-            ColorType::RGBA(_) => samples > 4,
-            _ => false,
+            is_big: false,
+            says_chunky: random(2) == 0,
         }
     }
 
@@ -789,7 +1011,7 @@ mod tests {
                 }
                 let [ours, theirs] = both(&damaged);
                 let is_right = ours == theirs || theirs.is_none() && is_refused;
-                assert!(ours.is_none() || is_right || has_more_bands(&damaged));
+                assert!(ours.is_none() || is_right);
             }
         }
     }
@@ -823,23 +1045,348 @@ mod tests {
         );
     }
 
-    /// RGB files can have more bands, such as the near infrared of aerial images.
+    fn bytes(image: TiffResult<DecodingResult>) -> Vec<u8> {
+        image.unwrap().as_buffer(0).as_bytes().to_vec()
+    }
+
+    fn read(file: &[u8]) -> TiffResult<DecodingResult> {
+        read_image(&mut Decoder::new(Cursor::new(file))?, file)
+    }
+
+    /// A file of an RGB image, or an RGBA one, with one to three bands more.
+    fn file_with_more_bands(random: &mut impl FnMut(usize) -> usize) -> File {
+        let mut file = usual_file(random);
+        file.photometric = PhotometricInterpretation::RGB;
+        file.extra = vec![ExtraSamples::Unspecified; 1 + random(3)];
+        if random(3) == 0 {
+            file.extra.insert(0, ExtraSamples::UnassociatedAlpha);
+        }
+        file.channels = 3 + file.extra.len();
+        file.is_big = random(4) == 0;
+        file
+    }
+
+    /// The image without the bands that are left out.
+    fn colours(file: &File, image: &[u8]) -> Vec<u8> {
+        let colours = 3 + usize::from(file.extra[0] == ExtraSamples::UnassociatedAlpha);
+        let pixels = image.chunks(file.channels * file.sample);
+        pixels
+            .flat_map(|pixel| pixel[..colours * file.sample].to_vec())
+            .collect()
+    }
+
+    /// RGB files can have more bands, such as the near infrared of aerial images. They are
+    /// left out of what is unpacked here, and of what the crate reads, whatever the file.
     #[test]
     fn bands_beyond_the_colours_are_left_out() {
         let mut random = random();
-        for _ in 0..200 {
-            let mut file = usual_file(&mut random);
-            file.photometric = PhotometricInterpretation::RGB;
-            file.channels = 4 + random(4);
-            file.extra = vec![ExtraSamples::Unspecified; file.channels - 3];
-            if random(3) == 0 {
-                (file.method, file.predictor) = (CompressionMethod::None, Predictor::None);
+        for _ in 0..400 {
+            let mut file = file_with_more_bands(&mut random);
+            file.method = [
+                CompressionMethod::LZW,
+                CompressionMethod::Deflate,
+                CompressionMethod::None,
+                CompressionMethod::PackBits,
+            ][random(4)];
+            let predictors = if file.sample < 4 { 2 } else { 3 };
+            file.predictor = [
+                Predictor::None,
+                Predictor::Horizontal,
+                Predictor::FloatingPoint,
+            ][random(predictors)];
+            if random(4) == 0 {
+                // An image far lower than its tiles.
+                (file.height, file.tile.1) = (1 + random(3), 256);
             }
             let count = file.width * file.height * file.channels * file.sample;
             let image: Vec<u8> = (0..count).map(|_| random(256) as u8).collect();
-            let pixels = image.chunks(file.channels * file.sample);
-            let colours: Vec<u8> = pixels.flat_map(|p| p[..3 * file.sample].to_vec()).collect();
-            assert_eq!(both(&file.write(&image))[0].as_ref().unwrap().1, colours);
+            let colours = colours(&file, &image);
+            let written = file.write(&image);
+            assert!(bytes(read(&written)) == colours);
+            let [ours, theirs] = both(&written);
+            // Of noise. Some other tiles of LZW the crate refuses (image-rs/image-tiff#395).
+            assert!(theirs.unwrap().1 == colours);
+            let is_far = file.tile.0.is_some() && file.tile.1 / 64 > file.height;
+            let is_ours = matches!(
+                file.method,
+                CompressionMethod::LZW | CompressionMethod::Deflate
+            );
+            let is_ours = is_ours && file.predictor != Predictor::FloatingPoint && !is_far;
+            assert_eq!(ours.is_some(), is_ours);
+        }
+    }
+
+    /// A JPEG of four bands, in strips and in tiles.
+    #[test]
+    fn bands_beyond_the_colours_are_left_out_of_jpegs() {
+        let mut random = random();
+        for is_tiled in [false, true] {
+            let mut file = small_file(CompressionMethod::ModernJPEG, 4, is_tiled);
+            (file.width, file.height) = (33 + random(60), 1 + random(60));
+            let (width, rows) = (file.tile.0.unwrap_or(file.width), file.tile.1);
+            let count = file.width * file.height * 4;
+            let image: Vec<u8> = (0..count).map(|k| (k / 7 % 256) as u8).collect();
+            let mut colours = vec![0; file.width * file.height * 3];
+            for (top, left) in (0..file.height)
+                .step_by(rows)
+                .flat_map(|top| (0..file.width).step_by(width).map(move |left| (top, left)))
+            {
+                let grays = gray_jpegs(&file.tile(&image, left, top), width, 4);
+                for (band, gray) in grays[..3].iter().enumerate() {
+                    let gray = ImageAdapter::decode(gray).unwrap();
+                    for (index, &value) in gray.as_slice::<u8>().iter().enumerate() {
+                        let (y, x) = (top + index / width, left + index % width);
+                        if y < file.height && x < file.width {
+                            colours[(y * file.width + x) * 3 + band] = value;
+                        }
+                    }
+                }
+            }
+            assert!(bytes(read(&file.write(&image))) == colours);
+        }
+    }
+
+    /// Tiles whose rows are as long as the image's, if the bands that are left out count.
+    #[test]
+    fn a_tile_with_all_its_bands_is_not_taken_for_a_part_of_the_image() {
+        for method in [CompressionMethod::LZW, CompressionMethod::PackBits] {
+            let mut file = small_file(method, 4, true);
+            (file.width, file.height, file.tile) = (64, 32, (Some(48), 16));
+            let image: Vec<u8> = (0..64 * 32 * 4).map(|k| (k * k / 9) as u8).collect();
+            assert!(bytes(read(&file.write(&image))) == colours(&file, &image));
+        }
+    }
+
+    /// Tiles that have nothing beyond the edges of the image. The crate turned the bytes of a
+    /// sample once for each tile in its row, where the file has them the other way round.
+    #[test]
+    fn tiles_beside_each_other_do_not_turn_each_others_samples() {
+        for order in [ByteOrder::LittleEndian, ByteOrder::BigEndian] {
+            let mut file = small_file(CompressionMethod::PackBits, 4, true);
+            (file.order, file.sample, file.width, file.height) = (order, 2, 64, 32);
+            let image: Vec<u8> = (0..64 * 32 * 8).map(|k| (k * k / 9) as u8).collect();
+            assert!(bytes(read(&file.write(&image))) == colours(&file, &image));
+        }
+    }
+
+    /// The bands of a planar file are strips and tiles of their own. The crate reads the
+    /// first, of which the caller makes no image.
+    #[test]
+    fn a_planar_image_with_more_bands_is_left_to_the_crate() {
+        for (is_tiled, predictor) in [
+            (false, Predictor::Horizontal),
+            (true, Predictor::None),
+            (true, Predictor::Horizontal),
+        ] {
+            let mut file = small_file(CompressionMethod::PackBits, 4, is_tiled);
+            // Twelve strips or tiles: as many as four bands of a quarter of the height have.
+            (file.height, file.predictor) = (12 * 16, predictor);
+            file.says_chunky = true;
+            let written = file.write(&vec![7; 20 * 12 * 16 * 4]);
+            let planar = with_tag(&written, Tag::ImageLength, 3 * 16);
+            let planar = with_tag(&planar, Tag::PlanarConfiguration, 2);
+            assert_eq!(bytes(read(&planar)).len(), 20 * 3 * 16);
+            assert!(ImageAdapter::decode(&written).is_ok());
+            let error = ImageAdapter::decode(&planar).unwrap_err().to_string();
+            assert!(error.contains("planar"), "{error}");
+        }
+    }
+
+    /// The crate is told that an RGB image is gray where its directory says that it is RGB,
+    /// whatever the type of that number is.
+    #[test]
+    fn an_rgb_image_can_say_that_it_is_gray() {
+        let mut random = random();
+        for order in [ByteOrder::LittleEndian, ByteOrder::BigEndian] {
+            for (is_big, kind, size) in [
+                (false, Type::BYTE, 1),
+                (false, Type::SHORT, 2),
+                (false, Type::LONG, 4),
+                (true, Type::BYTE, 1),
+                (true, Type::SHORT, 2),
+                (true, Type::LONG, 4),
+                (true, Type::LONG8, 8),
+            ] {
+                let mut file = small_file(CompressionMethod::PackBits, 5, true);
+                (file.order, file.is_big, file.predictor) = (order, is_big, Predictor::Horizontal);
+                let image: Vec<u8> = (0..20 * 40 * 5).map(|_| random(256) as u8).collect();
+                let mut written = file.write(&image);
+                let (tag, short) = match order {
+                    ByteOrder::LittleEndian => ([6, 1], u16::to_le_bytes as fn(u16) -> [u8; 2]),
+                    ByteOrder::BigEndian => ([1, 6], u16::to_be_bytes as fn(u16) -> [u8; 2]),
+                };
+                // The entry of one short number: its tag, its type and how many there are.
+                let entry = [tag, short(Type::SHORT.to_u16())].concat();
+                let at = written.windows(4).rposition(|at| at == entry).unwrap();
+                written[at + 2..at + 4].copy_from_slice(&short(kind.to_u16()));
+                let value = at + if is_big { 12 } else { 8 };
+                written[value..value + size].fill(0);
+                let last = match order {
+                    ByteOrder::LittleEndian => value,
+                    ByteOrder::BigEndian => value + size - 1,
+                };
+                written[last] = PhotometricInterpretation::RGB.to_u16() as u8;
+                assert!(bytes(read(&written)) == colours(&file, &image));
+            }
+        }
+    }
+
+    /// A damaged directory can say twice what the image is. The last one counts, so that the
+    /// crate would still leave bands out before it undoes the predictor.
+    #[test]
+    fn an_image_that_still_says_rgb_is_not_read_as_gray() {
+        for (predictor, is_refused) in [(Predictor::None, false), (Predictor::Horizontal, true)] {
+            let mut file = small_file(CompressionMethod::PackBits, 5, true);
+            file.predictor = predictor;
+            let image: Vec<u8> = (0..20 * 40 * 5).map(|k| (k * k / 9) as u8).collect();
+            let mut written = file.write(&image);
+            assert!(bytes(read(&written)) == colours(&file, &image));
+
+            let at = u32::from_le_bytes(written[4..8].try_into().unwrap()) as usize;
+            let mut entries = written[at + 2..].to_vec();
+            let entry = place_of(&written, Tag::PhotometricInterpretation) - 8;
+            entries.splice(..0, written[entry..entry + 12].to_vec());
+            let count = u16::from_le_bytes([written[at], written[at + 1]]) + 1;
+            let end = written.len() as u32;
+            written[4..8].copy_from_slice(&end.to_le_bytes());
+            written.extend(count.to_le_bytes());
+            written.extend(entries);
+            match is_refused {
+                true => assert!(read(&written).is_err()),
+                false => assert!(bytes(read(&written)) == colours(&file, &image)),
+            }
+        }
+    }
+
+    /// The same for a number that is not in the entry itself, as one of eight bytes is not in
+    /// any but a BigTIFF: it is not found.
+    #[test]
+    fn an_image_that_says_rgb_elsewhere_is_not_read_as_gray() {
+        let mut file = small_file(CompressionMethod::PackBits, 5, true);
+        file.predictor = Predictor::Horizontal;
+        let mut written = file.write(&[7; 20 * 40 * 5]);
+        while (written.len() as u32).to_le_bytes().contains(&2) {
+            written.push(0);
+        }
+        let number = written.len() as u32;
+        written.extend(2u64.to_le_bytes());
+        let mut written = with_tag(&written, Tag::PhotometricInterpretation, number);
+        let kind = place_of(&written, Tag::PhotometricInterpretation) - 6;
+        written[kind..kind + 2].copy_from_slice(&Type::LONG8.to_u16().to_le_bytes());
+        let mut decoder = Decoder::new(Cursor::new(&written[..])).unwrap();
+        assert_eq!(decoder.colortype().unwrap(), ColorType::RGB(8));
+        assert!(read(&written).is_err());
+    }
+
+    /// In a damaged file the byte that says RGB can be one of a strip as well, or of the
+    /// number that says where a strip is. There it is what it was.
+    #[test]
+    fn an_image_says_that_it_is_gray_in_its_directory_alone() {
+        let mut file = small_file(CompressionMethod::None, 4, false);
+        (file.predictor, file.tile.1) = (Predictor::Horizontal, file.height);
+        let length = 20 * 40 * 4;
+        let written = file.write(&vec![7; length]);
+        let of = |damaged: &[u8], from: usize| {
+            let mut samples = damaged[from..from + length].to_vec();
+            add_up::<u8, 1>(&mut samples, 4, 20 * 4);
+            colours(&file, &samples)
+        };
+        // A strip that ends with the file, and has the directory in it.
+        let from = written.len() - length;
+        let damaged = with_tag(&written, Tag::StripOffsets, from as u32);
+        assert!(from < place_of(&damaged, Tag::PhotometricInterpretation));
+        assert!(bytes(read(&damaged)) == of(&damaged, from));
+
+        // A strip at 0x200, which is `00 02 00 00 00 00 00 00`: a 0 of how many values the
+        // last entry has, the number that says RGB, and that there is no other directory.
+        let at = u32::from_le_bytes(written[4..8].try_into().unwrap()) as usize;
+        let count = usize::from(u16::from_le_bytes([written[at], written[at + 1]]));
+        let entries = &written[at + 2..].as_chunks::<12>().0[..count];
+        let is_rgb = |entry: &&[u8; 12]| entry[..2] == [6, 1];
+        let last = entries.iter().find(is_rgb).unwrap();
+        let mut damaged = written.clone();
+        damaged.resize(0x200 + length, 0);
+        let start = damaged.len() as u32;
+        damaged[4..8].copy_from_slice(&start.to_le_bytes());
+        damaged.extend((count as u16).to_le_bytes());
+        let others = entries.iter().filter(|entry| !is_rgb(entry));
+        others.chain([last]).for_each(|entry| damaged.extend(entry));
+        damaged.extend([0; 4]);
+        let number = place_of(&damaged, Tag::PhotometricInterpretation) as u32 - 1;
+        let mut damaged = with_tag(&damaged, Tag::StripOffsets, number);
+        let kind = place_of(&damaged, Tag::StripOffsets) - 6;
+        damaged[kind..kind + 2].copy_from_slice(&Type::LONG8.to_u16().to_le_bytes());
+        assert!(of(&damaged, 0x200) != of(&damaged, 0x100));
+        assert!(bytes(read(&damaged)) == of(&damaged, 0x200));
+    }
+
+    /// The crate holds what it reads all at once to its limit. An image that is put together
+    /// from tiles here is held to it here.
+    #[test]
+    fn an_image_with_more_bands_is_held_to_the_limit_of_an_image() {
+        let file = small_file(CompressionMethod::PackBits, 4, true);
+        // So large that no system says yes to it.
+        let mut claim = file.write(&[7; 20 * 40 * 4]);
+        for (tag, value) in [
+            (Tag::ImageWidth, 1 << 24),
+            (Tag::ImageLength, 3 << 24),
+            (Tag::TileWidth, 1 << 24),
+            (Tag::TileLength, 1 << 24),
+        ] {
+            claim = with_tag(&claim, tag, value);
+        }
+        assert!(check(&claim).is_ok());
+        assert!(matches!(read(&claim), Err(TiffError::LimitsExceeded)));
+    }
+
+    /// The crate says what is wrong with them.
+    #[test]
+    fn samples_of_no_known_type_are_refused_for_that() {
+        let mut written = small_file(CompressionMethod::PackBits, 4, true).write(&[7; 3200]);
+        let at = place_of(&written, Tag::SampleFormat);
+        let at = u32::from_le_bytes(written[at..at + 4].try_into().unwrap()) as usize;
+        written[at..at + 8].copy_from_slice(&[4, 0, 4, 0, 4, 0, 4, 0]);
+        let error = read(&written).unwrap_err().to_string();
+        assert!(error.contains("sample format"), "{error}");
+    }
+
+    /// With a predictor a strip is read with all its bands, for which it gets as much memory
+    /// as an image may take, and no more.
+    #[test]
+    fn a_strip_with_all_its_bands_is_held_to_the_limit_of_an_image() {
+        let mut file = small_file(CompressionMethod::PackBits, 4, false);
+        (file.predictor, file.tile.1) = (Predictor::Horizontal, file.height);
+        let written = file.write(&[7; 20 * 40 * 4]);
+        let of_height = |height| {
+            let file = with_tag(&written, Tag::ImageWidth, 8192);
+            let file = with_tag(&file, Tag::RowsPerStrip, height);
+            read(&with_tag(&file, Tag::ImageLength, height)).unwrap_err()
+        };
+        let most = (Limits::default().decoding_buffer_size / 8192 / 4) as u32;
+        // Its data are 40 rows of 20 columns.
+        assert!(matches!(of_height(most), TiffError::IoError(_)));
+        assert!(matches!(of_height(most + 1), TiffError::LimitsExceeded));
+    }
+
+    /// The float predictor is left to the crate, whose main has it wrong in tiles that go on
+    /// beyond the edge of the image (image-rs/image-tiff#431).
+    #[test]
+    fn the_crate_undoes_the_float_predictor() {
+        let mut random = random();
+        for channels in [1, 2, 3, 4] {
+            for (sample, is_tiled) in [(4, false), (4, true), (8, false), (8, true)] {
+                let mut file = small_file(CompressionMethod::Deflate, channels, is_tiled);
+                (file.width, file.extra) = (45, vec![ExtraSamples::UnassociatedAlpha]);
+                file.extra.truncate(usize::from(has_alpha(channels)));
+                (file.predictor, file.format) = (Predictor::FloatingPoint, SampleFormat::IEEEFP);
+                if color_channels(channels) == 1 {
+                    file.photometric = PhotometricInterpretation::BlackIsZero;
+                }
+                file.sample = sample;
+                let count = 45 * 40 * channels * sample;
+                let image: Vec<u8> = (0..count).map(|_| random(256) as u8).collect();
+                assert!(bytes(read(&file.write(&image))) == image);
+            }
         }
     }
 
@@ -876,6 +1423,8 @@ mod tests {
             extra: vec![ExtraSamples::Unspecified; channels.saturating_sub(3)],
             tile: (is_tiled.then_some(32), 16),
             shared: false,
+            is_big: false,
+            says_chunky: false,
         }
     }
 

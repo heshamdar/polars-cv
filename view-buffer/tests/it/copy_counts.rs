@@ -23,17 +23,21 @@ thread_local! {
     /// Allocations of at least this many bytes are counted; 0 is off.
     static THRESHOLD: Cell<usize> = const { Cell::new(0) };
     static COUNT: Cell<usize> = const { Cell::new(0) };
+    /// Those of them that are zeros of the system.
+    static ZEROED: Cell<usize> = const { Cell::new(0) };
     /// Allocations of at least this many bytes are refused.
     static REFUSED: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
-fn note(size: usize) {
+/// Counts an allocation if it is large enough, and says so.
+fn note(size: usize) -> bool {
     // `try_with`: the allocator also runs during thread teardown.
-    let _ = THRESHOLD.try_with(|t| {
-        if t.get() != 0 && size >= t.get() {
-            let _ = COUNT.try_with(|c| c.set(c.get() + 1));
-        }
-    });
+    let is_large = THRESHOLD.try_with(|t| t.get() != 0 && size >= t.get());
+    let is_large = is_large.unwrap_or(false);
+    if is_large {
+        let _ = COUNT.try_with(|c| c.set(c.get() + 1));
+    }
+    is_large
 }
 
 fn is_refused(size: usize) -> bool {
@@ -53,7 +57,9 @@ unsafe impl GlobalAlloc for Tracking {
         unsafe { System.alloc(layout) }
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        note(layout.size());
+        if note(layout.size()) {
+            let _ = ZEROED.try_with(|c| c.set(c.get() + 1));
+        }
         if is_refused(layout.size()) {
             return std::ptr::null_mut();
         }
@@ -1070,4 +1076,44 @@ fn a_gray_image_as_rgb_needs_no_more_memory_than_there_is() {
         let is_packed = to_rgb(image, H * W).is_err();
         assert!(is_packed);
     }
+}
+
+/// A TIFF that says it has `side` rows and columns, in one strip of 64 bytes: RGB and a band
+/// that nothing names, in PackBits by the horizontal predictor.
+fn tiff_that_claims(side: u32) -> Vec<u8> {
+    let tags: [(u16, u16, u32); 11] = [
+        (256, 4, side),  // ImageWidth
+        (257, 4, side),  // ImageLength
+        (258, 3, 8),     // BitsPerSample
+        (259, 3, 32773), // Compression
+        (262, 3, 2),     // PhotometricInterpretation
+        (273, 4, 8),     // StripOffsets
+        (277, 3, 4),     // SamplesPerPixel
+        (278, 4, side),  // RowsPerStrip
+        (279, 4, 64),    // StripByteCounts
+        (317, 3, 2),     // Predictor
+        (338, 3, 0),     // ExtraSamples
+    ];
+    let mut file = [&b"II*\0"[..], &72u32.to_le_bytes(), &[0; 64]].concat();
+    file.extend((tags.len() as u16).to_le_bytes());
+    for (tag, kind, value) in tags {
+        file.extend(tag.to_le_bytes());
+        file.extend(kind.to_le_bytes());
+        file.extend(1u32.to_le_bytes());
+        file.extend(value.to_le_bytes());
+    }
+    file.extend([0; 4]);
+    file
+}
+
+/// Room for what a file only claims, 201 MB for this image and 268 for its strip, is zeros of
+/// the system. They take no memory before something is read into them, so that many damaged
+/// rows at once do not fill it.
+#[test]
+fn what_a_tiff_claims_is_not_written_before_it_is_read() {
+    let file = tiff_that_claims(8192);
+    ZEROED.with(|c| c.set(0));
+    let (image, count) = large_allocations(1 << 20, || ImageAdapter::decode(&file));
+    assert!(image.is_err());
+    assert_eq!((count, ZEROED.with(Cell::get)), (2, 2));
 }
