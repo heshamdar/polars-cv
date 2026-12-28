@@ -133,15 +133,16 @@ class TestMetadataFromPaths:
         assert head[65_534:65_537] == b"480", "the first read ends within the height"
         path = tmp_path / "commented.pbm"
         path.write_bytes(head + bytes(480))
-        df = pl.DataFrame({"p": [str(path)], "b": [path.read_bytes()]})
-        assert df.select(pl.col("b").cv.height()).item() == 480
+        lf = pl.LazyFrame({"p": [str(path)], "b": [path.read_bytes()]})
+        assert lf.select(pl.col("b").cv.height()).collect().item() == 480
         for method in ("width", "height", "channels", "image_dtype", "image_info"):
             by_path = getattr(pl.col("p").cv, method)(allowed_roots=[str(tmp_path)])
             by_bytes = getattr(pl.col("b").cv, method)()
-            out = df.lazy().select(p=by_path, b=by_bytes).collect()
+            out = lf.select(p=by_path, b=by_bytes).collect()
             assert out["p"].to_list() == out["b"].to_list(), method
         # And a file that ends with its header is all there is.
-        assert pl.select(pl.lit(b"P4\n8 480\n").cv.height()).item() == 480
+        lf = pl.LazyFrame({"b": [b"P4\n8 480\n"]})
+        assert lf.select(pl.col("b").cv.height()).collect().item() == 480
 
     def test_path_options_on_a_binary_column_are_refused(self, files) -> None:
         lf = pl.LazyFrame({"p": [files["png"]]})

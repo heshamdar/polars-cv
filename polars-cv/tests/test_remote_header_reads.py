@@ -148,7 +148,8 @@ def test_a_tag_that_the_prefix_cuts_reads_the_rest(server) -> None:
 def test_an_object_read_to_its_end_is_parsed_as_all_of_it(server, name: str) -> None:
     """There is no more to read, so what its header says is the answer."""
     base, files, _, _ = server
-    from_bytes = pl.select(pl.lit(files[name]).cv.image_info()).item()
+    lf = pl.LazyFrame({"b": [files[name]]})
+    from_bytes = lf.select(pl.col("b").cv.image_info()).collect().item()
     assert (from_bytes["width"], from_bytes["orientation"]) == (24, None)
     assert _info(f"{base}{name}") == from_bytes
 

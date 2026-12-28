@@ -70,20 +70,21 @@ def test_a_file_too_large_for_a_value_is_refused_unread(tmp_path: Path) -> None:
     ``on_error="null"`` does not catch, after all of them were read."""
     paths = [files.sparse_file(tmp_path, 1 << 32), str(tmp_path / "sound.png")]
     Path(paths[1]).write_bytes(files.png())
-    frame = pl.DataFrame({"path": paths})
+    lf = pl.LazyFrame({"path": paths})
     read = pl.col("path").cv.read_bytes
     with pytest.raises(
         pl.exceptions.ComputeError, match="local file .*: 4294967296 bytes, and a Bin"
     ):
-        frame.select(read(allowed_roots=[str(tmp_path)]))
-    out = frame.select(out=read(allowed_roots=[str(tmp_path)], on_error="null"))
+        lf.select(read(allowed_roots=[str(tmp_path)])).collect()
+    out = lf.select(out=read(allowed_roots=[str(tmp_path)], on_error="null")).collect()
     assert out["out"].to_list() == [None, files.png()]
 
 
 def _decode(*rows: bytes, **source: Any) -> pl.Series:
     pipe = Pipeline().source("image_bytes", **source)
-    frame = pl.DataFrame({"data": list(rows)})
-    return frame.select(out=pl.col("data").cv.pipe(pipe).sink("tensor"))["out"]
+    lf = pl.LazyFrame({"data": list(rows)})
+    query = lf.select(out=pl.col("data").cv.pipe(pipe).sink("tensor"))
+    return query.collect()["out"]
 
 
 @pytest.mark.parametrize(
@@ -136,5 +137,6 @@ def test_a_png_palette_with_a_part_of_a_colour_costs_one_row(extra: int) -> None
         numpy_from_struct(out[1]), colours[np.array([[0, 1], [1, 0]])]
     )
     # Nor is anything said of a file that no decode takes.
-    frame = pl.DataFrame({"data": [damaged, _indexed_png(palette[:6])]})
-    assert frame.select(pl.col("data").cv.width())["data"].to_list() == [None, 2]
+    lf = pl.LazyFrame({"data": [damaged, _indexed_png(palette[:6])]})
+    widths = lf.select(pl.col("data").cv.width()).collect()
+    assert widths["data"].to_list() == [None, 2]

@@ -271,11 +271,11 @@ def _infos(files: list[bytes], tmp_path: Path) -> tuple[list[dict], list[dict]]:
     paths = [tmp_path / str(i) for i in range(len(files))]
     for path, data in zip(paths, files):
         path.write_bytes(data)
-    df = pl.DataFrame({"b": files, "p": [str(p) for p in paths]})
-    out = df.select(
+    lf = pl.LazyFrame({"b": files, "p": [str(p) for p in paths]})
+    out = lf.select(
         b=pl.col("b").cv.image_info(),
         p=pl.col("p").cv.image_info(allowed_roots=[str(tmp_path)]),
-    )
+    ).collect()
     return out["b"].to_list(), out["p"].to_list()
 
 
