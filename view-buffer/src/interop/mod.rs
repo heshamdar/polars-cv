@@ -6,7 +6,7 @@
 //! - image: Image processing library support
 //! - exr: the OpenEXR decode
 //! - jpeg: the JPEG decode
-//! - tiff: the TIFF encode
+//! - tiff: the TIFF encode and decode
 
 use crate::core::buffer::{BufferError, ViewBuffer};
 use crate::core::layout::ExternalLayout;

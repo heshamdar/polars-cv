@@ -91,8 +91,7 @@ is in the git history of this file.
 - `block_reduce` with a block far larger than the image no longer aborts the
   process for lack of memory.
 - RGB TIFF files with more bands than the colours, such as the near infrared of
-  aerial images, gave wrong pixels if they were tiled or had the horizontal
-  predictor.
+  aerial images, gave wrong pixels if they were tiled or had a predictor.
 - Tiled TIFF files with LZW compression decode; some failed with "no lzw end
   code found".
 - A query in a forked process no longer hangs if the parent has run one before.
