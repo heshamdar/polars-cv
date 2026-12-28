@@ -56,12 +56,12 @@ Build = Callable[[Pipeline], Pipeline]
 
 def _run(values: np.ndarray, build: Build, **columns: float) -> np.ndarray:
     """``build`` applied to one ``Array`` row holding ``values``."""
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"a": [values.tolist()], **{k: [v] for k, v in columns.items()}},
         schema_overrides={"a": pl.Array(_POLARS[values.dtype], len(values))},
     )
     pipe = build(Pipeline().source("array"))
-    out = df.select(o=pl.col("a").cv.pipe(pipe).sink("tensor"))
+    out = lf.select(o=pl.col("a").cv.pipe(pipe).sink("tensor")).collect()
     return numpy_from_struct(out.row(0)[0])
 
 
@@ -212,13 +212,13 @@ def test_a_fill_value_is_exact_in_the_buffers_dtype(
     name: str, build: Callable[[Pipeline, float], Pipeline], dtype: str, fill: float
 ) -> None:
     values = np.array([[1, 2]], dtype=dtype)
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"a": [values.tolist()]},
         schema_overrides={"a": pl.Array(_POLARS[values.dtype], (1, 2))},
     )
     pipe = build(Pipeline().source("array"), fill)
     got = numpy_from_struct(
-        df.select(o=pl.col("a").cv.pipe(pipe).sink("tensor")).row(0)[0]
+        lf.select(o=pl.col("a").cv.pipe(pipe).sink("tensor")).collect().row(0)[0]
     )
     assert got.dtype == values.dtype
     assert fill in got.ravel().tolist(), got
@@ -227,12 +227,12 @@ def test_a_fill_value_is_exact_in_the_buffers_dtype(
 def test_convolve2d_coefficients_are_f64_on_float64() -> None:
     """A lone centre tap of 1/3 is ``x * (1/3)``: the taps accumulate in f64."""
     values = np.array([[1.0, 3.0, 0.1], [0.3, -2.5, 7.0], [1e-9, 2.0, 5.0]])
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"a": [values.tolist()]}, schema={"a": pl.Array(pl.Float64, (3, 3))}
     )
     kernel = [0.0, 0.0, 0.0, 0.0, THIRD, 0.0, 0.0, 0.0, 0.0]
     pipe = Pipeline().source("array").convolve2d(kernel=kernel, normalize=False)
     got = numpy_from_struct(
-        df.select(o=pl.col("a").cv.pipe(pipe).sink("tensor")).row(0)[0]
+        lf.select(o=pl.col("a").cv.pipe(pipe).sink("tensor")).collect().row(0)[0]
     )
     _exact(got, values * THIRD)

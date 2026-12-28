@@ -178,7 +178,7 @@ def _mergeable_dtypes() -> tuple[str, ...]:
 def test_channel_select_then_merge_is_the_identity(spec) -> None:
     """Splitting an image into its channels and merging them back."""
     image = spec.render()
-    frame = pl.DataFrame(
+    frame = pl.LazyFrame(
         {"img": [image]},
         schema={"img": pl.Array(_polars(spec.dtype), image.shape)},
     )
@@ -187,7 +187,7 @@ def test_channel_select_then_merge_is_the_identity(spec) -> None:
         pl.col("img").cv.pipe(source.channel_select(c)) for c in range(image.shape[2])
     ]
     merged = planes[0].channel_merge(*planes[1:]).sink("tensor")
-    out = numpy_from_struct(frame.select(out=merged)["out"][0])
+    out = numpy_from_struct(frame.select(out=merged).collect()["out"][0])
     _agree("channel_select each, channel_merge back", out, image)
 
 
@@ -792,14 +792,14 @@ def test_a_stroked_line_is_the_band_round_it(data) -> None:
         "holes": [],
         "is_closed": False,
     }
-    frame = pl.DataFrame({"c": [[line]]}, schema={"c": CONTOUR_SET_SCHEMA})
+    frame = pl.LazyFrame({"c": [[line]]}, schema={"c": CONTOUR_SET_SCHEMA})
     pipe = (
         Pipeline()
         .source("contour")
         .stroke(width=2.0 * k, cap=cap, join=join)
         .rasterize(width=side, height=side)
     )
-    out = frame.select(out=pl.col("c").cv.pipe(pipe).sink("tensor"))
+    out = frame.select(out=pl.col("c").cv.pipe(pipe).sink("tensor")).collect()
     got = numpy_from_struct(out["out"][0]).reshape(side, side) != 0
     want = _to_polyline((side, side), points, metric) <= k
     _agree(f"stroke(width={2 * k}, cap={cap}, join={join}) of {points}", got, want)

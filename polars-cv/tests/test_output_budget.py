@@ -88,8 +88,11 @@ def test_an_absurd_per_row_size_is_the_rows_error(name: str, size: int) -> None:
     """Under ``on_error("null")`` the absurd row is null and its neighbours
     run; the process is still here to say so."""
     pipe, image = SIZED_BY_A_ROW[name]
-    out = _frame(image, [24, size, 24]).select(
-        o=pl.col("img").cv.pipe(pipe.on_error("null")).sink("tensor")
+    out = (
+        _frame(image, [24, size, 24])
+        .lazy()
+        .select(o=pl.col("img").cv.pipe(pipe.on_error("null")).sink("tensor"))
+        .collect()
     )
     assert out["o"].is_null().to_list() == [False, True, False]
 
@@ -100,8 +103,13 @@ def test_the_error_names_the_op_and_the_size(name: str, size: int) -> None:
     """A refusal made before the op runs, not an allocation's panic caught
     after it (which only a size that overflows raises)."""
     pipe, image = SIZED_BY_A_ROW[name]
-    out = _frame(image, [size]).select(
-        o=pl.col("img").cv.pipe(pipe.on_error("null_with_message")).sink("tensor")
+    out = (
+        _frame(image, [size])
+        .lazy()
+        .select(
+            o=pl.col("img").cv.pipe(pipe.on_error("null_with_message")).sink("tensor")
+        )
+        .collect()
     )
     [message] = out["o"].struct.field("_error").to_list()
     assert message is not None
@@ -114,21 +122,30 @@ def test_the_error_names_the_op_and_the_size(name: str, size: int) -> None:
 def test_it_raises_under_the_default_policy() -> None:
     pipe, image = SIZED_BY_A_ROW["resize"]
     with pytest.raises(pl.exceptions.ComputeError, match="Resize: the output, shape"):
-        _frame(image, [BIG]).select(o=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        _frame(image, [BIG]).lazy().select(
+            o=pl.col("img").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
 
 def test_a_literal_size_is_held_to_the_same_limit() -> None:
     pipe = _source().resize(height=60_000, width=60_000)
     with pytest.raises(pl.exceptions.ComputeError, match="over the memory limit"):
-        _frame(IMAGE, [1]).select(o=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        _frame(IMAGE, [1]).lazy().select(
+            o=pl.col("img").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
 
 def test_a_size_whose_bytes_overflow_is_refused() -> None:
     """2^31 x 2^31 x 3 f64s is past what a ``usize`` counts."""
     pipe = _source().cast("f64").pad(bottom=N, right=N)
     huge = 2**32 - 1
-    out = _frame(IMAGE, [huge]).select(
-        o=pl.col("img").cv.pipe(pipe.on_error("null_with_message")).sink("tensor")
+    out = (
+        _frame(IMAGE, [huge])
+        .lazy()
+        .select(
+            o=pl.col("img").cv.pipe(pipe.on_error("null_with_message")).sink("tensor")
+        )
+        .collect()
     )
     [message] = out["o"].struct.field("_error").to_list()
     assert message is not None and "over the memory limit" in message, message
@@ -141,8 +158,11 @@ class TestTheLimitIsConfigurable:
 
     def _resize(self, size: int) -> pl.DataFrame:
         pipe, image = SIZED_BY_A_ROW["resize"]
-        return _frame(image, [size]).select(
-            o=pl.col("img").cv.pipe(pipe).sink("tensor")
+        return (
+            _frame(image, [size])
+            .lazy()
+            .select(o=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            .collect()
         )
 
     def test_a_smaller_limit_refuses_what_the_default_allows(

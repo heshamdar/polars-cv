@@ -21,8 +21,10 @@ class TestPointTransforms:
     @plugin_required
     def test_normalize_basic(self):
         """Test basic coordinate normalization."""
-        df = pl.DataFrame({"pt": [{"x": 50.0, "y": 100.0}]})
-        result = df.with_columns(normalized=pl.col("pt").point.normalize(100, 200))
+        lf = pl.LazyFrame({"pt": [{"x": 50.0, "y": 100.0}]})
+        result = lf.with_columns(
+            normalized=pl.col("pt").point.normalize(100, 200)
+        ).collect()
 
         normalized = result["normalized"][0]
         assert abs(normalized["x"] - 0.5) < 1e-10
@@ -31,7 +33,7 @@ class TestPointTransforms:
     @plugin_required
     def test_normalize_multiple_points(self):
         """Test normalization with multiple points."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pt": [
                     {"x": 0.0, "y": 0.0},
@@ -40,7 +42,9 @@ class TestPointTransforms:
                 ]
             }
         )
-        result = df.with_columns(normalized=pl.col("pt").point.normalize(100, 100))
+        result = lf.with_columns(
+            normalized=pl.col("pt").point.normalize(100, 100)
+        ).collect()
 
         assert abs(result["normalized"][0]["x"] - 0.0) < 1e-10
         assert abs(result["normalized"][1]["x"] - 1.0) < 1e-10
@@ -50,8 +54,10 @@ class TestPointTransforms:
     @plugin_required
     def test_to_absolute_basic(self):
         """Test converting normalized coordinates to absolute."""
-        df = pl.DataFrame({"pt": [{"x": 0.5, "y": 0.5}]})
-        result = df.with_columns(absolute=pl.col("pt").point.to_absolute(100, 200))
+        lf = pl.LazyFrame({"pt": [{"x": 0.5, "y": 0.5}]})
+        result = lf.with_columns(
+            absolute=pl.col("pt").point.to_absolute(100, 200)
+        ).collect()
 
         absolute = result["absolute"][0]
         assert abs(absolute["x"] - 50.0) < 1e-10
@@ -60,10 +66,10 @@ class TestPointTransforms:
     @plugin_required
     def test_normalize_to_absolute_roundtrip(self):
         """Test that normalize and to_absolute are inverses."""
-        df = pl.DataFrame({"pt": [{"x": 75.0, "y": 120.0}]})
-        result = df.with_columns(
+        lf = pl.LazyFrame({"pt": [{"x": 75.0, "y": 120.0}]})
+        result = lf.with_columns(
             roundtrip=pl.col("pt").point.normalize(200, 300).point.to_absolute(200, 300)
-        )
+        ).collect()
 
         roundtrip = result["roundtrip"][0]
         assert abs(roundtrip["x"] - 75.0) < 1e-10
@@ -72,8 +78,10 @@ class TestPointTransforms:
     @plugin_required
     def test_translate_basic(self):
         """Test basic point translation."""
-        df = pl.DataFrame({"pt": [{"x": 10.0, "y": 20.0}]})
-        result = df.with_columns(moved=pl.col("pt").point.translate(5.0, -10.0))
+        lf = pl.LazyFrame({"pt": [{"x": 10.0, "y": 20.0}]})
+        result = lf.with_columns(
+            moved=pl.col("pt").point.translate(5.0, -10.0)
+        ).collect()
 
         moved = result["moved"][0]
         assert abs(moved["x"] - 15.0) < 1e-10
@@ -82,8 +90,10 @@ class TestPointTransforms:
     @plugin_required
     def test_translate_negative(self):
         """Test translation with negative offsets."""
-        df = pl.DataFrame({"pt": [{"x": 100.0, "y": 100.0}]})
-        result = df.with_columns(moved=pl.col("pt").point.translate(-50.0, -50.0))
+        lf = pl.LazyFrame({"pt": [{"x": 100.0, "y": 100.0}]})
+        result = lf.with_columns(
+            moved=pl.col("pt").point.translate(-50.0, -50.0)
+        ).collect()
 
         moved = result["moved"][0]
         assert abs(moved["x"] - 50.0) < 1e-10
@@ -92,8 +102,8 @@ class TestPointTransforms:
     @plugin_required
     def test_scale_basic(self):
         """Test basic point scaling."""
-        df = pl.DataFrame({"pt": [{"x": 10.0, "y": 20.0}]})
-        result = df.with_columns(scaled=pl.col("pt").point.scale(2.0, 0.5))
+        lf = pl.LazyFrame({"pt": [{"x": 10.0, "y": 20.0}]})
+        result = lf.with_columns(scaled=pl.col("pt").point.scale(2.0, 0.5)).collect()
 
         scaled = result["scaled"][0]
         assert abs(scaled["x"] - 20.0) < 1e-10
@@ -102,8 +112,8 @@ class TestPointTransforms:
     @plugin_required
     def test_scale_uniform(self):
         """Test uniform scaling."""
-        df = pl.DataFrame({"pt": [{"x": 5.0, "y": 10.0}]})
-        result = df.with_columns(scaled=pl.col("pt").point.scale(3.0, 3.0))
+        lf = pl.LazyFrame({"pt": [{"x": 5.0, "y": 10.0}]})
+        result = lf.with_columns(scaled=pl.col("pt").point.scale(3.0, 3.0)).collect()
 
         scaled = result["scaled"][0]
         assert abs(scaled["x"] - 15.0) < 1e-10
@@ -112,13 +122,13 @@ class TestPointTransforms:
     @plugin_required
     def test_chained_transforms(self):
         """Test chaining multiple transforms."""
-        df = pl.DataFrame({"pt": [{"x": 10.0, "y": 10.0}]})
-        result = df.with_columns(
+        lf = pl.LazyFrame({"pt": [{"x": 10.0, "y": 10.0}]})
+        result = lf.with_columns(
             result=pl.col("pt")
             .point.translate(10.0, 10.0)
             .point.scale(2.0, 2.0)
             .point.translate(-20.0, -20.0)
-        )
+        ).collect()
 
         result_pt = result["result"][0]
         # (10+10)*2 - 20 = 20, same for y
@@ -132,23 +142,27 @@ class TestPointDistances:
     @plugin_required
     def test_euclidean_distance_basic(self):
         """Test basic Euclidean distance (3-4-5 triangle)."""
-        df = pl.DataFrame({"p1": [{"x": 0.0, "y": 0.0}], "p2": [{"x": 3.0, "y": 4.0}]})
-        result = df.with_columns(dist=pl.col("p1").point.distance(pl.col("p2")))
+        lf = pl.LazyFrame({"p1": [{"x": 0.0, "y": 0.0}], "p2": [{"x": 3.0, "y": 4.0}]})
+        result = lf.with_columns(
+            dist=pl.col("p1").point.distance(pl.col("p2"))
+        ).collect()
 
         assert abs(result["dist"][0] - 5.0) < 1e-10
 
     @plugin_required
     def test_euclidean_distance_same_point(self):
         """Test distance to same point is zero."""
-        df = pl.DataFrame({"p1": [{"x": 5.0, "y": 5.0}], "p2": [{"x": 5.0, "y": 5.0}]})
-        result = df.with_columns(dist=pl.col("p1").point.distance(pl.col("p2")))
+        lf = pl.LazyFrame({"p1": [{"x": 5.0, "y": 5.0}], "p2": [{"x": 5.0, "y": 5.0}]})
+        result = lf.with_columns(
+            dist=pl.col("p1").point.distance(pl.col("p2"))
+        ).collect()
 
         assert abs(result["dist"][0]) < 1e-10
 
     @plugin_required
     def test_euclidean_distance_multiple(self):
         """Test distance with multiple point pairs."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "p1": [
                     {"x": 0.0, "y": 0.0},
@@ -162,7 +176,9 @@ class TestPointDistances:
                 ],
             }
         )
-        result = df.with_columns(dist=pl.col("p1").point.distance(pl.col("p2")))
+        result = lf.with_columns(
+            dist=pl.col("p1").point.distance(pl.col("p2"))
+        ).collect()
 
         assert abs(result["dist"][0] - 1.0) < 1e-10
         assert abs(result["dist"][1] - 0.0) < 1e-10
@@ -171,20 +187,20 @@ class TestPointDistances:
     @plugin_required
     def test_manhattan_distance_basic(self):
         """Test basic Manhattan distance."""
-        df = pl.DataFrame({"p1": [{"x": 0.0, "y": 0.0}], "p2": [{"x": 3.0, "y": 4.0}]})
-        result = df.with_columns(
+        lf = pl.LazyFrame({"p1": [{"x": 0.0, "y": 0.0}], "p2": [{"x": 3.0, "y": 4.0}]})
+        result = lf.with_columns(
             dist=pl.col("p1").point.manhattan_distance(pl.col("p2"))
-        )
+        ).collect()
 
         assert abs(result["dist"][0] - 7.0) < 1e-10
 
     @plugin_required
     def test_manhattan_distance_same_point(self):
         """Test Manhattan distance to same point is zero."""
-        df = pl.DataFrame({"p1": [{"x": 5.0, "y": 5.0}], "p2": [{"x": 5.0, "y": 5.0}]})
-        result = df.with_columns(
+        lf = pl.LazyFrame({"p1": [{"x": 5.0, "y": 5.0}], "p2": [{"x": 5.0, "y": 5.0}]})
+        result = lf.with_columns(
             dist=pl.col("p1").point.manhattan_distance(pl.col("p2"))
-        )
+        ).collect()
 
         assert abs(result["dist"][0]) < 1e-10
 
@@ -206,10 +222,10 @@ class TestPointToContour:
             "holes": [],
             "is_closed": True,
         }
-        df = pl.DataFrame({"pt": [{"x": 15.0, "y": 5.0}], "contour": [contour]})
-        result = df.with_columns(
+        lf = pl.LazyFrame({"pt": [{"x": 15.0, "y": 5.0}], "contour": [contour]})
+        result = lf.with_columns(
             dist=pl.col("pt").point.distance_to_contour(pl.col("contour"))
-        )
+        ).collect()
 
         # Point is 5 units from right edge
         assert abs(result["dist"][0] - 5.0) < 1e-10
@@ -227,10 +243,10 @@ class TestPointToContour:
             "holes": [],
             "is_closed": True,
         }
-        df = pl.DataFrame({"pt": [{"x": 5.0, "y": 5.0}], "contour": [contour]})
-        result = df.with_columns(
+        lf = pl.LazyFrame({"pt": [{"x": 5.0, "y": 5.0}], "contour": [contour]})
+        result = lf.with_columns(
             dist=pl.col("pt").point.distance_to_contour(pl.col("contour"))
-        )
+        ).collect()
 
         # Point is 5 units from all edges (center of square)
         assert abs(result["dist"][0] - 5.0) < 1e-10
@@ -248,10 +264,10 @@ class TestPointToContour:
             "holes": [],
             "is_closed": True,
         }
-        df = pl.DataFrame({"pt": [{"x": 10.0, "y": 5.0}], "contour": [contour]})
-        result = df.with_columns(
+        lf = pl.LazyFrame({"pt": [{"x": 10.0, "y": 5.0}], "contour": [contour]})
+        result = lf.with_columns(
             dist=pl.col("pt").point.distance_to_contour(pl.col("contour"))
-        )
+        ).collect()
 
         # Point is on the boundary
         assert abs(result["dist"][0]) < 1e-10
@@ -269,10 +285,10 @@ class TestPointToContour:
             "holes": [],
             "is_closed": True,
         }
-        df = pl.DataFrame({"pt": [{"x": 15.0, "y": 5.0}], "contour": [contour]})
-        result = df.with_columns(
+        lf = pl.LazyFrame({"pt": [{"x": 15.0, "y": 5.0}], "contour": [contour]})
+        result = lf.with_columns(
             sdf=pl.col("pt").point.signed_distance_to_contour(pl.col("contour"))
-        )
+        ).collect()
 
         # Point is outside, so positive
         assert result["sdf"][0] > 0
@@ -291,10 +307,10 @@ class TestPointToContour:
             "holes": [],
             "is_closed": True,
         }
-        df = pl.DataFrame({"pt": [{"x": 5.0, "y": 5.0}], "contour": [contour]})
-        result = df.with_columns(
+        lf = pl.LazyFrame({"pt": [{"x": 5.0, "y": 5.0}], "contour": [contour]})
+        result = lf.with_columns(
             sdf=pl.col("pt").point.signed_distance_to_contour(pl.col("contour"))
-        )
+        ).collect()
 
         # Point is inside, so negative
         assert result["sdf"][0] < 0
@@ -313,10 +329,10 @@ class TestPointToContour:
             "holes": [],
             "is_closed": True,
         }
-        df = pl.DataFrame({"pt": [{"x": 15.0, "y": 5.0}], "contour": [contour]})
-        result = df.with_columns(
+        lf = pl.LazyFrame({"pt": [{"x": 15.0, "y": 5.0}], "contour": [contour]})
+        result = lf.with_columns(
             nearest=pl.col("pt").point.nearest_point_on_contour(pl.col("contour"))
-        )
+        ).collect()
 
         # Nearest point should be on right edge at (10, 5)
         nearest = result["nearest"][0]
@@ -330,32 +346,40 @@ class TestGeometricOperations:
     @plugin_required
     def test_angle_to_right(self):
         """Test angle to point directly to the right."""
-        df = pl.DataFrame({"p1": [{"x": 0.0, "y": 0.0}], "p2": [{"x": 1.0, "y": 0.0}]})
-        result = df.with_columns(angle=pl.col("p1").point.angle_to(pl.col("p2")))
+        lf = pl.LazyFrame({"p1": [{"x": 0.0, "y": 0.0}], "p2": [{"x": 1.0, "y": 0.0}]})
+        result = lf.with_columns(
+            angle=pl.col("p1").point.angle_to(pl.col("p2"))
+        ).collect()
 
         assert abs(result["angle"][0] - 0.0) < 1e-10
 
     @plugin_required
     def test_angle_to_up(self):
         """Test angle to point directly up."""
-        df = pl.DataFrame({"p1": [{"x": 0.0, "y": 0.0}], "p2": [{"x": 0.0, "y": 1.0}]})
-        result = df.with_columns(angle=pl.col("p1").point.angle_to(pl.col("p2")))
+        lf = pl.LazyFrame({"p1": [{"x": 0.0, "y": 0.0}], "p2": [{"x": 0.0, "y": 1.0}]})
+        result = lf.with_columns(
+            angle=pl.col("p1").point.angle_to(pl.col("p2"))
+        ).collect()
 
         assert abs(result["angle"][0] - math.pi / 2) < 1e-10
 
     @plugin_required
     def test_angle_to_left(self):
         """Test angle to point directly to the left."""
-        df = pl.DataFrame({"p1": [{"x": 0.0, "y": 0.0}], "p2": [{"x": -1.0, "y": 0.0}]})
-        result = df.with_columns(angle=pl.col("p1").point.angle_to(pl.col("p2")))
+        lf = pl.LazyFrame({"p1": [{"x": 0.0, "y": 0.0}], "p2": [{"x": -1.0, "y": 0.0}]})
+        result = lf.with_columns(
+            angle=pl.col("p1").point.angle_to(pl.col("p2"))
+        ).collect()
 
         assert abs(abs(result["angle"][0]) - math.pi) < 1e-10
 
     @plugin_required
     def test_rotate_90_degrees(self):
         """Test rotating point 90 degrees around origin."""
-        df = pl.DataFrame({"pt": [{"x": 1.0, "y": 0.0}]})
-        result = df.with_columns(rotated=pl.col("pt").point.rotate(math.pi / 2))
+        lf = pl.LazyFrame({"pt": [{"x": 1.0, "y": 0.0}]})
+        result = lf.with_columns(
+            rotated=pl.col("pt").point.rotate(math.pi / 2)
+        ).collect()
 
         rotated = result["rotated"][0]
         assert abs(rotated["x"] - 0.0) < 1e-10
@@ -364,8 +388,8 @@ class TestGeometricOperations:
     @plugin_required
     def test_rotate_180_degrees(self):
         """Test rotating point 180 degrees around origin."""
-        df = pl.DataFrame({"pt": [{"x": 1.0, "y": 0.0}]})
-        result = df.with_columns(rotated=pl.col("pt").point.rotate(math.pi))
+        lf = pl.LazyFrame({"pt": [{"x": 1.0, "y": 0.0}]})
+        result = lf.with_columns(rotated=pl.col("pt").point.rotate(math.pi)).collect()
 
         rotated = result["rotated"][0]
         assert abs(rotated["x"] + 1.0) < 1e-10  # -1.0
@@ -374,15 +398,15 @@ class TestGeometricOperations:
     @plugin_required
     def test_rotate_around_custom_origin(self):
         """Test rotating point around a custom origin."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pt": [{"x": 2.0, "y": 0.0}],
                 "origin": [{"x": 1.0, "y": 0.0}],
             }
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             rotated=pl.col("pt").point.rotate(math.pi / 2, origin=pl.col("origin"))
-        )
+        ).collect()
 
         rotated = result["rotated"][0]
         # Rotating (2,0) around (1,0) by 90 degrees gives (1,1)
@@ -392,10 +416,12 @@ class TestGeometricOperations:
     @plugin_required
     def test_midpoint_basic(self):
         """Test computing midpoint between two points."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"p1": [{"x": 0.0, "y": 0.0}], "p2": [{"x": 10.0, "y": 10.0}]}
         )
-        result = df.with_columns(mid=pl.col("p1").point.midpoint(pl.col("p2")))
+        result = lf.with_columns(
+            mid=pl.col("p1").point.midpoint(pl.col("p2"))
+        ).collect()
 
         mid = result["mid"][0]
         assert abs(mid["x"] - 5.0) < 1e-10
@@ -404,8 +430,10 @@ class TestGeometricOperations:
     @plugin_required
     def test_midpoint_same_point(self):
         """Test midpoint of same point is itself."""
-        df = pl.DataFrame({"p1": [{"x": 5.0, "y": 5.0}], "p2": [{"x": 5.0, "y": 5.0}]})
-        result = df.with_columns(mid=pl.col("p1").point.midpoint(pl.col("p2")))
+        lf = pl.LazyFrame({"p1": [{"x": 5.0, "y": 5.0}], "p2": [{"x": 5.0, "y": 5.0}]})
+        result = lf.with_columns(
+            mid=pl.col("p1").point.midpoint(pl.col("p2"))
+        ).collect()
 
         mid = result["mid"][0]
         assert abs(mid["x"] - 5.0) < 1e-10
@@ -414,12 +442,12 @@ class TestGeometricOperations:
     @plugin_required
     def test_interpolate_at_start(self):
         """Test interpolation at t=0 returns first point."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"p1": [{"x": 0.0, "y": 0.0}], "p2": [{"x": 10.0, "y": 10.0}]}
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             interp=pl.col("p1").point.interpolate(pl.col("p2"), t=0.0)
-        )
+        ).collect()
 
         interp = result["interp"][0]
         assert abs(interp["x"] - 0.0) < 1e-10
@@ -428,12 +456,12 @@ class TestGeometricOperations:
     @plugin_required
     def test_interpolate_at_end(self):
         """Test interpolation at t=1 returns second point."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"p1": [{"x": 0.0, "y": 0.0}], "p2": [{"x": 10.0, "y": 10.0}]}
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             interp=pl.col("p1").point.interpolate(pl.col("p2"), t=1.0)
-        )
+        ).collect()
 
         interp = result["interp"][0]
         assert abs(interp["x"] - 10.0) < 1e-10
@@ -442,12 +470,12 @@ class TestGeometricOperations:
     @plugin_required
     def test_interpolate_at_quarter(self):
         """Test interpolation at t=0.25."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"p1": [{"x": 0.0, "y": 0.0}], "p2": [{"x": 100.0, "y": 100.0}]}
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             interp=pl.col("p1").point.interpolate(pl.col("p2"), t=0.25)
-        )
+        ).collect()
 
         interp = result["interp"][0]
         assert abs(interp["x"] - 25.0) < 1e-10
@@ -456,12 +484,12 @@ class TestGeometricOperations:
     @plugin_required
     def test_interpolate_extrapolate(self):
         """Test interpolation with t > 1 extrapolates."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"p1": [{"x": 0.0, "y": 0.0}], "p2": [{"x": 10.0, "y": 10.0}]}
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             interp=pl.col("p1").point.interpolate(pl.col("p2"), t=2.0)
-        )
+        ).collect()
 
         interp = result["interp"][0]
         assert abs(interp["x"] - 20.0) < 1e-10
@@ -470,39 +498,45 @@ class TestGeometricOperations:
     @plugin_required
     def test_within_bbox_inside(self):
         """Test point inside bounding box."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pt": [{"x": 5.0, "y": 5.0}],
                 "bbox": [{"x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0}],
             }
         )
-        result = df.with_columns(inside=pl.col("pt").point.within_bbox(pl.col("bbox")))
+        result = lf.with_columns(
+            inside=pl.col("pt").point.within_bbox(pl.col("bbox"))
+        ).collect()
 
         assert result["inside"][0] is True
 
     @plugin_required
     def test_within_bbox_outside(self):
         """Test point outside bounding box."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pt": [{"x": 15.0, "y": 5.0}],
                 "bbox": [{"x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0}],
             }
         )
-        result = df.with_columns(inside=pl.col("pt").point.within_bbox(pl.col("bbox")))
+        result = lf.with_columns(
+            inside=pl.col("pt").point.within_bbox(pl.col("bbox"))
+        ).collect()
 
         assert result["inside"][0] is False
 
     @plugin_required
     def test_within_bbox_on_boundary(self):
         """Test point on bounding box boundary (inclusive)."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pt": [{"x": 10.0, "y": 5.0}],
                 "bbox": [{"x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0}],
             }
         )
-        result = df.with_columns(inside=pl.col("pt").point.within_bbox(pl.col("bbox")))
+        result = lf.with_columns(
+            inside=pl.col("pt").point.within_bbox(pl.col("bbox"))
+        ).collect()
 
         assert result["inside"][0] is True
 
@@ -513,16 +547,16 @@ class TestExtraction:
     @plugin_required
     def test_x_extraction(self):
         """Test extracting X coordinate."""
-        df = pl.DataFrame({"pt": [{"x": 5.0, "y": 10.0}]})
-        result = df.with_columns(x=pl.col("pt").point.x())
+        lf = pl.LazyFrame({"pt": [{"x": 5.0, "y": 10.0}]})
+        result = lf.with_columns(x=pl.col("pt").point.x()).collect()
 
         assert abs(result["x"][0] - 5.0) < 1e-10
 
     @plugin_required
     def test_y_extraction(self):
         """Test extracting Y coordinate."""
-        df = pl.DataFrame({"pt": [{"x": 5.0, "y": 10.0}]})
-        result = df.with_columns(y=pl.col("pt").point.y())
+        lf = pl.LazyFrame({"pt": [{"x": 5.0, "y": 10.0}]})
+        result = lf.with_columns(y=pl.col("pt").point.y()).collect()
 
         assert abs(result["y"][0] - 10.0) < 1e-10
 
@@ -533,10 +567,12 @@ class TestNullHandling:
     @plugin_required
     def test_transform_with_null(self):
         """Test transform operations handle nulls correctly."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"pt": [{"x": 10.0, "y": 20.0}, None, {"x": 30.0, "y": 40.0}]}
         )
-        result = df.with_columns(translated=pl.col("pt").point.translate(5.0, 5.0))
+        result = lf.with_columns(
+            translated=pl.col("pt").point.translate(5.0, 5.0)
+        ).collect()
 
         assert result["translated"][0]["x"] == 15.0
         # A null input point is a null result point.
@@ -546,13 +582,15 @@ class TestNullHandling:
     @plugin_required
     def test_distance_with_null(self):
         """Test distance operations handle nulls correctly."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "p1": [{"x": 0.0, "y": 0.0}, None, {"x": 0.0, "y": 0.0}],
                 "p2": [{"x": 3.0, "y": 4.0}, {"x": 1.0, "y": 1.0}, None],
             }
         )
-        result = df.with_columns(dist=pl.col("p1").point.distance(pl.col("p2")))
+        result = lf.with_columns(
+            dist=pl.col("p1").point.distance(pl.col("p2"))
+        ).collect()
 
         assert abs(result["dist"][0] - 5.0) < 1e-10
         assert result["dist"][1] is None
@@ -574,13 +612,15 @@ class TestReferenceImplementation:
         expected = np.sqrt(np.sum((points_a - points_b) ** 2, axis=1))
 
         # Our implementation
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "p1": [{"x": float(p[0]), "y": float(p[1])} for p in points_a],
                 "p2": [{"x": float(p[0]), "y": float(p[1])} for p in points_b],
             }
         )
-        result = df.with_columns(dist=pl.col("p1").point.distance(pl.col("p2")))
+        result = lf.with_columns(
+            dist=pl.col("p1").point.distance(pl.col("p2"))
+        ).collect()
 
         np.testing.assert_allclose(result["dist"].to_numpy(), expected, rtol=1e-10)
 
@@ -596,15 +636,15 @@ class TestReferenceImplementation:
         expected = np.sum(np.abs(points_a - points_b), axis=1)
 
         # Our implementation
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "p1": [{"x": float(p[0]), "y": float(p[1])} for p in points_a],
                 "p2": [{"x": float(p[0]), "y": float(p[1])} for p in points_b],
             }
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             dist=pl.col("p1").point.manhattan_distance(pl.col("p2"))
-        )
+        ).collect()
 
         np.testing.assert_allclose(result["dist"].to_numpy(), expected, rtol=1e-10)
 
@@ -623,10 +663,10 @@ class TestReferenceImplementation:
         expected = points @ rotation_matrix.T
 
         # Our implementation
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"pt": [{"x": float(p[0]), "y": float(p[1])} for p in points]}
         )
-        result = df.with_columns(rotated=pl.col("pt").point.rotate(angle))
+        result = lf.with_columns(rotated=pl.col("pt").point.rotate(angle)).collect()
 
         result_x = result["rotated"].struct.field("x").to_numpy()
         result_y = result["rotated"].struct.field("y").to_numpy()

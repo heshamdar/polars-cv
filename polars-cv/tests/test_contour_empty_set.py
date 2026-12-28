@@ -59,7 +59,7 @@ def test_no_contours_is_an_empty_set_and_failures_are_null(
 def test_the_sink_and_the_transforms_agree_on_an_empty_set(
     frame: pl.DataFrame,
 ) -> None:
-    out = frame.select(c=pl.col("img").cv.pipe(_contours()).sink())
-    moved = out.select(m=pl.col("c").contour.translate(dx=1.0, dy=0.0))
+    out = frame.lazy().select(c=pl.col("img").cv.pipe(_contours()).sink()).collect()
+    moved = out.lazy().select(m=pl.col("c").contour.translate(dx=1.0, dy=0.0)).collect()
     assert moved["m"][1] is not None
     assert moved["m"][1].len() == 0

@@ -37,13 +37,13 @@ class TestResizeFilterTypes:
     @pytest.mark.parametrize("filter_name", ["nearest", "bilinear", "lanczos3"])
     def test_resize_with_filter(self, test_image_png: bytes, filter_name: str) -> None:
         """Each filter type should produce correct output dimensions."""
-        df = pl.DataFrame({"img": [test_image_png]})
+        lf = pl.LazyFrame({"img": [test_image_png]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .resize(height=32, width=48, filter=filter_name)
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape == (32, 48, 3)
 
@@ -66,41 +66,41 @@ class TestResizeScale:
 
     def test_uniform_upscale(self, test_image_png: bytes) -> None:
         """scale=2.0 should double both dimensions."""
-        df = pl.DataFrame({"img": [test_image_png]})
+        lf = pl.LazyFrame({"img": [test_image_png]})
         pipe = Pipeline().source("image_bytes").resize_scale(scale=2.0)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape == (128, 128, 3)
 
     def test_uniform_downscale(self, test_image_png: bytes) -> None:
         """scale=0.5 should halve both dimensions."""
-        df = pl.DataFrame({"img": [test_image_png]})
+        lf = pl.LazyFrame({"img": [test_image_png]})
         pipe = Pipeline().source("image_bytes").resize_scale(scale=0.5)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape == (32, 32, 3)
 
     def test_asymmetric_scale(self, test_image_png: bytes) -> None:
         """scale_x and scale_y can differ."""
-        df = pl.DataFrame({"img": [test_image_png]})
+        lf = pl.LazyFrame({"img": [test_image_png]})
         pipe = Pipeline().source("image_bytes").resize_scale(scale_x=0.5, scale_y=2.0)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape == (128, 32, 3)
 
     def test_scale_1_is_identity(self, test_image_png: bytes) -> None:
         """scale=1.0 should produce identical dimensions."""
-        df = pl.DataFrame({"img": [test_image_png]})
+        lf = pl.LazyFrame({"img": [test_image_png]})
         pipe = Pipeline().source("image_bytes").resize_scale(scale=1.0)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape == (64, 64, 3)
 
     def test_very_small_scale(self, test_image_png: bytes) -> None:
         """Very small scale factor should produce a small image (≥ 1px)."""
-        df = pl.DataFrame({"img": [test_image_png]})
+        lf = pl.LazyFrame({"img": [test_image_png]})
         pipe = Pipeline().source("image_bytes").resize_scale(scale=0.05)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape[0] >= 1
         assert arr.shape[1] >= 1
@@ -119,9 +119,9 @@ class TestResizeAspectPreserving:
         """resize_to_height should set height, scale width proportionally."""
         img = np.zeros((100, 200, 3), dtype=np.uint8)
         png = encode_png(img)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
         pipe = Pipeline().source("image_bytes").resize_to_height(height=50)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape[0] == 50
         assert arr.shape[1] == 100  # 200 * (50/100)
@@ -130,9 +130,9 @@ class TestResizeAspectPreserving:
         """resize_to_width should set width, scale height proportionally."""
         img = np.zeros((100, 200, 3), dtype=np.uint8)
         png = encode_png(img)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
         pipe = Pipeline().source("image_bytes").resize_to_width(width=100)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape[1] == 100
         assert arr.shape[0] == 50  # 100 * (100/200)
@@ -141,9 +141,9 @@ class TestResizeAspectPreserving:
         """resize_max should constrain largest dimension."""
         img = np.zeros((100, 200, 3), dtype=np.uint8)
         png = encode_png(img)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
         pipe = Pipeline().source("image_bytes").resize_max(100)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert max(arr.shape[0], arr.shape[1]) == 100
         assert arr.shape == (50, 100, 3)
@@ -152,9 +152,9 @@ class TestResizeAspectPreserving:
         """resize_min should constrain smallest dimension."""
         img = np.zeros((100, 200, 3), dtype=np.uint8)
         png = encode_png(img)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
         pipe = Pipeline().source("image_bytes").resize_min(200)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert min(arr.shape[0], arr.shape[1]) == 200
         assert arr.shape == (200, 400, 3)
@@ -174,7 +174,7 @@ class TestResizeFilterQuality:
         rng = np.random.default_rng(42)
         img = rng.integers(0, 256, (64, 64, 3), dtype=np.uint8)
         png = encode_png(img)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe_nearest = (
             Pipeline()
@@ -187,8 +187,10 @@ class TestResizeFilterQuality:
             .resize(height=128, width=128, filter="bilinear")
         )
 
-        r1 = df.select(out=pl.col("img").cv.pipe(pipe_nearest).sink("tensor"))
-        r2 = df.select(out=pl.col("img").cv.pipe(pipe_bilinear).sink("tensor"))
+        r1 = lf.select(out=pl.col("img").cv.pipe(pipe_nearest).sink("tensor")).collect()
+        r2 = lf.select(
+            out=pl.col("img").cv.pipe(pipe_bilinear).sink("tensor")
+        ).collect()
 
         arr1 = numpy_from_struct(r1.row(0)[0])
         arr2 = numpy_from_struct(r2.row(0)[0])
@@ -231,12 +233,12 @@ class TestResizeChannelLimit:
     @pytest.mark.parametrize("op", sorted(RESIZES))
     def test_five_channels_are_refused_per_row(self, op: str) -> None:
         img = np.arange(4 * 5 * 5, dtype=np.uint8).reshape(4, 5, 5)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"x": [img.tolist()]}, schema={"x": pl.List(pl.List(pl.List(pl.UInt8)))}
         )
         pipe = self.RESIZES[op](Pipeline().source("list", dtype="u8"))
         with pytest.raises(pl.exceptions.ComputeError, match="at most 4 channels"):
-            df.with_columns(o=pl.col("x").cv.pipe(pipe).sink("tensor"))
+            lf.with_columns(o=pl.col("x").cv.pipe(pipe).sink("tensor")).collect()
 
     @pytest.mark.parametrize("flags", [OptFlags.all(), OptFlags.none()])
     def test_five_channels_are_refused_at_the_size_they_have(
@@ -245,10 +247,12 @@ class TestResizeChannelLimit:
         """A resize to the size its input has changes nothing, and the plan
         removes it only where it knows how many channels there are."""
         img = np.arange(4 * 5 * 5, dtype=np.uint8).reshape(4, 5, 5)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"x": [img.tolist()]}, schema={"x": pl.List(pl.List(pl.List(pl.UInt8)))}
         )
         pipe = Pipeline().source("list", dtype="u8").assert_shape(dims=[4, 5, None])
         same = pipe.resize(height=4, width=5)
         with pytest.raises(pl.exceptions.ComputeError, match="at most 4 channels"):
-            df.select(pl.col("x").cv.pipe(same).sink("tensor", opt_flags=flags))
+            lf.select(
+                pl.col("x").cv.pipe(same).sink("tensor", opt_flags=flags)
+            ).collect()

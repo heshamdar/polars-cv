@@ -77,17 +77,17 @@ def test_the_refusal_names_the_limit_and_the_variable(
     image_server, monkeypatch
 ) -> None:
     base, size = image_server
-    df = pl.DataFrame({"p": [base + "/sized"]})
+    lf = pl.LazyFrame({"p": [base + "/sized"]})
     read = pl.col("p").cv.read_bytes(allowed_roots=["*"])
     monkeypatch.setenv(VAR, "100")
     with pytest.raises(pl.exceptions.ComputeError) as excinfo:
-        df.select(b=read)
+        lf.select(b=read).collect()
     assert "100-byte limit" in str(excinfo.value)
     assert VAR in str(excinfo.value)
     # A limit that is not a byte count is an error, not the default.
     monkeypatch.setenv(VAR, "1GB")
     with pytest.raises(pl.exceptions.ComputeError, match=VAR):
-        df.select(b=read)
+        lf.select(b=read).collect()
 
 
 @plugin_required
@@ -100,14 +100,14 @@ def test_anonymous_is_a_bool_and_no_other_spelling(spelling) -> None:
     with pytest.raises(ValueError, match="anonymous"):
         normalize_cloud_options({"anonymous": spelling})
     # Past the Python coercion, the plugin refuses the same.
-    df = pl.DataFrame({"p": ["s3://bucket/key.png"]})
+    lf = pl.LazyFrame({"p": ["s3://bucket/key.png"]})
     with pytest.raises(pl.exceptions.ComputeError, match="anonymous"):
-        df.select(
+        lf.select(
             b=pl.col("p").cv.read_bytes(
                 cloud_options=CloudOptions(anonymous=spelling),  # type: ignore[arg-type]
                 allowed_roots=["*"],
             )
-        )
+        ).collect()
 
 
 def test_anonymous_text_is_read_case_insensitively() -> None:

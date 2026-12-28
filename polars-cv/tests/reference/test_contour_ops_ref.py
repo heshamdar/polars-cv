@@ -35,8 +35,8 @@ def _contour(points, holes=None) -> dict:
 
 def _eval(points, expr: pl.Expr, holes=None):
     """Evaluate a ``.contour`` expression on column ``c`` holding one contour."""
-    df = pl.DataFrame({"c": [_contour(points, holes)]}, schema={"c": CONTOUR_SCHEMA})
-    return df.select(expr).item()
+    lf = pl.LazyFrame({"c": [_contour(points, holes)]}, schema={"c": CONTOUR_SCHEMA})
+    return lf.select(expr).collect().item()
 
 
 def _xy(contour: dict) -> np.ndarray:
@@ -55,11 +55,11 @@ def _shoelace(contour: np.ndarray) -> float:
 
 
 def _contains(points, point: tuple[float, float]) -> bool:
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"c": [_contour(points)], "p": [{"x": point[0], "y": point[1]}]},
         schema={"c": CONTOUR_SCHEMA, "p": POINT_SCHEMA},
     )
-    return df.select(pl.col("c").contour.contains_point(pl.col("p"))).item()
+    return lf.select(pl.col("c").contour.contains_point(pl.col("p"))).collect().item()
 
 
 @plugin_required

@@ -70,8 +70,10 @@ class TestMultiPhaseWorkaround:
             .threshold(128)
         )
 
-        result = sample_df.with_columns(
-            thresholded=pl.col("image").cv.pipe(pipe).sink("tensor")
+        result = (
+            sample_df.lazy()
+            .with_columns(thresholded=pl.col("image").cv.pipe(pipe).sink("tensor"))
+            .collect()
         )
 
         arr = numpy_from_struct(result["thresholded"][0])
@@ -95,7 +97,11 @@ class TestMultiPhaseWorkaround:
             .extract_contours()
         )
 
-        result = sample_df.with_columns(contours=pl.col("image").cv.pipe(pipe).sink())
+        result = (
+            sample_df.lazy()
+            .with_columns(contours=pl.col("image").cv.pipe(pipe).sink())
+            .collect()
+        )
 
         # Should return a struct with contour data
         assert result["contours"] is not None
@@ -147,7 +153,7 @@ class TestMultiPhaseWorkaround:
             }
         )
 
-        result = df.with_columns(outputs=result_expr)
+        result = df.lazy().with_columns(outputs=result_expr).collect()
 
         # Verify all outputs present
         resized = numpy_from_struct(result["outputs"].struct.field("resized")[0])
@@ -185,7 +191,11 @@ class TestSeamlessPipeline:
             .extract_contours()
         )
 
-        result = sample_df.with_columns(contours=pl.col("image").cv.pipe(pipe).sink())
+        result = (
+            sample_df.lazy()
+            .with_columns(contours=pl.col("image").cv.pipe(pipe).sink())
+            .collect()
+        )
 
         # Verify output is not null and contains at least one contour.
         assert result["contours"] is not None
@@ -232,7 +242,7 @@ class TestSeamlessPipeline:
             }
         )
 
-        result = sample_df.with_columns(outputs=result_expr)
+        result = sample_df.lazy().with_columns(outputs=result_expr).collect()
 
         # Verify outputs
         resized = numpy_from_struct(result["outputs"].struct.field("resized")[0])
@@ -281,7 +291,7 @@ class TestSeamlessPipeline:
             }
         )
 
-        result = sample_df.with_columns(outputs=result_expr)
+        result = sample_df.lazy().with_columns(outputs=result_expr).collect()
 
         # Verify outputs have same dimensions
         resized = numpy_from_struct(result["outputs"].struct.field("resized")[0])
@@ -335,7 +345,7 @@ class TestSeamlessPipeline:
             }
         )
 
-        result = sample_df.with_columns(outputs=result_expr)
+        result = sample_df.lazy().with_columns(outputs=result_expr).collect()
 
         # Verify mixed-type outputs
         resized = numpy_from_struct(result["outputs"].struct.field("resized")[0])
@@ -377,7 +387,11 @@ class TestSeamlessPipeline:
             .area()
         )
 
-        result = sample_df.with_columns(area=pl.col("image").cv.pipe(pipe).sink())
+        result = (
+            sample_df.lazy()
+            .with_columns(area=pl.col("image").cv.pipe(pipe).sink())
+            .collect()
+        )
 
         # Vector domain: List(Float64), not Binary and not a bare scalar.
         assert result["area"].dtype == pl.List(pl.Float64)
@@ -403,8 +417,10 @@ class TestSeamlessPipeline:
             .rasterize(width=50, height=50)  # Contour → Buffer
         )
 
-        result = sample_df.with_columns(
-            mask=pl.col("image").cv.pipe(pipe).sink("tensor")
+        result = (
+            sample_df.lazy()
+            .with_columns(mask=pl.col("image").cv.pipe(pipe).sink("tensor"))
+            .collect()
         )
 
         # Should be NdArrayType over the struct (data, dtype, shape fields)
@@ -427,7 +443,11 @@ class TestSeamlessPipeline:
             .scale_contour(sx=0.5, sy=0.5)  # Contour → Contour
         )
 
-        result = sample_df.with_columns(contours=pl.col("image").cv.pipe(pipe).sink())
+        result = (
+            sample_df.lazy()
+            .with_columns(contours=pl.col("image").cv.pipe(pipe).sink())
+            .collect()
+        )
 
         # Output remains a contour list, and each entry is a contour struct.
         assert result["contours"].dtype.base_type() == pl.List
@@ -466,7 +486,7 @@ class TestMergePipeBranches:
             }
         )
 
-        df = sample_df.with_columns(outputs=expr)
+        df = sample_df.lazy().with_columns(outputs=expr).collect()
         # All three outputs should be present
         assert "gray" in df["outputs"].struct.fields
         assert "blurred" in df["outputs"].struct.fields
@@ -499,7 +519,7 @@ class TestMergePipeBranches:
             }
         )
 
-        df = sample_df.with_columns(outputs=expr)
+        df = sample_df.lazy().with_columns(outputs=expr).collect()
         assert "gray" in df["outputs"].struct.fields
         assert "blurred" in df["outputs"].struct.fields
 
@@ -516,9 +536,13 @@ class TestMergePipeBranches:
 
         # Execute both ways and compare
         direct_pipe = Pipeline().source("image_bytes").grayscale()
-        df = sample_df.with_columns(
-            merged=expr,
-            direct=pl.col("image").cv.pipe(direct_pipe).sink("tensor"),
+        df = (
+            sample_df.lazy()
+            .with_columns(
+                merged=expr,
+                direct=pl.col("image").cv.pipe(direct_pipe).sink("tensor"),
+            )
+            .collect()
         )
         assert set(df["merged"].struct.fields) == {"gray", "blurred"}
         assert df["merged"][0]["gray"] == df["direct"][0]
@@ -539,7 +563,7 @@ class TestMergePipeBranches:
             }
         )
 
-        df = sample_df.with_columns(outputs=expr)
+        df = sample_df.lazy().with_columns(outputs=expr).collect()
 
         small_arr = numpy_from_struct(df["outputs"].struct.field("small")[0])
         large_arr = numpy_from_struct(df["outputs"].struct.field("large")[0])
@@ -568,7 +592,7 @@ class TestRasterizeShapeReference:
     def test_single_output_pulls_shape_node_into_graph(self) -> None:
         # Sinking ONLY the mask: the referenced node must still be collected
         # and executed first (upstream wiring), even though it has no output.
-        df = pl.DataFrame({"image": [self._png(40, 30)]})
+        lf = pl.LazyFrame({"image": [self._png(40, 30)]})
         ref = pl.col("image").cv.pipe(
             Pipeline().source("image_bytes").resize(height=12, width=20)
         )
@@ -580,12 +604,14 @@ class TestRasterizeShapeReference:
             .extract_contours()
             .rasterize(shape=ref)
         )
-        out = df.with_columns(mask=pl.col("image").cv.pipe(mask_pipe).sink("tensor"))
+        out = lf.with_columns(
+            mask=pl.col("image").cv.pipe(mask_pipe).sink("tensor")
+        ).collect()
         assert numpy_from_struct(out["mask"][0]).shape == (12, 20, 1)
 
     def test_shape_reference_follows_per_row_dynamic_size(self) -> None:
         # The referenced node resizes per row; each row's mask must match.
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "image": [self._png(40, 30), self._png(40, 30)],
                 "h": [8, 16],
@@ -605,7 +631,9 @@ class TestRasterizeShapeReference:
             .extract_contours()
             .rasterize(shape=ref)
         )
-        out = df.with_columns(mask=pl.col("image").cv.pipe(mask_pipe).sink("tensor"))
+        out = lf.with_columns(
+            mask=pl.col("image").cv.pipe(mask_pipe).sink("tensor")
+        ).collect()
         assert numpy_from_struct(out["mask"][0]).shape == (8, 10, 1)
         assert numpy_from_struct(out["mask"][1]).shape == (16, 24, 1)
 

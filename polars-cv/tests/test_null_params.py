@@ -89,9 +89,9 @@ class TestDefaultRaises:
             .source("image_bytes")
             .resize(height=pl.col("h"), width=pl.col("h"))
         )
-        df = pl.DataFrame({"img": [_png(), _png()], "h": [4, None]})
+        lf = pl.LazyFrame({"img": [_png(), _png()], "h": [4, None]})
         with pytest.raises(pl.exceptions.ComputeError, match="has a null value"):
-            df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
     def test_error_names_the_column_and_row(self) -> None:
         pipe = (
@@ -99,9 +99,9 @@ class TestDefaultRaises:
             .source("image_bytes")
             .resize(height=pl.col("target_h"), width=pl.col("target_h"))
         )
-        df = pl.DataFrame({"img": [_png()] * 3, "target_h": [4, 4, None]})
+        lf = pl.LazyFrame({"img": [_png()] * 3, "target_h": [4, 4, None]})
         with pytest.raises(pl.exceptions.ComputeError) as excinfo:
-            df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         message = str(excinfo.value)
         assert "target_h" in message
         assert_names_row(message, 2, 3)
@@ -116,8 +116,8 @@ class TestOnNullParamNull:
             .resize(height=pl.col("h"), width=pl.col("h"))
             .on_null_param("null")
         )
-        df = pl.DataFrame({"img": [_png()] * 3, "h": [4, None, 16]})
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [_png()] * 3, "h": [4, None, 16]})
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         assert list(numpy_from_struct(out["out"][0]).shape) == [4, 4, 3]
         assert out["out"][1] is None
@@ -133,11 +133,18 @@ class TestOnNullParamNull:
             .on_null_param("null")
         )
         df = pl.DataFrame({"img": [_png(), _png()], "h": [4, None]})
-        dynamic = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        dynamic = (
+            df.lazy()
+            .with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            .collect()
+        )
 
         literal = Pipeline().source("image_bytes").resize(height=4, width=4)
-        expected = df.head(1).with_columns(
-            out=pl.col("img").cv.pipe(literal).sink("tensor")
+        expected = (
+            df.head(1)
+            .lazy()
+            .with_columns(out=pl.col("img").cv.pipe(literal).sink("tensor"))
+            .collect()
         )
         np.testing.assert_array_equal(
             numpy_from_struct(dynamic["out"][0]), numpy_from_struct(expected["out"][0])
@@ -150,11 +157,11 @@ class TestOnNullParamNull:
             .resize(height=4, width=4, filter=pl.col("f"))
             .on_null_param("null")
         )
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"img": [_png(), _png()], "f": ["nearest", None]},
             schema={"img": pl.Binary, "f": pl.String},
         )
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
 
@@ -166,11 +173,11 @@ class TestOnNullParamNull:
             .convolve2d(kernel=kernel, normalize=pl.col("norm"))
             .on_null_param("null")
         )
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"img": [_png(), _png()], "norm": [True, None]},
             schema={"img": pl.Binary, "norm": pl.Boolean},
         )
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
 
@@ -185,8 +192,8 @@ class TestOnNullParamNull:
             )
             .on_null_param("null")
         )
-        df = pl.DataFrame({"img": [_png(), _png()], "center": [1.0, None]})
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [_png(), _png()], "center": [1.0, None]})
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
 
@@ -199,11 +206,11 @@ class TestOnNullParamNull:
             .resize(height=pl.col("h").max(), width=pl.col("h").max())
             .on_null_param("null")
         )
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"img": [_png()] * 3, "h": [None, None, None]},
             schema={"img": pl.Binary, "h": pl.Int64},
         )
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         assert out["out"].ext.storage().struct.field("data").null_count() == 3
 
     def test_streaming_engine(self) -> None:
@@ -257,8 +264,8 @@ class TestScopedToTheAffectedOutput:
         ).alias("resized")
         expr = resized.sink({"base": "tensor", "resized": "tensor"})
 
-        df = pl.DataFrame({"img": [_png(), _png()], "h": [4, None]})
-        out = df.with_columns(outs=expr)
+        lf = pl.LazyFrame({"img": [_png(), _png()], "h": [4, None]})
+        out = lf.with_columns(outs=expr).collect()
 
         base_field = out["outs"].struct.field("base")
         resized_field = out["outs"].struct.field("resized")
@@ -273,9 +280,9 @@ class TestScopedToTheAffectedOutput:
 class TestIndependentOfOnError:
     def test_does_not_mask_a_decode_error(self) -> None:
         pipe = Pipeline().source("image_bytes").grayscale().on_null_param("null")
-        df = pl.DataFrame({"img": [_png(), _corrupt_png()]})
+        lf = pl.LazyFrame({"img": [_png(), _corrupt_png()]})
         with pytest.raises(pl.exceptions.ComputeError, match="Decode error"):
-            df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
     def test_null_param_records_no_error_message(self) -> None:
         # A null parameter is not an error, so `null_with_message` leaves
@@ -287,8 +294,8 @@ class TestIndependentOfOnError:
             .on_null_param("null")
             .on_error("null_with_message")
         )
-        df = pl.DataFrame({"img": [_png(), _png()], "h": [4, None]})
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [_png(), _png()], "h": [4, None]})
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         assert out["out"].struct.field("_error")[1] is None
         assert out["out"].struct.field("_output")[1] is None
@@ -303,9 +310,9 @@ class TestIndependentOfOnError:
             .resize(height=pl.col("h"), width=pl.col("h"))
             .on_null_param("null")
         )
-        df = pl.DataFrame({"img": [_png(), _png()], "h": [4, -1]})
+        lf = pl.LazyFrame({"img": [_png(), _png()], "h": [4, -1]})
         with pytest.raises(pl.exceptions.ComputeError):
-            df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
     def test_does_not_swallow_a_wrong_dtype_param(self) -> None:
         # A String column routed into a numeric parameter is a user error, not
@@ -319,12 +326,12 @@ class TestIndependentOfOnError:
             .resize(height=pl.col("h"), width=pl.col("h"))
             .on_null_param("null")
         )
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"img": [_png(), _png()], "h": [None, "4"]},
             schema={"img": pl.Binary, "h": pl.String},
         )
         with pytest.raises(pl.exceptions.ComputeError):
-            df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
     def test_on_error_null_still_covers_null_params(self) -> None:
         # Pre-existing behaviour: `on_error("null")` catches the null-parameter
@@ -335,8 +342,8 @@ class TestIndependentOfOnError:
             .resize(height=pl.col("h"), width=pl.col("h"))
             .on_error("null")
         )
-        df = pl.DataFrame({"img": [_png(), _png()], "h": [4, None]})
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [_png(), _png()], "h": [4, None]})
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
 
@@ -378,8 +385,8 @@ class TestComposition:
             .on_null_param("null")
             .sink("tensor")
         )
-        df = pl.DataFrame({"img": [_png(), _png()], "h": [4, None]})
-        out = df.with_columns(out=expr)
+        lf = pl.LazyFrame({"img": [_png(), _png()], "h": [4, None]})
+        out = lf.with_columns(out=expr).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
 
@@ -393,8 +400,8 @@ class TestFallbackIdiom:
             .source("image_bytes")
             .resize(height=pl.col("h").fill_null(4), width=pl.col("h").fill_null(4))
         )
-        df = pl.DataFrame({"img": [_png(), _png()], "h": [16, None]})
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [_png(), _png()], "h": [16, None]})
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         assert list(numpy_from_struct(out["out"][0]).shape) == [16, 16, 3]
         assert list(numpy_from_struct(out["out"][1]).shape) == [4, 4, 3]
 
@@ -404,15 +411,19 @@ class TestGeometryNamespaces:
     """The `.contour` / `.point` / `.bbox` accessors carry the same policy."""
 
     def test_contour_default_raises(self) -> None:
-        df = pl.DataFrame({"c": [SQUARE, SQUARE], "w": [100.0, None]})
+        lf = pl.LazyFrame({"c": [SQUARE, SQUARE], "w": [100.0, None]})
         with pytest.raises(Exception, match="null"):
-            df.with_columns(n=pl.col("c").contour.normalize(pl.col("w"), 100))
+            lf.with_columns(n=pl.col("c").contour.normalize(pl.col("w"), 100)).collect()
 
     def test_contour_on_null_nulls_the_row(self) -> None:
-        df = pl.DataFrame({"c": [SQUARE, SQUARE], "w": [100.0, None]})
-        out = df.with_columns(
-            n=pl.col("c").contour.on_null("null").normalize(pl.col("w"), 100)
-        )["n"].to_list()
+        lf = pl.LazyFrame({"c": [SQUARE, SQUARE], "w": [100.0, None]})
+        out = (
+            lf.with_columns(
+                n=pl.col("c").contour.on_null("null").normalize(pl.col("w"), 100)
+            )
+            .collect()["n"]
+            .to_list()
+        )
         assert out[0] is not None
         assert out[1] is None
 
@@ -420,28 +431,36 @@ class TestGeometryNamespaces:
         # A null row is a null point. The policy must produce exactly what a
         # null *input* point already produces — not some third shape.
         point = {"x": 10.0, "y": 10.0}
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"p": [point, point, None], "dx": [5.0, None, 5.0]},
             schema={
                 "p": pl.Struct({"x": pl.Float64, "y": pl.Float64}),
                 "dx": pl.Float64,
             },
         )
-        out = df.with_columns(
-            t=pl.col("p").point.on_null("null").translate(pl.col("dx"), 0.0)
-        )["t"].to_list()
+        out = (
+            lf.with_columns(
+                t=pl.col("p").point.on_null("null").translate(pl.col("dx"), 0.0)
+            )
+            .collect()["t"]
+            .to_list()
+        )
         assert out[0]["x"] == 15.0
         # [1] null parameter, [2] null input — identical results.
         assert out[1] is None and out[2] is None
 
     def test_bbox_on_null_nulls_the_row(self) -> None:
         box = [{"x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0}]
-        df = pl.DataFrame({"p": [box, box], "g": [box, box], "thr": [0.5, None]})
-        out = df.with_columns(
-            m=pl.col("p")
-            .bbox.on_null("null")
-            .correspond(pl.col("g"), threshold=pl.col("thr"))
-        )["m"].to_list()
+        lf = pl.LazyFrame({"p": [box, box], "g": [box, box], "thr": [0.5, None]})
+        out = (
+            lf.with_columns(
+                m=pl.col("p")
+                .bbox.on_null("null")
+                .correspond(pl.col("g"), threshold=pl.col("thr"))
+            )
+            .collect()["m"]
+            .to_list()
+        )
         assert out[0] is not None
         assert out[1] is None
 
@@ -470,11 +489,11 @@ class TestNullOperandPropagation:
         right = pl.col("b").cv.pipe(Pipeline().source("image_bytes"))
         expr = left.add(right).sink("tensor")
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [_png(), _png()], "b": [_png(), None]},
             schema={"a": pl.Binary, "b": pl.Binary},
         )
-        out = df.with_columns(out=expr)
+        out = lf.with_columns(out=expr).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
 
@@ -490,10 +509,10 @@ class TestNullOperandPropagation:
         )
         expr = left.pipe(Pipeline().resize(height=8, width=8)).add(right).sink("tensor")
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [_png(), _png()], "b": [_png(), _png()], "h": [8, None]}
         )
-        out = df.with_columns(out=expr)
+        out = lf.with_columns(out=expr).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
 
@@ -502,11 +521,11 @@ class TestNullOperandPropagation:
         mask = pl.col("b").cv.pipe(Pipeline().source("image_bytes").grayscale())
         expr = img.apply_mask(mask).sink("tensor")
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [_png(), _png()], "b": [_png(), None]},
             schema={"a": pl.Binary, "b": pl.Binary},
         )
-        out = df.with_columns(out=expr)
+        out = lf.with_columns(out=expr).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
 
@@ -519,11 +538,11 @@ class TestNullOperandPropagation:
         c = pl.col("c").cv.pipe(base.channel_select(index=2))
         expr = a.channel_merge(b, c).sink("tensor")
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [_png()] * 2, "b": [_png(), None], "c": [_png()] * 2},
             schema={"a": pl.Binary, "b": pl.Binary, "c": pl.Binary},
         )
-        out = df.with_columns(out=expr)
+        out = lf.with_columns(out=expr).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
 
@@ -548,8 +567,8 @@ class TestNullOperandPropagation:
             .sink({"left": "tensor", "right": "tensor", "other": "tensor"})
         )
 
-        df = pl.DataFrame({"a": [_png()] * 2, "b": [_png()] * 2, "h": [8, None]})
-        out = df.with_columns(outs=expr)
+        lf = pl.LazyFrame({"a": [_png()] * 2, "b": [_png()] * 2, "h": [8, None]})
+        out = lf.with_columns(outs=expr).collect()
         for alias in ("left", "right"):
             field = out["outs"].struct.field(alias)
             assert field[0]["data"] is not None
@@ -578,11 +597,11 @@ class TestContourSourceShapeReference:
         img = pl.col("img").cv.pipe(Pipeline().source("image_bytes"))
         mask = pl.col("cnt").cv.pipe(Pipeline().source("contour").rasterize(shape=img))
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"img": [_png(), None], "cnt": [SQUARE, SQUARE]},
             schema={"img": pl.Binary, "cnt": None},
         )
-        out = df.with_columns(out=mask.sink("tensor"))
+        out = lf.with_columns(out=mask.sink("tensor")).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
 
@@ -597,10 +616,10 @@ class TestContourSourceShapeReference:
             Pipeline().source("contour").rasterize(shape=img).on_null_param("null")
         )
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"img": [_png(), _png()], "cnt": [SQUARE, SQUARE], "h": [8, None]}
         )
-        out = df.with_columns(out=mask.sink("tensor"))
+        out = lf.with_columns(out=mask.sink("tensor")).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
 
@@ -609,11 +628,11 @@ class TestContourSourceShapeReference:
         mask = pl.col("cnt").cv.pipe(Pipeline().source("contour").rasterize(shape=img))
         expr = img.apply_mask(mask).sink("tensor")
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"img": [_png(), None], "cnt": [SQUARE, SQUARE]},
             schema={"img": pl.Binary, "cnt": None},
         )
-        out = df.with_columns(out=expr)
+        out = lf.with_columns(out=expr).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
 
@@ -629,10 +648,10 @@ class TestContourSourceShapeReference:
         )
         expr = img.apply_mask(mask).sink("tensor")
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"img": [_png(), _png()], "cnt": [SQUARE, SQUARE], "h": [8, None]}
         )
-        out = df.with_columns(out=expr)
+        out = lf.with_columns(out=expr).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
 
@@ -652,11 +671,11 @@ class TestSourceAndSinkParamSites:
         )
         expr = img.apply_mask(mask).sink("tensor")
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"img": [_png()] * 2, "cnt": [SQUARE, SQUARE], "fill": [255, None]},
             schema={"img": pl.Binary, "cnt": None, "fill": pl.Int64},
         )
-        out = df.with_columns(out=expr)
+        out = lf.with_columns(out=expr).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
 
@@ -668,7 +687,7 @@ class TestSourceAndSinkParamSites:
             Pipeline().source("contour").rasterize(shape=img, fill_value=pl.col("fill"))
         )
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"img": [_png()], "cnt": [SQUARE], "fill": [300]},
             schema={"img": pl.Binary, "cnt": None, "fill": pl.Int64},
         )
@@ -676,7 +695,7 @@ class TestSourceAndSinkParamSites:
             pl.exceptions.ComputeError,
             match=r"'fill': 300 is out of range for u8",
         ):
-            df.with_columns(out=mask.sink("tensor"))
+            lf.with_columns(out=mask.sink("tensor")).collect()
 
     def test_null_rasterize_style_on_a_shape_reference(self) -> None:
         img = pl.col("img").cv.pipe(Pipeline().source("image_bytes"))
@@ -693,11 +712,11 @@ class TestSourceAndSinkParamSites:
             .sink("tensor")
         )
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"img": [_png()] * 2, "cnt": [SQUARE, SQUARE], "fill": [255, None]},
             schema={"img": pl.Binary, "cnt": None, "fill": pl.Int64},
         )
-        out = df.with_columns(out=expr)
+        out = lf.with_columns(out=expr).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
 

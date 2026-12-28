@@ -86,7 +86,7 @@ class TestMultiOutputSink:
             Pipeline().source("image_bytes").resize(height=50, width=50)
         )
 
-        result = test_df.with_columns(output=base.sink("tensor"))
+        result = test_df.lazy().with_columns(output=base.sink("tensor")).collect()
         # Tensor sink returns NdArrayType over a struct with data, dtype, shape fields
         assert isinstance(result["output"].dtype, polars_cv.NdArrayType), (
             f"Expected NdArrayType for tensor sink, got {result['output'].dtype}"
@@ -104,7 +104,7 @@ class TestMultiOutputSink:
         gray = base.pipe(Pipeline().grayscale()).alias("gray")
 
         result = gray.sink({"resized": "tensor", "gray": "tensor"})
-        df_result = test_df.with_columns(output=result)
+        df_result = test_df.lazy().with_columns(output=result).collect()
 
         assert df_result["output"].dtype == pl.Struct
         fields = df_result["output"].struct.fields
@@ -138,7 +138,7 @@ class TestMultiOutputSink:
                 "thresh": "tensor",
             }
         )
-        df_result = test_df.with_columns(output=result)
+        df_result = test_df.lazy().with_columns(output=result).collect()
 
         fields = df_result["output"].struct.fields
         assert len(fields) == 3
@@ -175,7 +175,7 @@ class TestMultiOutputFormats:
                 "png_out": "png",
             }
         )
-        df_result = test_df.with_columns(output=result)
+        df_result = test_df.lazy().with_columns(output=result).collect()
 
         fields = df_result["output"].struct.fields
         assert "numpy_out" in fields
@@ -200,19 +200,27 @@ class TestPerOutputSinkParams:
 
     def test_each_output_gets_its_own_params(self, test_df: pl.DataFrame) -> None:
         merged = self._branches()
-        out = test_df.select(
-            o=merged.sink(
-                {
-                    "x": Sink.array(shape=[8, 8, 3]),
-                    "thumb": Sink.jpeg(quality=5),
-                }
+        out = (
+            test_df.lazy()
+            .select(
+                o=merged.sink(
+                    {
+                        "x": Sink.array(shape=[8, 8, 3]),
+                        "thumb": Sink.jpeg(quality=5),
+                    }
+                )
             )
-        ).unnest("o")
+            .collect()
+            .unnest("o")
+        )
         assert out.schema["x"] == pl.Array(pl.UInt8, (8, 8, 3))
         low = out["thumb"][0]
-        high = test_df.select(
-            o=merged.sink({"x": "png", "thumb": Sink.jpeg(quality=95)})
-        ).unnest("o")["thumb"][0]
+        high = (
+            test_df.lazy()
+            .select(o=merged.sink({"x": "png", "thumb": Sink.jpeg(quality=95)}))
+            .collect()
+            .unnest("o")["thumb"][0]
+        )
         assert low[:2] == b"\xff\xd8"
         # The quality reached the encoder: a lower quality is a smaller file.
         assert len(low) < len(high)
@@ -276,7 +284,7 @@ class TestBranchingPipelines:
                 "blur": "tensor",
             }
         )
-        df_result = test_df.with_columns(output=result)
+        df_result = test_df.lazy().with_columns(output=result).collect()
 
         fields = df_result["output"].struct.fields
         assert "base" in fields
@@ -304,7 +312,7 @@ class TestBranchingPipelines:
                 "blur": "tensor",
             }
         )
-        df_result = test_df.with_columns(output=result)
+        df_result = test_df.lazy().with_columns(output=result).collect()
 
         base_arr = numpy_from_struct(df_result["output"].struct.field("base")[0])
         gray_arr = numpy_from_struct(df_result["output"].struct.field("gray")[0])
@@ -327,7 +335,7 @@ class TestPipeMethod:
         # No source = continuation
         gray = base.pipe(Pipeline().grayscale())
 
-        result = test_df.with_columns(output=gray.sink("tensor"))
+        result = test_df.lazy().with_columns(output=gray.sink("tensor")).collect()
         arr = numpy_from_struct(result["output"][0])
 
         # Should be grayscale (1 channel)
@@ -342,7 +350,7 @@ class TestPipeMethod:
         # With source = new root (ignores base's operations)
         new_root = base.pipe(Pipeline().source("image_bytes").grayscale())
 
-        result = test_df.with_columns(output=new_root.sink("tensor"))
+        result = test_df.lazy().with_columns(output=new_root.sink("tensor")).collect()
         arr = numpy_from_struct(result["output"][0])
 
         # Should be grayscale of original (100x100), not resized
@@ -359,7 +367,9 @@ class TestPipeMethod:
             .pipe(Pipeline().threshold(128))
         )
 
-        result = test_df.with_columns(output=result_expr.sink("tensor"))
+        result = (
+            test_df.lazy().with_columns(output=result_expr.sink("tensor")).collect()
+        )
         arr = numpy_from_struct(result["output"][0])
 
         assert arr.shape == (50, 50, 1)

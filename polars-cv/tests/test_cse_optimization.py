@@ -146,7 +146,7 @@ class TestCSEBasic:
             }
         )
 
-        result = sample_df.with_columns(outputs=result_expr)
+        result = sample_df.lazy().with_columns(outputs=result_expr).collect()
 
         # Both outputs should be present and valid
         gray_arr = numpy_from_struct(result["outputs"].struct.field("gray")[0])
@@ -173,7 +173,7 @@ class TestCSEBasic:
             }
         )
 
-        result = sample_df.with_columns(outputs=result_expr)
+        result = sample_df.lazy().with_columns(outputs=result_expr).collect()
 
         small = numpy_from_struct(result["outputs"].struct.field("small")[0])
         large = numpy_from_struct(result["outputs"].struct.field("large")[0])
@@ -212,7 +212,7 @@ class TestCSEBasic:
             }
         )
 
-        result = sample_df.with_columns(outputs=result_expr)
+        result = sample_df.lazy().with_columns(outputs=result_expr).collect()
 
         thresh_arr = numpy_from_struct(result["outputs"].struct.field("thresh")[0])
         blur_arr = numpy_from_struct(result["outputs"].struct.field("blur")[0])
@@ -265,7 +265,7 @@ class TestCSEMultiplePipelines:
             }
         )
 
-        result = sample_df.with_columns(outputs=result_expr)
+        result = sample_df.lazy().with_columns(outputs=result_expr).collect()
 
         low = numpy_from_struct(result["outputs"].struct.field("low")[0])
         mid = numpy_from_struct(result["outputs"].struct.field("mid")[0])
@@ -287,8 +287,10 @@ class TestCSEEdgeCases:
         """Single pipeline should work without any optimization."""
         pipe = Pipeline().source("image_bytes").resize(width=50, height=50).grayscale()
 
-        result = sample_df.with_columns(
-            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        result = (
+            sample_df.lazy()
+            .with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+            .collect()
         )
 
         arr = numpy_from_struct(result["output"][0])
@@ -309,7 +311,7 @@ class TestCSEEdgeCases:
             }
         )
 
-        result = sample_df.with_columns(outputs=result_expr)
+        result = sample_df.lazy().with_columns(outputs=result_expr).collect()
 
         a = numpy_from_struct(result["outputs"].struct.field("a")[0])
         b = numpy_from_struct(result["outputs"].struct.field("b")[0])
@@ -332,7 +334,7 @@ class TestCSEEdgeCases:
             }
         )
 
-        result = sample_df.with_columns(outputs=result_expr)
+        result = sample_df.lazy().with_columns(outputs=result_expr).collect()
 
         gray = numpy_from_struct(result["outputs"].struct.field("gray")[0])
         resized = numpy_from_struct(result["outputs"].struct.field("resized")[0])
@@ -366,7 +368,7 @@ class TestCSEEdgeCases:
             }
         )
 
-        result = sample_df.with_columns(outputs=result_expr)
+        result = sample_df.lazy().with_columns(outputs=result_expr).collect()
 
         # Aliases should be preserved in output
         assert "preprocessed" in result["outputs"].struct.fields
@@ -528,8 +530,8 @@ class TestFullCSEIsByteIdentical:
         cut = r.channel_merge(g, b, alpha).alias("cut")
         expr = cut.merge_pipe(outline.area().alias("area"), photo.alias("photo"))
         fmt = {"cut": "png", "area": None, "photo": "tensor"}
-        on = df.select(o=expr.sink(fmt, opt_flags=True)).unnest("o")
-        off = df.select(o=expr.sink(fmt, opt_flags=False)).unnest("o")
+        on = df.lazy().select(o=expr.sink(fmt, opt_flags=True)).collect().unnest("o")
+        off = df.lazy().select(o=expr.sink(fmt, opt_flags=False)).collect().unnest("o")
         assert on["cut"].item() == off["cut"].item()
         assert on["area"].to_list() == off["area"].to_list()
         np.testing.assert_array_equal(

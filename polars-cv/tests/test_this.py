@@ -29,7 +29,12 @@ def _column(*arrays: np.ndarray) -> pl.DataFrame:
 
 
 def _run(pipe: Pipeline, *arrays: np.ndarray) -> list[np.ndarray]:
-    out = _column(*arrays).select(pl.col("a").cv.pipe(pipe).sink("tensor"))
+    out = (
+        _column(*arrays)
+        .lazy()
+        .select(pl.col("a").cv.pipe(pipe).sink("tensor"))
+        .collect()
+    )
     return [numpy_from_struct(v) for v in out["a"]]
 
 
@@ -113,7 +118,7 @@ class TestPerRow:
             "holes": [],
             "is_closed": True,
         }
-        frame = pl.DataFrame(
+        frame = pl.LazyFrame(
             {"c": [[square]]}, schema_overrides={"c": CONTOUR_SET_SCHEMA}
         )
         pipe = (
@@ -122,7 +127,7 @@ class TestPerRow:
             .rasterize(width=10, height=8)
             .crop(height=this.height // 2, width=this.width - 1)
         )
-        out = frame.select(pl.col("c").cv.pipe(pipe).sink("tensor"))
+        out = frame.select(pl.col("c").cv.pipe(pipe).sink("tensor")).collect()
         assert numpy_from_struct(out.item()).shape[:2] == (4, 9)
 
     def test_an_integer_parameter_rounds_to_nearest(self) -> None:
@@ -144,20 +149,28 @@ class TestPerRow:
     def test_it_works_on_a_lazy_expression_and_beside_a_column(self) -> None:
         frame = _column(_img(10, 10)).with_columns(t=pl.lit(2))
         img = pl.col("a").cv.pipe(Pipeline().source("list"))
-        out = frame.select(
-            img.crop(top=pl.col("t"), height=this.height - 4).sink("tensor").alias("a")
+        out = (
+            frame.lazy()
+            .select(
+                img.crop(top=pl.col("t"), height=this.height - 4)
+                .sink("tensor")
+                .alias("a")
+            )
+            .collect()
         )
         assert numpy_from_struct(out["a"][0]).shape == (6, 10)
 
     def test_background_divide_scales_with_the_image(self) -> None:
         a = _img(20, 30).astype(np.float32)
-        frame = pl.DataFrame(
+        frame = pl.LazyFrame(
             {"a": pl.Series("a", [a.tolist()], dtype=pl.List(pl.List(pl.Float32)))}
         )
         img = pl.col("a").cv.pipe(Pipeline().source("list"))
         got, want = (
             numpy_from_struct(
-                frame.select(img.background_divide(sigma).sink("tensor"))["a"][0]
+                frame.select(img.background_divide(sigma).sink("tensor")).collect()[
+                    "a"
+                ][0]
             )
             for sigma in (this.height / 4, 5.0)
         )
@@ -184,7 +197,7 @@ class TestPerRow:
             .crop(height=this.height // 2, width=this.width - 4)
         )
         frame = _column(_img(10, 8))
-        out = frame.select(pl.col("a").cv.pipe(pipe).sink("array"))
+        out = frame.lazy().select(pl.col("a").cv.pipe(pipe).sink("array")).collect()
         assert out.schema["a"] == pl.Array(pl.UInt8, (5, 4))
 
 

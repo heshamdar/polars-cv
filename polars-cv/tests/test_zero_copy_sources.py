@@ -66,7 +66,11 @@ class TestDtypeAutoInference:
         # Pipeline without explicit dtype
         pipeline = Pipeline().source("list")
 
-        result = df.with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+        result = (
+            df.lazy()
+            .with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+            .collect()
+        )
 
         assert result["out"].dtype == pl.List(pl.List(pl.UInt8))
         assert result["out"][0].to_list() == [[1, 2, 3], [4, 5, 6]]
@@ -78,7 +82,11 @@ class TestDtypeAutoInference:
 
         pipeline = Pipeline().source("list")
 
-        result = df.with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+        result = (
+            df.lazy()
+            .with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+            .collect()
+        )
 
         assert result["out"].dtype == pl.List(pl.List(pl.Float32))
 
@@ -89,7 +97,11 @@ class TestDtypeAutoInference:
 
         pipeline = Pipeline().source("list")
 
-        result = df.with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+        result = (
+            df.lazy()
+            .with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+            .collect()
+        )
 
         assert result["out"].dtype == pl.List(pl.Int32)
         assert result["out"][0].to_list() == [1, 2, 3, 4, 5]
@@ -102,7 +114,11 @@ class TestDtypeAutoInference:
 
         pipeline = Pipeline().source("array")
 
-        result = df.with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+        result = (
+            df.lazy()
+            .with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+            .collect()
+        )
 
         assert result["out"].dtype == pl.List(pl.UInt8)
         assert result["out"][0].to_list() == [1, 2, 3, 4]
@@ -116,7 +132,11 @@ class TestDtypeAutoInference:
         # Explicit dtype overrides column type
         pipeline = Pipeline().source("list", dtype="f32")
 
-        result = df.with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+        result = (
+            df.lazy()
+            .with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+            .collect()
+        )
 
         # Data is cast to f32
         assert result["out"].dtype == pl.List(pl.Float32)
@@ -132,13 +152,15 @@ class TestNullHandling:
 
     def test_null_row_in_binary_source(self, simple_grayscale_bytes: bytes) -> None:
         """Null rows in binary source should produce null outputs."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"img": [simple_grayscale_bytes, None, simple_grayscale_bytes]}
         )
 
         pipeline = Pipeline().source("image_bytes")
 
-        result = df.with_columns(out=pl.col("img").cv.pipe(pipeline).sink("blob"))
+        result = lf.with_columns(
+            out=pl.col("img").cv.pipe(pipeline).sink("blob")
+        ).collect()
 
         assert result["out"][0] is not None
         assert result["out"][1] is None
@@ -151,7 +173,11 @@ class TestNullHandling:
 
         pipeline = Pipeline().source("list")
 
-        result = df.with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+        result = (
+            df.lazy()
+            .with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+            .collect()
+        )
 
         assert result["out"][0] is not None
         assert result["out"][1] is None
@@ -173,7 +199,11 @@ class TestContiguityValidation:
 
         pipeline = Pipeline().source("array", require_contiguous=True)
 
-        result = df.with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+        result = (
+            df.lazy()
+            .with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+            .collect()
+        )
 
         assert result["out"][0].to_list() == [1, 2, 3, 4]
 
@@ -186,7 +216,11 @@ class TestContiguityValidation:
         # Should work with require_contiguous=False (default)
         pipeline = Pipeline().source("list", require_contiguous=False)
 
-        result = df.with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+        result = (
+            df.lazy()
+            .with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+            .collect()
+        )
 
         assert result["out"][0].to_list() == [[1, 2, 3], [4, 5, 6]]
 
@@ -205,7 +239,11 @@ class TestShapeInference:
 
         pipeline = Pipeline().source("list")
 
-        result = df.with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+        result = (
+            df.lazy()
+            .with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+            .collect()
+        )
 
         assert result["out"].dtype == pl.List(pl.UInt8)
         assert len(result["out"][0]) == 5
@@ -217,7 +255,11 @@ class TestShapeInference:
 
         pipeline = Pipeline().source("list")
 
-        result = df.with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+        result = (
+            df.lazy()
+            .with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+            .collect()
+        )
 
         assert result["out"].dtype == pl.List(pl.List(pl.UInt8))
         assert result["out"][0].to_list() == [[1, 2, 3], [4, 5, 6]]
@@ -235,7 +277,11 @@ class TestShapeInference:
 
         pipeline = Pipeline().source("list")
 
-        result = df.with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+        result = (
+            df.lazy()
+            .with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+            .collect()
+        )
 
         assert result["out"].dtype == pl.List(pl.List(pl.List(pl.UInt8)))
 
@@ -245,7 +291,11 @@ class TestShapeInference:
 
         pipeline = Pipeline().source("array")
 
-        result = df.with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+        result = (
+            df.lazy()
+            .with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+            .collect()
+        )
 
         assert result["out"].dtype == pl.List(pl.UInt8)
         assert result["out"][0].to_list() == [1, 2, 3, 4]
@@ -267,15 +317,19 @@ class TestRoundTrip:
         buf = BytesIO()
         pil_img.save(buf, format="PNG")
 
-        df = pl.DataFrame({"img": [buf.getvalue()]})
+        lf = pl.LazyFrame({"img": [buf.getvalue()]})
 
         # Image -> blob -> blob -> numpy (to verify)
         to_blob = Pipeline().source("image_bytes")
         from_blob = Pipeline().source("blob", dtype="u8")
 
-        blob_df = df.with_columns(blob=pl.col("img").cv.pipe(to_blob).sink("blob"))
-        result = blob_df.with_columns(
-            arr=pl.col("blob").cv.pipe(from_blob).sink("tensor")
+        blob_df = lf.with_columns(
+            blob=pl.col("img").cv.pipe(to_blob).sink("blob")
+        ).collect()
+        result = (
+            blob_df.lazy()
+            .with_columns(arr=pl.col("blob").cv.pipe(from_blob).sink("tensor"))
+            .collect()
         )
 
         arr = numpy_from_struct(result["arr"][0])
@@ -290,7 +344,11 @@ class TestRoundTrip:
         # List -> list -> verify
         pipeline = Pipeline().source("list")
 
-        result = df.with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+        result = (
+            df.lazy()
+            .with_columns(out=pl.col("arr").cv.pipe(pipeline).sink("list"))
+            .collect()
+        )
 
         assert result["out"][0].to_list() == [[1, 2, 3], [4, 5, 6]]
 
@@ -311,11 +369,13 @@ class TestPerformanceBasics:
         buf = BytesIO()
         pil_img.save(buf, format="PNG")
 
-        df = pl.DataFrame({"img": [buf.getvalue()]})
+        lf = pl.LazyFrame({"img": [buf.getvalue()]})
 
         pipeline = Pipeline().source("image_bytes").resize(height=50, width=50)
 
-        result = df.with_columns(out=pl.col("img").cv.pipe(pipeline).sink("blob"))
+        result = lf.with_columns(
+            out=pl.col("img").cv.pipe(pipeline).sink("blob")
+        ).collect()
 
         assert result["out"][0] is not None
 
@@ -330,11 +390,13 @@ class TestPerformanceBasics:
 
         # 20 rows with 20% nulls
         data = [img_bytes if i % 5 != 0 else None for i in range(20)]
-        df = pl.DataFrame({"img": data})
+        lf = pl.LazyFrame({"img": data})
 
         pipeline = Pipeline().source("image_bytes")
 
-        result = df.with_columns(out=pl.col("img").cv.pipe(pipeline).sink("blob"))
+        result = lf.with_columns(
+            out=pl.col("img").cv.pipe(pipeline).sink("blob")
+        ).collect()
 
         # Verify null pattern is preserved
         for i in range(20):
@@ -369,7 +431,7 @@ class TestFullZeroCopyPipeline:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"data": [img_bytes]})
+        lf = pl.LazyFrame({"data": [img_bytes]})
 
         # Pipeline with strided ops
         # flip: View op (zero-copy, creates strided view)
@@ -387,7 +449,9 @@ class TestFullZeroCopyPipeline:
             .resize(height=64, width=64)  # Strided op
         )
 
-        result = df.with_columns(output=pl.col("data").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("data").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         arr = numpy_from_struct(result["output"][0])
 
@@ -416,7 +480,7 @@ class TestFullZeroCopyPipeline:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"data": [img_bytes]})
+        lf = pl.LazyFrame({"data": [img_bytes]})
 
         from polars_cv import numpy_from_struct
 
@@ -428,7 +492,9 @@ class TestFullZeroCopyPipeline:
             .flip(axes=[0])  # Back to original
         )
 
-        result = df.with_columns(output=pl.col("data").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("data").cv.pipe(pipe).sink("tensor")
+        ).collect()
         arr = numpy_from_struct(result["output"][0])
 
         # Red corner should still be at top-left
@@ -444,7 +510,7 @@ class TestFullZeroCopyPipeline:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"data": [img_bytes]})
+        lf = pl.LazyFrame({"data": [img_bytes]})
 
         from polars_cv import numpy_from_struct
 
@@ -457,7 +523,9 @@ class TestFullZeroCopyPipeline:
             .normalize(method="minmax")
         )
 
-        result = df.with_columns(output=pl.col("data").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("data").cv.pipe(pipe).sink("tensor")
+        ).collect()
         arr = numpy_from_struct(result["output"][0])
 
         assert arr.dtype == np.float32
@@ -477,7 +545,7 @@ class TestFullZeroCopyPipeline:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"data": [img_bytes]})
+        lf = pl.LazyFrame({"data": [img_bytes]})
 
         from polars_cv import numpy_from_struct
 
@@ -493,7 +561,9 @@ class TestFullZeroCopyPipeline:
             .threshold(value=100)  # Element-wise op
         )
 
-        result = df.with_columns(output=pl.col("data").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("data").cv.pipe(pipe).sink("tensor")
+        ).collect()
         arr = numpy_from_struct(result["output"][0])
 
         assert arr.shape == (32, 32, 1)

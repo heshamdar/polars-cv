@@ -39,7 +39,7 @@ def test_nms_matches_opencv(seed: int, threshold: float) -> None:
     boxes = [_boxes(rng, n) for n in rows]
     # Strictly positive: OpenCV drops a score at or below its score_threshold.
     scores = [rng.uniform(0.01, 1, size=n) for n in rows]
-    frame = pl.DataFrame(
+    frame = pl.LazyFrame(
         {
             "boxes": [
                 [dict(zip(("x", "y", "width", "height"), b, strict=True)) for b in row]
@@ -49,9 +49,13 @@ def test_nms_matches_opencv(seed: int, threshold: float) -> None:
         },
         schema={"boxes": pl.List(BBOX_SCHEMA), "scores": pl.List(pl.Float64)},
     )
-    kept = frame.select(
-        pl.col("boxes").bbox.nms(pl.col("scores"), iou_threshold=threshold)
-    )["boxes"].to_list()
+    kept = (
+        frame.select(
+            pl.col("boxes").bbox.nms(pl.col("scores"), iou_threshold=threshold)
+        )
+        .collect()["boxes"]
+        .to_list()
+    )
     for got, row, row_scores in zip(kept, boxes, scores, strict=True):
         want = cv2.dnn.NMSBoxes(
             [tuple(map(float, b)) for b in row],

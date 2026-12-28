@@ -57,10 +57,10 @@ class TestReduceSum:
         ]
         mask_bytes = create_mask_bytes(mask)
 
-        df = pl.DataFrame({"mask": [mask_bytes]})
+        lf = pl.LazyFrame({"mask": [mask_bytes]})
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce("sum")
-        result = df.select(total=pl.col("mask").cv.pipe(pipe).sink())
+        result = lf.select(total=pl.col("mask").cv.pipe(pipe).sink()).collect()
 
         # 4 corners * 255 = 1020
         total = result.row(0)[0]
@@ -71,10 +71,10 @@ class TestReduceSum:
         mask = [[0] * 10 for _ in range(10)]
         mask_bytes = create_mask_bytes(mask)
 
-        df = pl.DataFrame({"mask": [mask_bytes]})
+        lf = pl.LazyFrame({"mask": [mask_bytes]})
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce("sum")
-        result = df.select(total=pl.col("mask").cv.pipe(pipe).sink())
+        result = lf.select(total=pl.col("mask").cv.pipe(pipe).sink()).collect()
 
         total = result.row(0)[0]
         assert total == 0.0, f"Expected 0.0, got {total}"
@@ -84,10 +84,10 @@ class TestReduceSum:
         mask = [[255] * 10 for _ in range(10)]
         mask_bytes = create_mask_bytes(mask)
 
-        df = pl.DataFrame({"mask": [mask_bytes]})
+        lf = pl.LazyFrame({"mask": [mask_bytes]})
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce("sum")
-        result = df.select(total=pl.col("mask").cv.pipe(pipe).sink())
+        result = lf.select(total=pl.col("mask").cv.pipe(pipe).sink()).collect()
 
         # 100 pixels * 255 = 25500
         total = result.row(0)[0]
@@ -114,10 +114,10 @@ class TestListSink:
         mask = [[255, 0], [0, 255]]
         mask_bytes = create_mask_bytes(mask)
 
-        df = pl.DataFrame({"mask": [mask_bytes]})
+        lf = pl.LazyFrame({"mask": [mask_bytes]})
 
         pipe = Pipeline().source("image_bytes", dtype="u8").grayscale()
-        result = df.select(values=pl.col("mask").cv.pipe(pipe).sink("list"))
+        result = lf.select(values=pl.col("mask").cv.pipe(pipe).sink("list")).collect()
 
         # Grayscale produces shape [2, 2, 1] -> nested List[List[List[UInt8]]]
         expected_dtype = pl.List(pl.List(pl.List(pl.UInt8)))
@@ -141,10 +141,10 @@ class TestListSink:
         mask = [[100, 200], [50, 150]]
         mask_bytes = create_mask_bytes(mask)
 
-        df = pl.DataFrame({"mask": [mask_bytes]})
+        lf = pl.LazyFrame({"mask": [mask_bytes]})
 
         pipe = Pipeline().source("image_bytes", dtype="u8").grayscale()
-        result = df.select(values=pl.col("mask").cv.pipe(pipe).sink("list"))
+        result = lf.select(values=pl.col("mask").cv.pipe(pipe).sink("list")).collect()
 
         values = result["values"][0].to_list()
         # Values should match the original mask with shape [2, 2, 1]
@@ -161,13 +161,13 @@ class TestArraySink:
         mask = [[255, 0], [0, 255]]
         mask_bytes = create_mask_bytes(mask)
 
-        df = pl.DataFrame({"mask": [mask_bytes]})
+        lf = pl.LazyFrame({"mask": [mask_bytes]})
 
         # Grayscale produces shape [2, 2, 1] (H, W, C)
         pipe = Pipeline().source("image_bytes", dtype="u8").grayscale()
-        result = df.select(
+        result = lf.select(
             values=pl.col("mask").cv.pipe(pipe).sink("array", shape=[2, 2, 1])
-        )
+        ).collect()
 
         # The result should be an Array type with nested structure
         assert str(result["values"].dtype).startswith("Array"), (
@@ -179,21 +179,23 @@ class TestArraySink:
         mask = [[100, 200], [50, 150]]
         mask_bytes = create_mask_bytes(mask)
 
-        df = pl.DataFrame({"mask": [mask_bytes]})
+        lf = pl.LazyFrame({"mask": [mask_bytes]})
 
         # Wrong shape: [3, 3] = 9 elements but image has 4 elements (2x2x1 grayscale)
         pipe = Pipeline().source("image_bytes", dtype="u8").grayscale()
 
         # This should fail because element count doesn't match
         with pytest.raises(pl.exceptions.ComputeError):
-            df.select(values=pl.col("mask").cv.pipe(pipe).sink("array", shape=[3, 3]))
+            lf.select(
+                values=pl.col("mask").cv.pipe(pipe).sink("array", shape=[3, 3])
+            ).collect()
 
     def test_array_sink_shape_validation_exact_match(self) -> None:
         """Test that array sink requires exact shape match, not just element count."""
         mask = [[100, 200], [50, 150]]
         mask_bytes = create_mask_bytes(mask)
 
-        df = pl.DataFrame({"mask": [mask_bytes]})
+        lf = pl.LazyFrame({"mask": [mask_bytes]})
 
         # Buffer shape is [2, 2, 1] (grayscale), but we specify [2, 2]
         # Both have 4 elements but different structure
@@ -201,7 +203,9 @@ class TestArraySink:
 
         # This should fail because exact shape doesn't match (use squeeze() first)
         with pytest.raises(pl.exceptions.ComputeError):
-            df.select(values=pl.col("mask").cv.pipe(pipe).sink("array", shape=[2, 2]))
+            lf.select(
+                values=pl.col("mask").cv.pipe(pipe).sink("array", shape=[2, 2])
+            ).collect()
 
     def test_array_sink_values_structure(self) -> None:
         """Test that array sink preserves nested structure."""
@@ -213,13 +217,13 @@ class TestArraySink:
         ]
         mask_bytes = create_mask_bytes(mask)
 
-        df = pl.DataFrame({"mask": [mask_bytes]})
+        lf = pl.LazyFrame({"mask": [mask_bytes]})
 
         # Shape [4, 4, 1] for 4x4 grayscale image
         pipe = Pipeline().source("image_bytes", dtype="u8").grayscale()
-        result = df.select(
+        result = lf.select(
             values=pl.col("mask").cv.pipe(pipe).sink("array", shape=[4, 4, 1])
-        )
+        ).collect()
 
         # Check the dtype is correctly nested (grayscale outputs U8)
         expected_dtype = pl.Array(pl.Array(pl.Array(pl.UInt8, 1), 4), 4)
@@ -244,7 +248,7 @@ class TestBitwiseOperations:
         mask1_bytes = create_mask_bytes(mask1)
         mask2_bytes = create_mask_bytes(mask2)
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "mask1": [mask1_bytes],
                 "mask2": [mask2_bytes],
@@ -256,9 +260,9 @@ class TestBitwiseOperations:
         m2 = pl.col("mask2").cv.pipe(pipe)
 
         # Use reduce("sum") to verify the intersection
-        result = df.select(
+        result = lf.select(
             intersection_sum=m1.bitwise_and(m2).pipe(Pipeline().reduce("sum")).sink()
-        )
+        ).collect()
 
         # The intersection should have non-zero values only in top-left quarter
         # Top-left quarter: 5*5 = 25 pixels with value 255
@@ -277,7 +281,7 @@ class TestBitwiseOperations:
         mask1_bytes = create_mask_bytes(mask1)
         mask2_bytes = create_mask_bytes(mask2)
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "mask1": [mask1_bytes],
                 "mask2": [mask2_bytes],
@@ -289,9 +293,9 @@ class TestBitwiseOperations:
         m2 = pl.col("mask2").cv.pipe(pipe)
 
         # Use reduce("sum") to verify the union
-        result = df.select(
+        result = lf.select(
             union_sum=m1.bitwise_or(m2).pipe(Pipeline().reduce("sum")).sink()
-        )
+        ).collect()
 
         # The union should have non-zero values in:
         # - Top-left (5*5), top-right (5*5), bottom-left (5*5) = 75 pixels
@@ -309,7 +313,7 @@ class TestBitwiseOperations:
         mask1_bytes = create_mask_bytes(mask1)
         mask2_bytes = create_mask_bytes(mask2)
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "mask1": [mask1_bytes],
                 "mask2": [mask2_bytes],
@@ -321,9 +325,9 @@ class TestBitwiseOperations:
         m2 = pl.col("mask2").cv.pipe(pipe)
 
         # Use reduce("sum") to verify the XOR
-        result = df.select(
+        result = lf.select(
             xor_sum=m1.bitwise_xor(m2).pipe(Pipeline().reduce("sum")).sink()
-        )
+        ).collect()
 
         # The XOR should have non-zero values in:
         # - Top-right (5*5), bottom-left (5*5) = 50 pixels
@@ -340,7 +344,7 @@ class TestMaskIoU:
         mask = [[255] * 10 for _ in range(10)]
         mask_bytes = create_mask_bytes(mask)
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pred": [mask_bytes],
                 "target": [mask_bytes],
@@ -351,7 +355,7 @@ class TestMaskIoU:
         pred = pl.col("pred").cv.pipe(pipe).alias("pred")
         target = pl.col("target").cv.pipe(pipe).alias("target")
 
-        result = df.select(iou=mask_iou(pred, target).sink())
+        result = lf.select(iou=mask_iou(pred, target).sink()).collect()
 
         iou_value = result.row(0)[0]
         assert abs(iou_value - 1.0) < 0.001, f"Expected IoU ~1.0, got {iou_value}"
@@ -365,7 +369,7 @@ class TestMaskIoU:
         mask1_bytes = create_mask_bytes(mask1)
         mask2_bytes = create_mask_bytes(mask2)
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pred": [mask1_bytes],
                 "target": [mask2_bytes],
@@ -376,7 +380,7 @@ class TestMaskIoU:
         pred = pl.col("pred").cv.pipe(pipe).alias("pred")
         target = pl.col("target").cv.pipe(pipe).alias("target")
 
-        result = df.select(iou=mask_iou(pred, target).sink())
+        result = lf.select(iou=mask_iou(pred, target).sink()).collect()
 
         iou_value = result.row(0)[0]
         assert iou_value < 0.001, f"Expected IoU ~0, got {iou_value}"
@@ -395,7 +399,7 @@ class TestMaskIoU:
         mask1_bytes = create_mask_bytes(mask1)
         mask2_bytes = create_mask_bytes(mask2)
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pred": [mask1_bytes],
                 "target": [mask2_bytes],
@@ -406,7 +410,7 @@ class TestMaskIoU:
         pred = pl.col("pred").cv.pipe(pipe).alias("pred")
         target = pl.col("target").cv.pipe(pipe).alias("target")
 
-        result = df.select(iou=mask_iou(pred, target).sink())
+        result = lf.select(iou=mask_iou(pred, target).sink()).collect()
 
         iou_value = result.row(0)[0]
         expected = 25 / 75
@@ -424,7 +428,7 @@ class TestMaskDice:
         mask = [[255] * 10 for _ in range(10)]
         mask_bytes = create_mask_bytes(mask)
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pred": [mask_bytes],
                 "target": [mask_bytes],
@@ -435,7 +439,7 @@ class TestMaskDice:
         pred = pl.col("pred").cv.pipe(pipe).alias("pred")
         target = pl.col("target").cv.pipe(pipe).alias("target")
 
-        result = df.select(dice=mask_dice(pred, target).sink())
+        result = lf.select(dice=mask_dice(pred, target).sink()).collect()
 
         dice_value = result.row(0)[0]
         assert abs(dice_value - 1.0) < 0.001, f"Expected Dice ~1.0, got {dice_value}"
@@ -449,7 +453,7 @@ class TestMaskDice:
         mask1_bytes = create_mask_bytes(mask1)
         mask2_bytes = create_mask_bytes(mask2)
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pred": [mask1_bytes],
                 "target": [mask2_bytes],
@@ -460,7 +464,7 @@ class TestMaskDice:
         pred = pl.col("pred").cv.pipe(pipe).alias("pred")
         target = pl.col("target").cv.pipe(pipe).alias("target")
 
-        result = df.select(dice=mask_dice(pred, target).sink())
+        result = lf.select(dice=mask_dice(pred, target).sink()).collect()
 
         dice_value = result.row(0)[0]
         assert dice_value < 0.001, f"Expected Dice ~0, got {dice_value}"
@@ -479,7 +483,7 @@ class TestMaskDice:
         mask1_bytes = create_mask_bytes(mask1)
         mask2_bytes = create_mask_bytes(mask2)
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pred": [mask1_bytes],
                 "target": [mask2_bytes],
@@ -490,7 +494,7 @@ class TestMaskDice:
         pred = pl.col("pred").cv.pipe(pipe).alias("pred")
         target = pl.col("target").cv.pipe(pipe).alias("target")
 
-        result = df.select(dice=mask_dice(pred, target).sink())
+        result = lf.select(dice=mask_dice(pred, target).sink()).collect()
 
         dice_value = result.row(0)[0]
         expected = 2 * 25 / 100
@@ -514,7 +518,7 @@ class TestMaskMetricsBatch:
         right_mask = [[0] * 5 + [255] * 5 for _ in range(10)]
         top_mask = [[255] * 10 for _ in range(5)] + [[0] * 10 for _ in range(5)]
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pred": [
                     create_mask_bytes(full_mask),
@@ -533,7 +537,7 @@ class TestMaskMetricsBatch:
         pred = pl.col("pred").cv.pipe(pipe).alias("pred")
         target = pl.col("target").cv.pipe(pipe).alias("target")
 
-        result = df.select(iou=mask_iou(pred, target).sink())
+        result = lf.select(iou=mask_iou(pred, target).sink()).collect()
 
         iou_values = result["iou"].to_list()
 
@@ -564,7 +568,7 @@ class TestIoUDiceRelationship:
         mask1_bytes = create_mask_bytes(mask1)
         mask2_bytes = create_mask_bytes(mask2)
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "pred": [mask1_bytes],
                 "target": [mask2_bytes],
@@ -576,8 +580,8 @@ class TestIoUDiceRelationship:
         target = pl.col("target").cv.pipe(pipe).alias("target")
 
         # Compute both metrics
-        result_iou = df.select(iou=mask_iou(pred, target).sink())
-        result_dice = df.select(dice=mask_dice(pred, target).sink())
+        result_iou = lf.select(iou=mask_iou(pred, target).sink()).collect()
+        result_dice = lf.select(dice=mask_dice(pred, target).sink()).collect()
 
         iou_value = result_iou.row(0)[0]
         dice_value = result_dice.row(0)[0]

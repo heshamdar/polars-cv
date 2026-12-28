@@ -317,7 +317,7 @@ class TestLazyCompositionExecution:
         # Mask: white (255) means keep, black (0) means zero out
         mask_bytes = create_test_png(100, 100, (255, 255, 255))
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "image": [img_bytes],
                 "mask": [mask_bytes],
@@ -333,7 +333,7 @@ class TestLazyCompositionExecution:
         result_expr = img.apply_mask(mask).sink("tensor")
 
         # This will FAIL until apply_mask is implemented in execute.rs
-        result = df.select(output=result_expr)
+        result = lf.select(output=result_expr).collect()
         output = numpy_from_struct(result.row(0)[0])
 
         assert output.shape == (100, 100, 3)
@@ -347,7 +347,7 @@ class TestLazyCompositionExecution:
         img1_bytes = create_test_png(100, 100, (100, 100, 100))
         img2_bytes = create_test_png(100, 100, (50, 50, 50))
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img1": [img1_bytes],
                 "img2": [img2_bytes],
@@ -363,7 +363,7 @@ class TestLazyCompositionExecution:
         result_expr = expr1.add(expr2).sink("tensor")
 
         # This will FAIL until add is implemented in execute.rs
-        result = df.select(output=result_expr)
+        result = lf.select(output=result_expr).collect()
         output = numpy_from_struct(result.row(0)[0])
 
         assert output.shape == (100, 100, 3)
@@ -379,7 +379,7 @@ class TestLazyCompositionExecution:
         img1_bytes = create_test_png(100, 100, (150, 150, 150))
         img2_bytes = create_test_png(100, 100, (50, 50, 50))
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img1": [img1_bytes],
                 "img2": [img2_bytes],
@@ -395,7 +395,7 @@ class TestLazyCompositionExecution:
         result_expr = expr1.subtract(expr2).sink("tensor")
 
         # This will FAIL until subtract is implemented in execute.rs
-        result = df.select(output=result_expr)
+        result = lf.select(output=result_expr).collect()
         output = numpy_from_struct(result.row(0)[0])
 
         assert output.shape == (100, 100, 3)
@@ -411,7 +411,7 @@ class TestLazyCompositionExecution:
         img1_bytes = create_test_png(100, 100, (100, 100, 100))
         img2_bytes = create_test_png(100, 100, (128, 128, 128))
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img1": [img1_bytes],
                 "img2": [img2_bytes],
@@ -427,7 +427,7 @@ class TestLazyCompositionExecution:
         result_expr = expr1.multiply(expr2).sink("tensor")
 
         # This will FAIL until multiply is implemented in execute.rs
-        result = df.select(output=result_expr)
+        result = lf.select(output=result_expr).collect()
         output = numpy_from_struct(result.row(0)[0])
 
         assert output.shape == (100, 100, 3)
@@ -441,7 +441,7 @@ class TestLazyCompositionExecution:
         img1_bytes = create_test_png(100, 100, (200, 200, 200))
         img2_bytes = create_test_png(100, 100, (100, 100, 100))
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img1": [img1_bytes],
                 "img2": [img2_bytes],
@@ -456,7 +456,7 @@ class TestLazyCompositionExecution:
 
         result_expr = expr1.divide(expr2).sink("tensor")
 
-        result = df.select(output=result_expr)
+        result = lf.select(output=result_expr).collect()
         output = numpy_from_struct(result.row(0)[0])
 
         # divide is true division: u8 operands promote to f32 (200 / 100 = 2.0).
@@ -473,7 +473,7 @@ class TestLazyCompositionExecution:
         img2_bytes = create_test_png(100, 100, (50, 50, 50))
         img3_bytes = create_test_png(100, 100, (128, 128, 128))
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img1": [img1_bytes],
                 "img2": [img2_bytes],
@@ -493,7 +493,7 @@ class TestLazyCompositionExecution:
         result_expr = expr1.add(expr2).multiply(expr3).sink("tensor")
 
         # This will FAIL until both add and multiply are implemented
-        result = df.select(output=result_expr)
+        result = lf.select(output=result_expr).collect()
         output = numpy_from_struct(result.row(0)[0])
 
         assert output.shape == (100, 100, 3)
@@ -518,7 +518,7 @@ class TestLazyCompositionExecution:
             "is_closed": True,
         }
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "image": [img_bytes],
                 "contour": [contour_data],
@@ -536,7 +536,7 @@ class TestLazyCompositionExecution:
         # Use apply_mask directly (contour source already rasterizes)
         result_expr = img.apply_mask(mask).sink("tensor")
 
-        result = df.select(output=result_expr)
+        result = lf.select(output=result_expr).collect()
         output = numpy_from_struct(result.row(0)[0])
 
         assert output.shape == (100, 100, 3)
@@ -564,7 +564,7 @@ class TestLazyCompositionExecution:
             "is_closed": True,
         }
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "image": [img_bytes],
                 "contour": [contour_data],
@@ -582,7 +582,7 @@ class TestLazyCompositionExecution:
         # Apply the mask
         result_expr = img.apply_mask(mask).sink("tensor")
 
-        result = df.select(output=result_expr)
+        result = lf.select(output=result_expr).collect()
         output = numpy_from_struct(result.row(0)[0])
 
         # Image is 120x80 (WxH), so output should be (80, 120, 3) in HWC
@@ -614,7 +614,7 @@ class TestLazyCompositionExecution:
             "holes": [],
             "is_closed": True,
         }
-        df = pl.DataFrame({"image": [img_bytes], "contour": [contour_data]})
+        lf = pl.LazyFrame({"image": [img_bytes], "contour": [contour_data]})
 
         img = pl.col("image").cv.pipe(Pipeline().source("image_bytes"))
         mask = pl.col("contour").cv.pipe(
@@ -630,7 +630,9 @@ class TestLazyCompositionExecution:
         (raster,) = [n for n in nodes.values() if n["ops"]]
         assert raster["ops"][0]["size"] in nodes
 
-        output = numpy_from_struct(df.select(out=mask.sink("tensor")).row(0)[0])
+        output = numpy_from_struct(
+            lf.select(out=mask.sink("tensor")).collect().row(0)[0]
+        )
         # Dimensions come from the referenced image: 120x80 (WxH) -> (80, 120).
         assert output.shape[:2] == (80, 120)
 
@@ -653,7 +655,7 @@ class TestLazyCompositionExecution:
             "is_closed": True,
         }
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "image": [img_bytes],
                 "contour": [contour_data],
@@ -672,7 +674,7 @@ class TestLazyCompositionExecution:
         # apply_contour_mask should auto-infer dimensions from the image
         result_expr = img.apply_contour_mask(contour).sink("tensor")
 
-        result = df.select(output=result_expr)
+        result = lf.select(output=result_expr).collect()
         output = numpy_from_struct(result.row(0)[0])
 
         assert output.shape == (100, 100, 3)
@@ -695,7 +697,7 @@ class TestLazyCompositionExecution:
         """
         img_bytes = create_test_png(100, 100, (200, 100, 50))
         square = [(25.0, 25.0), (25.0, 75.0), (75.0, 75.0), (75.0, 25.0)]
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "image": [img_bytes],
                 "contour": [
@@ -717,7 +719,9 @@ class TestLazyCompositionExecution:
         img = pl.col("image").cv.pipe(Pipeline().source("image_bytes"))
         contour = pl.col("contour").cv.pipe(contour_pipe)
         output = numpy_from_struct(
-            df.select(o=img.apply_contour_mask(contour).sink("tensor")).row(0)[0]
+            lf.select(o=img.apply_contour_mask(contour).sink("tensor"))
+            .collect()
+            .row(0)[0]
         )
         inside, outside = output[50, 50], output[0, 0]
         if fill is None:
@@ -739,7 +743,7 @@ class TestLazyCompositionExecution:
         """
         img_bytes = create_test_png(20, 20, (200, 100, 50))
         square = [(2.0, 2.0), (6.0, 2.0), (6.0, 6.0), (2.0, 6.0)]
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "image": [img_bytes],
                 "contour": [
@@ -759,7 +763,9 @@ class TestLazyCompositionExecution:
         }[form]
         img = pl.col("image").cv.pipe(Pipeline().source("image_bytes"))
         output = numpy_from_struct(
-            df.select(o=img.apply_contour_mask(contour).sink("tensor")).row(0)[0]
+            lf.select(o=img.apply_contour_mask(contour).sink("tensor"))
+            .collect()
+            .row(0)[0]
         )
         kept = np.argwhere(output[..., 0])
         assert kept.min(axis=0).tolist() == [12, 12]
@@ -801,25 +807,25 @@ class TestGeneratedLazyWrappers:
     def test_resize_family_chain(self) -> None:
         df = self._df()
         expr = self._base(df).grayscale().resize(height=8, width=4).sink("tensor")
-        out = df.with_columns(out=expr)
+        out = df.lazy().with_columns(out=expr).collect()
         assert numpy_from_struct(out["out"][0]).shape == (8, 4, 1)
 
     def test_pad_chain(self) -> None:
         df = self._df()
         expr = self._base(df).pad(top=2, bottom=2, left=1, right=1).sink("tensor")
-        out = df.with_columns(out=expr)
+        out = df.lazy().with_columns(out=expr).collect()
         assert numpy_from_struct(out["out"][0]).shape == (20, 18, 3)
 
     def test_rotate_chain(self) -> None:
         df = self._df(w=8, h=16)
         expr = self._base(df).rotate(90).sink("tensor")
-        out = df.with_columns(out=expr)
+        out = df.lazy().with_columns(out=expr).collect()
         assert numpy_from_struct(out["out"][0]).shape == (8, 16, 3)
 
     def test_reduction_chain(self) -> None:
         df = self._df()
         expr = self._base(df).extract_shape().sink()
-        out = df.with_columns(out=expr)
+        out = df.lazy().with_columns(out=expr).collect()
         assert list(out["out"][0]) == [16.0, 16.0, 3.0]
 
     def test_contour_measure_chain(self) -> None:
@@ -827,13 +833,13 @@ class TestGeneratedLazyWrappers:
         expr = (
             self._base(df).grayscale().threshold(100).extract_contours().area().sink()
         )
-        out = df.with_columns(out=expr)
+        out = df.lazy().with_columns(out=expr).collect()
         assert out["out"].dtype == pl.List(pl.Float64)
 
     def test_histogram_chain(self) -> None:
         df = self._df()
         expr = self._base(df).grayscale().histogram(bins=8).sink()
-        out = df.with_columns(out=expr)
+        out = df.lazy().with_columns(out=expr).collect()
         # Default output mode is buckets: one struct per bin.
         assert len(out["out"][0]) == 8
 
@@ -849,7 +855,7 @@ class TestGeneratedLazyWrappers:
             .grayscale()
             .sink("array")
         )
-        out = df.with_columns(out=expr)
+        out = df.lazy().with_columns(out=expr).collect()
         assert out["out"].dtype == pl.Array(pl.Array(pl.Array(pl.UInt8, 1), 5), 6)
 
     def test_assert_shape_on_lazy_expr(self) -> None:
@@ -863,7 +869,7 @@ class TestGeneratedLazyWrappers:
             .assert_shape(channels=3)
             .sink("array")
         )
-        out = df.with_columns(out=expr)
+        out = df.lazy().with_columns(out=expr).collect()
         assert out["out"].dtype == pl.Array(pl.Array(pl.Array(pl.UInt8, 3), 5), 6)
 
 
@@ -933,7 +939,9 @@ class TestCompositionAppliesTheOperandOnce:
 
     @staticmethod
     def _run(df: pl.DataFrame, expr: LazyPipelineExpr) -> np.ndarray:
-        return numpy_from_struct(df.select(o=expr.sink("tensor")).item())
+        return numpy_from_struct(
+            df.lazy().select(o=expr.sink("tensor")).collect().item()
+        )
 
     def test_channel_merge(self, df: pl.DataFrame) -> None:
         gray = self._gray()
@@ -953,7 +961,12 @@ class TestCompositionAppliesTheOperandOnce:
     def test_merge_pipe(self, df: pl.DataFrame) -> None:
         gray = self._gray().alias("gray")
         brighter = gray.pipe(Pipeline().add_constant(50)).alias("brighter")
-        merged = df.select(o=brighter.merge_pipe(gray).sink("tensor")).item()
+        merged = (
+            df.lazy()
+            .select(o=brighter.merge_pipe(gray).sink("tensor"))
+            .collect()
+            .item()
+        )
         np.testing.assert_array_equal(
             numpy_from_struct(merged["brighter"]), self._run(df, brighter)
         )

@@ -91,7 +91,7 @@ def _src() -> Pipeline:
 
 
 def _run(expr: Callable[[], Any]) -> Callable[[], Any]:
-    return lambda: _frame().select(expr())
+    return lambda: _frame().lazy().select(expr()).collect()
 
 
 #: name -> a call that must raise. Rows fail in the plugin; the rest are

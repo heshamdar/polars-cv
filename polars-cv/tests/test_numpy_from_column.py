@@ -45,7 +45,13 @@ PIPELINES = {
 
 
 def _column(pipe: Pipeline, sink: str = "tensor") -> pl.Series:
-    return _images().select(out=pl.col("img").cv.pipe(pipe).sink(sink)).to_series()
+    return (
+        _images()
+        .lazy()
+        .select(out=pl.col("img").cv.pipe(pipe).sink(sink))
+        .collect()
+        .to_series()
+    )
 
 
 @pytest.mark.parametrize("name", PIPELINES)

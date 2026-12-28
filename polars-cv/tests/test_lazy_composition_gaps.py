@@ -179,7 +179,7 @@ class TestBlendRatioExecution:
         rng = np.random.default_rng(42)
         img1 = rng.integers(0, 256, (30, 30, 3), dtype=np.uint8)
         img2 = rng.integers(0, 256, (30, 30, 3), dtype=np.uint8)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": [encode_png(img1)],
                 "b": [encode_png(img2)],
@@ -190,7 +190,7 @@ class TestBlendRatioExecution:
         expr1 = pl.col("a").cv.pipe(pipe)
         expr2 = pl.col("b").cv.pipe(pipe)
 
-        result = df.select(out=expr1.blend(expr2).sink("tensor"))
+        result = lf.select(out=expr1.blend(expr2).sink("tensor")).collect()
         arr = numpy_from_struct(result.row(0)[0])
         assert arr.shape == (30, 30, 3)
         assert arr.dtype == np.uint8
@@ -204,7 +204,7 @@ class TestBitwiseExecution:
         rng = np.random.default_rng(42)
         img1 = rng.integers(0, 256, (20, 20, 3), dtype=np.uint8)
         img2 = rng.integers(0, 256, (20, 20, 3), dtype=np.uint8)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": [encode_png(img1)],
                 "b": [encode_png(img2)],
@@ -215,7 +215,7 @@ class TestBitwiseExecution:
         expr1 = pl.col("a").cv.pipe(pipe)
         expr2 = pl.col("b").cv.pipe(pipe)
 
-        result = df.select(out=expr1.bitwise_and(expr2).sink("tensor"))
+        result = lf.select(out=expr1.bitwise_and(expr2).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         expected = np.bitwise_and(img1, img2)
         np.testing.assert_array_equal(actual, expected)
@@ -224,7 +224,7 @@ class TestBitwiseExecution:
         rng = np.random.default_rng(42)
         img1 = rng.integers(0, 256, (20, 20, 3), dtype=np.uint8)
         img2 = rng.integers(0, 256, (20, 20, 3), dtype=np.uint8)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": [encode_png(img1)],
                 "b": [encode_png(img2)],
@@ -235,7 +235,7 @@ class TestBitwiseExecution:
         expr1 = pl.col("a").cv.pipe(pipe)
         expr2 = pl.col("b").cv.pipe(pipe)
 
-        result = df.select(out=expr1.bitwise_or(expr2).sink("tensor"))
+        result = lf.select(out=expr1.bitwise_or(expr2).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         expected = np.bitwise_or(img1, img2)
         np.testing.assert_array_equal(actual, expected)

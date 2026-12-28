@@ -60,12 +60,12 @@ _POLARS = {
 
 def _run(image: np.ndarray, *, signed: bool = False) -> np.ndarray:
     """``distance_transform`` of one ``[H, W]`` or ``[H, W, 1]`` array."""
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"m": [image]},
         schema={"m": pl.Array(_POLARS[image.dtype], image.shape)},
     )
     pipe = Pipeline().source("array").distance_transform(signed=signed)
-    out = df.select(pl.col("m").cv.pipe(pipe).sink("tensor"))
+    out = lf.select(pl.col("m").cv.pipe(pipe).sink("tensor")).collect()
     (result,) = numpy_from_column(out.to_series(), copy=True)
     assert result is not None
     return result
@@ -196,12 +196,16 @@ def test_an_all_background_image_is_zero_unsigned_and_inf_signed() -> None:
 def _traced_rectangle() -> tuple[np.ndarray, dict]:
     mask = np.zeros((24, 31), np.uint8)
     mask[5:17, 7:22] = 255
-    df = pl.DataFrame({"m": [mask]}, schema={"m": pl.Array(pl.UInt8, mask.shape)})
-    traced = df.select(
-        pl.col("m")
-        .cv.pipe(Pipeline().source("array").extract_contours(mode="external"))
-        .sink()
-    ).item()
+    lf = pl.LazyFrame({"m": [mask]}, schema={"m": pl.Array(pl.UInt8, mask.shape)})
+    traced = (
+        lf.select(
+            pl.col("m")
+            .cv.pipe(Pipeline().source("array").extract_contours(mode="external"))
+            .sink()
+        )
+        .collect()
+        .item()
+    )
     assert len(traced) == 1
     return mask, traced[0]
 
@@ -216,13 +220,14 @@ def test_signed_agrees_with_the_vector_distance_to_the_traced_outline() -> None:
     got = _run(mask, signed=True)
     h, w = mask.shape
     ys, xs = np.mgrid[0:h, 0:w]
-    points = pl.DataFrame({"x": xs.ravel() + 0.5, "y": ys.ravel() + 0.5})
+    points = pl.LazyFrame({"x": xs.ravel() + 0.5, "y": ys.ravel() + 0.5})
     vector = (
         points.select(
             pl.struct("x", "y").point.signed_distance_to_contour(
                 pl.lit(contour, dtype=CONTOUR_SCHEMA)
             )
         )
+        .collect()
         .to_series()
         .to_numpy()
         .reshape(h, w)
@@ -251,12 +256,12 @@ def test_signed_agrees_with_the_vector_distance_to_the_traced_outline() -> None:
 def test_the_plan_publishes_f32_and_the_input_rank() -> None:
     pipe = Pipeline().source("image_bytes").grayscale().distance_transform()
     assert pipe.output_dtype() == "f32"
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"m": [np.zeros((3, 4), np.uint8)]}, schema={"m": pl.Array(pl.UInt8, (3, 4))}
     )
-    out = df.select(
+    out = lf.select(
         pl.col("m")
         .cv.pipe(Pipeline().source("array").distance_transform())
         .sink("array", shape=[3, 4])
-    )
+    ).collect()
     assert out.schema["m"] == pl.Array(pl.Float32, (3, 4))

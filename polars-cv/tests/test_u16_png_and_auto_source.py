@@ -57,10 +57,10 @@ class TestU16PngEncoding:
 
     def test_u16_png_roundtrip_preserves_values(self) -> None:
         png_bytes, original = _make_u16_png()
-        df = pl.DataFrame({"img": [png_bytes]})
+        lf = pl.LazyFrame({"img": [png_bytes]})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("png"))
+        result = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("png")).collect()
 
         out_bytes = result["out"][0]
         decoded = _decode_png_to_array(out_bytes)
@@ -71,10 +71,10 @@ class TestU16PngEncoding:
         """A Binary column mixing an 8-bit and a 16-bit PNG sinks both rows."""
         u16_png, u16_arr = _make_u16_png()
         u8_png = create_test_png(4, 4, (200, 100, 50))
-        df = pl.DataFrame({"img": [u8_png, u16_png]})
+        lf = pl.LazyFrame({"img": [u8_png, u16_png]})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("png"))
+        result = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("png")).collect()
 
         u8_out = _decode_png_to_array(result["out"][0])
         assert u8_out.dtype == np.uint8
@@ -85,27 +85,27 @@ class TestU16PngEncoding:
 
     def test_jpeg_rejects_u16_with_actionable_error(self) -> None:
         u16_png, _ = _make_u16_png()
-        df = pl.DataFrame({"img": [u16_png]})
+        lf = pl.LazyFrame({"img": [u16_png]})
 
         pipe = Pipeline().source("image_bytes")
         with pytest.raises(Exception, match="8-bit|cast"):
-            df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("jpeg"))
+            lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("jpeg")).collect()
 
     def test_webp_rejects_u16_with_actionable_error(self) -> None:
         u16_png, _ = _make_u16_png()
-        df = pl.DataFrame({"img": [u16_png]})
+        lf = pl.LazyFrame({"img": [u16_png]})
 
         pipe = Pipeline().source("image_bytes")
         with pytest.raises(Exception, match="8-bit|cast"):
-            df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("webp"))
+            lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("webp")).collect()
 
     def test_jpeg_accepts_u16_after_cast(self) -> None:
         """Casting to u8 first lets the 8-bit encoder accept the image."""
         u16_png, _ = _make_u16_png()
-        df = pl.DataFrame({"img": [u16_png]})
+        lf = pl.LazyFrame({"img": [u16_png]})
 
         pipe = Pipeline().source("image_bytes").cast("u8")
-        result = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("jpeg"))
+        result = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("jpeg")).collect()
         assert result["out"].dtype == pl.Binary
 
 
@@ -119,7 +119,7 @@ class TestAutoSource:
 
     def test_auto_default_routes_binary_image(self) -> None:
         png = create_test_png(8, 8)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         # A bare source() (defaulting to "auto") and an explicit source("auto")
         # both route a Binary image column through the image decoder.
@@ -127,47 +127,55 @@ class TestAutoSource:
         auto_pipe = Pipeline().source("auto").resize(height=4, width=4)
 
         for pipe in (default_pipe, auto_pipe):
-            result = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("png"))
+            result = lf.with_columns(
+                out=pl.col("img").cv.pipe(pipe).sink("png")
+            ).collect()
             decoded = _decode_png_to_array(result["out"][0])
             assert decoded.shape[:2] == (4, 4)
 
     def test_auto_binary_image_to_numpy(self) -> None:
         png = create_test_png(8, 8)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("auto").resize(height=4, width=4)
-        result = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            out=pl.col("img").cv.pipe(pipe).sink("tensor")
+        ).collect()
         assert "out" in result.columns
 
     def test_auto_string_column_is_file_path(self, tmp_path) -> None:
         png = create_test_png(8, 8)
         path = tmp_path / "img.png"
         path.write_bytes(png)
-        df = pl.DataFrame({"path": [str(path)]})
+        lf = pl.LazyFrame({"path": [str(path)]})
 
         pipe = (
             Pipeline()
             .source("auto", allowed_roots=[str(tmp_path)])
             .resize(height=4, width=4)
         )
-        result = df.with_columns(out=pl.col("path").cv.pipe(pipe).sink("png"))
+        result = lf.with_columns(out=pl.col("path").cv.pipe(pipe).sink("png")).collect()
         decoded = _decode_png_to_array(result["out"][0])
         assert decoded.shape[:2] == (4, 4)
 
     def test_auto_list_column(self) -> None:
         # A List column of pixel values behaves like source("list").
         data = [[1.0, 2.0, 3.0, 4.0]]
-        df = pl.DataFrame({"vals": data}, schema={"vals": pl.List(pl.Float32)})
+        lf = pl.LazyFrame({"vals": data}, schema={"vals": pl.List(pl.Float32)})
 
         auto = Pipeline().source("auto").reshape([2, 2])
         explicit = Pipeline().source("list").reshape([2, 2])
 
-        auto_res = df.with_columns(out=pl.col("vals").cv.pipe(auto).sink("blob"))
-        exp_res = df.with_columns(out=pl.col("vals").cv.pipe(explicit).sink("blob"))
+        auto_res = lf.with_columns(
+            out=pl.col("vals").cv.pipe(auto).sink("blob")
+        ).collect()
+        exp_res = lf.with_columns(
+            out=pl.col("vals").cv.pipe(explicit).sink("blob")
+        ).collect()
         assert auto_res["out"][0] == exp_res["out"][0]
 
     def test_auto_array_column(self) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"vals": [[1.0, 2.0, 3.0, 4.0]]},
             schema={"vals": pl.Array(pl.Float32, 4)},
         )
@@ -175,27 +183,35 @@ class TestAutoSource:
         auto = Pipeline().source("auto").reshape([2, 2])
         explicit = Pipeline().source("array").reshape([2, 2])
 
-        auto_res = df.with_columns(out=pl.col("vals").cv.pipe(auto).sink("blob"))
-        exp_res = df.with_columns(out=pl.col("vals").cv.pipe(explicit).sink("blob"))
+        auto_res = lf.with_columns(
+            out=pl.col("vals").cv.pipe(auto).sink("blob")
+        ).collect()
+        exp_res = lf.with_columns(
+            out=pl.col("vals").cv.pipe(explicit).sink("blob")
+        ).collect()
         assert auto_res["out"][0] == exp_res["out"][0]
 
     def test_auto_list_sink_over_list_column(self) -> None:
         # A typed `list` sink over an auto source must plan (dtype/ndim resolve
         # from the List column at runtime), matching an explicit `list` source.
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"vals": [[1.0, 2.0, 3.0, 4.0]]},
             schema={"vals": pl.List(pl.Float32)},
         )
         auto = Pipeline().source("auto")
         explicit = Pipeline().source("list")
 
-        auto_res = df.with_columns(out=pl.col("vals").cv.pipe(auto).sink("list"))
-        exp_res = df.with_columns(out=pl.col("vals").cv.pipe(explicit).sink("list"))
+        auto_res = lf.with_columns(
+            out=pl.col("vals").cv.pipe(auto).sink("list")
+        ).collect()
+        exp_res = lf.with_columns(
+            out=pl.col("vals").cv.pipe(explicit).sink("list")
+        ).collect()
         assert auto_res["out"].dtype == exp_res["out"].dtype
         assert auto_res["out"][0].to_list() == exp_res["out"][0].to_list()
 
     def test_auto_array_sink_over_array_column(self) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"vals": [[1.0, 2.0, 3.0, 4.0]]},
             schema={"vals": pl.Array(pl.Float32, 4)},
         )
@@ -203,12 +219,12 @@ class TestAutoSource:
         explicit = Pipeline().source("array")
 
         # array sink needs a deterministic shape (independent of source format).
-        auto_res = df.with_columns(
+        auto_res = lf.with_columns(
             out=pl.col("vals").cv.pipe(auto).sink("array", shape=[4])
-        )
-        exp_res = df.with_columns(
+        ).collect()
+        exp_res = lf.with_columns(
             out=pl.col("vals").cv.pipe(explicit).sink("array", shape=[4])
-        )
+        ).collect()
         assert auto_res["out"].dtype == exp_res["out"].dtype
 
     def test_auto_image_list_sink_still_requires_dtype(self) -> None:
@@ -254,22 +270,26 @@ class TestAutoSource:
     def test_auto_blob_roundtrip(self) -> None:
         """A VIEW-blob Binary column routes through the blob decoder."""
         png = create_test_png(8, 8)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         # Produce a blob column first, then re-ingest via source("auto").
         blob_pipe = Pipeline().source("image_bytes").resize(height=4, width=4)
-        blobs = df.with_columns(blob=pl.col("img").cv.pipe(blob_pipe).sink("blob"))
+        blobs = lf.with_columns(
+            blob=pl.col("img").cv.pipe(blob_pipe).sink("blob")
+        ).collect()
 
         auto_pipe = Pipeline().source("auto")
-        result = blobs.with_columns(
-            out=pl.col("blob").cv.pipe(auto_pipe).sink("tensor")
+        result = (
+            blobs.lazy()
+            .with_columns(out=pl.col("blob").cv.pipe(auto_pipe).sink("tensor"))
+            .collect()
         )
         assert "out" in result.columns
 
     def test_auto_unroutable_dtype_errors(self) -> None:
         """A plain numeric column cannot be routed and raises an actionable error."""
-        df = pl.DataFrame({"nums": [1, 2, 3]})
+        lf = pl.LazyFrame({"nums": [1, 2, 3]})
 
         pipe = Pipeline().source("auto")
         with pytest.raises(Exception, match="auto source cannot infer"):
-            df.with_columns(out=pl.col("nums").cv.pipe(pipe).sink("tensor"))
+            lf.with_columns(out=pl.col("nums").cv.pipe(pipe).sink("tensor")).collect()

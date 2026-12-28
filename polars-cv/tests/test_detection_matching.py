@@ -51,16 +51,16 @@ class TestPairwiseIoUPrimitive:
 
     def test_pairwise_iou_matrix_shape(self) -> None:
         """It returns an N x M matrix aligned to contour-set inputs."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "preds": [[_square(0.0, 0.0, 10.0), _square(20.0, 20.0, 10.0)]],
                 "gts": [[_square(0.0, 0.0, 10.0), _square(50.0, 50.0, 10.0)]],
             },
             schema={"preds": CONTOUR_SET_SCHEMA, "gts": CONTOUR_SET_SCHEMA},
         )
-        out = df.with_columns(
+        out = lf.with_columns(
             iou_matrix=pl.col("preds").contour.pairwise_iou(pl.col("gts"))
-        )
+        ).collect()
         matrix = out["iou_matrix"][0]
         assert len(matrix) == 2
         assert len(matrix[0]) == 2
@@ -69,13 +69,13 @@ class TestPairwiseIoUPrimitive:
 
     def test_pairwise_iou_empty_predictions(self) -> None:
         """Empty predictions yield an empty outer list."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"preds": [[]], "gts": [[_square(0.0, 0.0, 10.0)]]},
             schema={"preds": CONTOUR_SET_SCHEMA, "gts": CONTOUR_SET_SCHEMA},
         )
-        out = df.with_columns(
+        out = lf.with_columns(
             iou_matrix=pl.col("preds").contour.pairwise_iou(pl.col("gts"))
-        )
+        ).collect()
         assert len(out["iou_matrix"][0]) == 0
 
 
@@ -86,7 +86,7 @@ class TestLabelReducePrimitive:
     def test_label_reduce_bbox_reductions(self) -> None:
         """BBox mode supports max/mean/sum reductions."""
         contour = _square(0.0, 0.0, 2.0)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "preds": [[contour]],
                 "heatmap": [[[1.0, 2.0], [3.0, 4.0]]],
@@ -96,7 +96,7 @@ class TestLabelReducePrimitive:
                 "heatmap": pl.List(pl.List(pl.Float64)),
             },
         )
-        out = df.with_columns(
+        out = lf.with_columns(
             s_max=pl.col("preds").contour.label_reduce(
                 pl.col("heatmap"), reduction="max", region_mode="bbox"
             ),
@@ -106,7 +106,7 @@ class TestLabelReducePrimitive:
             s_sum=pl.col("preds").contour.label_reduce(
                 pl.col("heatmap"), reduction="sum", region_mode="bbox"
             ),
-        )
+        ).collect()
         assert out["s_max"][0][0] == pytest.approx(4.0)
         assert out["s_mean"][0][0] == pytest.approx(2.5)
         assert out["s_sum"][0][0] == pytest.approx(10.0)
@@ -140,7 +140,7 @@ class TestLabelReducePrimitive:
                 "is_closed": True,
             },
         ]
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "preds": [contours],
                 "image": [[[1.0, 2.0, 3.0, 4.0]] * 4],
@@ -157,12 +157,12 @@ class TestLabelReducePrimitive:
                 contours=pl.col("preds"), reduction=reduction, region_mode=region_mode
             )
         )
-        out = df.with_columns(
+        out = lf.with_columns(
             contour_scores=pl.col("preds").contour.label_reduce(
                 image=pl.col("image"), reduction=reduction, region_mode=region_mode
             ),
             buffer_scores=pl.col("image").cv.pipe(score_pipe).sink(),
-        )
+        ).collect()
         assert out["contour_scores"][0].to_list() == pytest.approx(
             out["buffer_scores"][0].to_list()
         )
@@ -186,18 +186,18 @@ class TestLabelReducePrimitive:
         }
         image = [[0.0] * 4 for _ in range(4)]
         image[2][2] = 9.0
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"preds": [[tiny]], "image": [image]},
             schema={
                 "preds": CONTOUR_SET_SCHEMA,
                 "image": pl.List(pl.List(pl.Float64)),
             },
         )
-        out = df.with_columns(
+        out = lf.with_columns(
             score=pl.col("preds").contour.label_reduce(
                 image=pl.col("image"), reduction="max", region_mode="interior"
             )
-        )
+        ).collect()
         assert out["score"][0][0] == pytest.approx(9.0)
 
     def test_label_reduce_rejects_an_unknown_region_mode(self) -> None:
@@ -229,10 +229,14 @@ class TestLabelReducePrimitive:
                 "image": pl.List(pl.List(pl.Float64)),
             },
         ).cast({"image": pl.Array(pl.Array(pl.Float64, 2), 2)})
-        out = df.with_columns(
-            score=pl.col("preds").contour.label_reduce(
-                image=pl.col("image"), reduction="max", region_mode="bbox"
+        out = (
+            df.lazy()
+            .with_columns(
+                score=pl.col("preds").contour.label_reduce(
+                    image=pl.col("image"), reduction="max", region_mode="bbox"
+                )
             )
+            .collect()
         )
         assert out["score"][0][0] == pytest.approx(4.0)
 
@@ -243,7 +247,7 @@ class TestPolarsNativeComposition:
 
     def test_polars_only_threshold_sweep(self) -> None:
         """Detection outputs can be composed into threshold metrics with Polars only."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "image_id": [1, 2],
                 "preds": [
@@ -261,7 +265,7 @@ class TestPolarsNativeComposition:
             },
         )
 
-        matched = df.with_columns(
+        matched = lf.with_columns(
             match=pl.col("preds").contour.correspond(
                 pl.col("gts"),
                 threshold=0.5,
@@ -271,7 +275,7 @@ class TestPolarsNativeComposition:
                     pl.element().rank(method="ordinal", descending=True).arg_sort()
                 ),
             )
-        )
+        ).collect()
 
         per_det = matched.select(
             "image_id",

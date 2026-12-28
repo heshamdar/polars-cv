@@ -230,33 +230,41 @@ class TestContourAreaSigned:
 
     def test_signed_area_ccw_positive(self, ccw_square: dict) -> None:
         """CCW contour should yield positive signed area."""
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(area=pl.col("contour").contour.area(signed=True))
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = lf.with_columns(
+            area=pl.col("contour").contour.area(signed=True)
+        ).collect()
         assert result["area"][0] > 0
         assert result["area"][0] == pytest.approx(10000.0, rel=0.01)
 
     def test_signed_area_cw_negative(self, cw_square: dict) -> None:
         """CW contour should yield negative signed area."""
-        df = pl.DataFrame({"contour": [cw_square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(area=pl.col("contour").contour.area(signed=True))
+        lf = pl.LazyFrame({"contour": [cw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = lf.with_columns(
+            area=pl.col("contour").contour.area(signed=True)
+        ).collect()
         assert result["area"][0] < 0
         assert result["area"][0] == pytest.approx(-10000.0, rel=0.01)
 
     def test_unsigned_area_always_positive(self, cw_square: dict) -> None:
         """Default signed=False should always return positive area."""
-        df = pl.DataFrame({"contour": [cw_square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(area=pl.col("contour").contour.area(signed=False))
+        lf = pl.LazyFrame({"contour": [cw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = lf.with_columns(
+            area=pl.col("contour").contour.area(signed=False)
+        ).collect()
         assert result["area"][0] > 0
 
     def test_signed_area_both_windings_same_magnitude(
         self, ccw_square: dict, cw_square: dict
     ) -> None:
         """Signed areas of opposite windings should be equal in magnitude."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"contour": [ccw_square, cw_square]},
             schema={"contour": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(area=pl.col("contour").contour.area(signed=True))
+        result = lf.with_columns(
+            area=pl.col("contour").contour.area(signed=True)
+        ).collect()
         assert abs(result["area"][0]) == pytest.approx(abs(result["area"][1]), rel=0.01)
 
 
@@ -271,12 +279,16 @@ class TestContourFlipWinding:
 
     def test_flip_reverses_winding(self, ccw_square: dict) -> None:
         """Flipping a CCW contour should produce CW winding."""
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
-            original_winding=pl.col("contour").contour.winding(),
-            flipped=pl.col("contour").contour.flip(),
-        ).with_columns(
-            flipped_winding=pl.col("flipped").contour.winding(),
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = (
+            lf.with_columns(
+                original_winding=pl.col("contour").contour.winding(),
+                flipped=pl.col("contour").contour.flip(),
+            )
+            .with_columns(
+                flipped_winding=pl.col("flipped").contour.winding(),
+            )
+            .collect()
         )
         orig = result["original_winding"][0]
         flipped = result["flipped_winding"][0]
@@ -285,22 +297,26 @@ class TestContourFlipWinding:
 
     def test_double_flip_restores_winding(self, ccw_square: dict) -> None:
         """Flipping twice should restore original winding."""
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
-            original_winding=pl.col("contour").contour.winding(),
-            double_flipped=pl.col("contour").contour.flip().contour.flip(),
-        ).with_columns(
-            restored_winding=pl.col("double_flipped").contour.winding(),
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = (
+            lf.with_columns(
+                original_winding=pl.col("contour").contour.winding(),
+                double_flipped=pl.col("contour").contour.flip().contour.flip(),
+            )
+            .with_columns(
+                restored_winding=pl.col("double_flipped").contour.winding(),
+            )
+            .collect()
         )
         assert result["original_winding"][0] == result["restored_winding"][0]
 
     def test_flip_preserves_area(self, ccw_square: dict) -> None:
         """Flipping should not change unsigned area."""
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = lf.with_columns(
             orig_area=pl.col("contour").contour.area(),
             flipped_area=pl.col("contour").contour.flip().contour.area(),
-        )
+        ).collect()
         assert result["orig_area"][0] == pytest.approx(
             result["flipped_area"][0], rel=0.01
         )
@@ -317,31 +333,43 @@ class TestEnsureWinding:
 
     def test_ensure_ccw_on_ccw_is_noop(self, ccw_square: dict) -> None:
         """Already-CCW contour should be unchanged by ensure_winding('ccw')."""
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
-            ensured=pl.col("contour").contour.ensure_winding("ccw"),
-        ).with_columns(
-            winding=pl.col("ensured").contour.winding(),
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = (
+            lf.with_columns(
+                ensured=pl.col("contour").contour.ensure_winding("ccw"),
+            )
+            .with_columns(
+                winding=pl.col("ensured").contour.winding(),
+            )
+            .collect()
         )
         assert result["winding"][0] == "ccw"
 
     def test_ensure_cw_on_ccw_flips(self, ccw_square: dict) -> None:
         """CCW contour with ensure_winding('cw') should become CW."""
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
-            ensured=pl.col("contour").contour.ensure_winding("cw"),
-        ).with_columns(
-            winding=pl.col("ensured").contour.winding(),
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = (
+            lf.with_columns(
+                ensured=pl.col("contour").contour.ensure_winding("cw"),
+            )
+            .with_columns(
+                winding=pl.col("ensured").contour.winding(),
+            )
+            .collect()
         )
         assert result["winding"][0] == "cw"
 
     def test_ensure_ccw_on_cw_flips(self, cw_square: dict) -> None:
         """CW contour with ensure_winding('ccw') should become CCW."""
-        df = pl.DataFrame({"contour": [cw_square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
-            ensured=pl.col("contour").contour.ensure_winding("ccw"),
-        ).with_columns(
-            winding=pl.col("ensured").contour.winding(),
+        lf = pl.LazyFrame({"contour": [cw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = (
+            lf.with_columns(
+                ensured=pl.col("contour").contour.ensure_winding("ccw"),
+            )
+            .with_columns(
+                winding=pl.col("ensured").contour.winding(),
+            )
+            .collect()
         )
         assert result["winding"][0] == "ccw"
 
@@ -374,10 +402,14 @@ class TestContourEnumParamsAreRejectedNotDefaulted:
         previous annotation admitted only the short forms while the parser
         took both.
         """
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
-            ensured=pl.col("contour").contour.ensure_winding("clockwise"),
-        ).with_columns(winding=pl.col("ensured").contour.winding())
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = (
+            lf.with_columns(
+                ensured=pl.col("contour").contour.ensure_winding("clockwise"),
+            )
+            .with_columns(winding=pl.col("ensured").contour.winding())
+            .collect()
+        )
         assert result["winding"][0] == "cw"
 
     def test_an_unknown_scale_origin_is_rejected(self, ccw_square: dict) -> None:
@@ -411,10 +443,10 @@ class TestContourSimplify:
         self, ccw_square: dict
     ) -> None:
         """Zero tolerance should preserve all points."""
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = lf.with_columns(
             simplified=pl.col("contour").contour.simplify(tolerance=0.0),
-        )
+        ).collect()
         # Original has 4 points, simplified with 0 tolerance should keep all
         orig_exterior = result["contour"][0]["exterior"]
         simp_exterior = result["simplified"][0]["exterior"]
@@ -422,20 +454,20 @@ class TestContourSimplify:
 
     def test_simplify_large_tolerance_reduces_points(self, l_shape: dict) -> None:
         """Large tolerance should reduce point count on complex shape."""
-        df = pl.DataFrame({"contour": [l_shape]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
+        lf = pl.LazyFrame({"contour": [l_shape]}, schema={"contour": CONTOUR_SCHEMA})
+        result = lf.with_columns(
             simplified=pl.col("contour").contour.simplify(tolerance=100.0),
-        )
+        ).collect()
         simp_exterior = result["simplified"][0]["exterior"]
         # L-shape has 6 points; large tolerance should reduce to fewer
         assert len(simp_exterior) < 6
 
     def test_simplify_preserves_closure(self, ccw_square: dict) -> None:
         """Simplified contour should remain closed."""
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = lf.with_columns(
             simplified=pl.col("contour").contour.simplify(tolerance=1.0),
-        )
+        ).collect()
         assert result["simplified"][0]["is_closed"] is True
 
 
@@ -450,10 +482,10 @@ class TestContourScaleOrigins:
 
     def test_scale_origin_default(self, ccw_square: dict) -> None:
         """Scale from origin (0,0) – points should multiply."""
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = lf.with_columns(
             scaled=pl.col("contour").contour.scale(sx=2.0, sy=2.0, origin="origin"),
-        )
+        ).collect()
         ext = result["scaled"][0]["exterior"]
         # Original (100,100) corner should become (200,200)
         xs = [p["x"] for p in ext]
@@ -463,12 +495,18 @@ class TestContourScaleOrigins:
 
     def test_scale_origin_centroid(self, ccw_square: dict) -> None:
         """Scale from centroid – centroid should stay fixed."""
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
-            orig_centroid=pl.col("contour").contour.centroid(),
-            scaled=pl.col("contour").contour.scale(sx=2.0, sy=2.0, origin="centroid"),
-        ).with_columns(
-            scaled_centroid=pl.col("scaled").contour.centroid(),
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = (
+            lf.with_columns(
+                orig_centroid=pl.col("contour").contour.centroid(),
+                scaled=pl.col("contour").contour.scale(
+                    sx=2.0, sy=2.0, origin="centroid"
+                ),
+            )
+            .with_columns(
+                scaled_centroid=pl.col("scaled").contour.centroid(),
+            )
+            .collect()
         )
         oc = result["orig_centroid"][0]
         sc = result["scaled_centroid"][0]
@@ -477,14 +515,18 @@ class TestContourScaleOrigins:
 
     def test_scale_origin_bbox_center(self, ccw_square: dict) -> None:
         """Scale from bbox_center – bbox center should stay fixed."""
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
-            orig_bbox=pl.col("contour").contour.bounding_box(),
-            scaled=pl.col("contour").contour.scale(
-                sx=2.0, sy=2.0, origin="bbox_center"
-            ),
-        ).with_columns(
-            scaled_bbox=pl.col("scaled").contour.bounding_box(),
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = (
+            lf.with_columns(
+                orig_bbox=pl.col("contour").contour.bounding_box(),
+                scaled=pl.col("contour").contour.scale(
+                    sx=2.0, sy=2.0, origin="bbox_center"
+                ),
+            )
+            .with_columns(
+                scaled_bbox=pl.col("scaled").contour.bounding_box(),
+            )
+            .collect()
         )
         ob = result["orig_bbox"][0]
         sb = result["scaled_bbox"][0]
@@ -507,11 +549,11 @@ class TestPairwiseOverlapScenarios:
 
     def test_iou_identical_is_one(self, ccw_square: dict) -> None:
         """IoU of identical contours should be 1.0."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [ccw_square], "b": [ccw_square]},
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(iou=pl.col("a").contour.iou(pl.col("b")))
+        result = lf.with_columns(iou=pl.col("a").contour.iou(pl.col("b"))).collect()
         assert result["iou"][0] == pytest.approx(1.0, abs=0.05)
 
     def test_iou_no_overlap_is_zero(
@@ -519,11 +561,11 @@ class TestPairwiseOverlapScenarios:
     ) -> None:
         """IoU of non-overlapping contours should be 0.0."""
         c1, c2 = non_overlapping_squares
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [c1], "b": [c2]},
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(iou=pl.col("a").contour.iou(pl.col("b")))
+        result = lf.with_columns(iou=pl.col("a").contour.iou(pl.col("b"))).collect()
         assert result["iou"][0] == pytest.approx(0.0, abs=0.05)
 
     def test_iou_partial_overlap_in_range(
@@ -531,21 +573,21 @@ class TestPairwiseOverlapScenarios:
     ) -> None:
         """IoU of partially overlapping contours should be between 0 and 1."""
         c1, c2 = overlapping_squares
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [c1], "b": [c2]},
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(iou=pl.col("a").contour.iou(pl.col("b")))
+        result = lf.with_columns(iou=pl.col("a").contour.iou(pl.col("b"))).collect()
         val = result["iou"][0]
         assert 0.0 < val < 1.0
 
     def test_dice_identical_is_one(self, ccw_square: dict) -> None:
         """Dice of identical contours should be 1.0."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [ccw_square], "b": [ccw_square]},
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(dice=pl.col("a").contour.dice(pl.col("b")))
+        result = lf.with_columns(dice=pl.col("a").contour.dice(pl.col("b"))).collect()
         assert result["dice"][0] == pytest.approx(1.0, abs=0.05)
 
     def test_dice_no_overlap_is_zero(
@@ -553,22 +595,22 @@ class TestPairwiseOverlapScenarios:
     ) -> None:
         """Dice of non-overlapping contours should be 0.0."""
         c1, c2 = non_overlapping_squares
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [c1], "b": [c2]},
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(dice=pl.col("a").contour.dice(pl.col("b")))
+        result = lf.with_columns(dice=pl.col("a").contour.dice(pl.col("b"))).collect()
         assert result["dice"][0] == pytest.approx(0.0, abs=0.05)
 
     def test_hausdorff_identical_is_zero(self, ccw_square: dict) -> None:
         """Hausdorff distance of identical contours should be 0.0."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [ccw_square], "b": [ccw_square]},
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             dist=pl.col("a").contour.hausdorff_distance(pl.col("b"))
-        )
+        ).collect()
         assert result["dist"][0] == pytest.approx(0.0, abs=0.5)
 
     def test_hausdorff_non_overlapping_positive(
@@ -576,13 +618,13 @@ class TestPairwiseOverlapScenarios:
     ) -> None:
         """Hausdorff distance of separated contours should be positive."""
         c1, c2 = non_overlapping_squares
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [c1], "b": [c2]},
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             dist=pl.col("a").contour.hausdorff_distance(pl.col("b"))
-        )
+        ).collect()
         assert result["dist"][0] > 0.0
 
     def test_hausdorff_is_symmetric(
@@ -590,14 +632,14 @@ class TestPairwiseOverlapScenarios:
     ) -> None:
         """Hausdorff distance should be symmetric: d(A,B) == d(B,A)."""
         c1, c2 = overlapping_squares
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": [c1], "b": [c2]},
             schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             d_ab=pl.col("a").contour.hausdorff_distance(pl.col("b")),
             d_ba=pl.col("b").contour.hausdorff_distance(pl.col("a")),
-        )
+        ).collect()
         assert result["d_ab"][0] == pytest.approx(result["d_ba"][0], rel=0.01)
 
 
@@ -614,11 +656,19 @@ def _pair(a: dict, b: dict) -> pl.DataFrame:
 
 
 def _iou(a: dict, b: dict) -> float:
-    return _pair(a, b).select(pl.col("a").contour.iou(pl.col("b"))).item()
+    return (
+        _pair(a, b).lazy().select(pl.col("a").contour.iou(pl.col("b"))).collect().item()
+    )
 
 
 def _dice(a: dict, b: dict) -> float:
-    return _pair(a, b).select(pl.col("a").contour.dice(pl.col("b"))).item()
+    return (
+        _pair(a, b)
+        .lazy()
+        .select(pl.col("a").contour.dice(pl.col("b")))
+        .collect()
+        .item()
+    )
 
 
 @plugin_required
@@ -728,9 +778,11 @@ class TestHolesAreStructuralNotDirectional:
         The region is the exterior minus the *union* of the hole rings — the inner
         ring lies in a part already removed, so it changes nothing. 10000 - 6400.
         """
-        df = pl.DataFrame(
-            {"c": [nested_holes]}, schema={"c": CONTOUR_SCHEMA}
-        ).with_columns(area=pl.col("c").contour.area())
+        df = (
+            pl.LazyFrame({"c": [nested_holes]}, schema={"c": CONTOUR_SCHEMA})
+            .with_columns(area=pl.col("c").contour.area())
+            .collect()
+        )
         assert df["area"][0] == pytest.approx(3600.0, abs=1e-9)
 
         assert _iou(nested_holes, nested_holes) == pytest.approx(1.0, abs=1e-9)
@@ -743,21 +795,29 @@ class TestHolesAreStructuralNotDirectional:
         self, nested_holes: dict
     ) -> None:
         """A point in the inner ring sits inside a removed region, so it is out."""
-        df = pl.DataFrame(
-            {"c": [nested_holes], "p": [{"x": 50.0, "y": 50.0}]},
-            schema={"c": CONTOUR_SCHEMA, "p": POINT_SCHEMA},
-        ).with_columns(inside=pl.col("c").contour.contains_point(pl.col("p")))
+        df = (
+            pl.LazyFrame(
+                {"c": [nested_holes], "p": [{"x": 50.0, "y": 50.0}]},
+                schema={"c": CONTOUR_SCHEMA, "p": POINT_SCHEMA},
+            )
+            .with_columns(inside=pl.col("c").contour.contains_point(pl.col("p")))
+            .collect()
+        )
         assert not df["inside"][0]
 
     def test_area_ignores_hole_winding(
         self, holed_square: dict, holed_square_ccw_hole: dict
     ) -> None:
-        df = pl.DataFrame(
-            {"a": [holed_square], "b": [holed_square_ccw_hole]},
-            schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
-        ).with_columns(
-            area_a=pl.col("a").contour.area(),
-            area_b=pl.col("b").contour.area(),
+        df = (
+            pl.LazyFrame(
+                {"a": [holed_square], "b": [holed_square_ccw_hole]},
+                schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
+            )
+            .with_columns(
+                area_a=pl.col("a").contour.area(),
+                area_b=pl.col("b").contour.area(),
+            )
+            .collect()
         )
         assert df["area_a"][0] == pytest.approx(7500.0)
         assert df["area_b"][0] == pytest.approx(7500.0)
@@ -772,11 +832,13 @@ class TestHolesAreStructuralNotDirectional:
         each hole's moment in turn instead gives 372000/6800 = 54.7059..., the
         centroid of a shape where the shared part was removed twice.
         """
-        df = pl.DataFrame(
-            {"c": [overlapping_holes]}, schema={"c": CONTOUR_SCHEMA}
-        ).with_columns(
-            area=pl.col("c").contour.area(),
-            centroid=pl.col("c").contour.centroid(),
+        df = (
+            pl.LazyFrame({"c": [overlapping_holes]}, schema={"c": CONTOUR_SCHEMA})
+            .with_columns(
+                area=pl.col("c").contour.area(),
+                centroid=pl.col("c").contour.centroid(),
+            )
+            .collect()
         )
         assert df["area"][0] == pytest.approx(7200.0, abs=1e-9)
         expected = 388000.0 / 7200.0
@@ -793,12 +855,16 @@ class TestHolesAreStructuralNotDirectional:
         identical. Each hole corner is 25*sqrt(2) from the nearest corner of the
         solid square.
         """
-        df = pl.DataFrame(
-            {"a": [holed_square], "b": [ccw_square]},
-            schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
-        ).with_columns(
-            d_ab=pl.col("a").contour.hausdorff_distance(pl.col("b")),
-            d_ba=pl.col("b").contour.hausdorff_distance(pl.col("a")),
+        df = (
+            pl.LazyFrame(
+                {"a": [holed_square], "b": [ccw_square]},
+                schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
+            )
+            .with_columns(
+                d_ab=pl.col("a").contour.hausdorff_distance(pl.col("b")),
+                d_ba=pl.col("b").contour.hausdorff_distance(pl.col("a")),
+            )
+            .collect()
         )
         expected = 25.0 * 2.0**0.5
         assert df["d_ab"][0] == pytest.approx(expected, abs=1e-9)
@@ -808,24 +874,28 @@ class TestHolesAreStructuralNotDirectional:
         self, holed_square: dict, holed_square_ccw_hole: dict
     ) -> None:
         """A point in the hole is outside the contour, however the hole is wound."""
-        df = pl.DataFrame(
-            {
-                "a": [holed_square],
-                "b": [holed_square_ccw_hole],
-                "in_hole": [{"x": 50.0, "y": 50.0}],
-                "in_ring": [{"x": 10.0, "y": 10.0}],
-            },
-            schema={
-                "a": CONTOUR_SCHEMA,
-                "b": CONTOUR_SCHEMA,
-                "in_hole": POINT_SCHEMA,
-                "in_ring": POINT_SCHEMA,
-            },
-        ).with_columns(
-            in_hole_a=pl.col("a").contour.contains_point(pl.col("in_hole")),
-            in_hole_b=pl.col("b").contour.contains_point(pl.col("in_hole")),
-            in_ring_a=pl.col("a").contour.contains_point(pl.col("in_ring")),
-            in_ring_b=pl.col("b").contour.contains_point(pl.col("in_ring")),
+        df = (
+            pl.LazyFrame(
+                {
+                    "a": [holed_square],
+                    "b": [holed_square_ccw_hole],
+                    "in_hole": [{"x": 50.0, "y": 50.0}],
+                    "in_ring": [{"x": 10.0, "y": 10.0}],
+                },
+                schema={
+                    "a": CONTOUR_SCHEMA,
+                    "b": CONTOUR_SCHEMA,
+                    "in_hole": POINT_SCHEMA,
+                    "in_ring": POINT_SCHEMA,
+                },
+            )
+            .with_columns(
+                in_hole_a=pl.col("a").contour.contains_point(pl.col("in_hole")),
+                in_hole_b=pl.col("b").contour.contains_point(pl.col("in_hole")),
+                in_ring_a=pl.col("a").contour.contains_point(pl.col("in_ring")),
+                in_ring_b=pl.col("b").contour.contains_point(pl.col("in_ring")),
+            )
+            .collect()
         )
         assert not df["in_hole_a"][0]
         assert not df["in_hole_b"][0]
@@ -844,44 +914,44 @@ class TestContainsPoint:
 
     def test_point_inside(self, ccw_square: dict) -> None:
         """A point inside the contour should return True."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "contour": [ccw_square],
                 "point": [{"x": 50.0, "y": 50.0}],
             },
             schema={"contour": CONTOUR_SCHEMA, "point": POINT_SCHEMA},
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             inside=pl.col("contour").contour.contains_point(pl.col("point"))
-        )
+        ).collect()
         assert result["inside"][0] is True
 
     def test_point_outside(self, ccw_square: dict) -> None:
         """A point outside the contour should return False."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "contour": [ccw_square],
                 "point": [{"x": 200.0, "y": 200.0}],
             },
             schema={"contour": CONTOUR_SCHEMA, "point": POINT_SCHEMA},
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             inside=pl.col("contour").contour.contains_point(pl.col("point"))
-        )
+        ).collect()
         assert result["inside"][0] is False
 
     def test_point_at_origin_corner(self, ccw_square: dict) -> None:
         """Point exactly at vertex (0,0) – boundary case."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "contour": [ccw_square],
                 "point": [{"x": 0.0, "y": 0.0}],
             },
             schema={"contour": CONTOUR_SCHEMA, "point": POINT_SCHEMA},
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             inside=pl.col("contour").contour.contains_point(pl.col("point"))
-        )
+        ).collect()
         # Boundary behavior is implementation-defined; just verify no crash
         assert result["inside"][0] in (True, False)
 
@@ -896,13 +966,13 @@ class TestIsConvex:
     """Verify is_convex() correctness for convex and non-convex shapes."""
 
     def test_square_is_convex(self, ccw_square: dict) -> None:
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(convex=pl.col("contour").contour.is_convex())
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        result = lf.with_columns(convex=pl.col("contour").contour.is_convex()).collect()
         assert result["convex"][0] is True
 
     def test_l_shape_is_not_convex(self, l_shape: dict) -> None:
-        df = pl.DataFrame({"contour": [l_shape]}, schema={"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(convex=pl.col("contour").contour.is_convex())
+        lf = pl.LazyFrame({"contour": [l_shape]}, schema={"contour": CONTOUR_SCHEMA})
+        result = lf.with_columns(convex=pl.col("contour").contour.is_convex()).collect()
         assert result["convex"][0] is False
 
 
@@ -925,7 +995,7 @@ class TestContourEnumParamsResolvePerRow:
     """
 
     def test_the_winding_direction_can_vary_by_row(self, ccw_square: dict) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "contour": [ccw_square] * 3,
                 # The third row uses a long alias, which rides in `NAMED` and so
@@ -934,11 +1004,11 @@ class TestContourEnumParamsResolvePerRow:
             },
             schema={"contour": CONTOUR_SCHEMA, "want": pl.String},
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             got=pl.col("contour")
             .contour.ensure_winding(pl.col("want"))
             .contour.winding()
-        )
+        ).collect()
         assert result["got"].to_list() == ["cw", "ccw", "cw"]
 
     def test_the_scale_origin_can_vary_by_row(self, ccw_square: dict) -> None:
@@ -949,18 +1019,18 @@ class TestContourEnumParamsResolvePerRow:
         centroid or the bbox centre — the same point for this shape — leaves it
         where it was.
         """
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "contour": [ccw_square] * 3,
                 "org": ["origin", "centroid", "bbox_center"],
             },
             schema={"contour": CONTOUR_SCHEMA, "org": pl.String},
         )
-        result = df.with_columns(
+        result = lf.with_columns(
             c=pl.col("contour")
             .contour.scale(2.0, 2.0, origin=pl.col("org"))
             .contour.centroid()
-        )
+        ).collect()
         centroids = [
             (round(p["x"], 6), round(p["y"], 6)) for p in result["c"].to_list()
         ]
@@ -975,15 +1045,17 @@ class TestContourEnumParamsResolvePerRow:
         be, so Rust checks it per row as a typed `Param<T>` — the same `NAMED`
         authority, naming the same accepted spellings.
         """
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
         with pytest.raises(Exception, match='unknown Winding "CW", expected one of'):
-            df.with_columns(x=pl.col("contour").contour.ensure_winding(pl.lit("CW")))
+            lf.with_columns(
+                x=pl.col("contour").contour.ensure_winding(pl.lit("CW"))
+            ).collect()
         with pytest.raises(
             Exception, match='unknown ScaleOrigin "top_left", expected one of'
         ):
-            df.with_columns(
+            lf.with_columns(
                 x=pl.col("contour").contour.scale(2.0, 2.0, origin=pl.lit("top_left"))
-            )
+            ).collect()
 
     def test_a_null_in_the_parameter_column_follows_on_null(
         self, ccw_square: dict
@@ -996,16 +1068,18 @@ class TestContourEnumParamsResolvePerRow:
         every other per-row value — raising by default, nulling the row under
         `on_null("null")`.
         """
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"contour": [ccw_square] * 2, "want": ["cw", None]},
             schema={"contour": CONTOUR_SCHEMA, "want": pl.String},
         )
-        nulled = df.with_columns(
+        nulled = lf.with_columns(
             x=pl.col("contour").contour.on_null("null").ensure_winding(pl.col("want"))
-        )
+        ).collect()
         assert nulled["x"][1] is None
         with pytest.raises(Exception, match="null value") as err:
-            df.with_columns(x=pl.col("contour").contour.ensure_winding(pl.col("want")))
+            lf.with_columns(
+                x=pl.col("contour").contour.ensure_winding(pl.col("want"))
+            ).collect()
         assert_names_row(str(err.value), 1, 2)
 
 
@@ -1030,13 +1104,17 @@ def test_the_two_contour_scale_surfaces_agree_by_default() -> None:
         ],
         "holes": [],
     }
-    df = pl.DataFrame({"c": [square]}, schema={"c": CONTOUR_SCHEMA})
+    lf = pl.LazyFrame({"c": [square]}, schema={"c": CONTOUR_SCHEMA})
 
-    namespace = df.select(r=pl.col("c").contour.scale(2.0, 2.0))["r"].to_list()[0]
+    namespace = (
+        lf.select(r=pl.col("c").contour.scale(2.0, 2.0)).collect()["r"].to_list()[0]
+    )
     namespace_pts = sorted((p["x"], p["y"]) for p in namespace["exterior"])
-    centroid = df.select(r=pl.col("c").contour.scale(2.0, 2.0, origin="centroid"))[
-        "r"
-    ].to_list()[0]
+    centroid = (
+        lf.select(r=pl.col("c").contour.scale(2.0, 2.0, origin="centroid"))
+        .collect()["r"]
+        .to_list()[0]
+    )
     centroid_pts = sorted((p["x"], p["y"]) for p in centroid["exterior"])
 
     assert namespace_pts == centroid_pts, (
@@ -1063,7 +1141,7 @@ class TestContourSingle:
 
     def test_a_set_of_one_is_its_contour(self, ccw_square: dict) -> None:
         df = self._sets([[ccw_square], None])
-        out = df.select(pl.col("c").contour.single(label=pl.col("id")))
+        out = df.lazy().select(pl.col("c").contour.single(label=pl.col("id"))).collect()
         assert out.schema["c"] == CONTOUR_SCHEMA
         assert out["c"].to_list() == [ccw_square, None]
 
@@ -1075,14 +1153,16 @@ class TestContourSingle:
         with pytest.raises(
             pl.exceptions.ComputeError, match=f"'img1' holds {n} contours, not one"
         ):
-            df.select(pl.col("c").contour.single(label=pl.col("id")))
+            df.lazy().select(pl.col("c").contour.single(label=pl.col("id"))).collect()
 
     def test_a_literal_label_broadcasts(self, ccw_square: dict) -> None:
         df = self._sets([[ccw_square, ccw_square]])
         with pytest.raises(pl.exceptions.ComputeError, match="'masks' holds 2"):
-            df.select(pl.col("c").contour.single(label=pl.lit("masks")))
+            df.lazy().select(
+                pl.col("c").contour.single(label=pl.lit("masks"))
+            ).collect()
 
     def test_a_single_contour_column_passes_through(self, ccw_square: dict) -> None:
-        df = pl.DataFrame({"c": [ccw_square]}, schema={"c": CONTOUR_SCHEMA})
-        out = df.select(pl.col("c").contour.single(label=pl.lit("x")))
+        lf = pl.LazyFrame({"c": [ccw_square]}, schema={"c": CONTOUR_SCHEMA})
+        out = lf.select(pl.col("c").contour.single(label=pl.lit("x"))).collect()
         assert out["c"].to_list() == [ccw_square]

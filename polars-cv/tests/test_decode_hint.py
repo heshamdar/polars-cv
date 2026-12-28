@@ -88,9 +88,9 @@ class TestJpegScaledDecode:
     def test_decodes_at_reduced_scale(self) -> None:
         # 800x600 with a 100px assertion: 1/8 scale -> 100x75 (long side
         # stays >= 100).
-        df = pl.DataFrame({"img": [_jpeg(800, 600)]})
+        lf = pl.LazyFrame({"img": [_jpeg(800, 600)]})
         pipe = Pipeline().source("image_bytes", decode_max_size=100)
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(out["out"][0])
         assert arr.shape == (75, 100, 3)
         assert arr.dtype == np.uint8
@@ -98,17 +98,17 @@ class TestJpegScaledDecode:
     def test_long_side_never_below_assertion(self) -> None:
         # 1/8 would give 62x50 (< 100 on the long side); the decoder must
         # pick 1/4 -> 125x100.
-        df = pl.DataFrame({"img": [_jpeg(500, 400)]})
+        lf = pl.LazyFrame({"img": [_jpeg(500, 400)]})
         pipe = Pipeline().source("image_bytes", decode_max_size=100)
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(out["out"][0])
         assert max(arr.shape[0], arr.shape[1]) >= 100
         assert arr.shape == (100, 125, 3)
 
     def test_assertion_larger_than_image_is_full_decode(self) -> None:
-        df = pl.DataFrame({"img": [_jpeg(80, 60)]})
+        lf = pl.LazyFrame({"img": [_jpeg(80, 60)]})
         pipe = Pipeline().source("image_bytes", decode_max_size=1024)
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         assert numpy_from_struct(out["out"][0]).shape == (60, 80, 3)
 
     @pytest.mark.parametrize("decode_max_size", [80, 81, 160, 4096])
@@ -122,11 +122,11 @@ class TestJpegScaledDecode:
         option out.
         """
         jpg = _gray_jpeg(80, 60) if gray else _jpeg(80, 60)
-        df = pl.DataFrame({"img": [jpg]})
+        lf = pl.LazyFrame({"img": [jpg]})
 
         def decode(**source_kwargs: int) -> np.ndarray:
             pipe = Pipeline().source("image_bytes", **source_kwargs)
-            out = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            out = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
             return numpy_from_struct(out["out"][0])
 
         full = decode()
@@ -156,8 +156,8 @@ class TestJpegScaledDecode:
         assert reference.size == (width, height)
 
         pipe = Pipeline().source("image_bytes", decode_max_size=width)
-        df = pl.DataFrame({"img": [jpg]})
-        out = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [jpg]})
+        out = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(out["out"][0])
         assert arr.shape == (height, width, 1 if mode == "L" else 3)
         if mode != "CMYK":
@@ -165,29 +165,29 @@ class TestJpegScaledDecode:
 
     def test_grayscale_jpeg_shape_matches_full_decode(self) -> None:
         jpg = _gray_jpeg(400, 320)
-        df = pl.DataFrame({"img": [jpg]})
-        full = df.with_columns(
+        lf = pl.LazyFrame({"img": [jpg]})
+        full = lf.with_columns(
             out=pl.col("img").cv.pipe(Pipeline().source("image_bytes")).sink("tensor")
-        )
-        scaled = df.with_columns(
+        ).collect()
+        scaled = lf.with_columns(
             out=pl.col("img")
             .cv.pipe(Pipeline().source("image_bytes", decode_max_size=50))
             .sink("tensor")
-        )
+        ).collect()
         assert numpy_from_struct(full["out"][0]).shape == (320, 400, 1)
         assert numpy_from_struct(scaled["out"][0]).shape == (40, 50, 1)
 
     def test_png_ignores_assertion(self) -> None:
-        df = pl.DataFrame({"img": [_png(200, 150)]})
+        lf = pl.LazyFrame({"img": [_png(200, 150)]})
         pipe = Pipeline().source("image_bytes", decode_max_size=50)
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         assert numpy_from_struct(out["out"][0]).shape == (150, 200, 3)
 
     def test_thumbnail_pipeline_close_to_full_decode(self) -> None:
         # The canonical use: scaled decode + resize must be visually
         # equivalent (not bit-identical) to full decode + resize.
         jpg = _jpeg(800, 600)
-        df = pl.DataFrame({"img": [jpg]})
+        lf = pl.LazyFrame({"img": [jpg]})
 
         def thumb(**source_kwargs):
             pipe = (
@@ -195,7 +195,9 @@ class TestJpegScaledDecode:
                 .source("image_bytes", **source_kwargs)
                 .resize(height=48, width=64)
             )
-            out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            out = lf.with_columns(
+                out=pl.col("img").cv.pipe(pipe).sink("tensor")
+            ).collect()
             return numpy_from_struct(out["out"][0]).astype(np.float64)
 
         full = thumb()
@@ -206,9 +208,9 @@ class TestJpegScaledDecode:
 
     def test_dtype_assertion_still_applies(self) -> None:
         # source(dtype=...) casting composes with the scaled decode.
-        df = pl.DataFrame({"img": [_jpeg(800, 600)]})
+        lf = pl.LazyFrame({"img": [_jpeg(800, 600)]})
         pipe = Pipeline().source("image_bytes", dtype="f32", decode_max_size=100)
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         arr = numpy_from_struct(out["out"][0])
         assert arr.dtype == np.float32
         assert arr.shape == (75, 100, 3)
@@ -216,11 +218,13 @@ class TestJpegScaledDecode:
     def test_file_path_source_honors_assertion(self, tmp_path) -> None:
         p = tmp_path / "big.jpg"
         p.write_bytes(_jpeg(800, 600))
-        df = pl.DataFrame({"paths": [str(p)]})
+        lf = pl.LazyFrame({"paths": [str(p)]})
         pipe = Pipeline().source(
             "file_path", decode_max_size=100, allowed_roots=[str(tmp_path)]
         )
-        out = df.with_columns(out=pl.col("paths").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(
+            out=pl.col("paths").cv.pipe(pipe).sink("tensor")
+        ).collect()
         assert numpy_from_struct(out["out"][0]).shape == (75, 100, 3)
 
 
@@ -241,8 +245,8 @@ class TestDecodeBudget:
     @staticmethod
     def _decode(data: bytes, max_size: int) -> pl.DataFrame:
         pipe = Pipeline().source("image_bytes", decode_max_size=max_size)
-        df = pl.DataFrame({"img": [data]}, schema={"img": pl.Binary})
-        return df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [data]}, schema={"img": pl.Binary})
+        return lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
     def test_a_scaled_decode_over_the_budget_is_refused(self) -> None:
         """A 2 KB file claiming 30000 x 30000: at 1/2 scale that is

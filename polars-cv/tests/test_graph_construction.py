@@ -165,7 +165,7 @@ class TestMergePipeExecutes:
 
     @staticmethod
     def _run(df: pl.DataFrame, expr: pl.Expr) -> object:
-        return df.select(o=expr).item()
+        return df.lazy().select(o=expr).collect().item()
 
     def test_a_bare_sink_is_a_struct_of_every_branch(self, df: pl.DataFrame) -> None:
         img = _img()
@@ -174,10 +174,14 @@ class TestMergePipeExecutes:
         brightness = gray.pipe(Pipeline().reduce("mean")).alias("brightness")
         sharpness = gray.pipe(Pipeline().laplacian().reduce("std")).alias("sharpness")
         merged = hash_.merge_pipe(brightness, sharpness)
-        bare = df.select(o=merged.sink())["o"]
-        named = df.select(
-            o=merged.sink({"hash": None, "brightness": None, "sharpness": None})
-        )["o"]
+        bare = df.lazy().select(o=merged.sink()).collect()["o"]
+        named = (
+            df.lazy()
+            .select(
+                o=merged.sink({"hash": None, "brightness": None, "sharpness": None})
+            )
+            .collect()["o"]
+        )
         assert bare.dtype == named.dtype
         assert set(bare.struct.fields) == {"hash", "brightness", "sharpness"}
         assert bare.to_list() == named.to_list()

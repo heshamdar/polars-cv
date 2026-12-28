@@ -54,8 +54,12 @@ class TestPointOpsRespectHoles:
         df = pl.DataFrame(
             {"pt": [{"x": 5.0, "y": 5.0}], "contour": [square_with_hole()]}
         ).cast({"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
-            sdf=pl.col("pt").point.signed_distance_to_contour(pl.col("contour"))
+        result = (
+            df.lazy()
+            .with_columns(
+                sdf=pl.col("pt").point.signed_distance_to_contour(pl.col("contour"))
+            )
+            .collect()
         )
         assert result["sdf"][0] > 0.0, (
             "point at the hole's center must be outside the contour "
@@ -67,8 +71,12 @@ class TestPointOpsRespectHoles:
         df = pl.DataFrame(
             {"pt": [{"x": 5.0, "y": 5.0}], "contour": [square_with_hole()]}
         ).cast({"contour": CONTOUR_SCHEMA})
-        result = df.with_columns(
-            dist=pl.col("pt").point.distance_to_contour(pl.col("contour"))
+        result = (
+            df.lazy()
+            .with_columns(
+                dist=pl.col("pt").point.distance_to_contour(pl.col("contour"))
+            )
+            .collect()
         )
         assert abs(result["dist"][0] - 1.0) < 1e-9, (
             "nearest boundary is the hole edge at distance 1.0 "
@@ -88,9 +96,11 @@ class TestContourSourceFormats:
             {"x": 50.0, "y": 50.0},
             {"x": 10.0, "y": 50.0},
         ]
-        df = pl.DataFrame({"contour": [square]})
+        lf = pl.LazyFrame({"contour": [square]})
         pipe = Pipeline().source("contour").rasterize(width=64, height=64)
-        result = df.with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            mask=pl.col("contour").cv.pipe(pipe).sink("tensor")
+        ).collect()
         assert result["mask"].null_count() == 0
 
     def test_contour_source_respects_holes(self) -> None:
@@ -102,7 +112,11 @@ class TestContourSourceFormats:
         contour = square_with_hole()
         df = pl.DataFrame({"contour": [contour]}).cast({"contour": CONTOUR_SCHEMA})
         pipe = Pipeline().source("contour").rasterize(width=12, height=12)
-        result = df.with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+        result = (
+            df.lazy()
+            .with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+            .collect()
+        )
         arr = np.asarray(numpy_from_struct(result["mask"][0]))
         assert arr[5, 5, 0] == 0, "hole center must stay background"
         assert arr[2, 2, 0] == 255, "solid region must be filled"
@@ -118,13 +132,17 @@ class TestUniformParseErrors:
 
         df = pl.DataFrame({"pt": [{"x": 0.0, "y": 0.0}], "contour": [bogus]})
         with pytest.raises(pl.exceptions.ComputeError) as exc_info:
-            df.with_columns(d=pl.col("pt").point.distance_to_contour(pl.col("contour")))
+            df.lazy().with_columns(
+                d=pl.col("pt").point.distance_to_contour(pl.col("contour"))
+            ).collect()
         errors.append(str(exc_info.value))
 
         df = pl.DataFrame({"contour": [bogus]})
         pipe = Pipeline().source("contour").rasterize(width=8, height=8)
         with pytest.raises(pl.exceptions.ComputeError) as exc_info:
-            df.with_columns(m=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+            df.lazy().with_columns(
+                m=pl.col("contour").cv.pipe(pipe).sink("tensor")
+            ).collect()
         errors.append(str(exc_info.value))
 
         for err in errors:
@@ -144,17 +162,17 @@ class TestUniformParseErrors:
             "holes": [],
             "is_closed": True,
         }
-        df = pl.DataFrame({"pt": [{"x": 1.0, "y": 1.0}], "contour": [holed]})
+        lf = pl.LazyFrame({"pt": [{"x": 1.0, "y": 1.0}], "contour": [holed]})
         consumers = [
-            lambda: df.select(pl.col("contour").contour.area()),
-            lambda: df.select(
+            lambda: lf.select(pl.col("contour").contour.area()).collect(),
+            lambda: lf.select(
                 pl.col("pt").point.distance_to_contour(pl.col("contour"))
-            ),
-            lambda: df.select(
+            ).collect(),
+            lambda: lf.select(
                 pl.col("contour")
                 .cv.pipe(Pipeline().source("contour").rasterize(width=8, height=8))
                 .sink("tensor")
-            ),
+            ).collect(),
         ]
         for run in consumers:
             with pytest.raises(pl.exceptions.ComputeError, match="null x"):

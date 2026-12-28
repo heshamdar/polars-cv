@@ -62,8 +62,8 @@ class TestChannelSelect:
         expected = rgb_image[:, :, 0:1]
 
         pipe = Pipeline().source("image_bytes").channel_select(index=0)
-        df = pl.DataFrame({"img": [rgb_png]})
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [rgb_png]})
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_array_equal(actual, expected)
 
@@ -72,8 +72,8 @@ class TestChannelSelect:
         expected = rgb_image[:, :, 1:2]
 
         pipe = Pipeline().source("image_bytes").channel_select(index=1)
-        df = pl.DataFrame({"img": [rgb_png]})
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [rgb_png]})
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_array_equal(actual, expected)
 
@@ -82,8 +82,8 @@ class TestChannelSelect:
         expected = rgb_image[:, :, 2:3]
 
         pipe = Pipeline().source("image_bytes").channel_select(index=2)
-        df = pl.DataFrame({"img": [rgb_png]})
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [rgb_png]})
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_array_equal(actual, expected)
 
@@ -102,8 +102,8 @@ class TestChannelSwap:
         expected = rgb_image[:, :, ::-1]
 
         pipe = Pipeline().source("image_bytes").channel_swap(order=[2, 1, 0])
-        df = pl.DataFrame({"img": [rgb_png]})
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [rgb_png]})
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_array_equal(actual, expected)
 
@@ -115,8 +115,8 @@ class TestChannelSwap:
     def test_identity_swap(self, rgb_image: np.ndarray, rgb_png: bytes) -> None:
         """Verify channel_swap([0,1,2]) is a no-op."""
         pipe = Pipeline().source("image_bytes").channel_swap(order=[0, 1, 2])
-        df = pl.DataFrame({"img": [rgb_png]})
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [rgb_png]})
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_array_equal(actual, rgb_image)
 
@@ -150,8 +150,8 @@ class TestReflectPadding:
             .grayscale()
             .pad(top=1, bottom=1, left=2, right=2, mode="reflect")
         )
-        df = pl.DataFrame({"img": [png]})
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [png]})
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_array_equal(actual, expected)
 
@@ -173,8 +173,8 @@ class TestReflectPadding:
             .grayscale()
             .pad(top=1, bottom=1, left=2, right=2, mode="symmetric")
         )
-        df = pl.DataFrame({"img": [png]})
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [png]})
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_array_equal(actual, expected)
 
@@ -193,8 +193,8 @@ class TestReflectPadding:
             .source("image_bytes")
             .pad(top=2, bottom=3, left=4, right=5, mode="reflect")
         )
-        df = pl.DataFrame({"img": [rgb_png]})
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [rgb_png]})
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_array_equal(actual, expected)
 
@@ -218,8 +218,8 @@ class TestAdjustContrast:
     ) -> None:
         """Factor=1.0 should produce the same image (within float precision)."""
         pipe = Pipeline().source("image_bytes").adjust_contrast(factor=1.0)
-        df = pl.DataFrame({"img": [rgb_png]})
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [rgb_png]})
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_allclose(actual, rgb_image.astype(np.float32), atol=1e-4)
 
@@ -236,8 +236,8 @@ class TestAdjustContrast:
         expected = (img_f32 - mean) * factor + mean
 
         pipe = Pipeline().source("image_bytes").adjust_contrast(factor=factor)
-        df = pl.DataFrame({"img": [rgb_png]})
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [rgb_png]})
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_allclose(actual, expected, atol=1e-2)
 
@@ -254,8 +254,8 @@ class TestAdjustGamma:
     def test_gamma_1_is_noop(self, rgb_image: np.ndarray, rgb_png: bytes) -> None:
         """Gamma=1.0 should preserve pixel values."""
         pipe = Pipeline().source("image_bytes").adjust_gamma(gamma=1.0)
-        df = pl.DataFrame({"img": [rgb_png]})
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [rgb_png]})
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_allclose(actual, rgb_image.astype(np.float32), atol=1.0)
 
@@ -271,8 +271,8 @@ class TestAdjustGamma:
         expected = np.power(img_f32 / 255.0, gamma) * 255.0
 
         pipe = Pipeline().source("image_bytes").adjust_gamma(gamma=gamma)
-        df = pl.DataFrame({"img": [rgb_png]})
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [rgb_png]})
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_allclose(actual, expected, atol=1.0)
 
@@ -291,8 +291,8 @@ class TestInvert:
         expected = 255 - rgb_image
 
         pipe = Pipeline().source("image_bytes").invert()
-        df = pl.DataFrame({"img": [rgb_png]})
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [rgb_png]})
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_array_equal(actual, expected)
 
@@ -304,8 +304,8 @@ class TestInvert:
     def test_invert_roundtrip(self, rgb_image: np.ndarray, rgb_png: bytes) -> None:
         """Double invert should recover the original image."""
         pipe = Pipeline().source("image_bytes").invert().invert()
-        df = pl.DataFrame({"img": [rgb_png]})
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [rgb_png]})
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_array_equal(actual, rgb_image)
 
@@ -325,9 +325,9 @@ class TestInvert:
         data = rng.integers(info.min, info.max, (4, 5), dtype=np_dtype, endpoint=True)
         data[0, :2] = [info.min, info.max]
 
-        df = pl.DataFrame({"buf": [data.tolist()]})
+        lf = pl.LazyFrame({"buf": [data.tolist()]})
         pipe = Pipeline().source("list", dtype=dtype).invert()
-        result = df.select(out=pl.col("buf").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("buf").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         assert actual.dtype == np_dtype
         np.testing.assert_array_equal(actual, ~data)
@@ -347,8 +347,8 @@ class TestAdjustBrightness:
     ) -> None:
         """Factor=1.0 should produce equivalent values (after f32 promotion + clamp)."""
         pipe = Pipeline().source("image_bytes").adjust_brightness(factor=1.0)
-        df = pl.DataFrame({"img": [rgb_png]})
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [rgb_png]})
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_allclose(actual, rgb_image.astype(np.float32), atol=1e-4)
 
@@ -363,8 +363,8 @@ class TestAdjustBrightness:
         png = _encode_png(arr)
 
         pipe = Pipeline().source("image_bytes").adjust_brightness(factor=2.0)
-        df = pl.DataFrame({"img": [png]})
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [png]})
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
         np.testing.assert_allclose(actual, np.full((8, 8, 3), 255.0), atol=1e-4)
 
@@ -373,11 +373,11 @@ class TestAdjustBrightness:
         values: np.ndarray, pl_dtype: pl.DataType, **source: str
     ) -> np.ndarray:
         """``adjust_brightness(factor=1.5)`` of one row of *values*, read back."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"a": pl.Series([values.tolist()], dtype=pl.Array(pl_dtype, values.shape))}
         )
         pipe = Pipeline().source("array", **source).adjust_brightness(factor=1.5)
-        out = df.select(o=pl.col("a").cv.pipe(pipe).sink("tensor"))
+        out = lf.select(o=pl.col("a").cv.pipe(pipe).sink("tensor")).collect()
         return numpy_from_struct(out.row(0)[0])
 
     @pytest.mark.parity(
@@ -439,8 +439,10 @@ class TestAdjustBrightness:
             .adjust_contrast(factor=1.0)
             .adjust_brightness(factor=1.5)
         )
-        out = pl.DataFrame({"img": [png]}).select(
-            o=pl.col("img").cv.pipe(pipe).sink("tensor")
+        out = (
+            pl.LazyFrame({"img": [png]})
+            .select(o=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            .collect()
         )
         actual = numpy_from_struct(out.row(0)[0])
         assert np.array_equal(actual, np.ones((4, 4, 3), np.float32))
@@ -463,17 +465,17 @@ class TestAdjustBrightness:
         and without a declared dtype, promoted to f32 and cast back to u8
         (``preserve_dtype`` needs the declared dtype)."""
         ramp = np.arange(256, dtype=np.uint8).reshape(16, 16, 1).repeat(3, axis=2)
-        df = pl.DataFrame({"img": [_encode_png(ramp)]})
+        lf = pl.LazyFrame({"img": [_encode_png(ramp)]})
         src = Pipeline().source("image_bytes", **({"dtype": "u8"} if declared else {}))
         for factor in (0.0, 0.3, 0.5, 1.0, 1.2, 1.3, 1.5, 2.0, 3.7, -1.0):
             new = src.adjust_brightness(factor=factor, preserve_dtype=preserve_dtype)
             old = src.scale(factor).clamp(0.0, 255.0)
             if preserve_dtype:
                 old = old.cast("u8")
-            out = df.select(
+            out = lf.select(
                 new=pl.col("img").cv.pipe(new).sink("tensor"),
                 old=pl.col("img").cv.pipe(old).sink("tensor"),
-            )
+            ).collect()
             got = numpy_from_struct(out["new"][0])
             want = numpy_from_struct(out["old"][0])
             assert (

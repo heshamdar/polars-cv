@@ -20,10 +20,10 @@ IMG = np.arange(4 * 5 * 3, dtype=np.uint8).reshape(4, 5, 3)
 
 
 def _run(pipe: Pipeline, views: list[str]) -> list[np.ndarray]:
-    frame = pl.DataFrame(
+    frame = pl.LazyFrame(
         {"a": pl.Series("a", np.stack([IMG] * len(views))), "view": views}
     )
-    out = frame.select(pl.col("a").cv.pipe(pipe).sink("tensor")).to_series()
+    out = frame.select(pl.col("a").cv.pipe(pipe).sink("tensor")).collect().to_series()
     return [numpy_from_struct(row) for row in out]
 
 

@@ -96,10 +96,10 @@ class TestDtypePreservationListSink:
         The perceptual hash operation produces a 1D U8 buffer (shape [8]
         for 64-bit hash). When sunk as list, this should be a flat List[UInt8].
         """
-        df = pl.DataFrame({"image": [rgb_image_bytes]})
+        lf = pl.LazyFrame({"image": [rgb_image_bytes]})
 
         pipe = Pipeline().source("image_bytes").perceptual_hash()
-        result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink())
+        result = lf.with_columns(hash=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # Check the inner dtype of the list column
         hash_col = result["hash"]
@@ -120,10 +120,12 @@ class TestDtypePreservationListSink:
         The grayscale operation has Fixed(U8) output dtype rule.
         Shape is [H, W, 1], so result is List[List[List[UInt8]]].
         """
-        df = pl.DataFrame({"image": [rgb_image_bytes]})
+        lf = pl.LazyFrame({"image": [rgb_image_bytes]})
 
         pipe = Pipeline().source("image_bytes", dtype="u8").grayscale()
-        result = df.with_columns(gray=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = lf.with_columns(
+            gray=pl.col("image").cv.pipe(pipe).sink("list")
+        ).collect()
 
         gray_col = result["gray"]
         # Grayscale produces 3D shape [H, W, 1] -> nested lists
@@ -143,10 +145,12 @@ class TestDtypePreservationListSink:
         The normalize operation has a Fixed output dtype rule (defaulting to F32).
         Shape is [H, W, C], so result is nested lists with Float32 innermost.
         """
-        df = pl.DataFrame({"image": [simple_image_bytes]})
+        lf = pl.LazyFrame({"image": [simple_image_bytes]})
 
         pipe = Pipeline().source("image_bytes", dtype="u8").normalize(method="minmax")
-        result = df.with_columns(normalized=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = lf.with_columns(
+            normalized=pl.col("image").cv.pipe(pipe).sink("list")
+        ).collect()
 
         norm_col = result["normalized"]
         # Normalize produces 3D shape -> nested lists with Float32
@@ -160,10 +164,12 @@ class TestDtypePreservationListSink:
 
         The scale operation has PromoteToFloat output dtype rule.
         """
-        df = pl.DataFrame({"image": [simple_image_bytes]})
+        lf = pl.LazyFrame({"image": [simple_image_bytes]})
 
         pipe = Pipeline().source("image_bytes", dtype="u8").scale(factor=2.0)
-        result = df.with_columns(scaled=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = lf.with_columns(
+            scaled=pl.col("image").cv.pipe(pipe).sink("list")
+        ).collect()
 
         scaled_col = result["scaled"]
         assert get_innermost_dtype(scaled_col.dtype) == pl.Float32, (
@@ -177,10 +183,12 @@ class TestDtypePreservationListSink:
         The threshold operation has Fixed(U8) output dtype rule.
         Note: Threshold requires single-channel input, so we convert to grayscale first.
         """
-        df = pl.DataFrame({"image": [simple_image_bytes]})
+        lf = pl.LazyFrame({"image": [simple_image_bytes]})
 
         pipe = Pipeline().source("image_bytes", dtype="u8").grayscale().threshold(128)
-        result = df.with_columns(thresh=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = lf.with_columns(
+            thresh=pl.col("image").cv.pipe(pipe).sink("list")
+        ).collect()
 
         thresh_col = result["thresh"]
         assert get_innermost_dtype(thresh_col.dtype) == pl.UInt8, (
@@ -193,10 +201,12 @@ class TestDtypePreservationListSink:
 
         The resize operation has Fixed(U8) output dtype rule.
         """
-        df = pl.DataFrame({"image": [rgb_image_bytes]})
+        lf = pl.LazyFrame({"image": [rgb_image_bytes]})
 
         pipe = Pipeline().source("image_bytes", dtype="u8").resize(height=16, width=16)
-        result = df.with_columns(resized=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = lf.with_columns(
+            resized=pl.col("image").cv.pipe(pipe).sink("list")
+        ).collect()
 
         resized_col = result["resized"]
         assert get_innermost_dtype(resized_col.dtype) == pl.UInt8, (
@@ -213,12 +223,12 @@ class TestDtypePreservationArraySink:
         """
         Perceptual hash with array sink should return Array[UInt8, 8].
         """
-        df = pl.DataFrame({"image": [rgb_image_bytes]})
+        lf = pl.LazyFrame({"image": [rgb_image_bytes]})
 
         pipe = Pipeline().source("image_bytes").perceptual_hash()
-        result = df.with_columns(
+        result = lf.with_columns(
             hash=pl.col("image").cv.pipe(pipe).sink("array", shape=[8])
-        )
+        ).collect()
 
         hash_col = result["hash"]
         # Array type should be Array[UInt8, 8]
@@ -247,10 +257,12 @@ class TestNullValueHandling:
 
         With shape preservation, grayscale produces [H, W, 1] -> nested lists.
         """
-        df = pl.DataFrame({"image": [None, simple_image_bytes]})
+        lf = pl.LazyFrame({"image": [None, simple_image_bytes]})
 
         pipe = Pipeline().source("image_bytes", dtype="u8").grayscale()
-        result = df.with_columns(gray=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = lf.with_columns(
+            gray=pl.col("image").cv.pipe(pipe).sink("list")
+        ).collect()
 
         gray_col = result["gray"]
         # Type should have UInt8 as innermost type even with null first row
@@ -269,10 +281,12 @@ class TestNullValueHandling:
         Even when input is entirely null (Polars Null dtype), the output
         type is determined from the pipeline's OutputSpec at planning time.
         """
-        df = pl.DataFrame({"image": [None, None]})
+        lf = pl.LazyFrame({"image": [None, None]})
 
         pipe = Pipeline().source("image_bytes", dtype="u8").grayscale()
-        result = df.with_columns(gray=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = lf.with_columns(
+            gray=pl.col("image").cv.pipe(pipe).sink("list")
+        ).collect()
 
         gray_col = result["gray"]
         # Type should have UInt8 as innermost type even with all nulls
@@ -288,10 +302,10 @@ class TestNullValueHandling:
 
         Perceptual hash is 1D, so it remains a flat List[UInt8].
         """
-        df = pl.DataFrame({"image": [None, rgb_image_bytes, None, rgb_image_bytes]})
+        lf = pl.LazyFrame({"image": [None, rgb_image_bytes, None, rgb_image_bytes]})
 
         pipe = Pipeline().source("image_bytes").perceptual_hash()
-        result = df.with_columns(hash=pl.col("image").cv.pipe(pipe).sink())
+        result = lf.with_columns(hash=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         hash_col = result["hash"]
         # Perceptual hash is 1D -> flat list
@@ -317,10 +331,12 @@ class TestNativeSinkTypes:
         reduce("sum") transitions to scalar domain, native sink should
         return Float64.
         """
-        df = pl.DataFrame({"image": [simple_image_bytes]})
+        lf = pl.LazyFrame({"image": [simple_image_bytes]})
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce("sum")
-        result = df.with_columns(pixel_sum=pl.col("image").cv.pipe(pipe).sink())
+        result = lf.with_columns(
+            pixel_sum=pl.col("image").cv.pipe(pipe).sink()
+        ).collect()
 
         sum_col = result["pixel_sum"]
         assert sum_col.dtype == pl.Float64, (
@@ -339,7 +355,7 @@ class TestNativeSinkTypes:
         extract_contours() transitions to contour domain, native sink should
         return a contour-set list matching CONTOUR_SET_SCHEMA.
         """
-        df = pl.DataFrame({"image": [binary_mask_image_bytes]})
+        lf = pl.LazyFrame({"image": [binary_mask_image_bytes]})
 
         pipe = (
             Pipeline()
@@ -348,7 +364,7 @@ class TestNativeSinkTypes:
             .threshold(128)
             .extract_contours()
         )
-        result = df.with_columns(contour=pl.col("image").cv.pipe(pipe).sink())
+        result = lf.with_columns(contour=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         contour_col = result["contour"]
         # Should be a List[Struct] type
@@ -392,10 +408,12 @@ class TestUnifiedGraphEntry:
         """
         Single output with binary sink should work through unified path.
         """
-        df = pl.DataFrame({"image": [simple_image_bytes]})
+        lf = pl.LazyFrame({"image": [simple_image_bytes]})
 
         pipe = Pipeline().source("image_bytes").grayscale()
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         output_col = result["output"]
         assert isinstance(output_col.dtype, polars_cv.NdArrayType), (
@@ -414,10 +432,12 @@ class TestUnifiedGraphEntry:
         """
         Single output with list sink should work through unified path.
         """
-        df = pl.DataFrame({"image": [simple_image_bytes]})
+        lf = pl.LazyFrame({"image": [simple_image_bytes]})
 
         pipe = Pipeline().source("image_bytes", dtype="u8").grayscale()
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("list")
+        ).collect()
 
         output_col = result["output"]
         # Should be properly typed list
@@ -429,10 +449,10 @@ class TestUnifiedGraphEntry:
         """
         Single output scalar (native) should work through unified path.
         """
-        df = pl.DataFrame({"image": [simple_image_bytes]})
+        lf = pl.LazyFrame({"image": [simple_image_bytes]})
 
         pipe = Pipeline().source("image_bytes").grayscale().reduce("sum")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink())
+        result = lf.with_columns(output=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         output_col = result["output"]
         assert output_col.dtype == pl.Float64, (
@@ -443,7 +463,7 @@ class TestUnifiedGraphEntry:
         """
         Multi-output should return Struct with correctly typed fields.
         """
-        df = pl.DataFrame({"image": [simple_image_bytes]})
+        lf = pl.LazyFrame({"image": [simple_image_bytes]})
 
         # Build multi-output pipeline
         base = (
@@ -454,9 +474,9 @@ class TestUnifiedGraphEntry:
 
         thresh = base.pipe(Pipeline().threshold(128)).alias("thresh")
 
-        result = df.with_columns(
+        result = lf.with_columns(
             outputs=thresh.sink({"gray": "tensor", "thresh": "tensor"})
-        )
+        ).collect()
 
         outputs_col = result["outputs"]
         assert outputs_col.dtype.base_type() == pl.Struct, (
@@ -482,7 +502,7 @@ class TestUnifiedGraphEntry:
 
         This tests a pipeline that produces both buffer and scalar outputs.
         """
-        df = pl.DataFrame({"image": [binary_mask_image_bytes]})
+        lf = pl.LazyFrame({"image": [binary_mask_image_bytes]})
 
         # Build pipeline with buffer and scalar outputs
         base = (
@@ -493,9 +513,9 @@ class TestUnifiedGraphEntry:
 
         pixel_sum = base.pipe(Pipeline().reduce("sum")).alias("sum")
 
-        result = df.with_columns(
+        result = lf.with_columns(
             outputs=pixel_sum.sink({"mask": "tensor", "sum": None})
-        )
+        ).collect()
 
         outputs_col = result["outputs"]
         assert outputs_col.dtype.base_type() == pl.Struct
@@ -532,10 +552,12 @@ class TestOperationChainDtype:
 
         Shape is [H, W, 1], so result is nested lists with Float32 innermost.
         """
-        df = pl.DataFrame({"image": [rgb_image_bytes]})
+        lf = pl.LazyFrame({"image": [rgb_image_bytes]})
 
         pipe = Pipeline().source("image_bytes").grayscale().normalize(method="minmax")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("list")
+        ).collect()
 
         output_col = result["output"]
         assert get_innermost_dtype(output_col.dtype) == pl.Float32, (
@@ -548,7 +570,7 @@ class TestOperationChainDtype:
 
         Threshold with Fixed(U8) output rule should produce U8 output.
         """
-        df = pl.DataFrame({"image": [simple_image_bytes]})
+        lf = pl.LazyFrame({"image": [simple_image_bytes]})
 
         pipe = (
             Pipeline()
@@ -556,7 +578,9 @@ class TestOperationChainDtype:
             .grayscale()
             .threshold(128)  # Threshold on U8 range
         )
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("list")
+        ).collect()
 
         output_col = result["output"]
         assert get_innermost_dtype(output_col.dtype) == pl.UInt8, (
@@ -569,7 +593,7 @@ class TestOperationChainDtype:
 
         Perceptual hash is 1D, so it should be a flat list.
         """
-        df = pl.DataFrame({"image": [rgb_image_bytes]})
+        lf = pl.LazyFrame({"image": [rgb_image_bytes]})
 
         pipe = (
             Pipeline()
@@ -577,7 +601,7 @@ class TestOperationChainDtype:
             .resize(height=64, width=64)
             .perceptual_hash()
         )
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink())
+        result = lf.with_columns(output=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         output_col = result["output"]
         # Perceptual hash is 1D -> flat list
@@ -611,10 +635,12 @@ class TestNestedListShape:
         - Middle list has 32 elements (width)
         - Inner list has 1 element (grayscale channel)
         """
-        df = pl.DataFrame({"image": [simple_image_bytes]})
+        lf = pl.LazyFrame({"image": [simple_image_bytes]})
 
         pipe = Pipeline().source("image_bytes", dtype="u8").grayscale()
-        result = df.with_columns(gray=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = lf.with_columns(
+            gray=pl.col("image").cv.pipe(pipe).sink("list")
+        ).collect()
 
         gray_col = result["gray"]
 
@@ -660,10 +686,12 @@ class TestNestedListShape:
         - Middle list has 32 elements (width)
         - Inner list has 3 elements (channels)
         """
-        df = pl.DataFrame({"image": [rgb_image_bytes]})
+        lf = pl.LazyFrame({"image": [rgb_image_bytes]})
 
         pipe = Pipeline().source("image_bytes", dtype="u8")
-        result = df.with_columns(rgb=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = lf.with_columns(
+            rgb=pl.col("image").cv.pipe(pipe).sink("list")
+        ).collect()
 
         rgb_col = result["rgb"]
 
@@ -703,10 +731,12 @@ class TestNestedListShape:
         Resizing to 16x16 maintains RGB format, so shape is [16, 16, 3].
         This should create List[List[List[UInt8]]] with 16x16x3 structure.
         """
-        df = pl.DataFrame({"image": [rgb_image_bytes]})
+        lf = pl.LazyFrame({"image": [rgb_image_bytes]})
 
         pipe = Pipeline().source("image_bytes", dtype="u8").resize(height=16, width=16)
-        result = df.with_columns(resized=pl.col("image").cv.pipe(pipe).sink("list"))
+        result = lf.with_columns(
+            resized=pl.col("image").cv.pipe(pipe).sink("list")
+        ).collect()
 
         resized_col = result["resized"]
 

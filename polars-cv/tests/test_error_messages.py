@@ -153,10 +153,10 @@ def test_a_histogram_range_no_row_can_use_is_refused_by_its_check(lo, hi, reason
     ``Histogram: histogram: ...``)."""
     with pytest.raises(ValueError, match=rf"^histogram: .*{reason}"):
         _image().grayscale().histogram(range=(lo, hi))
-    df = pl.DataFrame({"i": [_png()], "lo": [lo], "hi": [hi]})
+    lf = pl.LazyFrame({"i": [_png()], "lo": [lo], "hi": [hi]})
     pipe = _image().grayscale().histogram(range=(pl.col("lo"), pl.col("hi")))
     with pytest.raises(pl.exceptions.ComputeError, match=reason) as raised:
-        df.select(pl.col("i").cv.pipe(pipe).sink())
+        lf.select(pl.col("i").cv.pipe(pipe).sink()).collect()
     assert not re.search(r"histogram: histogram:", str(raised.value), re.I)
 
 
@@ -172,7 +172,7 @@ def test_rasterize_onto_another_nodes_canvas_checks_its_row(supersample: int) ->
         "holes": [],
         "is_closed": True,
     }
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"c": [square], "i": [_png()], "s": [supersample]},
         schema={"c": CONTOUR_SCHEMA, "i": pl.Binary, "s": pl.Int64},
     )
@@ -183,7 +183,7 @@ def test_rasterize_onto_another_nodes_canvas_checks_its_row(supersample: int) ->
     with pytest.raises(
         pl.exceptions.ComputeError, match="supersample must be between 1 and 16"
     ) as raised:
-        df.select(mask.sink("tensor"))
+        lf.select(mask.sink("tensor")).collect()
     assert "panicked" not in str(raised.value)
 
 
@@ -211,9 +211,9 @@ def test_a_per_row_value_is_refused_by_the_same_rule_as_a_literal() -> None:
         pl.col("c").contour.largest(k=0)
     rule = str(built.value)
     with pytest.raises(pl.exceptions.ComputeError) as ran:
-        _contour_frame([_SQUARE], k=0).select(
+        _contour_frame([_SQUARE], k=0).lazy().select(
             pl.col("c").contour.largest(k=pl.col("k"))
-        )
+        ).collect()
     assert rule in str(ran.value), (rule, str(ran.value))
     assert_names_row(str(ran.value), 0, 1)
 
@@ -233,7 +233,9 @@ def test_an_execution_error_names_its_step_as_every_step_does(build, engine_name
     with pytest.raises(
         pl.exceptions.ComputeError, match=rf"{engine_name}: an open contour"
     ):
-        _contour_frame([_LINE]).select(pl.col("c").cv.pipe(pipe).sink())
+        _contour_frame([_LINE]).lazy().select(
+            pl.col("c").cv.pipe(pipe).sink()
+        ).collect()
 
 
 @pytest.mark.parametrize(
@@ -246,7 +248,7 @@ def test_a_set_operation_names_its_step_as_every_step_does(op, engine_name):
     with pytest.raises(
         pl.exceptions.ComputeError, match=rf"{engine_name}: an open contour"
     ):
-        _contour_frame([_LINE]).select(getattr(left, op)(right).sink())
+        _contour_frame([_LINE]).lazy().select(getattr(left, op)(right).sink()).collect()
 
 
 def _row_error(run) -> str:
@@ -299,13 +301,15 @@ def test_a_refused_row_reads_the_same_on_both_surfaces(
     from polars_cv.geometry.schemas import CONTOUR_SET_SCHEMA
 
     p = {"smooth": 40.0, "densify": 1e-9}.get(method, 0.0)
-    frame = pl.DataFrame(
+    frame = pl.LazyFrame(
         {"c": [[row]], "p": [p]}, schema={"c": CONTOUR_SET_SCHEMA, "p": pl.Float64}
     )
     pipe = getattr(_contour(), method)(**kwargs)
-    by_pipeline = _row_error(lambda: frame.select(pl.col("c").cv.pipe(pipe).sink()))
+    by_pipeline = _row_error(
+        lambda: frame.select(pl.col("c").cv.pipe(pipe).sink()).collect()
+    )
     by_accessor = _row_error(
-        lambda: frame.select(getattr(pl.col("c").contour, accessor)(**kwargs))
+        lambda: frame.select(getattr(pl.col("c").contour, accessor)(**kwargs)).collect()
     )
     assert by_pipeline == by_accessor
     assert by_pipeline.startswith(f"{step}: "), by_pipeline
@@ -319,11 +323,15 @@ def test_an_empty_contour_has_no_bounding_box_on_either_surface() -> None:
     from polars_cv.geometry.schemas import CONTOUR_SET_SCHEMA
 
     empty = {"exterior": [], "holes": [], "is_closed": True}
-    frame = pl.DataFrame({"c": [[empty]]}, schema={"c": CONTOUR_SET_SCHEMA})
-    by_pipeline = frame.select(
-        pl.col("c").cv.pipe(_contour().bounding_box()).sink()
-    ).item()
-    by_accessor = frame.select(pl.col("c").contour.bounding_box()).item().to_list()
+    frame = pl.LazyFrame({"c": [[empty]]}, schema={"c": CONTOUR_SET_SCHEMA})
+    by_pipeline = (
+        frame.select(pl.col("c").cv.pipe(_contour().bounding_box()).sink())
+        .collect()
+        .item()
+    )
+    by_accessor = (
+        frame.select(pl.col("c").contour.bounding_box()).collect().item().to_list()
+    )
     assert len(by_pipeline) == 4 and all(math.isnan(v) for v in by_pipeline)
     (box,) = by_accessor
     assert box is not None and all(math.isnan(v) for v in box.values()), box
@@ -347,10 +355,10 @@ def _first_line(err: pytest.ExceptionInfo) -> str:
 def test_a_failing_row_is_named_as_the_accessors_name_it() -> None:
     """A row an op refuses ends with its row reference, as a ``.contour``
     accessor's refusal does: the second row here is narrower than the crop."""
-    frame = pl.DataFrame({"img": [_rgb_png(40, 12), _rgb_png(31, 12)]})
+    frame = pl.LazyFrame({"img": [_rgb_png(40, 12), _rgb_png(31, 12)]})
     pipe = _image().crop(left=8, width=24)
     with pytest.raises(pl.exceptions.ComputeError) as err:
-        frame.select(pl.col("img").cv.pipe(pipe).sink("tensor"))
+        frame.select(pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
     first = _first_line(err)
     assert "crop window 8..32 on axis 1" in first, first
     assert ROW.search(first) and first.endswith(")"), first
@@ -360,10 +368,10 @@ def test_a_failing_row_is_named_as_the_accessors_name_it() -> None:
 def test_a_bad_per_row_value_names_its_op_and_parameter() -> None:
     """A per-row value no op can take names the op, the parameter it was
     bound to and the column it came from, once each."""
-    frame = pl.DataFrame({"img": [_rgb_png(31, 12)], "l": [-1]})
+    frame = pl.LazyFrame({"img": [_rgb_png(31, 12)], "l": [-1]})
     pipe = _image().crop(left=0, width=pl.col("l"))
     with pytest.raises(pl.exceptions.ComputeError) as err:
-        frame.select(pl.col("img").cv.pipe(pipe).sink("tensor"))
+        frame.select(pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
     first = _first_line(err)
     assert "crop: width: Parameter column 'l': -1 cannot be negative" in first, first
     assert first.count("crop:") == 1, first
@@ -398,12 +406,12 @@ def test_a_row_is_named_within_its_batch_on_every_engine(engine: str) -> None:
 def test_a_window_bound_past_2_31_suggests_an_unsigned_wrap() -> None:
     """``UInt32`` arithmetic in polars wraps below zero to ~2^32 before
     polars-cv sees the value, so a window that far out says so."""
-    frame = pl.DataFrame(
+    frame = pl.LazyFrame(
         {"img": [_rgb_png(31, 12)], "w": [31]}, schema_overrides={"w": pl.UInt32}
     )
     pipe = _image().crop(left=pl.col("w") - 32, width=4)
     with pytest.raises(pl.exceptions.ComputeError) as err:
-        frame.select(pl.col("img").cv.pipe(pipe).sink("tensor"))
+        frame.select(pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
     first = _first_line(err)
     assert "4294967295" in first
     assert "unsigned subtraction" in first, first
@@ -413,12 +421,12 @@ def test_a_parameter_is_named_as_the_user_wrote_it_not_by_its_wrapper() -> None:
     """``resize(height=pl.col("h"))``'s null names ``resize: height:``. The
     engine's ``ImageOp { kind }`` wrapper is not a parameter, and its field
     name leaked into the message as ``resize: kind: height:``."""
-    frame = pl.DataFrame(
+    frame = pl.LazyFrame(
         {"img": [_rgb_png(4, 4)], "h": [None]}, schema_overrides={"h": pl.Int64}
     )
     pipe = _image().resize(height=pl.col("h"), width=4)
     with pytest.raises(pl.exceptions.ComputeError) as err:
-        frame.select(pl.col("img").cv.pipe(pipe).sink("tensor"))
+        frame.select(pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
     first = _first_line(err)
     assert "resize: height: Parameter column 'h' has a null value" in first, first
     assert "kind" not in first, first
@@ -430,9 +438,9 @@ def test_a_parameter_is_named_as_the_user_wrote_it_not_by_its_wrapper() -> None:
 def test_an_undecodable_row_says_what_is_wrong_in_words() -> None:
     """The decoder's error is printed as its message, not as its Rust value:
     it read ``Unsupported(UnsupportedError { format: Unknown, kind: ... })``."""
-    frame = pl.DataFrame({"img": [b"not an image"]})
+    frame = pl.LazyFrame({"img": [b"not an image"]})
     with pytest.raises(pl.exceptions.ComputeError) as err:
-        frame.select(pl.col("img").cv.pipe(_image()).sink("tensor"))
+        frame.select(pl.col("img").cv.pipe(_image()).sink("tensor")).collect()
     first = _first_line(err)
     assert "Failed to decode image: The image format could not be determined" in first
     assert "UnsupportedError" not in first, first
@@ -470,44 +478,47 @@ def test_a_pipeline_with_no_source_is_refused_where_it_meets_its_column() -> Non
 
 
 def test_a_null_parameter_names_both_remedies() -> None:
-    frame = pl.DataFrame(
+    frame = pl.LazyFrame(
         {"img": [_rgb_png(4, 4)], "h": [None]}, schema_overrides={"h": pl.Int64}
     )
     pipe = _image().resize(height=pl.col("h"), width=4)
     with pytest.raises(pl.exceptions.ComputeError) as err:
-        frame.select(pl.col("img").cv.pipe(pipe).sink("tensor"))
+        frame.select(pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
     first = _first_line(err)
     assert "fill_null" in first, first
     assert 'on_null_param("null")' in first, first
     # And each remedy is one: the row's result is null, or the row has a value.
     nulled = frame.select(
         out=pl.col("img").cv.pipe(pipe.on_null_param("null")).sink("tensor")
-    )
+    ).collect()
     assert nulled["out"].null_count() == 1
     filled = _image().resize(height=pl.col("h").fill_null(2), width=4)
-    assert frame.select(out=pl.col("img").cv.pipe(filled).sink("tensor")).height == 1
+    assert (
+        frame.select(out=pl.col("img").cv.pipe(filled).sink("tensor")).collect().height
+        == 1
+    )
 
 
 def test_a_failing_pipeline_is_named_by_its_column_and_sink() -> None:
     """Polars names a failing plugin call by its library path and function,
     the same text for every pipeline in a query; the message says which
     pipeline it was: the column it decodes, and what it sinks to."""
-    frame = pl.DataFrame({"good": [_rgb_png(4, 4)], "bad": [b"junk"]})
+    frame = pl.LazyFrame({"good": [_rgb_png(4, 4)], "bad": [b"junk"]})
     with pytest.raises(pl.exceptions.ComputeError) as err:
         frame.select(
             a=pl.col("good").cv.pipe(_image()).sink("tensor"),
             b=pl.col("bad").cv.pipe(_image()).sink("png"),
-        )
+        ).collect()
     first = _first_line(err)
     assert "(column 'bad' to the png sink)" in first, first
     assert "'good'" not in first, first
 
 
 def test_a_failing_multi_output_pipeline_names_its_outputs() -> None:
-    frame = pl.DataFrame({"bad": [b"junk"]})
+    frame = pl.LazyFrame({"bad": [b"junk"]})
     base = pl.col("bad").cv.pipe(_image()).alias("full")
     small = base.pipe(Pipeline().resize(height=2, width=2)).alias("small")
     with pytest.raises(pl.exceptions.ComputeError) as err:
-        frame.select(small.sink({"full": "png", "small": "tensor"}))
+        frame.select(small.sink({"full": "png", "small": "tensor"})).collect()
     first = _first_line(err)
     assert "(column 'bad' to outputs 'full' (png), 'small' (tensor))" in first, first

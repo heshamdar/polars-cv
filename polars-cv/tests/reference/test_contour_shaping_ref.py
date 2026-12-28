@@ -73,7 +73,13 @@ def _frame(*sets) -> pl.DataFrame:
 
 
 def _pipe(contours: list[dict], pipe: Pipeline, sink: str = None):
-    out = _frame(contours).select(pl.col("c").cv.pipe(pipe).sink(sink)).item()
+    out = (
+        _frame(contours)
+        .lazy()
+        .select(pl.col("c").cv.pipe(pipe).sink(sink))
+        .collect()
+        .item()
+    )
     return out.to_list() if isinstance(out, pl.Series) else out
 
 
@@ -82,13 +88,13 @@ def _per_row_error(
 ) -> None:
     """``build(pl.col("v"))`` refuses ``value`` with its row: the check a
     literal meets at build, reached per row."""
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"c": [contours], "v": [value]},
         schema={"c": CONTOUR_SET_SCHEMA, "v": pl.Float64},
     )
     pipe = build(Pipeline().source("contour"), pl.col("v"))
     with pytest.raises(pl.exceptions.ComputeError, match=match):
-        df.select(pl.col("c").cv.pipe(pipe).sink(sink))
+        lf.select(pl.col("c").cv.pipe(pipe).sink(sink)).collect()
 
 
 def _shaped(contours: list[dict], op: str, **kw) -> list[dict]:
@@ -96,10 +102,15 @@ def _shaped(contours: list[dict], op: str, **kw) -> list[dict]:
 
 
 def _mask(contours: list[dict], w: int, h: int, **kw) -> np.ndarray:
-    out = _frame(contours).select(
-        pl.col("c")
-        .cv.pipe(Pipeline().source("contour").rasterize(width=w, height=h, **kw))
-        .sink("tensor")
+    out = (
+        _frame(contours)
+        .lazy()
+        .select(
+            pl.col("c")
+            .cv.pipe(Pipeline().source("contour").rasterize(width=w, height=h, **kw))
+            .sink("tensor")
+        )
+        .collect()
     )
     (mask,) = numpy_from_column(out.to_series(), copy=True)
     assert mask is not None and mask.shape == (h, w, 1)
@@ -342,12 +353,12 @@ class TestOffset:
         tolerance="pytest.approx rel 1e-6",
     )
     def test_a_per_row_distance(self) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"c": [[_region(SQUARE)], [_region(SQUARE)]], "d": [1.0, -1.0]},
             schema={"c": CONTOUR_SET_SCHEMA, "d": pl.Float64},
         )
         pipe = Pipeline().source("contour").offset(pl.col("d"), join="miter").area()
-        out = df.select(pl.col("c").cv.pipe(pipe).sink()).to_series()
+        out = lf.select(pl.col("c").cv.pipe(pipe).sink()).collect().to_series()
         assert out.to_list() == [pytest.approx([144.0]), pytest.approx([64.0])]
 
 
@@ -517,9 +528,9 @@ class TestSmooth:
         with pytest.raises(pl.exceptions.ComputeError, match=match):
             _shaped([_line(ZIGZAG)], "smooth", iterations=iterations)
         with pytest.raises(pl.exceptions.ComputeError, match=match):
-            _frame([_line(ZIGZAG)]).select(
+            _frame([_line(ZIGZAG)]).lazy().select(
                 pl.col("c").contour.smooth(iterations=iterations)
-            )
+            ).collect()
 
 
 # ---------------------------------------------------------------------------
@@ -602,9 +613,9 @@ class TestDensify:
         with pytest.raises(pl.exceptions.ComputeError, match=match):
             _shaped([_region(_rect(0, 0, 10, 10))], "densify", max_segment_length=1e-9)
         with pytest.raises(pl.exceptions.ComputeError, match=match):
-            _frame([_region(_rect(0, 0, 10, 10))]).select(
+            _frame([_region(_rect(0, 0, 10, 10))]).lazy().select(
                 pl.col("c").contour.densify(1e-9)
-            )
+            ).collect()
 
     @pytest.mark.parametrize("max_len", [0.0, math.nan, math.inf])
     @pytest.mark.parity(
@@ -636,7 +647,12 @@ def _stroked(
         .stroke(**stroke)
         .rasterize(width=w, height=h, supersample=supersample)
     )
-    out = _frame(contours).select(pl.col("c").cv.pipe(pipe).sink("tensor"))
+    out = (
+        _frame(contours)
+        .lazy()
+        .select(pl.col("c").cv.pipe(pipe).sink("tensor"))
+        .collect()
+    )
     (mask,) = numpy_from_column(out.to_series(), copy=True)
     assert mask is not None and mask.shape == (h, w, 1)
     return mask[:, :, 0]
@@ -789,7 +805,12 @@ class TestStroke:
             .stroke(width=1.5, join=join)
             .rasterize(width=20, height=20, supersample=4)
         )
-        out = _frame([region]).select(pl.col("c").cv.pipe(via_lines).sink("tensor"))
+        out = (
+            _frame([region])
+            .lazy()
+            .select(pl.col("c").cv.pipe(via_lines).sink("tensor"))
+            .collect()
+        )
         (want,) = numpy_from_column(out.to_series(), copy=True)
         got = _stroked([region], 20, 20, width=1.5, join=join, supersample=4)
         np.testing.assert_array_equal(got, want[:, :, 0])
@@ -906,15 +927,19 @@ def test_each_accessor_is_its_pipeline_op(op: str, kwargs: dict) -> None:
     ]
     df = _frame(regions)
     (pipeline,) = (
-        df.select(
+        df.lazy()
+        .select(
             pl.col("c")
             .cv.pipe(getattr(Pipeline().source("contour"), op)(**kwargs))
             .sink()
         )
+        .collect()
         .to_series()
         .to_list()
     )
-    accessor = df.select(getattr(pl.col("c").contour, op)(**kwargs)).item()
+    accessor = (
+        df.lazy().select(getattr(pl.col("c").contour, op)(**kwargs)).collect().item()
+    )
     assert pipeline == accessor.to_list()
 
 
@@ -982,7 +1007,7 @@ def test_a_degenerate_ring_never_panics(op: str, shape: str) -> None:
         getattr(pl.col("c").contour, op)(**kwargs),
     ):
         try:
-            df.select(expr)
+            df.lazy().select(expr).collect()
         except pl.exceptions.ComputeError as e:
             assert "panicked" not in str(e), e
 
@@ -1078,6 +1103,8 @@ def test_the_point_budget_holds_over_the_whole_row(op, kwargs, asked) -> None:
     with pytest.raises(pl.exceptions.ComputeError, match=match):
         _shaped(_MANY, op, **kwargs)
     with pytest.raises(pl.exceptions.ComputeError, match=match):
-        _frame(_MANY).select(getattr(pl.col("c").contour, op)(**kwargs))
+        _frame(_MANY).lazy().select(
+            getattr(pl.col("c").contour, op)(**kwargs)
+        ).collect()
     # One member alone is within it.
     assert _shaped(_MANY[:1], op, **kwargs)

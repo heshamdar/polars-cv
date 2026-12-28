@@ -60,8 +60,8 @@ def test_merge_pipe_keeps_unread_branches_reachable() -> None:
     flat = gray.pipe(Pipeline().blur(3)).alias("flat")
     merged = small.merge_pipe(flat)
     assert any(d is flat for d in merged._dependencies())
-    df = pl.DataFrame({"img": [make_test_png(8, 8)]})
-    out = df.select(merged.sink({"small": "tensor", "flat": "tensor"}))
+    lf = pl.LazyFrame({"img": [make_test_png(8, 8)]})
+    out = lf.select(merged.sink({"small": "tensor", "flat": "tensor"})).collect()
     assert out.columns == ["img"]
     assert set(out["img"].struct.fields) == {"small", "flat"}
 

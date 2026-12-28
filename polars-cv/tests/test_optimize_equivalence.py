@@ -54,7 +54,7 @@ def _all_flag_subsets() -> list[OptFlags]:
 
 
 def _arr(df: pl.DataFrame, expr: pl.Expr) -> np.ndarray:
-    return numpy_from_struct(df.select(out=expr)["out"][0])
+    return numpy_from_struct(df.lazy().select(out=expr).collect()["out"][0])
 
 
 def _noise_png(height: int, width: int) -> bytes:
@@ -77,7 +77,7 @@ def _sink_output(
     and vector outputs for byte-identity across flag settings.
     """
     expr = pl.col(column).cv.pipe(pipe).sink(fmt, opt_flags=flags)
-    return df.select(out=expr)["out"].to_list()
+    return df.lazy().select(out=expr).collect()["out"].to_list()
 
 
 def _array_output(df: pl.DataFrame, pipe: Pipeline, flags: OptFlags) -> list:
@@ -91,7 +91,7 @@ def _array_output(df: pl.DataFrame, pipe: Pipeline, flags: OptFlags) -> list:
     to the array.
     """
     expr = pl.col("image").cv.pipe(pipe).sink("tensor", compact=True, opt_flags=flags)
-    return df.select(out=expr)["out"].to_list()
+    return df.lazy().select(out=expr).collect()["out"].to_list()
 
 
 def _src() -> Pipeline:
@@ -210,11 +210,15 @@ def _run_multi(
     aliases = list(pipes_by_alias)
     exprs = [pl.col("image").cv.pipe(pipes_by_alias[a]).alias(a) for a in aliases]
     first, *rest = exprs
-    out = df.select(
-        res=first.merge_pipe(*rest).sink(
-            {a: "tensor" for a in aliases}, opt_flags=flags
+    out = (
+        df.lazy()
+        .select(
+            res=first.merge_pipe(*rest).sink(
+                {a: "tensor" for a in aliases}, opt_flags=flags
+            )
         )
-    )["res"]
+        .collect()["res"]
+    )
     return {a: out.struct.field(a).to_list() for a in aliases}
 
 
@@ -536,9 +540,10 @@ class TestRowWindowPushdownEquivalence:
         expr = pl.col("image").cv.pipe(pipe)
         rows = self._rows()
         written, moved = (
-            rows.select(o=expr.sink("tensor", compact=True, opt_flags=flags))[
-                "o"
-            ].to_list()
+            rows.lazy()
+            .select(o=expr.sink("tensor", compact=True, opt_flags=flags))
+            .collect()["o"]
+            .to_list()
             for flags in (
                 OptFlags.none(),
                 OptFlags(
@@ -645,11 +650,15 @@ class TestDifferentialEquivalence:
         def run(flags: OptFlags) -> tuple[np.ndarray, np.ndarray]:
             gray = pl.col("image").cv.pipe(gray_pipe).alias("gray")
             thresh = pl.col("image").cv.pipe(thresh_pipe).alias("thresh")
-            out = sample_df.select(
-                res=gray.merge_pipe(thresh).sink(
-                    {"gray": "tensor", "thresh": "tensor"}, opt_flags=flags
+            out = (
+                sample_df.lazy()
+                .select(
+                    res=gray.merge_pipe(thresh).sink(
+                        {"gray": "tensor", "thresh": "tensor"}, opt_flags=flags
+                    )
                 )
-            )["res"]
+                .collect()["res"]
+            )
             return (
                 numpy_from_struct(out.struct.field("gray")[0]),
                 numpy_from_struct(out.struct.field("thresh")[0]),
@@ -909,7 +918,9 @@ class TestOptimizationRegressions:
         )
         for flags in [OptFlags.none(), *_all_flag_subsets()]:
             with pytest.raises(pl.exceptions.ComputeError, match="does not hold"):
-                sample_df.select(o=cont.sink("tensor", opt_flags=flags))
+                sample_df.lazy().select(
+                    o=cont.sink("tensor", opt_flags=flags)
+                ).collect()
 
     def test_a_true_declaration_lets_optimizations_rely_on_it(
         self, sample_df: pl.DataFrame
@@ -918,9 +929,17 @@ class TestOptimizationRegressions:
         cont = upstream.pipe(
             Pipeline().grayscale().crop(top=0, left=0, height=96, width=96)
         )
-        off = sample_df.select(o=cont.sink("tensor", opt_flags=OptFlags.none()))
+        off = (
+            sample_df.lazy()
+            .select(o=cont.sink("tensor", opt_flags=OptFlags.none()))
+            .collect()
+        )
         for flags in _all_flag_subsets():
-            on = sample_df.select(o=cont.sink("tensor", opt_flags=flags))
+            on = (
+                sample_df.lazy()
+                .select(o=cont.sink("tensor", opt_flags=flags))
+                .collect()
+            )
             assert on["o"].to_list() == off["o"].to_list(), (
                 f"output changed under {flags}"
             )

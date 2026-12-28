@@ -227,7 +227,9 @@ def _reject(build: Callable[[], Any], *, run: bool = False) -> Callable[[], Outc
         try:
             pipe = build()
             if run:
-                _image_frame().select(pl.col(_IMAGE).cv.pipe(pipe).sink(_sink(pipe)))
+                _image_frame().lazy().select(
+                    pl.col(_IMAGE).cv.pipe(pipe).sink(_sink(pipe))
+                ).collect()
         except Exception as exc:  # noqa: BLE001
             return {"error": type(exc).__name__, "message": str(exc)}
         return {"error": None}

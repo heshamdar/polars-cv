@@ -40,12 +40,12 @@ def _contour(exterior, holes=()) -> dict:
 
 
 def _run(contours, w, h, **kw) -> np.ndarray:
-    df = pl.DataFrame({"c": [contours]}, schema={"c": CONTOUR_SET_SCHEMA})
-    out = df.select(
+    lf = pl.LazyFrame({"c": [contours]}, schema={"c": CONTOUR_SET_SCHEMA})
+    out = lf.select(
         pl.col("c")
         .cv.pipe(Pipeline().source("contour").rasterize(width=w, height=h, **kw))
         .sink("tensor")
-    )
+    ).collect()
     (mask,) = numpy_from_column(out.to_series(), copy=True)
     assert mask is not None and mask.shape == (h, w, 1)
     return mask[:, :, 0]
@@ -178,7 +178,7 @@ def test_a_sample_count_no_row_can_use_is_refused(n: int) -> None:
 )
 def test_a_per_row_sample_count() -> None:
     rect = _contour([(0.5, 0.0), (2.0, 0.0), (2.0, 1.0), (0.5, 1.0)])
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"c": [[rect], [rect]], "n": [1, 2]},
         schema={"c": CONTOUR_SET_SCHEMA, "n": pl.UInt32},
     )
@@ -187,5 +187,10 @@ def test_a_per_row_sample_count() -> None:
         .source("contour")
         .rasterize(width=2, height=1, supersample=pl.col("n"))
     )
-    out = df.select(pl.col("c").cv.pipe(pipe).sink("list")).to_series().to_list()
+    out = (
+        lf.select(pl.col("c").cv.pipe(pipe).sink("list"))
+        .collect()
+        .to_series()
+        .to_list()
+    )
     assert out == [[[[255], [255]]], [[[128], [255]]]]

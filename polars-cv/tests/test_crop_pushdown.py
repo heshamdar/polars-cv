@@ -44,16 +44,20 @@ def _png(mode: str, h: int, w: int) -> tuple[bytes, np.ndarray]:
     buf = io.BytesIO()
     img.save(buf, "PNG")
     data = buf.getvalue()
-    full = pl.DataFrame({"img": [data]}).select(
-        pl.col("img").cv.pipe(Pipeline().source("image_bytes")).sink("tensor")
+    full = (
+        pl.LazyFrame({"img": [data]})
+        .select(pl.col("img").cv.pipe(Pipeline().source("image_bytes")).sink("tensor"))
+        .collect()
     )
     return data, numpy_from_struct(full.to_series()[0])
 
 
 def _cropped(data: bytes, **crop) -> np.ndarray:
     pipe = APPROX.crop(**crop)
-    out = pl.DataFrame({"img": [data]}).select(
-        pl.col("img").cv.pipe(pipe).sink("tensor")
+    out = (
+        pl.LazyFrame({"img": [data]})
+        .select(pl.col("img").cv.pipe(pipe).sink("tensor"))
+        .collect()
     )
     return numpy_from_struct(out.to_series()[0])
 
@@ -82,16 +86,20 @@ def test_a_crop_to_the_last_row_and_without_a_height() -> None:
 def test_a_per_row_crop_decodes_down_to_each_rows_window() -> None:
     data, full = _png("RGB", 40, 30)
     pipe = APPROX.crop(top=pl.col("t"), height=6)
-    out = pl.DataFrame({"img": [data] * 3, "t": [0, 10, 34]}).select(
-        pl.col("img").cv.pipe(pipe).sink("tensor")
+    out = (
+        pl.LazyFrame({"img": [data] * 3, "t": [0, 10, 34]})
+        .select(pl.col("img").cv.pipe(pipe).sink("tensor"))
+        .collect()
     )
     for row, t in zip(out.to_series(), [0, 10, 34]):
         np.testing.assert_array_equal(numpy_from_struct(row), full[t : t + 6])
     # Of a file cut off halfway, only the windows that need the rest fail.
     cut, whole = _cut()
-    rows = pl.DataFrame({"img": [cut] * 3, "t": [90, 380, 0]}).select(
-        o=pl.col("img").cv.pipe(pipe.on_error("null")).sink("tensor")
-    )["o"]
+    rows = (
+        pl.LazyFrame({"img": [cut] * 3, "t": [90, 380, 0]})
+        .select(o=pl.col("img").cv.pipe(pipe.on_error("null")).sink("tensor"))
+        .collect()["o"]
+    )
     assert rows.is_null().to_list() == [False, True, False]
     np.testing.assert_array_equal(numpy_from_struct(rows[0]), whole[90:96])
 
@@ -99,8 +107,10 @@ def test_a_per_row_crop_decodes_down_to_each_rows_window() -> None:
 def test_a_crop_after_another_op_is_not_pushed_down() -> None:
     data, full = _png("RGB", 40, 30)
     pipe = APPROX.flip_v().crop(top=2, height=5)
-    out = pl.DataFrame({"img": [data]}).select(
-        pl.col("img").cv.pipe(pipe).sink("tensor")
+    out = (
+        pl.LazyFrame({"img": [data]})
+        .select(pl.col("img").cv.pipe(pipe).sink("tensor"))
+        .collect()
     )
     np.testing.assert_array_equal(
         numpy_from_struct(out.to_series()[0]), full[::-1][2:7]
@@ -109,7 +119,9 @@ def test_a_crop_after_another_op_is_not_pushed_down() -> None:
 
 def _error(data: bytes, pipe: Pipeline) -> str:
     with pytest.raises(pl.exceptions.ComputeError) as raised:
-        pl.DataFrame({"img": [data]}).select(pl.col("img").cv.pipe(pipe).sink("tensor"))
+        pl.LazyFrame({"img": [data]}).select(
+            pl.col("img").cv.pipe(pipe).sink("tensor")
+        ).collect()
     return str(raised.value)
 
 
@@ -168,7 +180,7 @@ OFF = Pipeline().source("image_bytes")
 def _outcome(data: bytes, expr: pl.Expr) -> list[np.ndarray] | str:
     """Every output's array, or the error the query raises."""
     try:
-        out = pl.DataFrame({"img": [data]}).select(out=expr)["out"]
+        out = pl.LazyFrame({"img": [data]}).select(out=expr).collect()["out"]
     except pl.exceptions.ComputeError as error:
         return str(error)
     row = out[0]

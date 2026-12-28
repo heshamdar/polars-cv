@@ -29,7 +29,12 @@ def _image_frame() -> pl.DataFrame:
 
 def _crop(**kwargs: object) -> np.ndarray:
     pipe = Pipeline().source("array").crop(**kwargs)  # ty: ignore[invalid-argument-type]
-    out = _image_frame().select(o=pl.col("a").cv.pipe(pipe).sink("tensor"))
+    out = (
+        _image_frame()
+        .lazy()
+        .select(o=pl.col("a").cv.pipe(pipe).sink("tensor"))
+        .collect()
+    )
     from polars_cv import numpy_from_struct
 
     return numpy_from_struct(out["o"][0])
@@ -81,7 +86,7 @@ class TestCropBounds:
         df = _image_frame().with_columns(t=pl.lit(-5))
         pipe = Pipeline().source("array").crop(top=pl.col("t"), left=0, height=4)
         with pytest.raises(pl.exceptions.ComputeError, match="negative"):
-            df.select(o=pl.col("a").cv.pipe(pipe).sink("tensor"))
+            df.lazy().select(o=pl.col("a").cv.pipe(pipe).sink("tensor")).collect()
 
     def test_an_overrunning_row_is_nulled_under_on_error_null(self) -> None:
         df = pl.concat([_image_frame()] * 2).with_columns(t=pl.Series([0, 15]))
@@ -91,7 +96,9 @@ class TestCropBounds:
             .crop(top=pl.col("t"), left=0, height=10, width=4)
             .on_error("null")
         )
-        out = df.select(o=pl.col("a").cv.pipe(pipe).sink("tensor"))["o"]
+        out = (
+            df.lazy().select(o=pl.col("a").cv.pipe(pipe).sink("tensor")).collect()["o"]
+        )
         assert out[0] is not None
         assert out[1] is None
 
@@ -99,17 +106,17 @@ class TestCropBounds:
 @plugin_required
 class TestRawByteLength:
     def test_a_whole_number_of_elements_decodes(self) -> None:
-        df = pl.DataFrame({"b": [np.arange(3, dtype=np.float32).tobytes()]})
-        out = df.select(
+        lf = pl.LazyFrame({"b": [np.arange(3, dtype=np.float32).tobytes()]})
+        out = lf.select(
             o=pl.col("b").cv.pipe(Pipeline().source("raw", dtype="f32")).sink("list")
-        )
+        ).collect()
         assert out["o"][0].to_list() == [0.0, 1.0, 2.0]
 
     def test_a_ragged_byte_length_is_a_row_error(self) -> None:
-        df = pl.DataFrame({"b": [bytes(10)]})
+        lf = pl.LazyFrame({"b": [bytes(10)]})
         with pytest.raises(pl.exceptions.ComputeError, match="multiple"):
-            df.select(
+            lf.select(
                 o=pl.col("b")
                 .cv.pipe(Pipeline().source("raw", dtype="f32"))
                 .sink("list")
-            )
+            ).collect()

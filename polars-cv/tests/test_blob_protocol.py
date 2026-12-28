@@ -28,10 +28,10 @@ HEADER_SIZE = 64
 def _f32_blob() -> bytes:
     """A valid 4x3 f32 blob, written by the plugin's own blob sink."""
     arr = np.arange(12, dtype=np.float32).reshape(4, 3)
-    df = pl.DataFrame({"a": pl.Series("a", arr[np.newaxis])})
-    return df.select(b=pl.col("a").cv.pipe(Pipeline().source("array")).sink("blob"))[
-        "b"
-    ][0]
+    lf = pl.LazyFrame({"a": pl.Series("a", arr[np.newaxis])})
+    return lf.select(
+        b=pl.col("a").cv.pipe(Pipeline().source("array")).sink("blob")
+    ).collect()["b"][0]
 
 
 def _shift_payload(blob: bytes, by: int) -> bytes:
@@ -54,9 +54,9 @@ def _with_strides(blob: bytes, strides: list[int]) -> bytes:
 
 
 def _run(blob: bytes) -> pl.DataFrame:
-    df = pl.DataFrame({"b": [blob]}, schema={"b": pl.Binary})
+    lf = pl.LazyFrame({"b": [blob]}, schema={"b": pl.Binary})
     pipe = Pipeline().source("blob").scale(2.0)
-    return df.select(o=pl.col("b").cv.pipe(pipe).sink("tensor"))
+    return lf.select(o=pl.col("b").cv.pipe(pipe).sink("tensor")).collect()
 
 
 @plugin_required
@@ -84,11 +84,11 @@ class TestHostileBlobAlignment:
         assert "align" in message
 
     def test_a_misaligned_blob_nulls_its_row_under_on_error_null(self) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"b": [_f32_blob(), _shift_payload(_f32_blob(), 1)]},
             schema={"b": pl.Binary},
         )
         pipe = Pipeline().source("blob").scale(2.0).on_error("null")
-        out = df.select(o=pl.col("b").cv.pipe(pipe).sink("tensor"))["o"]
+        out = lf.select(o=pl.col("b").cv.pipe(pipe).sink("tensor")).collect()["o"]
         assert out[0] is not None
         assert out[1] is None

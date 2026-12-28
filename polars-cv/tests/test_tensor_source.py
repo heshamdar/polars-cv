@@ -59,12 +59,17 @@ def _same(got: pl.Series, want: pl.Series) -> None:
 
 
 def _tensors(pipe: Pipeline, sink: str, **sink_kwargs: Any) -> pl.DataFrame:
-    return _images().select(t=pl.col("img").cv.pipe(pipe).sink(sink, **sink_kwargs))
+    return (
+        _images()
+        .lazy()
+        .select(t=pl.col("img").cv.pipe(pipe).sink(sink, **sink_kwargs))
+        .collect()
+    )
 
 
 def _read(df: pl.DataFrame, source: tuple[str, ...], **kwargs: Any) -> pl.Series:
     pipe = Pipeline().source(*source, **kwargs)
-    return df.select(o=pl.col("t").cv.pipe(pipe).sink("tensor"))["o"]
+    return df.lazy().select(o=pl.col("t").cv.pipe(pipe).sink("tensor")).collect()["o"]
 
 
 @pytest.mark.parametrize("sink", SINKS)
@@ -124,18 +129,23 @@ def test_a_parquet_round_trip_reads_back(sink: str, tmp_path: Any) -> None:
 def test_ops_run_on_a_tensor_source() -> None:
     df = _tensors(Pipeline().source("image_bytes").flip_v(), "tensor")
     pipe = Pipeline().source("tensor").grayscale().resize(height=3, width=3)
-    out = df.select(o=pl.col("t").cv.pipe(pipe).sink("tensor"))["o"]
-    direct = _images().select(
-        o=pl.col("img")
-        .cv.pipe(
-            Pipeline()
-            .source("image_bytes")
-            .flip_v()
-            .grayscale()
-            .resize(height=3, width=3)
+    out = df.lazy().select(o=pl.col("t").cv.pipe(pipe).sink("tensor")).collect()["o"]
+    direct = (
+        _images()
+        .lazy()
+        .select(
+            o=pl.col("img")
+            .cv.pipe(
+                Pipeline()
+                .source("image_bytes")
+                .flip_v()
+                .grayscale()
+                .resize(height=3, width=3)
+            )
+            .sink("tensor")
         )
-        .sink("tensor")
-    )["o"]
+        .collect()["o"]
+    )
     _same(out, direct)
 
 

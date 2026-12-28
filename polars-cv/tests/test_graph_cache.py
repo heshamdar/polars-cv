@@ -54,23 +54,23 @@ class TestCacheHeterogeneousData:
 
     def test_same_pipeline_different_dataframes(self) -> None:
         pipe = Pipeline().source("image_bytes").grayscale()
-        df_small = pl.DataFrame({"img": [_png(8, 8)]})
-        df_large = pl.DataFrame({"img": [_png(32, 16)]})
+        df_small = pl.LazyFrame({"img": [_png(8, 8)]})
+        df_large = pl.LazyFrame({"img": [_png(32, 16)]})
 
         out_small = df_small.with_columns(
             out=pl.col("img").cv.pipe(pipe).sink("tensor")
-        )
+        ).collect()
         out_large = df_large.with_columns(
             out=pl.col("img").cv.pipe(pipe).sink("tensor")
-        )
+        ).collect()
 
         assert _shape_of(out_small["out"][0]) == [8, 8, 1]
         assert _shape_of(out_large["out"][0]) == [16, 32, 1]
 
     def test_varying_sizes_within_one_column(self) -> None:
         pipe = Pipeline().source("image_bytes").grayscale()
-        df = pl.DataFrame({"img": [_png(4, 4), _png(10, 6), _png(7, 13)]})
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [_png(4, 4), _png(10, 6), _png(7, 13)]})
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         assert _shape_of(out["out"][0]) == [4, 4, 1]
         assert _shape_of(out["out"][1]) == [6, 10, 1]
@@ -80,22 +80,28 @@ class TestCacheHeterogeneousData:
         # The cached graph must not bake in a decoded dtype: u8 and u16
         # sources through the same pipeline keep their respective dtypes.
         pipe = Pipeline().source("image_bytes")
-        df = pl.DataFrame({"img": [_png(4, 4)]})
-        out8 = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [_png(4, 4)]})
+        out8 = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         assert numpy_from_struct(out8["out"][0]).dtype == np.uint8
 
-        df16 = pl.DataFrame({"img": [_png_u16(4, 4)]})
-        out16 = df16.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        df16 = pl.LazyFrame({"img": [_png_u16(4, 4)]})
+        out16 = df16.with_columns(
+            out=pl.col("img").cv.pipe(pipe).sink("tensor")
+        ).collect()
         assert numpy_from_struct(out16["out"][0]).dtype == np.uint16
 
     def test_repeated_calls_are_consistent(self) -> None:
         # Many calls through the cache must give byte-identical results.
         pipe = Pipeline().source("image_bytes").grayscale().resize(height=5, width=5)
-        df = pl.DataFrame({"img": [_png(16, 16, value=200)]})
-        first = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [_png(16, 16, value=200)]})
+        first = lf.with_columns(
+            out=pl.col("img").cv.pipe(pipe).sink("tensor")
+        ).collect()
         ref = numpy_from_struct(first["out"][0])
         for _ in range(5):
-            out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            out = lf.with_columns(
+                out=pl.col("img").cv.pipe(pipe).sink("tensor")
+            ).collect()
             np.testing.assert_array_equal(numpy_from_struct(out["out"][0]), ref)
 
 
@@ -107,11 +113,11 @@ class TestCacheNullSafety:
         # Null rows through a numpy (struct) sink encode as structs whose
         # fields are all null.
         pipe = Pipeline().source("image_bytes").grayscale()
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"img": [_png(4, 4), None, _png(6, 6)]},
             schema={"img": pl.Binary},
         )
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
@@ -121,12 +127,16 @@ class TestCacheNullSafety:
         # An all-null batch first must not poison the cached graph for a
         # following all-valid batch (and vice versa).
         pipe = Pipeline().source("image_bytes").grayscale()
-        df_null = pl.DataFrame({"img": [None, None]}, schema={"img": pl.Binary})
-        out_null = df_null.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        df_null = pl.LazyFrame({"img": [None, None]}, schema={"img": pl.Binary})
+        out_null = df_null.with_columns(
+            out=pl.col("img").cv.pipe(pipe).sink("tensor")
+        ).collect()
         assert out_null["out"].ext.storage().struct.field("data").null_count() == 2
 
-        df_ok = pl.DataFrame({"img": [_png(4, 4)]})
-        out_ok = df_ok.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        df_ok = pl.LazyFrame({"img": [_png(4, 4)]})
+        out_ok = df_ok.with_columns(
+            out=pl.col("img").cv.pipe(pipe).sink("tensor")
+        ).collect()
         assert out_ok["out"].ext.storage().struct.field("data").null_count() == 0
 
 
@@ -140,14 +150,14 @@ class TestCacheDynamicParams:
             .source("image_bytes")
             .resize(height=pl.col("h"), width=pl.col("w"))
         )
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img": [_png(16, 16), _png(16, 16), _png(16, 16)],
                 "h": [4, 8, 2],
                 "w": [6, 3, 9],
             }
         )
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         assert _shape_of(out["out"][0]) == [4, 6, 3]
         assert _shape_of(out["out"][1]) == [8, 3, 3]
         assert _shape_of(out["out"][2]) == [2, 9, 3]
@@ -160,13 +170,13 @@ class TestCacheDynamicParams:
             .source("image_bytes")
             .resize(height=pl.col("h").max(), width=pl.col("h").max())
         )
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img": [_png(16, 16), _png(8, 8)],
                 "h": [3, 7],
             }
         )
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         assert _shape_of(out["out"][0]) == [7, 7, 3]
         assert _shape_of(out["out"][1]) == [7, 7, 3]
 
@@ -180,8 +190,10 @@ class TestCacheDynamicParams:
         )
         img = _png(16, 16)
         for dtype in (pl.Int64, pl.Int32, pl.UInt16, pl.Float64):
-            df = pl.DataFrame({"img": [img], "h": pl.Series([5], dtype=dtype)})
-            out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            lf = pl.LazyFrame({"img": [img], "h": pl.Series([5], dtype=dtype)})
+            out = lf.with_columns(
+                out=pl.col("img").cv.pipe(pipe).sink("tensor")
+            ).collect()
             assert _shape_of(out["out"][0]) == [5, 5, 3]
 
 
@@ -192,12 +204,18 @@ class TestCacheIdentity:
     def test_same_structure_different_literals(self) -> None:
         pipe_a = Pipeline().source("image_bytes").resize(height=4, width=4)
         pipe_b = Pipeline().source("image_bytes").resize(height=9, width=9)
-        df = pl.DataFrame({"img": [_png(16, 16)]})
+        lf = pl.LazyFrame({"img": [_png(16, 16)]})
 
-        out_a = df.with_columns(out=pl.col("img").cv.pipe(pipe_a).sink("tensor"))
-        out_b = df.with_columns(out=pl.col("img").cv.pipe(pipe_b).sink("tensor"))
+        out_a = lf.with_columns(
+            out=pl.col("img").cv.pipe(pipe_a).sink("tensor")
+        ).collect()
+        out_b = lf.with_columns(
+            out=pl.col("img").cv.pipe(pipe_b).sink("tensor")
+        ).collect()
         # Interleave again to exercise cache hits on both entries.
-        out_a2 = df.with_columns(out=pl.col("img").cv.pipe(pipe_a).sink("tensor"))
+        out_a2 = lf.with_columns(
+            out=pl.col("img").cv.pipe(pipe_a).sink("tensor")
+        ).collect()
 
         assert _shape_of(out_a["out"][0]) == [4, 4, 3]
         assert _shape_of(out_b["out"][0]) == [9, 9, 3]
@@ -206,10 +224,12 @@ class TestCacheIdentity:
     def test_many_distinct_graphs_exceeding_cache_capacity(self) -> None:
         # More distinct graphs than the cache holds (32): eviction must be
         # invisible to correctness.
-        df = pl.DataFrame({"img": [_png(64, 64)]})
+        lf = pl.LazyFrame({"img": [_png(64, 64)]})
         for size in range(2, 40):
             pipe = Pipeline().source("image_bytes").resize(height=size, width=size)
-            out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            out = lf.with_columns(
+                out=pl.col("img").cv.pipe(pipe).sink("tensor")
+            ).collect()
             assert _shape_of(out["out"][0]) == [size, size, 3]
 
 

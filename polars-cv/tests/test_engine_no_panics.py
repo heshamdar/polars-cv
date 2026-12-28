@@ -70,9 +70,11 @@ def _blobs(arrays: list[np.ndarray]) -> pl.Series:
         col = pl.Series("a", arr[np.newaxis])
         if arr.ndim == 1:
             col = col.cast(pl.Array(col.dtype.inner, arr.shape[0]))  # ty: ignore[missing-attribute]
-        blob = pl.DataFrame({"a": col}).select(
-            b=pl.col("a").cv.pipe(Pipeline().source("array")).sink("blob")
-        )["b"][0]
+        blob = (
+            pl.LazyFrame({"a": col})
+            .select(b=pl.col("a").cv.pipe(Pipeline().source("array")).sink("blob"))
+            .collect()["b"][0]
+        )
         out.append(blob)
     return pl.Series("b", out, dtype=pl.Binary)
 
@@ -112,7 +114,7 @@ def _row_errors(frame: pl.DataFrame, expr_for) -> list[str]:  # noqa: ANN001
         except Exception:  # noqa: BLE001 — rejected at plan time: fine
             return []
         try:
-            frame.slice(i, 1).select(o=expr)
+            frame.slice(i, 1).lazy().select(o=expr).collect()
         except Exception as e:  # noqa: BLE001
             errors.append(str(e))
     return errors

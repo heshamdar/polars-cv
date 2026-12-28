@@ -35,9 +35,11 @@ def _photo(width: int, height: int, channels: int = 3) -> np.ndarray:
 
 
 def _encode(image: np.ndarray, **params: object) -> bytes:
-    df = pl.DataFrame({"x": pl.Series([image.tolist()])})
+    lf = pl.LazyFrame({"x": pl.Series([image.tolist()])})
     pipe = Pipeline().source("list", dtype="u8")
-    return df.select(out=pl.col("x").cv.pipe(pipe).sink("jpeg", **params))["out"][0]  # ty: ignore[invalid-argument-type]
+    return lf.select(out=pl.col("x").cv.pipe(pipe).sink("jpeg", **params)).collect()[
+        "out"
+    ][0]  # ty: ignore[invalid-argument-type]
 
 
 def _libjpegs(image: np.ndarray, quality: int) -> bytes:

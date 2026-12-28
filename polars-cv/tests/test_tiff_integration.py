@@ -37,8 +37,8 @@ def test_other_readers_get_the_pixels(dtype: str, channels: int) -> None:
     ramp = np.add.outer(np.arange(700) * 3, np.arange(900 * channels)) % 256
     image = ramp.reshape(700, 900, channels).astype(np_dtype)
     pipe = Pipeline().source("raw", dtype=dtype).reshape(list(image.shape))
-    df = pl.DataFrame({"data": [image.tobytes()]})
-    blob = df.select(t=pl.col("data").cv.pipe(pipe).sink("tiff"))["t"][0]
+    lf = pl.LazyFrame({"data": [image.tobytes()]})
+    blob = lf.select(t=pl.col("data").cv.pipe(pipe).sink("tiff")).collect()["t"][0]
 
     read = cv2.imdecode(np.frombuffer(blob, np.uint8), cv2.IMREAD_UNCHANGED)
     want = image[..., [2, 1, 0, 3][:channels]] if channels > 1 else image[..., 0]
@@ -104,11 +104,13 @@ class TestTiffSinkSupport:
         data = [1.0, 0.5, 0.25, 0.125]
         raw_bytes = b"".join([struct.pack("<f", x) for x in data])
 
-        df = pl.DataFrame({"data": [raw_bytes]})
+        lf = pl.LazyFrame({"data": [raw_bytes]})
 
         # Create pipeline without sink, then add sink to the expression
         pipe = Pipeline().source("raw", dtype="f32").reshape([2, 2])
-        result = df.with_columns(tiff=pl.col("data").cv.pipe(pipe).sink("tiff"))
+        result = lf.with_columns(
+            tiff=pl.col("data").cv.pipe(pipe).sink("tiff")
+        ).collect()
 
         tiff_bytes = result["tiff"][0]
         assert isinstance(tiff_bytes, bytes)
@@ -123,11 +125,11 @@ class TestTiffSinkSupport:
         data_f64 = [1.0, 0.7071067811865476, 0.5, 0.3535533905932738]
         raw_bytes_f64 = b"".join([struct.pack("<d", x) for x in data_f64])
 
-        df_f64 = pl.DataFrame({"data": [raw_bytes_f64]})
+        df_f64 = pl.LazyFrame({"data": [raw_bytes_f64]})
         pipe_f64 = Pipeline().source("raw", dtype="f64").reshape([2, 2])
         result_f64 = df_f64.with_columns(
             tiff=pl.col("data").cv.pipe(pipe_f64).sink("tiff")
-        )
+        ).collect()
 
         tiff_bytes_f64 = result_f64["tiff"][0]
         assert isinstance(tiff_bytes_f64, bytes)
@@ -140,11 +142,11 @@ class TestTiffSinkSupport:
         data_u8 = [255, 128, 64, 32]
         raw_bytes_u8 = bytes(data_u8)
 
-        df_u8 = pl.DataFrame({"data": [raw_bytes_u8]})
+        df_u8 = pl.LazyFrame({"data": [raw_bytes_u8]})
         pipe_u8 = Pipeline().source("raw", dtype="u8").reshape([2, 2])
         result_u8 = df_u8.with_columns(
             tiff=pl.col("data").cv.pipe(pipe_u8).sink("tiff")
-        )
+        ).collect()
 
         tiff_bytes_u8 = result_u8["tiff"][0]
         assert isinstance(tiff_bytes_u8, bytes)
@@ -157,17 +159,17 @@ class TestTiffSinkSupport:
         data = [1.0, 0.8, 0.6, 0.4, 0.2, 0.0]
         raw_bytes = b"".join([struct.pack("<f", x) for x in data])
 
-        df = pl.DataFrame({"data": [raw_bytes]})
+        lf = pl.LazyFrame({"data": [raw_bytes]})
 
         # Test both sinks work
         pipe_base = Pipeline().source("raw", dtype="f32").reshape([2, 3])
 
-        result = df.with_columns(
+        result = lf.with_columns(
             [
                 pl.col("data").cv.pipe(pipe_base).sink("tiff").alias("tiff_output"),
                 pl.col("data").cv.pipe(pipe_base).sink("tensor").alias("numpy_output"),
             ]
-        )
+        ).collect()
 
         tiff_bytes = result["tiff_output"][0]
         numpy_struct = result["numpy_output"][0]
@@ -193,12 +195,12 @@ class TestTiffSinkSupport:
                 medical_data.append(intensity)
 
         medical_bytes = b"".join([struct.pack("<f", x) for x in medical_data])
-        df_medical = pl.DataFrame({"scan": [medical_bytes]})
+        df_medical = pl.LazyFrame({"scan": [medical_bytes]})
 
         pipe_medical = Pipeline().source("raw", dtype="f32").reshape([size, size])
         result_medical = df_medical.with_columns(
             tiff=pl.col("scan").cv.pipe(pipe_medical).sink("tiff")
-        )
+        ).collect()
 
         tiff_medical = result_medical["tiff"][0]
         assert isinstance(tiff_medical, bytes)
@@ -215,7 +217,7 @@ class TestTiffSinkSupport:
         data = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 0.8, 0.6, 0.4, 0.2, 0.0, 0.0]
         raw_bytes = b"".join([struct.pack("<f", x) for x in data])
 
-        df = pl.DataFrame({"data": [raw_bytes]})
+        lf = pl.LazyFrame({"data": [raw_bytes]})
 
         # Apply processing: reshape -> normalize -> TIFF
         pipe = (
@@ -225,9 +227,9 @@ class TestTiffSinkSupport:
             .normalize(method="minmax")  # This should preserve f32 precision
         )
 
-        result = df.with_columns(
+        result = lf.with_columns(
             processed_tiff=pl.col("data").cv.pipe(pipe).sink("tiff")
-        )
+        ).collect()
 
         tiff_bytes = result["processed_tiff"][0]
         assert isinstance(tiff_bytes, bytes)
@@ -248,10 +250,12 @@ class TestTiffSinkSupport:
                     compressible_data.append(0.0)
 
         raw_bytes = b"".join([struct.pack("<f", x) for x in compressible_data])
-        df = pl.DataFrame({"data": [raw_bytes]})
+        lf = pl.LazyFrame({"data": [raw_bytes]})
 
         pipe = Pipeline().source("raw", dtype="f32").reshape([size, size])
-        result = df.with_columns(tiff=pl.col("data").cv.pipe(pipe).sink("tiff"))
+        result = lf.with_columns(
+            tiff=pl.col("data").cv.pipe(pipe).sink("tiff")
+        ).collect()
 
         tiff_bytes = result["tiff"][0]
         assert isinstance(tiff_bytes, bytes)
@@ -298,13 +302,13 @@ class TestTiffSinkSupport:
         raw_bytes = b"".join([struct.pack("<f", x) for x in original_data])
 
         # Step 1: Create DataFrame with raw f32 data
-        df = pl.DataFrame({"medical_scan": [raw_bytes]})
+        lf = pl.LazyFrame({"medical_scan": [raw_bytes]})
 
         # Step 2: Convert to TIFF with compression
         encode_pipeline = Pipeline().source("raw", dtype="f32").reshape([3, 3])
-        df_with_tiff = df.with_columns(
+        df_with_tiff = lf.with_columns(
             tiff_compressed=pl.col("medical_scan").cv.pipe(encode_pipeline).sink("tiff")
-        )
+        ).collect()
 
         tiff_bytes = df_with_tiff["tiff_compressed"][0]
         assert isinstance(tiff_bytes, bytes)
@@ -313,10 +317,14 @@ class TestTiffSinkSupport:
 
         # Step 3: Read TIFF back using image_bytes source (the user's requested functionality)
         decode_pipeline = Pipeline().source("image_bytes")
-        df_decoded = df_with_tiff.with_columns(
-            reconstructed=pl.col("tiff_compressed")
-            .cv.pipe(decode_pipeline)
-            .sink("tensor")
+        df_decoded = (
+            df_with_tiff.lazy()
+            .with_columns(
+                reconstructed=pl.col("tiff_compressed")
+                .cv.pipe(decode_pipeline)
+                .sink("tensor")
+            )
+            .collect()
         )
 
         # Step 4: Verify the round-trip
@@ -366,7 +374,7 @@ class TestTiffSinkSupport:
             else:
                 raw_bytes = bytes(case["data"])
 
-            df = pl.DataFrame({"data": [raw_bytes]})
+            lf = pl.LazyFrame({"data": [raw_bytes]})
 
             # Encode to TIFF
             encode_pipe = (
@@ -374,14 +382,16 @@ class TestTiffSinkSupport:
                 .source("raw", dtype=case["dtype"])
                 .reshape(case["encode_shape"])
             )
-            df_tiff = df.with_columns(
+            df_tiff = lf.with_columns(
                 tiff=pl.col("data").cv.pipe(encode_pipe).sink("tiff")
-            )
+            ).collect()
 
             # Decode from TIFF
             decode_pipe = Pipeline().source("image_bytes")
-            df_decoded = df_tiff.with_columns(
-                result=pl.col("tiff").cv.pipe(decode_pipe).sink("tensor")
+            df_decoded = (
+                df_tiff.lazy()
+                .with_columns(result=pl.col("tiff").cv.pipe(decode_pipe).sink("tensor"))
+                .collect()
             )
 
             # Verify

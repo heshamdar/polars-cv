@@ -39,12 +39,12 @@ def _oracle(h: int, w: int, normalized: bool = False) -> np.ndarray:
 
 
 def _run(image: np.ndarray, build) -> np.ndarray:
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"m": [image]}, schema={"m": pl.Array(_POLARS[image.dtype], image.shape)}
     )
-    out = df.select(
+    out = lf.select(
         pl.col("m").cv.pipe(build(Pipeline().source("array"))).sink("tensor")
-    )
+    ).collect()
     (result,) = numpy_from_column(out.to_series(), copy=True)
     assert result is not None
     return result
@@ -112,13 +112,14 @@ def test_the_plan_knows_the_shape_and_dtype() -> None:
 
 def test_a_per_row_normalized_flag() -> None:
     image = np.zeros((2, 4), np.uint8)
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"m": [image, image], "n": [False, True]},
         schema={"m": pl.Array(pl.UInt8, (2, 4)), "n": pl.Boolean},
     )
     pipe = Pipeline().source("array").coordinate_grid(normalized=pl.col("n"))
     out = numpy_from_column(
-        df.select(pl.col("m").cv.pipe(pipe).sink("tensor")).to_series(), copy=True
+        lf.select(pl.col("m").cv.pipe(pipe).sink("tensor")).collect().to_series(),
+        copy=True,
     )
     np.testing.assert_array_equal(out[0], _oracle(2, 4))
     np.testing.assert_array_equal(out[1], _oracle(2, 4, normalized=True))

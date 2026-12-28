@@ -56,17 +56,17 @@ class TestOnErrorValidation:
 class TestOnErrorRaise:
     def test_default_raises_on_corrupt_row(self) -> None:
         pipe = Pipeline().source("image_bytes").grayscale()
-        df = pl.DataFrame({"img": [_png(), _corrupt_png()]})
+        lf = pl.LazyFrame({"img": [_png(), _corrupt_png()]})
         with pytest.raises(pl.exceptions.ComputeError, match="Decode error"):
-            df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+            lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
 
 @plugin_required
 class TestOnErrorNull:
     def test_corrupt_rows_become_null(self) -> None:
         pipe = Pipeline().source("image_bytes").grayscale().on_error("null")
-        df = pl.DataFrame({"img": [_png(), _corrupt_png(), _png(4, 4)]})
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [_png(), _corrupt_png(), _png(4, 4)]})
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
@@ -81,8 +81,8 @@ class TestOnErrorNull:
             .resize(height=pl.col("h"), width=pl.col("h"))
             .on_error("null")
         )
-        df = pl.DataFrame({"img": [_png(), _png(), _png()], "h": [8, -1, 4]})
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [_png(), _png(), _png()], "h": [8, -1, 4]})
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         assert list(numpy_from_struct(out["out"][0]).shape) == [8, 8, 3]
         assert out["out"][1] is None
@@ -90,10 +90,10 @@ class TestOnErrorNull:
 
     def test_null_input_rows_still_null(self) -> None:
         pipe = Pipeline().source("image_bytes").grayscale().on_error("null")
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"img": [_png(), None, _corrupt_png()]}, schema={"img": pl.Binary}
         )
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
         assert out["out"][2] is None
@@ -119,8 +119,8 @@ class TestOnErrorNull:
         gray = base.pipe(Pipeline().grayscale()).alias("gray")
         expr = gray.sink({"base": "tensor", "gray": "tensor"})
 
-        df = pl.DataFrame({"img": [_png(), _corrupt_png()]})
-        out = df.with_columns(outs=expr)
+        lf = pl.LazyFrame({"img": [_png(), _corrupt_png()]})
+        out = lf.with_columns(outs=expr).collect()
 
         for alias in ("base", "gray"):
             field = out["outs"].struct.field(alias)
@@ -134,8 +134,8 @@ class TestOnErrorNullWithMessage:
         pipe = (
             Pipeline().source("image_bytes").grayscale().on_error("null_with_message")
         )
-        df = pl.DataFrame({"img": [_png(), _corrupt_png()]})
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = pl.LazyFrame({"img": [_png(), _corrupt_png()]})
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         errors = out["out"].struct.field("_error")
         assert errors[0] is None
@@ -182,7 +182,7 @@ class TestOnErrorComposition:
             .on_error("null")
             .sink("tensor")
         )
-        df = pl.DataFrame({"img": [_png(), _corrupt_png()]})
-        out = df.with_columns(out=expr)
+        lf = pl.LazyFrame({"img": [_png(), _corrupt_png()]})
+        out = lf.with_columns(out=expr).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None

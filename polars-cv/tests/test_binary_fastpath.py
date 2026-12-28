@@ -39,9 +39,9 @@ def _corrupt_png() -> bytes:
 class TestBinaryFastPath:
     def test_blob_sink_raise_policy(self) -> None:
         pipe = Pipeline().source("image_bytes").grayscale()
-        df = pl.DataFrame({"img": [_png(), _corrupt_png()]})
+        lf = pl.LazyFrame({"img": [_png(), _corrupt_png()]})
         with pytest.raises(pl.exceptions.ComputeError, match="Decode error"):
-            df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("blob"))
+            lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("blob")).collect()
 
     def test_blob_sink_null_policy_row_alignment_1000(self) -> None:
         # Every 7th row fails; the surviving rows must stay aligned with
@@ -52,8 +52,8 @@ class TestBinaryFastPath:
             _corrupt_png() if i % 7 == 0 else _png(width=sizes[i], height=4)
             for i in range(1000)
         ]
-        df = pl.DataFrame({"img": imgs, "w": sizes})
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("blob"))
+        lf = pl.LazyFrame({"img": imgs, "w": sizes})
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("blob")).collect()
 
         blobs = out["out"]
         assert blobs.null_count() == len([i for i in range(1000) if i % 7 == 0])
@@ -70,10 +70,10 @@ class TestBinaryFastPath:
 
     def test_blob_sink_null_inputs_pass_through(self) -> None:
         pipe = Pipeline().source("image_bytes").grayscale().on_error("null")
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"img": [_png(), None, _png(4, 4)]}, schema={"img": pl.Binary}
         )
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("blob"))
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("blob")).collect()
         assert out["out"][0] is not None
         assert out["out"][1] is None
         assert out["out"][2] is not None
@@ -96,19 +96,21 @@ class TestBinaryFastPath:
         # struct path; its blob field must be byte-identical to the fast
         # path's output for the same inputs.
         img = _png(6, 5)
-        df = pl.DataFrame({"img": [img] * 3})
+        lf = pl.LazyFrame({"img": [img] * 3})
 
         fast_pipe = Pipeline().source("image_bytes").grayscale()
-        fast = df.with_columns(out=pl.col("img").cv.pipe(fast_pipe).sink("blob"))[
-            "out"
-        ].to_list()
+        fast = (
+            lf.with_columns(out=pl.col("img").cv.pipe(fast_pipe).sink("blob"))
+            .collect()["out"]
+            .to_list()
+        )
 
         generic_pipe = (
             Pipeline().source("image_bytes").grayscale().on_error("null_with_message")
         )
-        generic_struct = df.with_columns(
+        generic_struct = lf.with_columns(
             out=pl.col("img").cv.pipe(generic_pipe).sink("blob")
-        )["out"]
+        ).collect()["out"]
         generic = generic_struct.struct.field("_output").to_list()
 
         assert fast == generic
@@ -118,8 +120,8 @@ class TestBinaryFastPath:
         from PIL import Image
 
         pipe = Pipeline().source("image_bytes").grayscale()
-        df = pl.DataFrame({"img": [_png(8, 8)]})
-        out = df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("png"))
+        lf = pl.LazyFrame({"img": [_png(8, 8)]})
+        out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("png")).collect()
         png_bytes = out["out"][0]
         decoded = Image.open(io.BytesIO(png_bytes))
         assert decoded.size == (8, 8)

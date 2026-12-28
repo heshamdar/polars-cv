@@ -46,9 +46,9 @@ def _encoded(mode: str, fmt: str = "PNG") -> bytes:
 
 
 def _decoded(rows: list[bytes], **source: Any) -> list[np.ndarray]:
-    df = pl.DataFrame({"img": rows}, schema={"img": pl.Binary})
+    lf = pl.LazyFrame({"img": rows}, schema={"img": pl.Binary})
     pipe = Pipeline().source("image_bytes", **source)
-    out = df.select(o=pl.col("img").cv.pipe(pipe).sink("tensor"))["o"]
+    out = lf.select(o=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()["o"]
     return [numpy_from_struct(v) for v in out]
 
 
@@ -132,7 +132,7 @@ def test_file_path_and_auto_sources(tmp_path: Path) -> None:
         paths.append(str(path))
     want = [_as_pil_rgb(Path(p).read_bytes()) for p in paths]
     roots = [str(tmp_path)]
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"p": paths, "b": [Path(p).read_bytes() for p in paths]},
         schema={"p": pl.String, "b": pl.Binary},
     )
@@ -145,7 +145,7 @@ def test_file_path_and_auto_sources(tmp_path: Path) -> None:
         "auto bytes": ("b", Pipeline().source(channels="rgb")),
     }
     for name, (column, pipe) in pipes.items():
-        out = df.select(o=pl.col(column).cv.pipe(pipe).sink("tensor"))["o"]
+        out = lf.select(o=pl.col(column).cv.pipe(pipe).sink("tensor")).collect()["o"]
         for got, expected in zip(out, want, strict=True):
             np.testing.assert_array_equal(
                 numpy_from_struct(got), expected, err_msg=name
@@ -160,11 +160,15 @@ def test_an_auto_source_refuses_a_column_that_decodes_no_image() -> None:
     with pytest.raises(Exception, match=msg):
         query.collect_schema()
     # A blob column is binary, like encoded images: its bytes decide, per batch.
-    blob = pl.DataFrame(
-        {"x": [[[1, 2], [3, 4]]]}, schema={"x": pl.List(pl.List(pl.UInt8))}
-    ).select(b=pl.col("x").cv.pipe(Pipeline().source("list")).sink("blob"))
+    blob = (
+        pl.LazyFrame(
+            {"x": [[[1, 2], [3, 4]]]}, schema={"x": pl.List(pl.List(pl.UInt8))}
+        )
+        .select(b=pl.col("x").cv.pipe(Pipeline().source("list")).sink("blob"))
+        .collect()
+    )
     with pytest.raises(Exception, match=r"applies to an image decode.*as 'blob'"):
-        blob.select(o=pl.col("b").cv.pipe(pipe).sink("tensor"))
+        blob.lazy().select(o=pl.col("b").cv.pipe(pipe).sink("tensor")).collect()
 
 
 @pytest.mark.parametrize("fmt", ["list", "array", "raw", "blob", "tensor", "contour"])

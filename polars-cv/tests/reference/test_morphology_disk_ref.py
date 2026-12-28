@@ -66,12 +66,12 @@ def _ref(plane: np.ndarray, ksize: int, iterations: int, op: str) -> np.ndarray:
 
 
 def _run(image: np.ndarray, build) -> np.ndarray:
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {"m": [image]}, schema={"m": pl.Array(_POLARS[image.dtype], image.shape)}
     )
-    out = df.select(
+    out = lf.select(
         pl.col("m").cv.pipe(build(Pipeline().source("array"))).sink("tensor")
-    )
+    ).collect()
     (result,) = numpy_from_column(out.to_series(), copy=True)
     assert result is not None
     return result

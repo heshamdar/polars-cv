@@ -77,21 +77,23 @@ def tree(tmp_path: Path) -> dict[str, Path]:
 
 def _read_bytes(paths: list[str], **kwargs) -> pl.Series:
     """Read through the `.cv.read_bytes()` surface."""
-    df = pl.DataFrame({"p": paths})
-    return df.select(b=pl.col("p").cv.read_bytes(on_error="null", **kwargs))["b"]
+    lf = pl.LazyFrame({"p": paths})
+    return lf.select(b=pl.col("p").cv.read_bytes(on_error="null", **kwargs)).collect()[
+        "b"
+    ]
 
 
 def _source(paths: list[str], **kwargs) -> pl.Series:
     """Read through the `file_path` source surface."""
-    df = pl.DataFrame({"p": paths})
+    lf = pl.LazyFrame({"p": paths})
     pipe = Pipeline().source("file_path", on_error="null", **kwargs).cast("u8")
-    return df.select(o=pl.col("p").cv.pipe(pipe).sink("png"))["o"]
+    return lf.select(o=pl.col("p").cv.pipe(pipe).sink("png")).collect()["o"]
 
 
 def _header(paths: list[str], **kwargs) -> pl.Series:
     """Read through the header-only metadata surface (`.cv.width()` on paths)."""
-    df = pl.DataFrame({"p": paths})
-    return df.select(w=pl.col("p").cv.width(on_error="null", **kwargs))["w"]
+    lf = pl.LazyFrame({"p": paths})
+    return lf.select(w=pl.col("p").cv.width(on_error="null", **kwargs)).collect()["w"]
 
 
 #: Every surface that reaches `fetch.rs`. Every expectation below is asserted
@@ -146,29 +148,35 @@ def test_an_absent_allowed_roots_refuses_remote_urls_too(surface, url) -> None:
 @plugin_required
 def test_an_absent_allowed_roots_is_refused_under_on_error_raise(tree) -> None:
     """The default `on_error="raise"` fails the same way."""
-    df = pl.DataFrame({"p": [str(tree["image"])]})
+    lf = pl.LazyFrame({"p": [str(tree["image"])]})
     with pytest.raises(pl.exceptions.ComputeError, match="allowed_roots"):
-        df.select(b=pl.col("p").cv.read_bytes())
+        lf.select(b=pl.col("p").cv.read_bytes()).collect()
     with pytest.raises(pl.exceptions.ComputeError, match="allowed_roots"):
-        df.select(w=pl.col("p").cv.width())
+        lf.select(w=pl.col("p").cv.width()).collect()
     pipe = Pipeline().source("file_path")
     with pytest.raises(pl.exceptions.ComputeError, match="allowed_roots"):
-        df.select(o=pl.col("p").cv.pipe(pipe).sink("png"))
+        lf.select(o=pl.col("p").cv.pipe(pipe).sink("png")).collect()
 
 
 @plugin_required
 def test_the_auto_source_denies_a_path_column_but_not_a_binary_one(tree) -> None:
     """`source()` routes by dtype; only the path route needs a sandbox."""
-    paths = pl.DataFrame({"p": [str(tree["image"])]})
+    paths = pl.LazyFrame({"p": [str(tree["image"])]})
     pipe = Pipeline().source()
     with pytest.raises(pl.exceptions.ComputeError, match="allowed_roots"):
-        paths.select(o=pl.col("p").cv.pipe(pipe).sink("png"))
+        paths.select(o=pl.col("p").cv.pipe(pipe).sink("png")).collect()
 
-    blobs = pl.DataFrame({"b": [tree["image"].read_bytes()]})
-    assert blobs.select(o=pl.col("b").cv.pipe(pipe).sink("png"))["o"][0] is not None
+    blobs = pl.LazyFrame({"b": [tree["image"].read_bytes()]})
+    assert (
+        blobs.select(o=pl.col("b").cv.pipe(pipe).sink("png")).collect()["o"][0]
+        is not None
+    )
 
     allowed = Pipeline().source(allowed_roots=[str(tree["allowed"])])
-    assert paths.select(o=pl.col("p").cv.pipe(allowed).sink("png"))["o"][0] is not None
+    assert (
+        paths.select(o=pl.col("p").cv.pipe(allowed).sink("png")).collect()["o"][0]
+        is not None
+    )
 
 
 @plugin_required
@@ -476,9 +484,11 @@ def test_a_refused_redirect_names_its_target_and_the_way_to_allow_it(site) -> No
     base, other, _ = site
     target = f"{other}/public/ok.png"
     url = f"{base}/public/redirect?to={urllib.parse.quote(target, safe='')}"
-    df = pl.DataFrame({"p": [url]})
+    lf = pl.LazyFrame({"p": [url]})
     with pytest.raises(pl.exceptions.ComputeError) as excinfo:
-        df.select(b=pl.col("p").cv.read_bytes(allowed_roots=[f"{base}/public"]))
+        lf.select(
+            b=pl.col("p").cv.read_bytes(allowed_roots=[f"{base}/public"])
+        ).collect()
     message = str(excinfo.value)
     assert "redirect" in message
     assert target in message, "the refused location must be named"
@@ -505,9 +515,11 @@ def test_denial_says_what_was_refused_and_what_would_pass(tree) -> None:
     A sandbox that fails with "could not read" trains people to widen it
     blindly; one that names the path and the configured roots does not.
     """
-    df = pl.DataFrame({"p": [str(tree["secret"] / "passwd.txt")]})
+    lf = pl.LazyFrame({"p": [str(tree["secret"] / "passwd.txt")]})
     with pytest.raises(pl.exceptions.ComputeError) as excinfo:
-        df.select(b=pl.col("p").cv.read_bytes(allowed_roots=[str(tree["allowed"])]))
+        lf.select(
+            b=pl.col("p").cv.read_bytes(allowed_roots=[str(tree["allowed"])])
+        ).collect()
     message = str(excinfo.value)
     assert "is not permitted" in message
     assert str(tree["secret"]) in message, "the refused path must be named"
@@ -528,9 +540,9 @@ def test_refusal_follows_on_error(tree) -> None:
     nulled = _read_bytes(paths, allowed_roots=roots)
     assert nulled[0] is not None and nulled[1] is None
 
-    df = pl.DataFrame({"p": paths})
+    lf = pl.LazyFrame({"p": paths})
     with pytest.raises(pl.exceptions.ComputeError):
-        df.select(b=pl.col("p").cv.read_bytes(allowed_roots=roots))
+        lf.select(b=pl.col("p").cv.read_bytes(allowed_roots=roots)).collect()
 
 
 def test_unset_allowed_roots_leaves_the_graph_json_unchanged() -> None:

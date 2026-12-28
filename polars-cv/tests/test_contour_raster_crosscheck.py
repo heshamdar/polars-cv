@@ -177,19 +177,19 @@ ALL_SHAPES = {**RECTILINEAR, **CURVED}
 
 def _mask(contour: dict) -> np.ndarray:
     """Rasterize to a boolean mask via the pipeline's scanline filler."""
-    frame = pl.DataFrame({"c": [contour]}, schema={"c": CONTOUR_SCHEMA})
+    frame = pl.LazyFrame({"c": [contour]}, schema={"c": CONTOUR_SCHEMA})
     pipe = (
         Pipeline()
         .source("contour")
         .rasterize(width=CANVAS, height=CANVAS, fill_value=1, background=0)
     )
-    out = frame.with_columns(m=pl.col("c").cv.pipe(pipe).sink("tensor"))
+    out = frame.with_columns(m=pl.col("c").cv.pipe(pipe).sink("tensor")).collect()
     return numpy_from_struct(out["m"][0]).reshape(CANVAS, CANVAS).astype(bool)
 
 
 def _measure(contour: dict, expr) -> object:
-    frame = pl.DataFrame({"c": [contour]}, schema={"c": CONTOUR_SCHEMA})
-    return frame.select(expr(pl.col("c"))).item()
+    frame = pl.LazyFrame({"c": [contour]}, schema={"c": CONTOUR_SCHEMA})
+    return frame.select(expr(pl.col("c"))).collect().item()
 
 
 def _analytic_area(contour: dict) -> float:
@@ -202,11 +202,11 @@ def _analytic_centroid(contour: dict) -> tuple[float, float]:
 
 
 def _pair_measure(a: dict, b: dict, expr) -> float:
-    frame = pl.DataFrame(
+    frame = pl.LazyFrame(
         {"a": [a], "b": [b]},
         schema={"a": CONTOUR_SCHEMA, "b": CONTOUR_SCHEMA},
     )
-    return float(frame.select(expr(pl.col("a"), pl.col("b"))).item())
+    return float(frame.select(expr(pl.col("a"), pl.col("b"))).collect().item())
 
 
 def _perimeter(contour: dict) -> float:
@@ -304,13 +304,13 @@ class TestAreaMatchesRasterizedPixelCount:
 
 def _coverage(contour: dict, n: int) -> float:
     """Covered area by ``rasterize(supersample=n)``: the mask's sum over 255."""
-    frame = pl.DataFrame({"c": [contour]}, schema={"c": CONTOUR_SCHEMA})
+    frame = pl.LazyFrame({"c": [contour]}, schema={"c": CONTOUR_SCHEMA})
     pipe = (
         Pipeline()
         .source("contour")
         .rasterize(width=CANVAS, height=CANVAS, supersample=n)
     )
-    out = frame.with_columns(m=pl.col("c").cv.pipe(pipe).sink("tensor"))
+    out = frame.with_columns(m=pl.col("c").cv.pipe(pipe).sink("tensor")).collect()
     return float(numpy_from_struct(out["m"][0]).astype(np.float64).sum()) / 255.0
 
 
@@ -485,16 +485,20 @@ class TestContainsPointMatchesTheMask:
             for y in range(5, CANVAS, 37)
             for x in range(5, CANVAS, 41)
         ]
-        frame = pl.DataFrame(
-            {
-                "c": [contour] * len(centres),
-                "p": [{"x": px, "y": py} for px, py in centres],
-            },
-            schema={
-                "c": CONTOUR_SCHEMA,
-                "p": pl.Struct({"x": pl.Float64, "y": pl.Float64}),
-            },
-        ).with_columns(inside=pl.col("c").contour.contains_point(pl.col("p")))
+        frame = (
+            pl.LazyFrame(
+                {
+                    "c": [contour] * len(centres),
+                    "p": [{"x": px, "y": py} for px, py in centres],
+                },
+                schema={
+                    "c": CONTOUR_SCHEMA,
+                    "p": pl.Struct({"x": pl.Float64, "y": pl.Float64}),
+                },
+            )
+            .with_columns(inside=pl.col("c").contour.contains_point(pl.col("p")))
+            .collect()
+        )
 
         for (px, py), inside in zip(centres, frame["inside"].to_list()):
             assert bool(mask[int(py), int(px)]) == bool(inside), (
@@ -511,14 +515,14 @@ def _extract(
     contour: dict, *, mode: str = "external", method: str = "simple"
 ) -> list[dict]:
     """Rasterize, then trace the mask back into contours."""
-    frame = pl.DataFrame({"c": [contour]}, schema={"c": CONTOUR_SCHEMA})
+    frame = pl.LazyFrame({"c": [contour]}, schema={"c": CONTOUR_SCHEMA})
     pipe = (
         Pipeline()
         .source("contour")
         .rasterize(width=CANVAS, height=CANVAS, fill_value=255, background=0)
         .extract_contours(mode=mode, method=method)
     )
-    traced = frame.with_columns(r=pl.col("c").cv.pipe(pipe).sink())["r"][0]
+    traced = frame.with_columns(r=pl.col("c").cv.pipe(pipe).sink()).collect()["r"][0]
     return list(traced)
 
 
@@ -603,7 +607,7 @@ class TestRoundTripThroughExtraction:
         image[40:160, 40:160] = 255
         image[300:450, 300:450] = 255
 
-        frame = pl.DataFrame({"img": [encode_png(image)]})
+        frame = pl.LazyFrame({"img": [encode_png(image)]})
         pipe = (
             Pipeline()
             .source("image_bytes")
@@ -611,7 +615,9 @@ class TestRoundTripThroughExtraction:
             .threshold(128)
             .extract_contours(mode="external", method="simple")
         )
-        traced = frame.select(out=pl.col("img").cv.pipe(pipe).sink())["out"][0]
+        traced = frame.select(out=pl.col("img").cv.pipe(pipe).sink()).collect()["out"][
+            0
+        ]
 
         assert len(traced) == 2
         # Each is its own square, not one contour spanning both.

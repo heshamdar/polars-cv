@@ -95,10 +95,10 @@ class TestTheManifestIsTheList:
 
 
 def _decode(data: bytes) -> np.ndarray:
-    df = pl.DataFrame({"img": [data]}, schema={"img": pl.Binary})
-    out = df.select(
+    lf = pl.LazyFrame({"img": [data]}, schema={"img": pl.Binary})
+    out = lf.select(
         out=pl.col("img").cv.pipe(Pipeline().source("image_bytes")).sink("tensor")
-    )
+    ).collect()
     return numpy_from_struct(out["out"][0])
 
 
@@ -117,6 +117,6 @@ class TestEveryListedFormatDecodes:
         assert worst <= _TOLERANCE.get(feature, 0), worst
 
     def test_the_header_reads_without_a_decode(self, feature: str) -> None:
-        df = pl.DataFrame({"img": [_fixture(feature)]}, schema={"img": pl.Binary})
-        info = df.select(info=pl.col("img").cv.image_info())["info"][0]
+        lf = pl.LazyFrame({"img": [_fixture(feature)]}, schema={"img": pl.Binary})
+        info = lf.select(info=pl.col("img").cv.image_info()).collect()["info"][0]
         assert (info["width"], info["height"]) == (16, 16)

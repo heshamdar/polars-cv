@@ -77,13 +77,18 @@ class TestSlotsAcrossPipelines:
     def test_distinct_expressions_at_the_same_position_do_not_merge(self) -> None:
         pa = Pipeline().source("image_bytes").resize(height=pl.col("a"), width=4)
         pb = Pipeline().source("image_bytes").resize(height=pl.col("b"), width=4)
-        out = self._frame().select(
-            pl.col("img")
-            .cv.pipe(pa)
-            .alias("x")
-            .merge_pipe(pl.col("img").cv.pipe(pb).alias("y"))
-            .sink({"x": "tensor", "y": "tensor"})
-            .alias("o")
+        out = (
+            self._frame()
+            .lazy()
+            .select(
+                pl.col("img")
+                .cv.pipe(pa)
+                .alias("x")
+                .merge_pipe(pl.col("img").cv.pipe(pb).alias("y"))
+                .sink({"x": "tensor", "y": "tensor"})
+                .alias("o")
+            )
+            .collect()
         )
         heights = [
             (
@@ -103,7 +108,12 @@ class TestSlotsAcrossPipelines:
         spec = json.loads(_graph(pipe)._to_json())
         slots = [p for p in _params(spec) if isinstance(p, dict) and "$slot" in p]
         assert slots == [{"$slot": 1}, {"$slot": 1}]
-        out = self._frame().select(pl.col("img").cv.pipe(pipe).sink("tensor"))
+        out = (
+            self._frame()
+            .lazy()
+            .select(pl.col("img").cv.pipe(pipe).sink("tensor"))
+            .collect()
+        )
         shapes = [numpy_from_struct(r).shape[:2] for r in out["img"].to_list()]
         assert shapes == [(4, 4), (6, 6)]
         assert np.all(np.array(shapes) > 0)

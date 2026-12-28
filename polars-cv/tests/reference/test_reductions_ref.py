@@ -38,14 +38,14 @@ def _src() -> Pipeline:
 
 def _scalar(pipe: Pipeline, arr: np.ndarray) -> float:
     """Run a scalar-domain pipeline over a PNG-encoded image; return the value."""
-    df = pl.DataFrame({"img": [_png(arr)]})
-    return df.select(o=pl.col("img").cv.pipe(pipe).sink())["o"][0]
+    lf = pl.LazyFrame({"img": [_png(arr)]})
+    return lf.select(o=pl.col("img").cv.pipe(pipe).sink()).collect()["o"][0]
 
 
 def _array(pipe: Pipeline, arr: np.ndarray) -> np.ndarray:
     """Run a buffer-domain pipeline over a PNG-encoded image; return the array."""
-    df = pl.DataFrame({"img": [_png(arr)]})
-    out = df.select(o=pl.col("img").cv.pipe(pipe).sink("tensor"))
+    lf = pl.LazyFrame({"img": [_png(arr)]})
+    out = lf.select(o=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
     return numpy_from_struct(out.row(0)[0])
 
 
@@ -189,12 +189,12 @@ class TestReductionsReference:
         assert np.mean(float_arr).dtype in (np.float32, np.float64)
         assert np.mean(float_arr.astype(np.float64)).dtype == np.float64
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"x": [float_arr.astype(np.float64).tolist()]},
             schema={"x": pl.List(pl.List(pl.Float64))},
         )
         pipe = Pipeline().source("list", dtype="f32").reduce("mean")
-        out = df.select(o=pl.col("x").cv.pipe(pipe).sink())
+        out = lf.select(o=pl.col("x").cv.pipe(pipe).sink()).collect()
         assert out.schema["o"].is_float()
         np.testing.assert_allclose(
             out["o"][0], np.mean(float_arr.astype(np.float64)), rtol=1e-6

@@ -33,8 +33,8 @@ def _png(arr: np.ndarray) -> bytes:
 
 def _run(pipe: Pipeline, **columns: list) -> list[np.ndarray]:
     rows = len(next(iter(columns.values()))) if columns else 1
-    frame = pl.DataFrame({"img": [_png(IMAGE)] * rows, **columns})
-    out = frame.select(pl.col("img").cv.pipe(pipe).sink("tensor")).to_series()
+    frame = pl.LazyFrame({"img": [_png(IMAGE)] * rows, **columns})
+    out = frame.select(pl.col("img").cv.pipe(pipe).sink("tensor")).collect().to_series()
     return [numpy_from_struct(row) for row in out]
 
 
@@ -219,12 +219,12 @@ class TestRefused:
             column = pl.Series([IMAGE.tolist()], dtype=pl.Array(pl.UInt8, (H, W, 3)))
         else:
             column = pl.Series([_png(IMAGE)])
-        frame = pl.DataFrame({"img": column})
+        frame = pl.LazyFrame({"img": column})
         expr = pl.col("img").cv.pipe(window(filters(Pipeline().source(source))))
         said = []
         for flags in (OptFlags.none(), OptFlags.all()):
             with pytest.raises(pl.exceptions.ComputeError) as err:
-                frame.select(expr.sink("tensor", opt_flags=flags))
+                frame.select(expr.sink("tensor", opt_flags=flags)).collect()
             said.append(str(err.value))
         assert says in said[0], said[0]
         assert said[1] == said[0]

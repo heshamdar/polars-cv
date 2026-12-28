@@ -79,36 +79,36 @@ class TestImageWidth:
     def test_png_width(self, create_test_png: Callable) -> None:
         """PNG images report correct width."""
         png = create_test_png(width=320, height=240)
-        df = pl.DataFrame({"img": [png]})
-        result = df.select(pl.col("img").cv.width())
+        lf = pl.LazyFrame({"img": [png]})
+        result = lf.select(pl.col("img").cv.width()).collect()
         assert result["img"][0] == 320
 
     def test_jpeg_width(self) -> None:
         """JPEG images report correct width."""
         arr = np.zeros((50, 80, 3), dtype=np.uint8)
         jpeg = _encode_jpeg(arr)
-        df = pl.DataFrame({"img": [jpeg]})
-        result = df.select(pl.col("img").cv.width())
+        lf = pl.LazyFrame({"img": [jpeg]})
+        result = lf.select(pl.col("img").cv.width()).collect()
         assert result["img"][0] == 80
 
     def test_webp_width(self) -> None:
         """WebP images report correct width."""
         arr = np.zeros((30, 60, 3), dtype=np.uint8)
         webp = _encode_webp(arr)
-        df = pl.DataFrame({"img": [webp]})
-        result = df.select(pl.col("img").cv.width())
+        lf = pl.LazyFrame({"img": [webp]})
+        result = lf.select(pl.col("img").cv.width()).collect()
         assert result["img"][0] == 60
 
     def test_null_returns_null(self) -> None:
         """Null input produces null output."""
-        df = pl.DataFrame({"img": [None]}, schema={"img": pl.Binary})
-        result = df.select(pl.col("img").cv.width())
+        lf = pl.LazyFrame({"img": [None]}, schema={"img": pl.Binary})
+        result = lf.select(pl.col("img").cv.width()).collect()
         assert result["img"][0] is None
 
     def test_corrupt_returns_null(self) -> None:
         """Unrecognised bytes produce null."""
-        df = pl.DataFrame({"img": [b"not an image"]})
-        result = df.select(pl.col("img").cv.width())
+        lf = pl.LazyFrame({"img": [b"not an image"]})
+        result = lf.select(pl.col("img").cv.width()).collect()
         assert result["img"][0] is None
 
 
@@ -163,16 +163,16 @@ class TestImageHeight:
     def test_png_height(self, create_test_png: Callable) -> None:
         """PNG images report correct height."""
         png = create_test_png(width=320, height=240)
-        df = pl.DataFrame({"img": [png]})
-        result = df.select(pl.col("img").cv.height())
+        lf = pl.LazyFrame({"img": [png]})
+        result = lf.select(pl.col("img").cv.height()).collect()
         assert result["img"][0] == 240
 
     def test_jpeg_height(self) -> None:
         """JPEG images report correct height."""
         arr = np.zeros((50, 80, 3), dtype=np.uint8)
         jpeg = _encode_jpeg(arr)
-        df = pl.DataFrame({"img": [jpeg]})
-        result = df.select(pl.col("img").cv.height())
+        lf = pl.LazyFrame({"img": [jpeg]})
+        result = lf.select(pl.col("img").cv.height()).collect()
         assert result["img"][0] == 50
 
 
@@ -183,8 +183,8 @@ class TestImageChannels:
     def test_rgb_channels(self, create_test_png: Callable) -> None:
         """RGB PNG has 3 channels."""
         png = create_test_png(width=10, height=10)
-        df = pl.DataFrame({"img": [png]})
-        result = df.select(pl.col("img").cv.channels())
+        lf = pl.LazyFrame({"img": [png]})
+        result = lf.select(pl.col("img").cv.channels()).collect()
         assert result["img"][0] == 3
 
     def test_grayscale_channels(self) -> None:
@@ -196,8 +196,8 @@ class TestImageChannels:
         img.save(buf, format="PNG")
         png = buf.getvalue()
 
-        df = pl.DataFrame({"img": [png]})
-        result = df.select(pl.col("img").cv.channels())
+        lf = pl.LazyFrame({"img": [png]})
+        result = lf.select(pl.col("img").cv.channels()).collect()
         assert result["img"][0] == 1
 
     def test_rgba_channels(self) -> None:
@@ -209,8 +209,8 @@ class TestImageChannels:
         img.save(buf, format="PNG")
         png = buf.getvalue()
 
-        df = pl.DataFrame({"img": [png]})
-        result = df.select(pl.col("img").cv.channels())
+        lf = pl.LazyFrame({"img": [png]})
+        result = lf.select(pl.col("img").cv.channels()).collect()
         assert result["img"][0] == 4
 
 
@@ -221,8 +221,8 @@ class TestImageDtype:
     def test_uint8_png(self, create_test_png: Callable) -> None:
         """Standard 8-bit PNG reports uint8."""
         png = create_test_png(width=10, height=10)
-        df = pl.DataFrame({"img": [png]})
-        result = df.select(pl.col("img").cv.image_dtype())
+        lf = pl.LazyFrame({"img": [png]})
+        result = lf.select(pl.col("img").cv.image_dtype()).collect()
         assert result["img"][0] == "uint8"
 
     def test_uint16_png(self) -> None:
@@ -235,8 +235,8 @@ class TestImageDtype:
         img.save(buf, format="PNG")
         png = buf.getvalue()
 
-        df = pl.DataFrame({"img": [png]})
-        result = df.select(pl.col("img").cv.image_dtype())
+        lf = pl.LazyFrame({"img": [png]})
+        result = lf.select(pl.col("img").cv.image_dtype()).collect()
         assert result["img"][0] == "uint16"
 
 
@@ -248,12 +248,12 @@ class TestViewProtocol:
         """3D VIEW blob reports correct dimensions and dtype."""
         data = bytes(224 * 224 * 3)
         blob = _make_view_blob([224, 224, 3], dtype_code=1, data=data)
-        df = pl.DataFrame({"img": [blob]})
+        lf = pl.LazyFrame({"img": [blob]})
 
-        w = df.select(pl.col("img").cv.width())["img"][0]
-        h = df.select(pl.col("img").cv.height())["img"][0]
-        c = df.select(pl.col("img").cv.channels())["img"][0]
-        dt = df.select(pl.col("img").cv.image_dtype())["img"][0]
+        w = lf.select(pl.col("img").cv.width()).collect()["img"][0]
+        h = lf.select(pl.col("img").cv.height()).collect()["img"][0]
+        c = lf.select(pl.col("img").cv.channels()).collect()["img"][0]
+        dt = lf.select(pl.col("img").cv.image_dtype()).collect()["img"][0]
 
         assert w == 224
         assert h == 224
@@ -264,12 +264,12 @@ class TestViewProtocol:
         """2D float32 VIEW blob reports correct metadata."""
         data = bytes(100 * 200 * 4)
         blob = _make_view_blob([100, 200], dtype_code=7, data=data)
-        df = pl.DataFrame({"img": [blob]})
+        lf = pl.LazyFrame({"img": [blob]})
 
-        w = df.select(pl.col("img").cv.width())["img"][0]
-        h = df.select(pl.col("img").cv.height())["img"][0]
-        c = df.select(pl.col("img").cv.channels())["img"][0]
-        dt = df.select(pl.col("img").cv.image_dtype())["img"][0]
+        w = lf.select(pl.col("img").cv.width()).collect()["img"][0]
+        h = lf.select(pl.col("img").cv.height()).collect()["img"][0]
+        c = lf.select(pl.col("img").cv.channels()).collect()["img"][0]
+        dt = lf.select(pl.col("img").cv.image_dtype()).collect()["img"][0]
 
         assert w == 200
         assert h == 100
@@ -287,15 +287,15 @@ class TestMixedFormats:
         arr = np.zeros((30, 60, 3), dtype=np.uint8)
         jpeg = _encode_jpeg(arr)
 
-        df = pl.DataFrame({"img": [png, jpeg]})
-        result = df.select(pl.col("img").cv.width())
+        lf = pl.LazyFrame({"img": [png, jpeg]})
+        result = lf.select(pl.col("img").cv.width()).collect()
         assert result["img"].to_list() == [100, 60]
 
     def test_mixed_with_null(self, create_test_png: Callable) -> None:
         """Null rows produce null results alongside valid images."""
         png = create_test_png(width=100, height=50)
-        df = pl.DataFrame({"img": [png, None, png]}, schema={"img": pl.Binary})
-        result = df.select(pl.col("img").cv.height())
+        lf = pl.LazyFrame({"img": [png, None, png]}, schema={"img": pl.Binary})
+        result = lf.select(pl.col("img").cv.height()).collect()
         vals = result["img"].to_list()
         assert vals[0] == 50
         assert vals[1] is None
@@ -306,8 +306,8 @@ class TestMixedFormats:
         small = create_test_png(width=50, height=50)
         large = create_test_png(width=200, height=200)
 
-        df = pl.DataFrame({"img": [small, large, small]})
-        big = df.filter(pl.col("img").cv.width() > 100)
+        lf = pl.LazyFrame({"img": [small, large, small]})
+        big = lf.filter(pl.col("img").cv.width() > 100).collect()
         assert big.height == 1
 
 
@@ -322,13 +322,13 @@ class TestSignedMetadata:
     """
 
     def test_sizes_are_int64(self, create_test_png: Callable) -> None:
-        df = pl.DataFrame({"img": [create_test_png(width=31, height=12)]})
-        out = df.select(
+        lf = pl.LazyFrame({"img": [create_test_png(width=31, height=12)]})
+        out = lf.select(
             w=pl.col("img").cv.width(),
             h=pl.col("img").cv.height(),
             c=pl.col("img").cv.channels(),
             info=pl.col("img").cv.image_info(),
-        )
+        ).collect()
         assert out.schema["w"] == pl.Int64
         assert out.schema["h"] == pl.Int64
         assert out.schema["c"] == pl.Int64
@@ -342,16 +342,13 @@ class TestSignedMetadata:
             }
         )
         # The lazy schema agrees with what executes.
-        assert (
-            df.lazy().select(w=pl.col("img").cv.width()).collect_schema()["w"]
-            == pl.Int64
-        )
+        assert lf.select(w=pl.col("img").cv.width()).collect_schema()["w"] == pl.Int64
 
     def test_a_size_minus_more_than_itself_is_negative(
         self, create_test_png: Callable
     ) -> None:
-        df = pl.DataFrame({"img": [create_test_png(width=31, height=12)]})
-        assert df.select(pl.col("img").cv.width() - 32).item() == -1
+        lf = pl.LazyFrame({"img": [create_test_png(width=31, height=12)]})
+        assert lf.select(pl.col("img").cv.width() - 32).collect().item() == -1
 
     def test_a_crop_offset_computed_below_zero_is_named(
         self, create_test_png: Callable
@@ -360,14 +357,14 @@ class TestSignedMetadata:
 
         from polars_cv import Pipeline
 
-        df = pl.DataFrame({"img": [create_test_png(width=31, height=12)]})
+        lf = pl.LazyFrame({"img": [create_test_png(width=31, height=12)]})
         pipe = (
             Pipeline()
             .source("image_bytes")
             .crop(left=pl.col("img").cv.width() - 32, width=4)
         )
         with pytest.raises(pl.exceptions.ComputeError) as err:
-            df.select(pl.col("img").cv.pipe(pipe).sink("tensor"))
+            lf.select(pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         msg = str(err.value)
         assert "crop: left: " in msg and "-1 cannot be negative" in msg
         assert_names_row(msg, 0, 1)

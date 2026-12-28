@@ -43,9 +43,9 @@ def _canny(arr: np.ndarray, low: float, high: float) -> np.ndarray:
     pipe = (
         Pipeline().source("image_bytes").canny(low_threshold=low, high_threshold=high)
     )
-    df = pl.DataFrame({"img": [_png(arr)]})
+    lf = pl.LazyFrame({"img": [_png(arr)]})
     out = numpy_from_struct(
-        df.select(pl.col("img").cv.pipe(pipe).sink("tensor"))["img"][0]
+        lf.select(pl.col("img").cv.pipe(pipe).sink("tensor")).collect()["img"][0]
     )
     assert out.shape == (*arr.shape[:2], 1)
     return out[..., 0]
@@ -139,8 +139,8 @@ def test_a_non_u8_image_of_the_same_values_matches_opencv(dtype: str) -> None:
         .cast(dtype)
         .canny(low_threshold=50.0, high_threshold=150.0)
     )
-    df = pl.DataFrame({"img": [_png(img)]})
+    lf = pl.LazyFrame({"img": [_png(img)]})
     got = numpy_from_struct(
-        df.select(pl.col("img").cv.pipe(pipe).sink("tensor"))["img"][0]
+        lf.select(pl.col("img").cv.pipe(pipe).sink("tensor")).collect()["img"][0]
     )
     np.testing.assert_array_equal(got[..., 0], cv2.Canny(img, 50.0, 150.0))

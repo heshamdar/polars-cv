@@ -39,8 +39,10 @@ def _run_affine_pipeline(
     from polars_cv import numpy_from_struct
 
     png_bytes = encode_fn(image_arr)
-    df = pl.DataFrame({"image": [png_bytes]})
-    result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+    lf = pl.LazyFrame({"image": [png_bytes]})
+    result = lf.with_columns(
+        output=pl.col("image").cv.pipe(pipe).sink("tensor")
+    ).collect()
     return numpy_from_struct(result["output"][0])
 
 

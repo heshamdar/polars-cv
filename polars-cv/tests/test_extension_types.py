@@ -258,8 +258,15 @@ def test_plugin_receives_storage_not_the_tag() -> None:
     tagged = _point_column(ext.PointType())
     plain = tagged.select(pl.col("p").ext.storage())
 
-    got = tagged.select(pl.col("p").point.translate(1.0, 1.0)).to_series()
-    want = plain.select(pl.col("p").point.translate(1.0, 1.0)).to_series()
+    got = (
+        tagged.lazy()
+        .select(pl.col("p").point.translate(1.0, 1.0))
+        .collect()
+        .to_series()
+    )
+    want = (
+        plain.lazy().select(pl.col("p").point.translate(1.0, 1.0)).collect().to_series()
+    )
     assert got.dtype == want.dtype == POINT_SCHEMA
     assert got.to_list() == want.to_list()
 

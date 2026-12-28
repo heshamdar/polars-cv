@@ -94,9 +94,11 @@ class TestPluginExecution:
         pipe = Pipeline().source("image_bytes").resize(height=10, width=10)
 
         png_bytes = create_test_png(10, 10)
-        df = pl.DataFrame({"images": [png_bytes]})
+        lf = pl.LazyFrame({"images": [png_bytes]})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = lf.with_columns(
+            processed=pl.col("images").cv.pipe(pipe).sink("blob")
+        ).collect()
         assert "processed" in result.columns
         assert result["processed"].dtype == pl.Binary
 
@@ -109,9 +111,11 @@ class TestPluginExecution:
         )
 
         png_bytes = create_test_png(10, 10)
-        df = pl.DataFrame({"images": [png_bytes, png_bytes], "h": [5, 8], "w": [5, 8]})
+        lf = pl.LazyFrame({"images": [png_bytes, png_bytes], "h": [5, 8], "w": [5, 8]})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = lf.with_columns(
+            processed=pl.col("images").cv.pipe(pipe).sink("blob")
+        ).collect()
         assert "processed" in result.columns
 
     def test_grayscale_pipeline(self) -> None:
@@ -119,9 +123,11 @@ class TestPluginExecution:
         pipe = Pipeline().source("image_bytes").grayscale()
 
         png_bytes = create_test_png(5, 5, (100, 150, 200))
-        df = pl.DataFrame({"images": [png_bytes]})
+        lf = pl.LazyFrame({"images": [png_bytes]})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = lf.with_columns(
+            processed=pl.col("images").cv.pipe(pipe).sink("blob")
+        ).collect()
         assert result["processed"].dtype == pl.Binary
 
     def test_multiple_operations(self) -> None:
@@ -136,9 +142,11 @@ class TestPluginExecution:
         )
 
         png_bytes = create_test_png(10, 10)
-        df = pl.DataFrame({"images": [png_bytes]})
+        lf = pl.LazyFrame({"images": [png_bytes]})
 
-        result = df.with_columns(processed=pl.col("images").cv.pipe(pipe).sink("blob"))
+        result = lf.with_columns(
+            processed=pl.col("images").cv.pipe(pipe).sink("blob")
+        ).collect()
         assert result["processed"].dtype == pl.Binary
 
 

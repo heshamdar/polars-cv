@@ -64,8 +64,10 @@ def _pipe() -> Pipeline:
 
 
 def _run(pipe: Pipeline) -> list:
-    df = pl.DataFrame({"img": [make_image_png(16, 16, 3, seed=2)] * 2, "h": [6, 9]})
-    return df.select(pl.col("img").cv.pipe(pipe).sink("list"))["img"].to_list()
+    lf = pl.LazyFrame({"img": [make_image_png(16, 16, 3, seed=2)] * 2, "h": [6, 9]})
+    return (
+        lf.select(pl.col("img").cv.pipe(pipe).sink("list")).collect()["img"].to_list()
+    )
 
 
 @plugin_required
@@ -86,8 +88,8 @@ def test_a_pipeline_survives_pickle_and_copy(roundtrip) -> None:
 def test_a_lazy_expression_survives_pickle_and_deepcopy() -> None:
     lazy = pl.col("img").cv.pipe(_pipe())
     for clone in (pickle.loads(pickle.dumps(lazy)), copy.deepcopy(lazy)):
-        df = pl.DataFrame({"img": [make_image_png(16, 16, 3, seed=2)], "h": [6]})
-        out = df.select(clone.sink("list"))
+        lf = pl.LazyFrame({"img": [make_image_png(16, 16, 3, seed=2)], "h": [6]})
+        out = lf.select(clone.sink("list")).collect()
         assert out.height == 1
 
 

@@ -43,7 +43,7 @@ def _box(x: float, y: float, w: float, h: float) -> dict:
 
 def _crops(df: pl.DataFrame, column: str, **kwargs) -> list[np.ndarray]:
     pipe = SOURCE.crops(regions=pl.col(column), **kwargs)
-    out = df.select(c=pl.col("img").cv.pipe(pipe).sink("tensor"))
+    out = df.lazy().select(c=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
     return numpy_from_column(out["c"])
 
 
@@ -78,7 +78,7 @@ def test_a_resized_crop_matches_resizing_the_window() -> None:
         height=7, width=9, filter="bilinear"
     )
     alone = numpy_from_column(
-        df.select(c=pl.col("img").cv.pipe(window).sink("tensor"))["c"]
+        df.lazy().select(c=pl.col("img").cv.pipe(window).sink("tensor")).collect()["c"]
     )[0]
     np.testing.assert_array_equal(stack[0], alone)
 
@@ -108,12 +108,12 @@ def test_a_contour_is_cropped_by_its_bounding_box() -> None:
 
 def test_a_grayscale_image_stacks_without_a_channel_axis() -> None:
     gray = IMAGE[..., 0]
-    df = pl.DataFrame({"img": [_png(gray)], "b": [[_box(5, 5, 6, 4)]]})
+    lf = pl.LazyFrame({"img": [_png(gray)], "b": [[_box(5, 5, 6, 4)]]})
     pipe = SOURCE.channel_select(0, keepdims=False).crops(
         regions=pl.col("b"), height=4, width=6, filter="nearest"
     )
     [stack] = numpy_from_column(
-        df.select(c=pl.col("img").cv.pipe(pipe).sink("tensor"))["c"]
+        lf.select(c=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()["c"]
     )
     assert stack.shape == (1, 4, 6)
     np.testing.assert_array_equal(stack[0], gray[5:9, 5:11])

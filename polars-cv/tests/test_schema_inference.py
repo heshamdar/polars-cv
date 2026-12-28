@@ -173,10 +173,10 @@ class TestSchemaInferenceExecution:
         """Float64 data survives a list→list roundtrip."""
         data = np.array([[[1.5, 2.5], [3.5, 4.5]]], dtype=np.float64)
         col = _make_list_column(data)
-        df = pl.DataFrame({"data": col})
+        lf = pl.LazyFrame({"data": col})
 
         pipe = Pipeline().source("list")
-        result = df.select(pl.col("data").cv.pipe(pipe).sink("list"))
+        result = lf.select(pl.col("data").cv.pipe(pipe).sink("list")).collect()
 
         result_lists = result["data"].to_list()
         assert len(result_lists) == 1
@@ -195,7 +195,7 @@ class TestNullDataSchemaConsistency:
 
     def test_list_sink_all_null_preserves_nesting(self):
         """All-null List input should preserve nested List schema."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "data": pl.Series(
                     "data", [None, None], dtype=pl.List(pl.List(pl.Float64))
@@ -203,19 +203,19 @@ class TestNullDataSchemaConsistency:
             }
         )
         pipe = Pipeline().source("list")
-        result = df.select(pl.col("data").cv.pipe(pipe).sink("list"))
+        result = lf.select(pl.col("data").cv.pipe(pipe).sink("list")).collect()
         # Schema should be List(List(Float64)), not List(UInt8)
         assert result["data"].dtype == pl.List(pl.List(pl.Float64))
 
     def test_array_sink_all_null_preserves_shape(self):
         """All-null file_path input with assert_shape should preserve Array schema."""
-        df = pl.DataFrame({"path": pl.Series("path", [None], dtype=pl.String)})
+        lf = pl.LazyFrame({"path": pl.Series("path", [None], dtype=pl.String)})
         pipe = (
             Pipeline()
             .source("file_path", dtype="u8", allowed_roots=["*"])
             .assert_shape(height=10, width=10, channels=3)
         )
-        result = df.select(pl.col("path").cv.pipe(pipe).sink("array"))
+        result = lf.select(pl.col("path").cv.pipe(pipe).sink("array")).collect()
         expected = pl.Array(pl.Array(pl.Array(pl.UInt8, 3), 10), 10)
         assert result["path"].dtype == expected
 
@@ -224,7 +224,7 @@ class TestNullDataSchemaConsistency:
         data = np.random.rand(4, 4).astype(np.float64)
         rows = [data.tolist(), None]
         col = pl.Series("data", rows)
-        df = pl.DataFrame({"data": col})
+        lf = pl.LazyFrame({"data": col})
         pipe = Pipeline().source("list")
-        result = df.select(pl.col("data").cv.pipe(pipe).sink("list"))
+        result = lf.select(pl.col("data").cv.pipe(pipe).sink("list")).collect()
         assert result["data"].dtype == pl.List(pl.List(pl.Float64))

@@ -193,9 +193,12 @@ class TestDerivedExpressions:
             .source("image_bytes", dtype="u8")
             .resize(height=pl.col("p") * 2, width=pl.col("p") + 1)
         )
-        out = self._frame().with_columns(r=pl.col("image").cv.pipe(pipe).sink("list"))[
-            "r"
-        ]
+        out = (
+            self._frame()
+            .lazy()
+            .with_columns(r=pl.col("image").cv.pipe(pipe).sink("list"))
+            .collect()["r"]
+        )
         rows = out.to_list()
         assert [len(row) for row in rows] == [4, 6, 8]
         assert [len(row[0]) for row in rows] == [3, 4, 5]
@@ -207,9 +210,12 @@ class TestDerivedExpressions:
             .source("image_bytes", dtype="u8")
             .resize(height=pl.col("p").min(), width=pl.col("p").max())
         )
-        out = self._frame().with_columns(r=pl.col("image").cv.pipe(pipe).sink("list"))[
-            "r"
-        ]
+        out = (
+            self._frame()
+            .lazy()
+            .with_columns(r=pl.col("image").cv.pipe(pipe).sink("list"))
+            .collect()["r"]
+        )
         rows = out.to_list()
         assert [len(row) for row in rows] == [2, 2, 2]
         assert [len(row[0]) for row in rows] == [4, 4, 4]
@@ -220,9 +226,12 @@ class TestDerivedExpressions:
             .source("image_bytes", dtype="u8")
             .resize(height=(pl.col("p") / 2 + 3).cast(pl.Int32), width=4)
         )
-        out = self._frame().with_columns(r=pl.col("image").cv.pipe(pipe).sink("list"))[
-            "r"
-        ]
+        out = (
+            self._frame()
+            .lazy()
+            .with_columns(r=pl.col("image").cv.pipe(pipe).sink("list"))
+            .collect()["r"]
+        )
         assert [len(row) for row in out.to_list()] == [4, 4, 5]
 
 
@@ -245,7 +254,11 @@ class TestParameterColumnDtypes:
             .source("image_bytes", dtype="u8")
             .resize(height=pl.col("h"), width=8)
         )
-        out = df.with_columns(r=pl.col("image").cv.pipe(pipe).sink("list"))
+        out = (
+            df.lazy()
+            .with_columns(r=pl.col("image").cv.pipe(pipe).sink("list"))
+            .collect()
+        )
         return [len(row) for row in out["r"].to_list()]
 
     @pytest.mark.parametrize(
@@ -262,7 +275,7 @@ class TestParameterColumnDtypes:
         assert self._resize_to(heights) == [4, 8, 12]
 
     def test_boolean_column_feeds_a_flag_parameter(self) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "image": [make_image_png(16, 16, 1, seed=2)] * 2,
                 "norm": pl.Series([True, False], dtype=pl.Boolean),
@@ -273,11 +286,13 @@ class TestParameterColumnDtypes:
             .source("image_bytes", dtype="u8")
             .convolve2d(kernel=[1.0] * 9, normalize=pl.col("norm"))
         )
-        out = df.with_columns(r=pl.col("image").cv.pipe(pipe).sink("list"))["r"]
+        out = lf.with_columns(r=pl.col("image").cv.pipe(pipe).sink("list")).collect()[
+            "r"
+        ]
         assert out.to_list()[0] != out.to_list()[1]
 
     def test_string_column_feeds_an_enum_parameter(self) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "image": [make_image_png(16, 16, 3, seed=3)] * 2,
                 "f": pl.Series(["nearest", "lanczos3"], dtype=pl.String),
@@ -288,12 +303,14 @@ class TestParameterColumnDtypes:
             .source("image_bytes", dtype="u8")
             .resize(height=7, width=7, filter=pl.col("f"))
         )
-        out = df.with_columns(r=pl.col("image").cv.pipe(pipe).sink("list"))["r"]
+        out = lf.with_columns(r=pl.col("image").cv.pipe(pipe).sink("list")).collect()[
+            "r"
+        ]
         assert out.to_list()[0] != out.to_list()[1]
 
     def test_an_unknown_enum_string_is_rejected(self) -> None:
         """An unrecognised value must fail the query, not fall back to a default."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "image": [make_image_png(16, 16, 3, seed=4)] * 2,
                 "f": ["lanczos3", "not-a-filter"],
@@ -305,7 +322,7 @@ class TestParameterColumnDtypes:
             .resize(height=7, width=7, filter=pl.col("f"))
         )
         with pytest.raises(Exception, match="not-a-filter"):
-            df.with_columns(r=pl.col("image").cv.pipe(pipe).sink("list"))
+            lf.with_columns(r=pl.col("image").cv.pipe(pipe).sink("list")).collect()
 
 
 @plugin_required
@@ -335,7 +352,11 @@ class TestAssertShapeExpressions:
             .source("image_bytes", dtype="u8")
             .assert_shape(height=pl.col("h"))
         )
-        out = df.with_columns(r=pl.col("image").cv.pipe(pipe).sink("list"))
+        out = (
+            df.lazy()
+            .with_columns(r=pl.col("image").cv.pipe(pipe).sink("list"))
+            .collect()
+        )
         assert out["r"].null_count() == 0
         assert [len(row) for row in out["r"].to_list()] == [16, 16]
 

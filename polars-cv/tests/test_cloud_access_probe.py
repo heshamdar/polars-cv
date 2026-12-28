@@ -173,8 +173,10 @@ def test_a_read_through_the_same_options_agrees(store) -> None:
     options, _ = store
     path = f"s3://{BUCKET}/imgs/a.png"
     assert _check(path, options)["status"] == "ok"
-    info = pl.DataFrame({"p": [path]}).select(
-        pl.col("p").cv.image_info(cloud_options=options, allowed_roots=["*"])
+    info = (
+        pl.LazyFrame({"p": [path]})
+        .select(pl.col("p").cv.image_info(cloud_options=options, allowed_roots=["*"]))
+        .collect()
     )
     assert info.item()["width"] == 7
 
@@ -183,8 +185,10 @@ def test_a_header_read_takes_a_prefix(store) -> None:
     options, log = store
     log.clear()
     path = f"s3://{BUCKET}/imgs/a.png"
-    info = pl.DataFrame({"p": [path]}).select(
-        pl.col("p").cv.image_info(cloud_options=options, allowed_roots=["*"])
+    info = (
+        pl.LazyFrame({"p": [path]})
+        .select(pl.col("p").cv.image_info(cloud_options=options, allowed_roots=["*"]))
+        .collect()
     )
     assert info.item()["height"] == 5
     assert log == [f"GET /{BUCKET}/imgs/a.png bytes=0-65535"], log
@@ -197,8 +201,10 @@ def test_an_empty_object_reads_as_no_header(store) -> None:
     options, log = store
     log.clear()
     path = f"s3://{BUCKET}/empty/e.png"
-    info = pl.DataFrame({"p": [path]}).select(
-        pl.col("p").cv.image_info(cloud_options=options, allowed_roots=["*"])
+    info = (
+        pl.LazyFrame({"p": [path]})
+        .select(pl.col("p").cv.image_info(cloud_options=options, allowed_roots=["*"]))
+        .collect()
     )
     assert info.item() is None
     assert log == [
@@ -233,8 +239,10 @@ def test_every_object_store_scheme_reads(store, scheme: str) -> None:
     path = f"{scheme}://{BUCKET}/imgs/a.png"
     assert _check(path, options)["status"] == "ok"
     log.clear()
-    out = pl.DataFrame({"p": [path]}).select(
-        pl.col("p").cv.read_bytes(cloud_options=options, allowed_roots=["*"])
+    out = (
+        pl.LazyFrame({"p": [path]})
+        .select(pl.col("p").cv.read_bytes(cloud_options=options, allowed_roots=["*"]))
+        .collect()
     )
     assert out.item() == make_test_png(7, 5)
     assert [unquote(line) for line in log] == [f"GET /{BUCKET}/imgs/a.png"], log
@@ -243,10 +251,10 @@ def test_every_object_store_scheme_reads(store, scheme: str) -> None:
 @pytest.mark.parametrize("path", ["hf://bkt/a.png", "ftp://host/a.png", "s4://bkt/a"])
 def test_a_scheme_nothing_serves_is_refused_by_name(path: str) -> None:
     """Not read as a local file of that name."""
-    frame = pl.DataFrame({"p": [path]})
+    frame = pl.LazyFrame({"p": [path]})
     with pytest.raises(pl.exceptions.ComputeError, match="unsupported scheme.*s3a://"):
-        frame.select(pl.col("p").cv.read_bytes(allowed_roots=["*"]))
+        frame.select(pl.col("p").cv.read_bytes(allowed_roots=["*"])).collect()
     with pytest.raises(pl.exceptions.ComputeError, match="unsupported scheme"):
-        frame.select(pl.col("p").cv.read_bytes(allowed_roots=[path]))
+        frame.select(pl.col("p").cv.read_bytes(allowed_roots=[path])).collect()
     with pytest.raises(ValueError, match="unsupported scheme"):
         polars_cv.check_cloud_access(path)

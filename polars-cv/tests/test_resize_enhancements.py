@@ -75,12 +75,12 @@ class TestResizeScalePolarsCV:
         """Uniform scaling with scale parameter."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame({"img": [encode_png(rectangular_image)]})
+        lf = pl.LazyFrame({"img": [encode_png(rectangular_image)]})
 
         # Scale 0.5 on 200x100 -> 100x50
         pipe = Pipeline().source("image_bytes").resize_scale(scale=0.5)
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         # Original: (100, 200, 3), scaled: (50, 100, 3)
@@ -94,12 +94,12 @@ class TestResizeScalePolarsCV:
         """Non-uniform scaling with scale_x and scale_y."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame({"img": [encode_png(rectangular_image)]})
+        lf = pl.LazyFrame({"img": [encode_png(rectangular_image)]})
 
         # scale_x=0.5, scale_y=2.0 on 200x100 -> 100x200
         pipe = Pipeline().source("image_bytes").resize_scale(scale_x=0.5, scale_y=2.0)
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         # Original: (100, 200, 3), scaled: (200, 100, 3)
@@ -114,11 +114,11 @@ class TestResizeScalePolarsCV:
         """Upscaling with scale > 1."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame({"img": [encode_png(square_image)]})
+        lf = pl.LazyFrame({"img": [encode_png(square_image)]})
 
         pipe = Pipeline().source("image_bytes").resize_scale(scale=2.0)
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         # Original: (100, 100, 3), scaled: (200, 200, 3)
@@ -132,7 +132,7 @@ class TestResizeScalePolarsCV:
         """Scale factor from column expression."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img": [encode_png(square_image)],
                 "scale_factor": [0.5],
@@ -143,7 +143,7 @@ class TestResizeScalePolarsCV:
             Pipeline().source("image_bytes").resize_scale(scale=pl.col("scale_factor"))
         )
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert actual.shape == (50, 50, 3)
@@ -161,12 +161,12 @@ class TestAspectRatioResizePolarsCV:
         """Resize to specific height, preserving aspect ratio."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame({"img": [encode_png(rectangular_image)]})
+        lf = pl.LazyFrame({"img": [encode_png(rectangular_image)]})
 
         # 200x100 (2:1) to height=50 -> 100x50
         pipe = Pipeline().source("image_bytes").resize_to_height(50)
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert actual.shape[0] == 50  # Height
@@ -181,12 +181,12 @@ class TestAspectRatioResizePolarsCV:
         """Resize to specific width, preserving aspect ratio."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame({"img": [encode_png(rectangular_image)]})
+        lf = pl.LazyFrame({"img": [encode_png(rectangular_image)]})
 
         # 200x100 (2:1) to width=100 -> 100x50
         pipe = Pipeline().source("image_bytes").resize_to_width(100)
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert actual.shape[1] == 100  # Width
@@ -201,12 +201,12 @@ class TestAspectRatioResizePolarsCV:
         """Resize so max dimension equals target."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame({"img": [encode_png(rectangular_image)]})
+        lf = pl.LazyFrame({"img": [encode_png(rectangular_image)]})
 
         # 200x100, max_size=50 -> 50x25 (max dim = 50)
         pipe = Pipeline().source("image_bytes").resize_max(50)
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert max(actual.shape[0], actual.shape[1]) == 50
@@ -220,12 +220,12 @@ class TestAspectRatioResizePolarsCV:
         """Resize so min dimension equals target."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame({"img": [encode_png(rectangular_image)]})
+        lf = pl.LazyFrame({"img": [encode_png(rectangular_image)]})
 
         # 200x100, min_size=50 -> 100x50 (min dim = 50)
         pipe = Pipeline().source("image_bytes").resize_min(50)
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert min(actual.shape[0], actual.shape[1]) == 50
@@ -239,7 +239,7 @@ class TestAspectRatioResizePolarsCV:
         """Target height from column expression."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img": [encode_png(rectangular_image)],
                 "target_h": [50],
@@ -248,7 +248,7 @@ class TestAspectRatioResizePolarsCV:
 
         pipe = Pipeline().source("image_bytes").resize_to_height(pl.col("target_h"))
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert actual.shape[0] == 50
@@ -262,12 +262,12 @@ class TestAspectRatioResizePolarsCV:
         """resize_max on square image."""
         from polars_cv import Pipeline, numpy_from_struct
 
-        df = pl.DataFrame({"img": [encode_png(square_image)]})
+        lf = pl.LazyFrame({"img": [encode_png(square_image)]})
 
         # 100x100 with max_size=50 -> 50x50
         pipe = Pipeline().source("image_bytes").resize_max(50)
 
-        result = df.select(output=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(output=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         actual = numpy_from_struct(result.row(0)[0])
 
         assert actual.shape == (50, 50, 3)

@@ -41,10 +41,10 @@ def _content(kind: str, width: int, height: int) -> np.ndarray:
 
 
 def _assert_decodes_like_libwebp(data: bytes) -> None:
-    df = pl.DataFrame({"img": [data]}, schema={"img": pl.Binary})
+    lf = pl.LazyFrame({"img": [data]}, schema={"img": pl.Binary})
     pipe = Pipeline().source("image_bytes")
-    query = df.lazy().select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
-    got = numpy_from_struct(query.collect()["out"][0])
+    out = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
+    got = numpy_from_struct(out["out"][0])
     np.testing.assert_array_equal(got, np.asarray(Image.open(io.BytesIO(data))))
 
 
