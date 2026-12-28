@@ -1,5 +1,7 @@
 //! 2-D convolution: the interior/border split, accumulating in f32 or f64.
 
+use std::mem::MaybeUninit;
+
 use crate::core::buffer::ViewBuffer;
 use crate::core::convert::CastFrom;
 use crate::core::dispatch::{dispatch, SimdKernel};
@@ -344,15 +346,18 @@ where
         None
     };
 
-    let mut output = vec![F::zero(); h * w * c];
+    let len = h * w * c;
+    let mut output: Vec<F> = Vec::with_capacity(len);
     let out_shape = if c == 1 && shape.len() == 2 {
         vec![h, w]
     } else {
         vec![h, w, c]
     };
-    if output.is_empty() {
+    if len == 0 {
         return ViewBuffer::from_vec_with_shape(output, out_shape);
     }
+    // Every element is written below, so none is cleared first.
+    let elements = &mut output.spare_capacity_mut()[..len];
     let mut rows = Rows::<T, F>::of(view, ksize, narrow_taps.is_some());
     // An image no larger than the kernel is gathered everywhere; otherwise
     // the interior of each row is register-held sums over shifted row
@@ -360,13 +365,13 @@ where
     // gathered.
     let interior = h > 2 * half && w > 2 * half;
     let wc = w * c;
-    let gather = |rows: &Rows<'_, T, F>, out: &mut [F], y, x0, x1| {
+    let gather = |rows: &Rows<'_, T, F>, out: &mut [MaybeUninit<F>], y, x0, x1| {
         convolve_gather_row(rows, out, h, w, c, op, kernel, norm_factor, y, x0, x1)
     };
     for y in 0..h {
         rows.load((y + half + 1).min(h));
         if interior && (half..h - half).contains(&y) {
-            let out = &mut output[y * wc + half * c..(y + 1) * wc - half * c];
+            let out = &mut elements[y * wc + half * c..(y + 1) * wc - half * c];
             let norm = norm_factor;
             match &narrow_taps {
                 Some(nt) => match ksize {
@@ -421,12 +426,18 @@ where
                     }
                 },
             }
-            gather(&rows, &mut output, y, 0, half);
-            gather(&rows, &mut output, y, w - half, w);
+            gather(&rows, elements, y, 0, half);
+            gather(&rows, elements, y, w - half, w);
         } else {
-            gather(&rows, &mut output, y, 0, w);
+            gather(&rows, elements, y, 0, w);
         }
     }
+    // SAFETY: `len` is the capacity asked for, and all `len` elements are written, as
+    // the loop is over every row of `wc`: a row of the interior by `interior_row`
+    // from column `half` to `w - half` and by `gather` on both sides of that, any
+    // other by `gather` from 0 to `w`. Both write every element of the columns they
+    // are given.
+    unsafe { output.set_len(len) };
 
     ViewBuffer::from_vec_with_shape(output, out_shape)
 }
@@ -451,7 +462,7 @@ fn window<'r, A: 'r, const K: usize>(row: impl Fn(usize) -> &'r [A], y: usize) -
 fn interior_row<A: Lane<F>, F: Acc, const N: usize>(
     window: &[&[A]],
     taps: &[Tap<A>],
-    out_row: &mut [F],
+    out_row: &mut [MaybeUninit<F>],
     norm_factor: F,
 ) {
     let seg = out_row.len();
@@ -471,7 +482,7 @@ fn interior_row<A: Lane<F>, F: Acc, const N: usize>(
             for tap in taps {
                 sum += tap.w * window[tap.ky][t + tap.off];
             }
-            *o = sum.finish(norm_factor);
+            o.write(sum.finish(norm_factor));
         }
         return;
     }
@@ -490,7 +501,7 @@ fn interior_row<A: Lane<F>, F: Acc, const N: usize>(
             .first_chunk_mut::<N>()
             .expect("an interior chunk lies inside the row");
         for (o, a) in out.iter_mut().zip(acc) {
-            *o = a.finish(norm_factor);
+            o.write(a.finish(norm_factor));
         }
     }
 }
@@ -501,7 +512,7 @@ fn interior_row<A: Lane<F>, F: Acc, const N: usize>(
 #[allow(clippy::too_many_arguments)]
 fn convolve_gather_row<T: ViewType, F: Acc + CastFrom<T>>(
     rows: &Rows<'_, T, F>,
-    out: &mut [F],
+    out: &mut [MaybeUninit<F>],
     h: usize,
     w: usize,
     c: usize,
@@ -538,7 +549,7 @@ fn convolve_gather_row<T: ViewType, F: Acc + CastFrom<T>>(
                     sum += kernel[ky * ksize + kx] * pixel;
                 }
             }
-            out[(y * w + x) * c + ch] = sum * norm_factor;
+            out[(y * w + x) * c + ch].write(sum * norm_factor);
         }
     }
 }
