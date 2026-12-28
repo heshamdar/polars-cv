@@ -130,13 +130,13 @@ row); a region with no pixel inside the image is that row's error.
 ```python
 # One 128 x 128 crop per annotated object, with its label: `boxes` and
 # `labels` are list columns with one entry per object.
-crops = df.with_columns(
+crops = lf.with_columns(
     crop=pl.col("image").cv.pipe(
         Pipeline()
         .source("image_bytes", dtype="u8")
         .crops(regions=pl.col("boxes"), height=128, width=128, filter="bilinear")
     ).sink("list")
-).explode("crop", "labels")
+).explode("crop", "labels").collect()
 ```
 
 For throughput, prefer `sink("tensor")`: it hands each row's stack back as
@@ -146,13 +146,13 @@ which for thousands of crops costs more than cropping them.
 ```python
 from polars_cv import numpy_from_column
 
-out = df.select(
+out = lf.select(
     crops=pl.col("image").cv.pipe(
         Pipeline().source("image_bytes", dtype="u8").crops(
             regions=pl.col("boxes"), height=128, width=128, filter="bilinear"
         )
     ).sink("tensor")
-)
+).collect()
 stacks = numpy_from_column(out["crops"])  # one (K, 128, 128, C) array per row
 ```
 
@@ -787,7 +787,7 @@ a `list`/`array` source reach a fixed-shape `array` sink:
 
 ```python
 pipe = Pipeline().source("list", dtype="f32").assert_shape(dims=[8, 8, 3])
-df.with_columns(pl.col("arr").cv.pipe(pipe).sink("array"))
+lf.with_columns(pl.col("arr").cv.pipe(pipe).sink("array"))
 
 # None leaves a dimension unknown while still pinning the rank
 Pipeline().source("list", dtype="u8").assert_shape(dims=[None, None, 3])

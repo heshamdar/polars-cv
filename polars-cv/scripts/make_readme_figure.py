@@ -72,15 +72,16 @@ def gallery(image: bytes) -> list[tuple[str, np.ndarray]]:
         "blur(1).canny()",
         "equalize_histogram()",
     ]
-    out = pl.DataFrame({"image": [image]}).select(
+    query = pl.LazyFrame({"image": [image]}).select(
         o=merged.sink(dict.fromkeys(titles, "tensor"))
     )
+    out = query.collect()
     return [(k, numpy_from_column(out["o"].struct.field(k))[0]) for k in titles]
 
 
 def per_row(image: bytes) -> list[tuple[str, np.ndarray]]:
     """Bottom row: one pipeline, its parameters read from columns."""
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {
             "image": [image] * 5,
             "sigma": [0.5, 1.0, 2.0, 4.0, 8.0],
@@ -90,7 +91,7 @@ def per_row(image: bytes) -> list[tuple[str, np.ndarray]]:
     pipe = (
         Pipeline().source("image_bytes").rotate(pl.col("angle")).blur(pl.col("sigma"))
     )
-    out = df.with_columns(result=pl.col("image").cv.pipe(pipe).sink("tensor"))
+    out = lf.with_columns(result=pl.col("image").cv.pipe(pipe).sink("tensor")).collect()
     arrays = numpy_from_column(out["result"])
     return [
         (f"angle={a:g}, sigma={s:g}", arr)

@@ -100,7 +100,7 @@ def region_stats(
         ...     "heat_p90": (heat, "p90"),
         ...     "skin_min": (skin_distance, "min"),
         ... })
-        >>> df.with_columns(stats=stats.sink()).unnest("stats").explode(
+        >>> lf.with_columns(stats=stats.sink()).unnest("stats").explode(
         ...     ["heat_max", "heat_p90", "skin_min"])
         ```
     """

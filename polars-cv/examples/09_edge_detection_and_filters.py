@@ -74,7 +74,7 @@ def demo_convolution() -> None:
 
     img = make_image()
     png = to_png_bytes(img)
-    df = pl.DataFrame({"image": [png]})
+    lf = pl.LazyFrame({"image": [png]})
 
     emboss_kernel = [-2, -1, 0, -1, 1, 1, 0, 1, 2]
     edge_kernel = [-1, -1, -1, -1, 8, -1, -1, -1, -1]
@@ -91,11 +91,11 @@ def demo_convolution() -> None:
         .convolve2d(kernel=blur_kernel, normalize=True)
     )
 
-    result = df.with_columns(
+    result = lf.with_columns(
         emboss=pl.col("image").cv.pipe(emboss).sink("tensor"),
         edge=pl.col("image").cv.pipe(edge).sink("tensor"),
         blur=pl.col("image").cv.pipe(blur).sink("tensor"),
-    )
+    ).collect()
 
     images = [img]
     titles = ["Original"]
@@ -120,19 +120,19 @@ def demo_gradient_operators() -> None:
 
     img = make_image()
     png = to_png_bytes(img)
-    df = pl.DataFrame({"image": [png]})
+    lf = pl.LazyFrame({"image": [png]})
 
     sobel_x = Pipeline().source("image_bytes").grayscale().sobel(axis="x")
     sobel_y = Pipeline().source("image_bytes").grayscale().sobel(axis="y")
     lap = Pipeline().source("image_bytes").grayscale().laplacian()
     sharp = Pipeline().source("image_bytes").grayscale().sharpen(strength=2.0)
 
-    result = df.with_columns(
+    result = lf.with_columns(
         sobel_x=pl.col("image").cv.pipe(sobel_x).sink("tensor"),
         sobel_y=pl.col("image").cv.pipe(sobel_y).sink("tensor"),
         laplacian=pl.col("image").cv.pipe(lap).sink("tensor"),
         sharpened=pl.col("image").cv.pipe(sharp).sink("tensor"),
-    )
+    ).collect()
 
     images = [img]
     titles = ["Original"]
@@ -158,7 +158,7 @@ def demo_canny() -> None:
 
     img = make_image()
     png = to_png_bytes(img)
-    df = pl.DataFrame({"image": [png]})
+    lf = pl.LazyFrame({"image": [png]})
 
     canny_default = Pipeline().source("image_bytes").grayscale().canny()
     canny_tight = (
@@ -180,11 +180,11 @@ def demo_canny() -> None:
         )
     )
 
-    result = df.with_columns(
+    result = lf.with_columns(
         default=pl.col("image").cv.pipe(canny_default).sink("tensor"),
         tight=pl.col("image").cv.pipe(canny_tight).sink("tensor"),
         loose=pl.col("image").cv.pipe(canny_loose).sink("tensor"),
-    )
+    ).collect()
 
     images = [img]
     titles = ["Original"]
@@ -214,12 +214,12 @@ def demo_histogram_equalization() -> None:
         255,
     ).astype(np.uint8)
     png = to_png_bytes(low_contrast)
-    df = pl.DataFrame({"image": [png]})
+    lf = pl.LazyFrame({"image": [png]})
 
     equalized = Pipeline().source("image_bytes").grayscale().equalize_histogram()
-    result = df.with_columns(
+    result = lf.with_columns(
         eq=pl.col("image").cv.pipe(equalized).sink("tensor"),
-    )
+    ).collect()
 
     eq_arr = numpy_from_struct(result["eq"][0])
     if eq_arr.ndim == 3 and eq_arr.shape[2] == 1:

@@ -41,7 +41,7 @@ class ContourNamespace(_ContourOpsMixin, _GeomNamespace):
     contour.
 
     Example:
-        >>> df.with_columns(
+        >>> lf.with_columns(
         ...     area=pl.col("contour").contour.area(),
         ...     bbox=pl.col("contour").contour.bounding_box(),
         ...     norm=pl.col("contour").contour.normalize(
@@ -49,5 +49,5 @@ class ContourNamespace(_ContourOpsMixin, _GeomNamespace):
         ...     ),
         ... )
         >>> # A set column: one area per contour, per row.
-        >>> df.with_columns(areas=pl.col("contours").contour.area())
+        >>> lf.with_columns(areas=pl.col("contours").contour.area())
     """

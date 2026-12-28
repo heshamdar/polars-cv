@@ -270,9 +270,9 @@ for batch in lf.select(x=pl.col("path").cv.pipe(pipe).sink("tensor")).collect_ba
 
 On 3,000 COCO images this is 1.2× the throughput of `sink("array")` and
 `.to_numpy()` for `u8` output, and 1.7× for `f32`. The same expressions run
-eagerly on a `DataFrame`, which suits a notebook;
-for anything larger, start from a `LazyFrame` or a `scan_*`. Thread counts,
-morsel sizing and memory budgets are covered in
+eagerly on a `DataFrame`, the whole column at once in memory, which suits a few
+rows in a notebook; for anything larger, start from a `LazyFrame` or a
+`scan_*`. Thread counts, morsel sizing and memory budgets are covered in
 [Streaming & Scaling](https://heshamdar.github.io/polars-cv/user-guide/concepts/streaming/).
 
 ## Pipelines are graphs

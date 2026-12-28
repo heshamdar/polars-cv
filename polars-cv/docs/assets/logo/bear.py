@@ -12,6 +12,7 @@ Units are pixels at 1x with ``y`` growing downward; the feet rest on y = 141.
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import polars as pl
 
@@ -85,8 +86,10 @@ def _canvas() -> tuple[int, int]:
     return int(CANVAS[0] * WORK_SCALE), int(CANVAS[1] * WORK_SCALE)
 
 
-def _frame(contours: list[dict]) -> pl.DataFrame:
-    return pl.DataFrame({"c": [contours]}, schema={"c": CONTOUR_SET_SCHEMA})
+def _run(contours: list[dict], expr: pl.Expr) -> Any:
+    """``expr`` over a column ``c`` holding ``contours``: its one value."""
+    lf = pl.LazyFrame({"c": [contours]}, schema={"c": CONTOUR_SET_SCHEMA})
+    return lf.select(expr).collect().item()
 
 
 def _fused() -> Pipeline:
@@ -108,7 +111,7 @@ def outline() -> list[tuple[float, float]]:
         .largest()
         .simplify(TOLERANCE * WORK_SCALE)
     )
-    traced = _frame(sketch()).select(pl.col("c").cv.pipe(pipe).sink()).item()
+    traced = _run(sketch(), pl.col("c").cv.pipe(pipe).sink())
     k = WORK_SCALE
     return [(p["x"] / k, p["y"] / k) for p in traced[0]["exterior"]]
 
@@ -119,7 +122,7 @@ def stages() -> dict[str, bytes]:
     raster = Pipeline().source("contour").rasterize(width=w, height=h)
     low_poly = [_contour(outline())]
     return {
-        name: _frame(c).select(pl.col("c").cv.pipe(p).sink("png")).item()
+        name: _run(c, pl.col("c").cv.pipe(p).sink("png"))
         for name, c, p in (
             ("1-sketch", sketch(), raster),
             ("2-fused", sketch(), _fused()),

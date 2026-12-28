@@ -17,8 +17,8 @@ pipe = (
     .grayscale()
 )
 
-df = pl.DataFrame({"path": ["photos/a.jpg", "photos/b.jpg"]})
-out = df.with_columns(gray=pl.col("path").cv.pipe(pipe).sink("tensor"))
+lf = pl.LazyFrame({"path": ["photos/a.jpg", "photos/b.jpg"]})
+out = lf.with_columns(gray=pl.col("path").cv.pipe(pipe).sink("tensor")).collect()
 ```
 
 ## Features

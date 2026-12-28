@@ -62,14 +62,14 @@ class PreprocessedPolarsDataset:
         return image, label
 
 
-def build_demo_frame() -> pl.DataFrame:
-    """Build a small labeled image DataFrame."""
+def build_demo_frame() -> pl.LazyFrame:
+    """Build a small labeled image frame."""
     images = [to_png_bytes(make_image(seed)) for seed in (1, 3, 5, 7)]
     labels = [0, 1, 1, 0]
-    return pl.DataFrame({"image": images, "label": labels})
+    return pl.LazyFrame({"image": images, "label": labels})
 
 
-def preprocess_for_numpy(df: pl.DataFrame) -> pl.DataFrame:
+def preprocess_for_numpy(lf: pl.LazyFrame) -> pl.DataFrame:
     """Create a CHW float32 tensor-like preprocessing output."""
     # `assert_shape` names its dimensions `height`/`width`/`channels`, i.e. it
     # describes an [H, W, C] buffer. So it belongs *before* the transpose to
@@ -84,42 +84,44 @@ def preprocess_for_numpy(df: pl.DataFrame) -> pl.DataFrame:
         .assert_shape(channels=3, height=96, width=96)
         .transpose([2, 0, 1])
     )
-    return df.with_columns(processed=pl.col("image").cv.pipe(pipe).sink("tensor"))
+    return lf.with_columns(
+        processed=pl.col("image").cv.pipe(pipe).sink("tensor")
+    ).collect()
 
 
-def demonstrate_sink_formats(df: pl.DataFrame) -> pl.DataFrame:
+def demonstrate_sink_formats(lf: pl.LazyFrame) -> pl.DataFrame:
     """Show multiple sink formats from one source expression."""
     img = (
         pl.col("image")
         .cv.pipe(Pipeline().source("image_bytes").resize(height=64, width=64))
         .alias("img")
     )
-    sink_df = df.with_columns(
+    sink_df = lf.with_columns(
         numpy_struct=img.sink("tensor"),
         png_bytes=img.sink("png"),
         jpeg_bytes=img.sink("jpeg"),
         blob_bytes=img.sink("blob"),
         native=img.pipe(Pipeline().grayscale().reduce("mean")).sink(),
-    )
+    ).collect()
     return sink_df
 
 
 def demonstrate_array_and_list_sinks() -> pl.DataFrame:
     """Demonstrate deterministic list/array sinks from list source."""
     tensor = np.arange(4 * 4, dtype=np.float32).reshape(4, 4, 1).tolist()
-    df = pl.DataFrame({"tensor": [tensor]})
+    lf = pl.LazyFrame({"tensor": [tensor]})
     pipe = Pipeline().source("list", dtype="f32")
     # The `array` sink needs its shape at planning time. For an image source
     # `.assert_shape()` supplies it, but not for a `list` source: the plan-time
     # rank stays unresolved, so the hints never become an `expected_shape` and
     # the sink refuses. Pass the shape here instead.
-    return df.with_columns(
+    return lf.with_columns(
         tensor_array=pl.col("tensor").cv.pipe(pipe).sink("array", shape=[4, 4, 1]),
         tensor_list=pl.col("tensor").cv.pipe(pipe).sink("list"),
-    )
+    ).collect()
 
 
-def maybe_torch_demo(processed: pl.DataFrame) -> None:
+def maybe_torch_demo(lf: pl.LazyFrame) -> None:
     """Read `sink('tensor')` rows as torch tensors, when torch is available."""
     try:
         import torch
@@ -127,7 +129,7 @@ def maybe_torch_demo(processed: pl.DataFrame) -> None:
         print("\nTorch is not installed; skipping the torch section.")
         return
 
-    torch_df = processed.with_columns(
+    torch_df = lf.select(
         torch_tensor=pl.col("image")
         .cv.pipe(
             Pipeline()
@@ -136,7 +138,7 @@ def maybe_torch_demo(processed: pl.DataFrame) -> None:
             .normalize_preset(mean=IMAGENET_MEAN, std=IMAGENET_STD),
         )
         .sink("tensor"),
-    )
+    ).collect()
     row = torch.from_numpy(numpy_from_struct(torch_df["torch_tensor"][0]).copy())
     print("\nTorch tensor sample:", tuple(row.shape), row.dtype)
 
@@ -144,8 +146,8 @@ def maybe_torch_demo(processed: pl.DataFrame) -> None:
 def main() -> None:
     """Run ML integration examples."""
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    df = build_demo_frame()
-    processed = preprocess_for_numpy(df)
+    lf = build_demo_frame()
+    processed = preprocess_for_numpy(lf)
 
     print("NUMPY_OUTPUT_SCHEMA:")
     print(NUMPY_OUTPUT_SCHEMA)
@@ -161,7 +163,7 @@ def main() -> None:
     x0, y0 = dataset[0]
     print("Dataset sample:", x0.shape, y0)
 
-    sinks = demonstrate_sink_formats(df)
+    sinks = demonstrate_sink_formats(lf)
     print("\nSink formats summary:")
     print(
         sinks.select(
@@ -176,7 +178,7 @@ def main() -> None:
     print("\nArray/list sink demo:")
     print(array_list_demo)
 
-    maybe_torch_demo(processed)
+    maybe_torch_demo(lf)
 
     # Save one processed sample as image for quick visual verification.
     out_img = (np.clip((first.transpose(1, 2, 0) * 40.0) + 128.0, 0, 255)).astype(

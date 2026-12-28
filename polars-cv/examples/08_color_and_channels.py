@@ -80,19 +80,19 @@ def demo_color_conversion() -> None:
 
     img = make_image()
     png = to_png_bytes(img)
-    df = pl.DataFrame({"image": [png]})
+    lf = pl.LazyFrame({"image": [png]})
 
     to_hsv = Pipeline().source("image_bytes").to_hsv()
     to_lab = Pipeline().source("image_bytes").to_lab()
     to_ycbcr = Pipeline().source("image_bytes").to_ycbcr()
     to_gray = Pipeline().source("image_bytes").grayscale()
 
-    result = df.with_columns(
+    result = lf.with_columns(
         hsv=pl.col("image").cv.pipe(to_hsv).sink("tensor"),
         lab=pl.col("image").cv.pipe(to_lab).sink("tensor"),
         ycbcr=pl.col("image").cv.pipe(to_ycbcr).sink("tensor"),
         gray=pl.col("image").cv.pipe(to_gray).sink("tensor"),
-    )
+    ).collect()
 
     images = [img]
     titles = ["Original RGB"]
@@ -111,19 +111,19 @@ def demo_channel_operations() -> None:
 
     img = make_image()
     png = to_png_bytes(img)
-    df = pl.DataFrame({"image": [png]})
+    lf = pl.LazyFrame({"image": [png]})
 
     red_ch = Pipeline().source("image_bytes").channel_select(index=0, keepdims=False)
     green_ch = Pipeline().source("image_bytes").channel_select(index=1, keepdims=False)
     blue_ch = Pipeline().source("image_bytes").channel_select(index=2, keepdims=False)
     bgr_swap = Pipeline().source("image_bytes").channel_swap(order=[2, 1, 0])
 
-    result = df.with_columns(
+    result = lf.with_columns(
         red=pl.col("image").cv.pipe(red_ch).sink("tensor"),
         green=pl.col("image").cv.pipe(green_ch).sink("tensor"),
         blue=pl.col("image").cv.pipe(blue_ch).sink("tensor"),
         bgr=pl.col("image").cv.pipe(bgr_swap).sink("tensor"),
-    )
+    ).collect()
 
     images = [img]
     titles = ["Original"]
@@ -143,7 +143,7 @@ def demo_intensity_adjustments() -> None:
 
     img = make_image()
     png = to_png_bytes(img)
-    df = pl.DataFrame({"image": [png]})
+    lf = pl.LazyFrame({"image": [png]})
 
     contrast_hi = Pipeline().source("image_bytes").adjust_contrast(factor=2.0)
     contrast_lo = Pipeline().source("image_bytes").adjust_contrast(factor=0.5)
@@ -152,14 +152,14 @@ def demo_intensity_adjustments() -> None:
     bright = Pipeline().source("image_bytes").adjust_brightness(factor=1.5)
     inverted = Pipeline().source("image_bytes").invert()
 
-    result = df.with_columns(
+    result = lf.with_columns(
         contrast_hi=pl.col("image").cv.pipe(contrast_hi).sink("tensor"),
         contrast_lo=pl.col("image").cv.pipe(contrast_lo).sink("tensor"),
         gamma_bright=pl.col("image").cv.pipe(gamma_bright).sink("tensor"),
         gamma_dark=pl.col("image").cv.pipe(gamma_dark).sink("tensor"),
         bright=pl.col("image").cv.pipe(bright).sink("tensor"),
         inverted=pl.col("image").cv.pipe(inverted).sink("tensor"),
-    )
+    ).collect()
 
     images = [img]
     titles = ["Original"]
@@ -191,7 +191,7 @@ def demo_dynamic_intensity() -> None:
 
     img = make_image()
     png = to_png_bytes(img)
-    df = pl.DataFrame(
+    lf = pl.LazyFrame(
         {
             "image": [png, png, png],
             "contrast_val": [0.5, 1.0, 2.0],
@@ -201,13 +201,13 @@ def demo_dynamic_intensity() -> None:
     pipe = (
         Pipeline().source("image_bytes").adjust_contrast(factor=pl.col("contrast_val"))
     )
-    result = df.with_columns(
+    result = lf.with_columns(
         adjusted=pl.col("image").cv.pipe(pipe).sink("tensor"),
-    )
+    ).collect()
 
     images = []
     titles = []
-    for i, contrast in enumerate(df["contrast_val"].to_list()):
+    for i, contrast in enumerate(result["contrast_val"].to_list()):
         arr = numpy_from_struct(result["adjusted"][i])
         if arr.dtype != np.uint8:
             arr = (

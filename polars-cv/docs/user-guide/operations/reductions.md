@@ -89,7 +89,7 @@ lesion = pl.col("lesion").cv.pipe(Pipeline().source("array"))
 
 inside = heat.reduce("mean", mask=lesion)
 everywhere = heat.reduce("mean")
-df.with_columns(contrast=inside.divide(everywhere.add_constant(1e-7)).sink())
+lf.with_columns(contrast=inside.divide(everywhere.add_constant(1e-7)).sink())
 ```
 
 `mask_iou`, `mask_dice`, `hamming_distance` and `hash_similarity` are built
@@ -107,12 +107,12 @@ gathered once.
 ```python
 img = pl.col("image").cv.pipe(Pipeline().source("image_bytes").grayscale())
 
-df.with_columns(stats=img.statistics().sink())  # {mean, std, min, max}
-df.with_columns(stats=heat.statistics(["mean", "median", "p10", "p90", "count"], mask=breast).sink())
+lf.with_columns(stats=img.statistics().sink())  # {mean, std, min, max}
+lf.with_columns(stats=heat.statistics(["mean", "median", "p10", "p90", "count"], mask=breast).sink())
 
 # With other outputs in one struct: prefix the fields so they cannot collide
 thumb = img.pipe(Pipeline().resize(height=64, width=64)).alias("thumb")
-df.with_columns(out=thumb.merge_pipe(img.statistics(["mean", "p90"], prefix="stat_")).sink(
+lf.with_columns(out=thumb.merge_pipe(img.statistics(["mean", "p90"], prefix="stat_")).sink(
     {"thumb": "png", "stat_mean": None, "stat_p90": None}
 ))
 ```
@@ -135,7 +135,7 @@ read alongside the image.
 
 ```python
 pipe = Pipeline().source("image_bytes").grayscale().normalize()
-df.with_columns(
+lf.with_columns(
     scores=pl.col("heatmap").cv.pipe(pipe).label_reduce(
         contours=pl.col("contours"),
         reduction="max",
@@ -156,7 +156,7 @@ stats = polars_cv.region_stats(pl.col("regions"), {
     "heat_p90": (heat, "p90"),
     "skin_min": (skin_distance, "min"),
 })
-df.with_columns(stats=stats.sink()).unnest("stats").explode(["heat_max", "heat_p90", "skin_min"])
+lf.with_columns(stats=stats.sink()).unnest("stats").explode(["heat_max", "heat_p90", "skin_min"])
 ```
 
 ## Not reductions by name

@@ -10,7 +10,7 @@ operations:
 
 ```python
 # Normalize each contour against its own image's dimensions
-df.with_columns(
+lf.with_columns(
     norm=pl.col("contour").contour.normalize(pl.col("img_w"), pl.col("img_h"))
 )
 ```
@@ -42,7 +42,7 @@ null result for the affected rows instead, mirroring `Pipeline.on_null_param`
 call):
 
 ```python
-df.with_columns(
+lf.with_columns(
     norm=pl.col("contour").contour.on_null("null").normalize(pl.col("w"), 100)
 )
 ```
@@ -140,11 +140,11 @@ region = pl.col("edge").contour.close_along_border(pl.col("w"), pl.col("h"))
 ```python
 from polars_cv.geometry import point_from_coords, contour_from_coords
 
-df.with_columns(
+lf.with_columns(
     pt=point_from_coords(pl.col("yx"), order="yx"),        # [row, col] pairs
     line=contour_from_coords(pl.col("pts"), closed=False),  # an open polyline
 )
-df.select(pl.col("line").contour.to_coords(order="xy"))    # List(Array(f64, 2))
+lf.select(pl.col("line").contour.to_coords(order="xy"))    # List(Array(f64, 2))
 ```
 
 Integers and `Array(_, 2)` pairs are accepted; a pair that is not two
@@ -157,7 +157,7 @@ indistinguishable from the data, so `format=` is required:
 ```python
 from polars_cv.geometry import bbox_from_coords
 
-df.with_columns(
+lf.with_columns(
     box=bbox_from_coords("xyxy_list", format="xyxy"),            # one column of 4
     coco=bbox_from_coords(["x", "y", "w", "h"], format="xywh"),  # four columns
     yolo=bbox_from_coords("cxcywh", format="cxcywh"),
@@ -211,7 +211,7 @@ outline = pl.col("contours").contour.single(label=pl.col("image_id"))
 ### Measurements
 
 ```python
-df.with_columns(
+lf.with_columns(
     area=pl.col("contour").contour.area(),
     perimeter=pl.col("contour").contour.perimeter(),
     centroid=pl.col("contour").contour.centroid(),
@@ -276,7 +276,7 @@ pipe = (
 ### Transforms
 
 ```python
-df.with_columns(
+lf.with_columns(
     moved=pl.col("contour").contour.translate(dx=10, dy=20),
     scaled=pl.col("contour").contour.scale(sx=2.0, sy=2.0),
     simplified=pl.col("contour").contour.simplify(tolerance=1.0),
@@ -352,9 +352,9 @@ Convert contours to binary masks:
 ```python
 pipe = Pipeline().source("contour").rasterize(width=200, height=200)
 
-result = df.with_columns(
+result = lf.with_columns(
     mask=pl.col("contour").cv.pipe(pipe).sink("tensor")
-)
+).collect()
 ```
 
 The column may hold **one contour per row** (`CONTOUR_SCHEMA`) or a **whole set**
@@ -470,7 +470,7 @@ refused. A null point in a set gives a null in its place.
 ### Transforms
 
 ```python
-df.with_columns(
+lf.with_columns(
     normalized=pl.col("point").point.normalize(width=100, height=100),
     absolute=pl.col("point").point.to_absolute(width=100, height=100),
     moved=pl.col("point").point.translate(dx=10, dy=20),
@@ -482,7 +482,7 @@ df.with_columns(
 ### Distances
 
 ```python
-df.with_columns(
+lf.with_columns(
     euclidean=pl.col("p1").point.distance(pl.col("p2")),
     manhattan=pl.col("p1").point.manhattan_distance(pl.col("p2")),
     to_boundary=pl.col("point").point.distance_to_contour(pl.col("contour")),
@@ -493,7 +493,7 @@ df.with_columns(
 ### Geometric Operations
 
 ```python
-df.with_columns(
+lf.with_columns(
     angle=pl.col("p1").point.angle_to(pl.col("p2")),
     mid=pl.col("p1").point.midpoint(pl.col("p2")),
     interp=pl.col("p1").point.interpolate(pl.col("p2"), t=0.25),
@@ -517,7 +517,7 @@ means corner data read as corner-and-size), and a zero-size box is read.
 ```python
 from polars_cv import Pipeline
 
-df.with_columns(
+lf.with_columns(
     area=pl.col("bbox").bbox.area(),
     xyxy=pl.col("bbox").bbox.to_coords("xyxy"),   # inverse of bbox_from_coords
     outline=pl.col("bbox").bbox.to_contour(),     # for .contour and rasterize
@@ -539,11 +539,11 @@ its boxes); `expand(factor)` scales about the box's centre; `pad(amount)` adds
 whole-pixel window containing it, clipped to the image as `crop_clip` clips.
 
 ```python
-crops = df.with_columns(
+crops = lf.with_columns(
     crop=pl.col("image").cv.pipe(
         Pipeline().source("image_bytes").crop_box(pl.col("bbox").bbox.pad(8))
     ).sink("png")
-)
+).collect()
 ```
 
 To crop every box of a row (or every contour's bounding box) from one decode,
@@ -559,7 +559,7 @@ first, so the other per-box columns follow with `list.gather`:
 
 ```python
 kept = pl.col("boxes").bbox.nms(pl.col("scores"), iou_threshold=0.5)
-df.with_columns(
+lf.with_columns(
     boxes=pl.col("boxes").list.gather(kept),
     labels=pl.col("labels").list.gather(kept),
 )
@@ -570,7 +570,7 @@ df.with_columns(
 Compute IoU between two sets of bounding boxes:
 
 ```python
-df.with_columns(
+lf.with_columns(
     iou_matrix=pl.col("pred_bboxes").bbox.pairwise_iou(pl.col("gt_bboxes")),
 )
 ```
@@ -581,7 +581,7 @@ Greedy one-to-one pairing between two bbox sets, by overlap. Boxes are visited
 in `order` and each takes the highest-IoU partner not already taken:
 
 ```python
-df.with_columns(
+lf.with_columns(
     pairs=pl.col("pred_bboxes").bbox.correspond(
         pl.col("gt_bboxes"),
         threshold=0.5,
@@ -618,8 +618,8 @@ Pixel-based metrics for binary masks:
 ```python
 from polars_cv import mask_iou, mask_dice
 
-result = df.with_columns(
+result = lf.with_columns(
     iou=mask_iou(pred_expr, gt_expr).sink(),
     dice=mask_dice(pred_expr, gt_expr).sink(),
-)
+).collect()
 ```

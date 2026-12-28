@@ -32,10 +32,10 @@ preprocess = (
 )
 
 # 2. Apply to column and choose sink
-df = pl.DataFrame({"image": [png_bytes]})
-result = df.with_columns(
+lf = pl.LazyFrame({"image": [png_bytes]})
+result = lf.with_columns(
     processed=pl.col("image").cv.pipe(preprocess).sink("tensor")
-)
+).collect()
 ```
 
 ## Source Formats
@@ -102,11 +102,11 @@ mask channel in `where`: only its pixels > 0 are kept, and it is left out.
 heat = pl.col("heat").cv.pipe(Pipeline().source("array"))
 score = pl.col("score").cv.pipe(Pipeline().source("array"))
 mask = pl.col("mask").cv.pipe(Pipeline().source("array"))
-pixels = df.select(
+pixels = lf.select(
     heat.channel_merge(score, mask)
     .sink("long", names=["heat", "score", "mask"], where="mask")
     .alias("p")
-).explode("p").unnest("p")  # columns: row, col, heat, score
+).explode("p").unnest("p").collect()  # columns: row, col, heat, score
 ```
 
 Float buffers cannot be encoded to PNG/JPEG/WebP — `.cast("u8")`/`.cast("u16")`

@@ -18,12 +18,13 @@ class BBoxNamespace(_BBoxOpsMixin, _GeomNamespace):
     per row, or a set): measures, conversions and transforms per box, which
     keep the column's arity, and IoU, correspondence and ``nms`` over sets.
 
-    Example::
-
-        df.with_columns(
-            iou_matrix=pl.col("pred_bboxes").bbox.pairwise_iou(pl.col("gt_bboxes")),
-            pairs=pl.col("pred_bboxes").bbox.correspond(
-                pl.col("gt_bboxes"), threshold=0.5
-            ),
-        )
+    Example:
+        >>> lf.with_columns(
+        ...     iou_matrix=pl.col("pred_bboxes").bbox.pairwise_iou(
+        ...         pl.col("gt_bboxes")
+        ...     ),
+        ...     pairs=pl.col("pred_bboxes").bbox.correspond(
+        ...         pl.col("gt_bboxes"), threshold=0.5
+        ...     ),
+        ... )
     """

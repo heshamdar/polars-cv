@@ -92,19 +92,19 @@ def demo_erode_dilate() -> None:
 
     mask = make_binary_mask()
     png = to_png_bytes(mask)
-    df = pl.DataFrame({"image": [png]})
+    lf = pl.LazyFrame({"image": [png]})
 
     erode_3 = Pipeline().source("image_bytes").grayscale().erode(ksize=3)
     erode_5 = Pipeline().source("image_bytes").grayscale().erode(ksize=5)
     dilate_3 = Pipeline().source("image_bytes").grayscale().dilate(ksize=3)
     dilate_5 = Pipeline().source("image_bytes").grayscale().dilate(ksize=5)
 
-    result = df.with_columns(
+    result = lf.with_columns(
         erode_3=pl.col("image").cv.pipe(erode_3).sink("tensor"),
         erode_5=pl.col("image").cv.pipe(erode_5).sink("tensor"),
         dilate_3=pl.col("image").cv.pipe(dilate_3).sink("tensor"),
         dilate_5=pl.col("image").cv.pipe(dilate_5).sink("tensor"),
-    )
+    ).collect()
 
     images = [
         mask,
@@ -125,7 +125,7 @@ def demo_open_close() -> None:
 
     mask = make_binary_mask()
     png = to_png_bytes(mask)
-    df = pl.DataFrame({"image": [png]})
+    lf = pl.LazyFrame({"image": [png]})
 
     opened = Pipeline().source("image_bytes").grayscale().morphology_open(ksize=3)
     closed = Pipeline().source("image_bytes").grayscale().morphology_close(ksize=3)
@@ -137,11 +137,11 @@ def demo_open_close() -> None:
         .morphology_close(ksize=3)
     )
 
-    result = df.with_columns(
+    result = lf.with_columns(
         opened=pl.col("image").cv.pipe(opened).sink("tensor"),
         closed=pl.col("image").cv.pipe(closed).sink("tensor"),
         clean=pl.col("image").cv.pipe(clean).sink("tensor"),
-    )
+    ).collect()
 
     images = [
         mask,
@@ -172,7 +172,7 @@ def demo_gradient() -> None:
     clean_mask[circle] = 255
 
     png = to_png_bytes(clean_mask)
-    df = pl.DataFrame({"image": [png]})
+    lf = pl.LazyFrame({"image": [png]})
 
     gradient_3 = (
         Pipeline().source("image_bytes").grayscale().morphology_gradient(ksize=3)
@@ -181,10 +181,10 @@ def demo_gradient() -> None:
         Pipeline().source("image_bytes").grayscale().morphology_gradient(ksize=5)
     )
 
-    result = df.with_columns(
+    result = lf.with_columns(
         grad_3=pl.col("image").cv.pipe(gradient_3).sink("tensor"),
         grad_5=pl.col("image").cv.pipe(gradient_5).sink("tensor"),
-    )
+    ).collect()
 
     images = [
         clean_mask,
@@ -216,7 +216,7 @@ def demo_segmentation_workflow() -> None:
     ).astype(np.uint8)
 
     png = to_png_bytes(raw)
-    df = pl.DataFrame({"image": [png]})
+    lf = pl.LazyFrame({"image": [png]})
 
     step_threshold = (
         Pipeline().source("image_bytes").grayscale().blur(sigma=1.0).threshold(150)
@@ -241,11 +241,11 @@ def demo_segmentation_workflow() -> None:
         .morphology_gradient(ksize=3)
     )
 
-    result = df.with_columns(
+    result = lf.with_columns(
         thresholded=pl.col("image").cv.pipe(step_threshold).sink("tensor"),
         cleaned=pl.col("image").cv.pipe(step_clean).sink("tensor"),
         outlined=pl.col("image").cv.pipe(step_outline).sink("tensor"),
-    )
+    ).collect()
 
     images = [
         raw,

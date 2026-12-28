@@ -18,9 +18,9 @@ pipe = (
     .normalize(method="minmax")
 )
 
-result = df.with_columns(
+result = lf.with_columns(
     output=pl.col("image").cv.pipe(pipe).sink("tensor")
-)
+).collect()
 ```
 
 ## Modular Chaining
@@ -45,8 +45,8 @@ processed = (
     .pipe(thresholding)
 )
 
-# 3. Execute with a sink
-result = df.with_columns(output=processed.sink("png"))
+# 3. Name the output with a sink, and run the query
+result = lf.with_columns(output=processed.sink("png")).collect()
 ```
 
 ## Calling Operations Directly on a Lazy Expression
@@ -63,7 +63,7 @@ processed = (
     .grayscale()
     .threshold(128)
 )
-result = df.with_columns(output=processed.sink("png"))
+result = lf.with_columns(output=processed.sink("png")).collect()
 ```
 
 This is equivalent to the `.pipe(Pipeline()...)` style above — pick whichever
@@ -188,11 +188,11 @@ binary_branch = (
 )
 
 # Execute all branches
-result = df.with_columns(
+result = lf.with_columns(
     rgb=rgb_branch,
     gray=gray_branch,
     binary=binary_branch,
-)
+).collect()
 ```
 
 ## Best Practices

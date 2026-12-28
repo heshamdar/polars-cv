@@ -63,11 +63,11 @@ def decode_column_numpy(df: pl.DataFrame, col: str) -> list[np.ndarray]:
     return [numpy_from_struct(row, copy=False) for row in df[col].to_list()]
 
 
-def run_static_transform_showcase(df: pl.DataFrame) -> None:
+def run_static_transform_showcase(lf: pl.LazyFrame) -> None:
     """Demonstrate common static transform operations."""
     expr = pl.col("image").cv.pipe(Pipeline().source("image_bytes"))
 
-    transformed = df.with_columns(
+    transformed = lf.with_columns(
         original=expr.sink("tensor"),
         resize=expr.pipe(
             Pipeline().resize(height=96, width=96, filter="bilinear")
@@ -83,7 +83,7 @@ def run_static_transform_showcase(df: pl.DataFrame) -> None:
             Pipeline().pad(left=12, right=12, top=8, bottom=8, mode="reflect")
         ).sink("tensor"),
         letterbox=expr.pipe(Pipeline().letterbox(height=160, width=200)).sink("tensor"),
-    )
+    ).collect()
 
     cols = [
         "original",
@@ -100,11 +100,11 @@ def run_static_transform_showcase(df: pl.DataFrame) -> None:
     render_grid(arrays, cols, "02_transforms_static.png")
 
 
-def run_value_transform_showcase(df: pl.DataFrame) -> None:
+def run_value_transform_showcase(lf: pl.LazyFrame) -> None:
     """Demonstrate value-domain transforms and normalization methods."""
     expr = pl.col("image").cv.pipe(Pipeline().source("image_bytes"))
 
-    transformed = df.with_columns(
+    transformed = lf.with_columns(
         minmax=expr.pipe(Pipeline().normalize(method="minmax")).sink("tensor"),
         zscore=expr.pipe(Pipeline().normalize(method="zscore")).sink("tensor"),
         imagenet=expr.pipe(
@@ -115,7 +115,7 @@ def run_value_transform_showcase(df: pl.DataFrame) -> None:
             Pipeline().cast("f32").scale(factor=0.2).clamp(min_val=0.0, max_val=30.0)
         ).sink("tensor"),
         relu=expr.pipe(Pipeline().cast("f32").scale(factor=-1.0).relu()).sink("tensor"),
-    )
+    ).collect()
 
     for col in transformed.columns:
         if col == "image":
@@ -126,9 +126,9 @@ def run_value_transform_showcase(df: pl.DataFrame) -> None:
         )
 
 
-def run_dynamic_parameter_demo(df: pl.DataFrame) -> None:
+def run_dynamic_parameter_demo(lf: pl.LazyFrame) -> None:
     """Demonstrate expression-driven resize and crop parameters."""
-    dynamic_df = df.with_columns(
+    dynamic = lf.with_columns(
         target_h=pl.lit(72),
         target_w=pl.lit(104),
         crop_x=pl.lit(10),
@@ -148,9 +148,9 @@ def run_dynamic_parameter_demo(df: pl.DataFrame) -> None:
             height=pl.col("crop_h"),
         )
     )
-    out = dynamic_df.with_columns(
+    out = dynamic.with_columns(
         dynamic=pl.col("image").cv.pipe(dynamic_pipe).sink("tensor")
-    )
+    ).collect()
     arr = decode_column_numpy(out, "dynamic")[0]
     print("\nDynamic parameter output shape:", arr.shape)
 
@@ -159,11 +159,11 @@ def main() -> None:
     """Run the image transform demos."""
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     base = make_image(seed=42)
-    df = pl.DataFrame({"image": [to_png_bytes(base)]})
+    lf = pl.LazyFrame({"image": [to_png_bytes(base)]})
 
-    run_static_transform_showcase(df)
-    run_value_transform_showcase(df)
-    run_dynamic_parameter_demo(df)
+    run_static_transform_showcase(lf)
+    run_value_transform_showcase(lf)
+    run_dynamic_parameter_demo(lf)
 
 
 if __name__ == "__main__":

@@ -11,10 +11,10 @@ import polars as pl
 # Create hash pipeline
 hash_pipe = Pipeline().source("image_bytes").perceptual_hash()
 
-df = pl.DataFrame({"image": [image_bytes]})
-result = df.with_columns(
+lf = pl.LazyFrame({"image": [image_bytes]})
+result = lf.with_columns(
     hash=pl.col("image").cv.pipe(hash_pipe).sink()
-)
+).collect()
 ```
 
 ## Algorithms
@@ -56,24 +56,26 @@ with other outputs.
 from polars_cv import hamming_distance, hash_similarity
 
 # Compare hashes from two pipelines
-result = df.with_columns(
+result = lf.with_columns(
     similarity=hash_similarity(
         pl.col("image_a").cv.pipe(hash_pipe),
         pl.col("image_b").cv.pipe(hash_pipe)
     ).sink()
-)
+).collect()
 ```
 
 Hashes are usually computed once and kept. Near-duplicate search over them is
 a cross join of the hash column with itself:
 
 ```python
-hashes = df.select("path", hash=pl.col("image").cv.pipe(hash_pipe).sink())
+hashes = lf.select("path", hash=pl.col("image").cv.pipe(hash_pipe).sink()).collect()
 pairs = (
-    hashes.join(hashes, how="cross", suffix="_b")
+    hashes.lazy()
+    .join(hashes.lazy(), how="cross", suffix="_b")
     .filter(pl.col("path") < pl.col("path_b"))
     .with_columns(bits=hamming_distance("hash", "hash_b").sink())
     .filter(pl.col("bits") <= 10)
+    .collect()
 )
 ```
 

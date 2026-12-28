@@ -3,20 +3,21 @@
 ## Every call uses every core
 
 A `.cv.pipe(...)` call splits its rows into ranges and runs them on the
-plugin's thread pool, then reassembles them in order. So a plain eager call is
-multi-core, whatever the column's chunking:
+plugin's thread pool, then reassembles them in order. So every query is
+multi-core, whatever the column's chunking and whichever engine runs it:
 
 ```python
-# Eager: the rows of each call run in parallel
-result = df.with_columns(
+result = lf.with_columns(
     processed=pl.col("image").cv.pipe(pipe).sink("tensor")
-)
+).collect()
 ```
 
-The pool is sized by `POLARS_MAX_THREADS`, like Polars' own. Results, error
-reporting and `on_error` behave exactly as a row-by-row run would: rows come
-back in order, and under `on_error="raise"` the error reported is the earliest
-failing row's.
+The pool is sized by `POLARS_MAX_THREADS`, like Polars' own. A call's results
+and errors are those of a row-by-row run: rows come back in order, and under
+`on_error="raise"` it reports its earliest failing row's error. Polars may run
+several calls at once: one per morsel when streaming, and in memory too, for
+instance one per chunk of the frame. If rows in two of them fail, the later
+row's error may be the one you see.
 
 ### Two pools, one budget
 
@@ -102,8 +103,10 @@ and the compiled-graph cache. A non-`bool` is refused with `TypeError`.
 
 The streaming engine processes the column in *morsels* and spills
 intermediate state to disk when memory is tight. Since Polars 2.0 it is what a
-lazy `.collect()` uses by default; an eager `DataFrame.with_columns` still runs
-in memory.
+lazy `.collect()` uses by default. An eager `DataFrame.with_columns` or `select`
+always runs in memory, on every row at once, even when `POLARS_ENGINE_AFFINITY`
+or `pl.Config.set_engine_affinity` names the streaming engine: start from a scan
+or `df.lazy()` to stream.
 
 ```python
 result = (

@@ -74,23 +74,25 @@ sudo apt-get install graphviz   # or: brew install graphviz, conda install graph
 
 ### PyTorch
 
-PyTorch is not a dependency. An `array` sink of a known shape converts to one
-batched array, and from there to a tensor without a copy:
+PyTorch is not a dependency. Each row of a `tensor` sink reads as an array
+without a copy; stack them for a batch:
 
 ```python
+import numpy as np
 import polars as pl
 import torch
-from polars_cv import Pipeline
+from polars_cv import Pipeline, numpy_from_column
 
 pipe = Pipeline().source("image_bytes", dtype="u8").resize(height=224, width=224)
-df = pl.DataFrame({"image": [png_bytes]})
-out = df.select(x=pl.col("image").cv.pipe(pipe).sink("array", shape=[224, 224, 3]))
+lf = pl.LazyFrame({"image": [png_bytes]})
+out = lf.select(x=pl.col("image").cv.pipe(pipe).sink("tensor")).collect()
 
-batch = torch.from_numpy(out["x"].to_numpy())  # (rows, 224, 224, 3) uint8
+rows = numpy_from_column(out["x"])
+batch = torch.from_numpy(np.stack(rows))  # (rows, 224, 224, 3) uint8
 ```
 
-For one tensor per row, the `tensor` sink and `numpy_from_struct` are covered
-in [Functions](../api/functions.md#numpy-conversion).
+`numpy_from_struct` reads a single row; both are covered in
+[Functions](../api/functions.md#numpy-conversion).
 
 ### Documentation (development only)
 

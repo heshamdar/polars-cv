@@ -58,9 +58,9 @@ pipe = (
     .extract_contours()
 )
 
-df = pl.DataFrame({"image": [png_bytes]})
+lf = pl.LazyFrame({"image": [png_bytes]})
 # sink() with no format writes the contours as their own type: structs
-result = df.with_columns(contours=pl.col("image").cv.pipe(pipe).sink())
+result = lf.with_columns(contours=pl.col("image").cv.pipe(pipe).sink()).collect()
 ```
 
 ### Contour → Contour
@@ -90,10 +90,10 @@ square = {
     "holes": [],
     "is_closed": True,
 }
-df = pl.DataFrame({"contour": [square]}, schema={"contour": CONTOUR_SCHEMA})
+lf = pl.LazyFrame({"contour": [square]}, schema={"contour": CONTOUR_SCHEMA})
 
 pipe = Pipeline().source("contour").rasterize(width=200, height=200)
-result = df.with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor"))
+result = lf.with_columns(mask=pl.col("contour").cv.pipe(pipe).sink("tensor")).collect()
 ```
 
 ### Contour → Vector
@@ -103,12 +103,12 @@ Measure contours in a pipeline, or directly on a contour column with the
 op):
 
 ```python
-result = df.with_columns(
+result = lf.with_columns(
     area=pl.col("contour").contour.area(),
     perimeter=pl.col("contour").contour.perimeter(),
     centroid=pl.col("contour").contour.centroid(),
     bbox=pl.col("contour").contour.bounding_box(),
-)
+).collect()
 ```
 
 ## Type Inference

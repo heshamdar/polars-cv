@@ -33,7 +33,7 @@ from polars_cv import (
 )
 
 
-def make_images() -> pl.DataFrame:
+def make_images() -> pl.LazyFrame:
     """Three PNGs of different sizes."""
     rows = []
     for i, (h, w) in enumerate([(40, 60), (50, 50), (64, 48)]):
@@ -42,24 +42,24 @@ def make_images() -> pl.DataFrame:
         buf = BytesIO()
         Image.fromarray(img.astype(np.uint8)).save(buf, format="PNG")
         rows.append({"image": buf.getvalue()})
-    return pl.DataFrame(rows)
+    return pl.LazyFrame(rows)
 
 
 def main() -> None:
-    df = make_images()
+    lf = make_images()
     decoded = Pipeline().source("image_bytes", dtype="u8")
     resized = decoded.resize(height=32, width=32)
 
     # --8<-- [start:tensor]
     # One tensor per row for a data loader: no copy on the way out.
-    tensors = df.select(x=pl.col("image").cv.pipe(decoded).sink("tensor"))
+    tensors = lf.select(x=pl.col("image").cv.pipe(decoded).sink("tensor")).collect()
     shapes = [image.shape for image in numpy_from_column(tensors["x"])]
     assert shapes == [(40, 60, 3), (50, 50, 3), (64, 48, 3)]
     # --8<-- [end:tensor]
 
     # --8<-- [start:batch]
     # Every row the same shape, and the whole column wanted as one array.
-    batch = df.select(x=pl.col("image").cv.pipe(resized).sink("tensor"))
+    batch = lf.select(x=pl.col("image").cv.pipe(resized).sink("tensor")).collect()
     assert numpy_batch(batch["x"]).shape == (3, 32, 32, 3)
     # --8<-- [end:batch]
 
@@ -67,15 +67,15 @@ def main() -> None:
     # A fixed-size Polars column: every row the same shape. A decoded image's
     # channel count is only known per file, so the sink is told the shape (a row
     # that does not have it is an error).
-    fixed = df.select(
+    fixed = lf.select(
         x=pl.col("image").cv.pipe(resized).sink("array", shape=[32, 32, 3])
-    )
+    ).collect()
     assert fixed.schema["x"] == pl.Array(pl.UInt8, (32, 32, 3))
     # --8<-- [end:array]
 
     # --8<-- [start:list]
     # Rows of different shapes: nested lists, which Polars can work on.
-    ragged = df.select(x=pl.col("image").cv.pipe(decoded).sink("list"))
+    ragged = lf.select(x=pl.col("image").cv.pipe(decoded).sink("list")).collect()
     assert ragged.schema["x"] == pl.List(pl.List(pl.List(pl.UInt8)))
     assert ragged["x"].list.len().to_list() == [40, 50, 64]  # each row's height
     # --8<-- [end:list]
@@ -83,26 +83,27 @@ def main() -> None:
     # --8<-- [start:persist]
     # Persisting tensors: `compact=True` makes each row's data exactly its
     # elements, so Parquet does not write the storage a view was cut from.
-    stored = df.select(x=pl.col("image").cv.pipe(decoded).sink("tensor", compact=True))
+    stored = lf.select(
+        x=pl.col("image").cv.pipe(decoded).sink("tensor", compact=True)
+    ).collect()
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "tensors.parquet"
         stored.write_parquet(path)
-        back = pl.read_parquet(path)
-    # The tensor sink reads back: the default source routes the column.
-    again = back.select(
-        x=pl.col("x").cv.pipe(Pipeline().source().flip_h()).sink("tensor")
-    )
+        # The tensor sink reads back: the default source routes the column.
+        flipped = Pipeline().source().flip_h()
+        back = pl.scan_parquet(path)
+        again = back.select(x=pl.col("x").cv.pipe(flipped).sink("tensor")).collect()
     assert numpy_from_struct(again["x"][0]).shape == (40, 60, 3)
     # --8<-- [end:persist]
 
     # --8<-- [start:encoded]
     # Persisting images: an encoder. PNG is lossless, JPEG takes a quality, and
     # stores colour at half the resolution if asked to.
-    files = df.select(
+    files = lf.select(
         png=pl.col("image").cv.pipe(resized).sink("png"),
         jpeg=pl.col("image").cv.pipe(resized).sink("jpeg", quality=80),
         small=pl.col("image").cv.pipe(resized).sink("jpeg", quality=80, chroma="half"),
-    )
+    ).collect()
     assert files["png"][0][:4] == b"\x89PNG"
     assert files["jpeg"][0][:2] == b"\xff\xd8"
     # --8<-- [end:encoded]
@@ -110,12 +111,11 @@ def main() -> None:
     # --8<-- [start:blob]
     # Feeding another pipeline: a blob carries its dtype and shape, so the
     # second pipeline needs nothing declared. Floats survive, unlike a PNG.
-    stage_one = df.select(
+    stage_one = lf.select(
         b=pl.col("image").cv.pipe(resized.scale(1 / 255)).sink("blob")
-    )
-    stage_two = stage_one.select(
-        mean=pl.col("b").cv.pipe(Pipeline().source("blob").reduce("mean")).sink()
-    )
+    ).collect()
+    mean = Pipeline().source("blob").reduce("mean")
+    stage_two = stage_one.lazy().select(mean=pl.col("b").cv.pipe(mean).sink()).collect()
     assert stage_two.schema["mean"] == pl.Float64
     # --8<-- [end:blob]
 
@@ -124,11 +124,15 @@ def main() -> None:
     base = pl.col("image").cv.pipe(decoded)
     x = base.pipe(Pipeline().resize(height=32, width=32)).alias("x")
     thumb = base.pipe(Pipeline().resize(height=16, width=16)).alias("thumb")
-    both = df.select(
-        o=x.merge_pipe(thumb).sink(
-            {"x": Sink.array(shape=[32, 32, 3]), "thumb": Sink.jpeg(quality=70)}
+    both = (
+        lf.select(
+            o=x.merge_pipe(thumb).sink(
+                {"x": Sink.array(shape=[32, 32, 3]), "thumb": Sink.jpeg(quality=70)}
+            )
         )
-    ).unnest("o")
+        .unnest("o")
+        .collect()
+    )
     assert both.schema["x"] == pl.Array(pl.UInt8, (32, 32, 3))
     assert both.schema["thumb"] == pl.Binary
     # --8<-- [end:multi]

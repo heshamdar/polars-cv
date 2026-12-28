@@ -14,8 +14,8 @@ expr = pl.col("image").cv.pipe(Pipeline().source("image_bytes"))
 # Chain operations
 gray = expr.pipe(Pipeline().grayscale())
 
-# Materialize with sink
-result = df.with_columns(output=gray.sink("png"))
+# Name the output with a sink, and run the query
+result = lf.with_columns(output=gray.sink("png")).collect()
 ```
 
 ## Mirrored `Pipeline` methods

@@ -33,13 +33,13 @@ thresh = gray.pipe(Pipeline().threshold(128)).alias("thresh")
 merged = thresh.merge_pipe(gray)
 
 # Sink multiple outputs
-result = df.with_columns(
+result = lf.with_columns(
     outputs=merged.sink({
         "resized": "png",
         "gray": "png",
         "thresh": "png",
     })
-)
+).collect()
 
 # outputs is a Struct column with fields: resized, gray, thresh
 ```
@@ -73,8 +73,8 @@ extracted = result.select(
 ## Debugging Intermediate Maps
 
 To look at an intermediate map on a few rows, alias it and sink it beside the
-result in an image format; `show_images` takes a struct field as
-`"column.field"`:
+result in an image format; `show_images` takes an expression, such as a field of
+the struct:
 
 ```python
 from polars_cv import show_images
@@ -82,8 +82,10 @@ from polars_cv import show_images
 strip = img.pipe(Pipeline().crop_clip(left=8, width=24)).alias("strip")
 final = strip.pipe(Pipeline().blur(2.0)).alias("out")
 
-debug = df.head(4).with_columns(
-    maps=final.sink({"out": "png", "strip": "png"})
+debug = (
+    lf.head(4)
+    .with_columns(maps=final.sink({"out": "png", "strip": "png"}))
+    .collect()
 )
 show_images(debug, pl.col("maps").struct.field("strip"))
 ```
@@ -124,11 +126,11 @@ thresh = img.pipe(base.grayscale().threshold(128)).alias("thresh")
 flipped = img.pipe(Pipeline().source("image_bytes").flip_h()).alias("flipped")
 
 # One decode, one resize and one grayscale per row feed all three.
-result = df.with_columns(
+result = lf.with_columns(
     outputs=blur.merge_pipe(thresh, flipped).sink(
         {"blur": "png", "thresh": "png", "flipped": "png"}
     )
-)
+).collect()
 ```
 
 `expr.explain(format)` prints the graph that runs: each node in execution
@@ -145,8 +147,8 @@ is approximate by its own contract.
 ### Across expressions
 
 Polars (2.0 and later) also eliminates common subexpressions between whole
-plugin calls in one query. The same pipeline written twice — two columns built
-from one helper, say — runs once:
+plugin calls in one lazy query (an eager one runs them all). The same pipeline
+written twice — two columns built from one helper, say — runs once:
 
 ```python
 def thumb() -> pl.Expr:
@@ -154,7 +156,7 @@ def thumb() -> pl.Expr:
         Pipeline().source("image_bytes").resize(height=64, width=64)
     ).sink("png")
 
-df.lazy().with_columns(a=thumb(), missing=thumb().is_null())  # one decode per row
+lf.with_columns(a=thumb(), missing=thumb().is_null())  # one decode per row
 ```
 
 Polars merges calls whose pipeline *and* sink are equal, and nothing less:
@@ -168,7 +170,7 @@ img = pl.col("image").cv.pipe(Pipeline().source("image_bytes"))
 gray = img.grayscale()
 
 # Two calls: the image is decoded and converted to gray twice per row.
-df.with_columns(
+lf.with_columns(
     thumb=gray.resize(height=64, width=64).sink("png"),
     level=gray.reduce("mean").sink(),
 )
@@ -183,9 +185,9 @@ thumb = gray.resize(height=64, width=64).alias("thumb")
 level = gray.reduce("mean").alias("level")
 
 # One call: one decode and one grayscale per row feed both.
-out = df.with_columns(
+out = lf.with_columns(
     out=thumb.merge_pipe(level).sink({"thumb": "png", "level": None})
-).unnest("out")
+).unnest("out").collect()
 ```
 
 This is the only way work is shared across outputs. There is no cache
@@ -219,9 +221,9 @@ processed = base.pipe(more_ops).alias("processed")
 
 # Include base in output
 merged = processed.merge_pipe(base)
-result = df.with_columns(
+result = lf.with_columns(
     outputs=merged.sink({"base": "png", "processed": "png"})
-)
+).collect()
 ```
 
 ## Mixed Output Formats
@@ -229,13 +231,13 @@ result = df.with_columns(
 Different outputs can have different formats:
 
 ```python
-result = df.with_columns(
+result = lf.with_columns(
     outputs=merged.sink({
         "display": "png",           # For display
         "analysis": "tensor",        # For NumPy analysis
         "raw_data": "list",         # As Polars List
     })
-)
+).collect()
 ```
 
 ### Per-output sink parameters
@@ -248,12 +250,12 @@ taking that format's parameters:
 ```python
 from polars_cv import Sink
 
-result = df.with_columns(
+result = lf.with_columns(
     outputs=merged.sink({
         "x": Sink.array(shape=[224, 224, 3]),  # array needs its shape
         "thumb": Sink.jpeg(quality=85),        # jpeg takes a quality
     })
-)
+).collect()
 ```
 
 A `Sink` is accepted wherever a format name is, so `sink(Sink.jpeg(quality=85))`
@@ -275,13 +277,13 @@ masked = img.apply_mask(mask).alias("masked")
 # Merge for multi-output
 merged = masked.merge_pipe(img.alias("original")).merge_pipe(mask.alias("mask"))
 
-result = df.with_columns(
+result = lf.with_columns(
     outputs=merged.sink({
         "original": "png",
         "mask": "png",
         "masked": "png",
     })
-)
+).collect()
 ```
 
 ## Performance Benefits

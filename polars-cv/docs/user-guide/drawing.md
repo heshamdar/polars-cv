@@ -70,7 +70,7 @@ square = {
     "holes": [],
     "is_closed": True,
 }
-df = pl.DataFrame({"c": [[square]]}, schema={"c": CONTOUR_SET_SCHEMA})
+lf = pl.LazyFrame({"c": [[square]]}, schema={"c": CONTOUR_SET_SCHEMA})
 
 filled = Pipeline().source("contour").rasterize(width=32, height=32, supersample=4)
 outlined = (
@@ -78,10 +78,10 @@ outlined = (
     .stroke(width=3.0, join="miter")
     .rasterize(width=32, height=32, supersample=4)
 )
-masks = df.select(
+masks = lf.select(
     filled=pl.col("c").cv.pipe(filled).sink("tensor"),
     outlined=pl.col("c").cv.pipe(outlined).sink("tensor"),
-)
+).collect()
 (outline,) = numpy_from_column(masks["outlined"], copy=True)
 assert outline[16, 16, 0] == 0 and outline[4, 16, 0] == 255  # hollow, edge drawn
 ```
@@ -121,13 +121,13 @@ def disc(cx, cy, r, n=64):
     return {"exterior": ring, "holes": [], "is_closed": True}
 
 
-df = pl.DataFrame(
+lf = pl.LazyFrame(
     {"moon": [[disc(32, 32, 20)]], "shadow": [[disc(42, 26, 18)]]},
     schema={"moon": CONTOUR_SET_SCHEMA, "shadow": CONTOUR_SET_SCHEMA},
 )
 crescent = pl.col("moon").contour.difference(pl.col("shadow"))
 halo = crescent.contour.offset(3.0).contour.difference(crescent)
-out = df.select(crescent=crescent, halo=halo)
+out = lf.select(crescent=crescent, halo=halo).collect()
 assert out["halo"].list.len().item() >= 1
 ```
 
@@ -146,7 +146,7 @@ import polars as pl
 
 from polars_cv import Pipeline, numpy_from_column
 
-df = pl.DataFrame({"m": [np.zeros((48, 64), np.uint8)]}, schema={"m": pl.Array(pl.UInt8, (48, 64))})
+lf = pl.LazyFrame({"m": [np.zeros((48, 64), np.uint8)]}, schema={"m": pl.Array(pl.UInt8, (48, 64))})
 # A horizontal ramp from 0 to 255, then quantised to 4 bands.
 ramp = (
     Pipeline().source("array")
@@ -157,7 +157,8 @@ ramp = (
     .scale(85.0)
     .clamp(0, 255, out_dtype="u8")
 )
-(bands,) = numpy_from_column(df.select(pl.col("m").cv.pipe(ramp).sink("tensor")).to_series(), copy=True)
+out = lf.select(bands=pl.col("m").cv.pipe(ramp).sink("tensor")).collect()
+(bands,) = numpy_from_column(out["bands"], copy=True)
 assert set(np.unique(bands)) == {0, 85, 170, 255}
 ```
 
@@ -183,7 +184,7 @@ def rect(x0, y0, x1, y1, closed=True):
     return {"exterior": [{"x": float(x), "y": float(y)} for x, y in corners], "holes": [], "is_closed": closed}
 
 
-df = pl.DataFrame(
+lf = pl.LazyFrame(
     {"base": [[rect(4, 4, 44, 44)]], "mark": [[rect(16, 16, 32, 32, closed=False)]]},
     schema={"base": CONTOUR_SET_SCHEMA, "mark": CONTOUR_SET_SCHEMA},
 )
@@ -193,7 +194,7 @@ base = pl.col("base").cv.pipe(Pipeline().source("contour").rasterize(**canvas, f
 mark = pl.col("mark").cv.pipe(
     Pipeline().source("contour").stroke(width=3.0).rasterize(**canvas, fill_value=2)
 )
-png = df.select(base.maximum(mark).apply_lut(palette).sink("png")).item()
+png = lf.select(base.maximum(mark).apply_lut(palette).sink("png")).collect().item()
 assert png[:4] == b"\x89PNG"
 ```
 

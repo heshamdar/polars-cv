@@ -54,7 +54,7 @@ def main() -> None:
     img = make_checkerboard()
     h, w = img.shape[:2]
 
-    df = pl.DataFrame({"image": [encode_png(img)]})
+    lf = pl.LazyFrame({"image": [encode_png(img)]})
 
     # --- 1. Translation ---
     tx, ty = 30.0, 20.0
@@ -66,7 +66,9 @@ def main() -> None:
             output_size=(h, w),
         )
     )
-    res = df.with_columns(out=pl.col("image").cv.pipe(pipe_translate).sink("tensor"))
+    res = lf.with_columns(
+        out=pl.col("image").cv.pipe(pipe_translate).sink("tensor")
+    ).collect()
     translated = numpy_from_struct(res["out"][0])
 
     # --- 2. 45-degree rotation around center ---
@@ -90,12 +92,16 @@ def main() -> None:
             interpolation="bilinear",
         )
     )
-    res = df.with_columns(out=pl.col("image").cv.pipe(pipe_rotate).sink("tensor"))
+    res = lf.with_columns(
+        out=pl.col("image").cv.pipe(pipe_rotate).sink("tensor")
+    ).collect()
     rotated = numpy_from_struct(res["out"][0])
 
     # --- 3. Shear ---
     pipe_shear = Pipeline().source("image_bytes").shear(sx=0.3, output_size=(h, w))
-    res = df.with_columns(out=pl.col("image").cv.pipe(pipe_shear).sink("tensor"))
+    res = lf.with_columns(
+        out=pl.col("image").cv.pipe(pipe_shear).sink("tensor")
+    ).collect()
     sheared = numpy_from_struct(res["out"][0])
 
     # --- 4. Rotate-and-scale convenience ---
@@ -109,7 +115,7 @@ def main() -> None:
             output_size=(h, w),
         )
     )
-    res = df.with_columns(out=pl.col("image").cv.pipe(pipe_rs).sink("tensor"))
+    res = lf.with_columns(out=pl.col("image").cv.pipe(pipe_rs).sink("tensor")).collect()
     rot_scaled = numpy_from_struct(res["out"][0])
 
     # --- 5. Chained affines (each warp runs in turn, with its own resample) ---
@@ -120,7 +126,9 @@ def main() -> None:
         .warp_affine(matrix=[1, 0, 0, 0, 1, 30], output_size=(h, w))
     )
 
-    res = df.with_columns(out=pl.col("image").cv.pipe(pipe_chained).sink("tensor"))
+    res = lf.with_columns(
+        out=pl.col("image").cv.pipe(pipe_chained).sink("tensor")
+    ).collect()
     chained = numpy_from_struct(res["out"][0])
 
     # --- Plot ---
