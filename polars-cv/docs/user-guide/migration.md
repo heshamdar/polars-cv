@@ -83,7 +83,8 @@ missing, by `image_info()` too.
 
 **`convolve2d(border="reflect")` with a kernel over twice as wide as the image**
 reads other pixels at the edge, and **an RGB TIFF with an unlabelled fourth
-band**, tiled or with a predictor, has the right ones. The changelog's "Fixed"
+band**, tiled or with a predictor, has the right ones. **A sparse TIFF** is refused;
+an uncompressed one had bytes of its header for pixels. The changelog's "Fixed"
 section has the rarer cases.
 
 ### Encoded files

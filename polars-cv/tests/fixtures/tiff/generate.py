@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import rasterio
 import tifffile
+from rasterio.windows import Window
 
 HERE = Path(__file__).parent
 
@@ -26,12 +27,15 @@ def pixels(height: int, width: int, bands: int, dtype: str) -> np.ndarray:
     return (10 + 20 * band + 2 * y + (band + 1) * x).astype(dtype)
 
 
-def gdal(name: str, image: np.ndarray, **options: str | int) -> None:
+def gdal(
+    name: str, image: np.ndarray, only: Window | None = None, **options: str | int
+) -> None:
     height, width, bands = image.shape
     profile = {"width": width, "height": height, "count": bands, "dtype": image.dtype}
     options |= {"photometric": "RGB", "interleave": "PIXEL"}
     with rasterio.open(HERE / name, "w", driver="GTiff", **profile, **options) as file:
-        file.write(image.transpose(2, 0, 1))
+        part = image[only.toslices()] if only else image
+        file.write(part.transpose(2, 0, 1), window=only)
 
 
 def main() -> None:
@@ -53,6 +57,9 @@ def main() -> None:
         predictor=2,
         **large,
     )
+    # Of its four tiles it has the first alone.
+    first = Window(0, 0, 16, 16)
+    gdal("sparse.tif", pixels(20, 24, 4, "u1"), first, sparse_ok="TRUE", **tiles)
     tifffile.imwrite(
         HERE / "packbits_predictor.tif",
         pixels(20, 24, 5, "u1"),
