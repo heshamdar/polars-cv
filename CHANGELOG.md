@@ -92,6 +92,8 @@ is in the git history of this file.
   process for lack of memory.
 - RGB TIFF files with more bands than the colours, such as the near infrared of
   aerial images, gave wrong pixels if they were tiled or had a predictor.
+- A sparse TIFF, as GDAL writes with `SPARSE_OK`, is refused: an uncompressed one
+  had the file's own header for pixels in the tiles that it leaves out.
 - Tiled TIFF files with LZW compression decode; some failed with "no lzw end
   code found".
 - A query in a forked process no longer hangs if the parent has run one before.

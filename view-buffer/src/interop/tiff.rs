@@ -205,7 +205,7 @@ fn number(decoder: &mut Decoder<Cursor<&[u8]>>, tag: Tag, default: u16) -> TiffR
 }
 
 /// Refuses strips and tiles that would take more memory than the crate gives a whole
-/// image, and ones whose JPEG has rows of another length.
+/// image, ones whose JPEG has rows of another length, and ones that are not there.
 ///
 /// Before it reads any of them, the crate (0.11.3) makes room for a row of a tile as
 /// its tags describe it, and for all of a JPEG as that describes itself, however small
@@ -229,6 +229,17 @@ fn check_claims(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> TiffResult
     if row > most {
         return Err(TiffError::LimitsExceeded);
     }
+    let (offsets, sizes) = match decoder.get_chunk_type() {
+        ChunkType::Tile => (Tag::TileOffsets, Tag::TileByteCounts),
+        ChunkType::Strip => (Tag::StripOffsets, Tag::StripByteCounts),
+    };
+    let offsets = decoder.get_tag_u64_vec(offsets)?;
+    // A sparse file has a 0 for each one that it leaves out. The crate would read them as
+    // well, from the header of the file on.
+    if offsets.contains(&0) {
+        let error = "a strip or tile is not in the file (it is sparse)";
+        return Err(io::Error::new(io::ErrorKind::InvalidData, error).into());
+    }
     if !is_jpeg {
         return Ok(());
     }
@@ -237,11 +248,6 @@ fn check_claims(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> TiffResult
     if decoder.image_buffer_layout()?.len > limits.decoding_buffer_size {
         return Err(TiffError::LimitsExceeded);
     }
-    let (offsets, sizes) = match decoder.get_chunk_type() {
-        ChunkType::Tile => (Tag::TileOffsets, Tag::TileByteCounts),
-        ChunkType::Strip => (Tag::StripOffsets, Tag::StripByteCounts),
-    };
-    let offsets = decoder.get_tag_u64_vec(offsets)?;
     let sizes = decoder.get_tag_u64_vec(sizes)?;
     let tables = decoder.find_tag(Tag::JPEGTables)?;
     let tables = tables.map(|tables| tables.into_u8_vec()).transpose()?;
@@ -491,6 +497,10 @@ fn unpack(decoder: &mut Decoder<Cursor<&[u8]>>, file: &[u8]) -> Option<DecodingR
         false => (Tag::StripOffsets, Tag::StripByteCounts),
     };
     let offsets = decoder.get_tag_u64_vec(offsets).ok()?;
+    // For `check_claims` to refuse.
+    if offsets.contains(&0) {
+        return None;
+    }
     let sizes = decoder.get_tag_u64_vec(sizes).ok()?;
     let (width, height) = decoder.chunk_dimensions();
     let (width, height) = (width as usize, height as usize);
@@ -1366,6 +1376,48 @@ mod tests {
         // Its data are 40 rows of 20 columns.
         assert!(matches!(of_height(most), TiffError::IoError(_)));
         assert!(matches!(of_height(most + 1), TiffError::LimitsExceeded));
+    }
+
+    /// A sparse file has the offset 0 for what it leaves out, where its header is.
+    #[test]
+    fn a_strip_or_tile_that_is_not_in_the_file_is_refused() {
+        for method in [
+            CompressionMethod::None,
+            CompressionMethod::LZW,
+            CompressionMethod::Deflate,
+            CompressionMethod::PackBits,
+            CompressionMethod::ModernJPEG,
+        ] {
+            for (channels, is_tiled) in [(1, false), (3, true), (4, false), (4, true)] {
+                let file = small_file(method, channels, is_tiled);
+                let mut written = file.write(&vec![7; 20 * 40 * channels]);
+                assert!(read(&written).is_ok());
+
+                let (offsets, sizes) = match is_tiled {
+                    true => (Tag::TileOffsets, Tag::TileByteCounts),
+                    false => (Tag::StripOffsets, Tag::StripByteCounts),
+                };
+                // Of three: the second.
+                for tag in [offsets, sizes] {
+                    let at = place_of(&written, tag);
+                    let at = u32::from_le_bytes(written[at..at + 4].try_into().unwrap()) as usize;
+                    written[at + 2..at + 4].fill(0);
+                }
+                let error = read(&written).unwrap_err().to_string();
+                assert!(error.contains("not in the file"), "{error}");
+            }
+        }
+    }
+
+    /// The header is a strip of LZW for one byte, which is not what the crate is asked for.
+    #[test]
+    fn the_header_of_a_file_is_not_unpacked() {
+        let mut file = small_file(CompressionMethod::LZW, 1, false);
+        (file.width, file.height) = (1, 1);
+        let written = file.write(&[7]);
+        assert!(bytes(read(&written)) == [7]);
+        let error = read(&with_tag(&written, Tag::StripOffsets, 0)).unwrap_err();
+        assert!(error.to_string().contains("not in the file"), "{error}");
     }
 
     /// The float predictor is left to the crate, whose main has it wrong in tiles that go on

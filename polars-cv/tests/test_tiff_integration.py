@@ -79,6 +79,22 @@ def test_bands_beyond_the_colours_are_left_out(
     np.testing.assert_allclose(image.astype(float), want, rtol=0, atol=off)
 
 
+@plugin_required
+def test_a_sparse_tiff_is_refused() -> None:
+    """GDAL leaves out the tiles that nothing was written to. The beginning of the
+    file was taken for their pixels."""
+    blob = (FIXTURES / "sparse.tif").read_bytes()
+    df = pl.DataFrame({"image": [blob]})
+
+    def read(on_error: str) -> pl.Series:
+        pipe = Pipeline().source("image_bytes", on_error=on_error)
+        return df.select(pl.col("image").cv.pipe(pipe).sink("png"))["image"]
+
+    with pytest.raises(pl.exceptions.ComputeError, match="not in the file"):
+        read("raise")
+    assert read("null")[0] is None
+
+
 class TestTiffSinkSupport:
     """Test TIFF sink functionality with various data types."""
 
