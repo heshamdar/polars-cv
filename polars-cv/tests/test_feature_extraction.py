@@ -65,39 +65,39 @@ class TestContourIoU:
         """IoU of a contour with itself should be 1.0."""
         points = [(10.0, 10.0), (50.0, 10.0), (50.0, 50.0), (10.0, 50.0)]
         contour = make_contour(points)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"gt": [contour], "pred": [contour]},
             schema={
                 "gt": CONTOUR_SCHEMA,
                 "pred": CONTOUR_SCHEMA,
             },
         )
-        result = df.select(iou=pl.col("gt").contour.iou(pl.col("pred")))
+        result = lf.select(iou=pl.col("gt").contour.iou(pl.col("pred"))).collect()
         assert abs(result["iou"][0] - 1.0) < 1e-6
 
     def test_contour_dice_identical(self):
         """Dice of a contour with itself should be 1.0."""
         points = [(10.0, 10.0), (50.0, 10.0), (50.0, 50.0), (10.0, 50.0)]
         contour = make_contour(points)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"gt": [contour], "pred": [contour]},
             schema={
                 "gt": CONTOUR_SCHEMA,
                 "pred": CONTOUR_SCHEMA,
             },
         )
-        result = df.select(dice=pl.col("gt").contour.dice(pl.col("pred")))
+        result = lf.select(dice=pl.col("gt").contour.dice(pl.col("pred"))).collect()
         assert abs(result["dice"][0] - 1.0) < 1e-6
 
     def test_contour_iou_partial_overlap(self):
         """IoU with partial overlap should be between 0 and 1."""
         gt = make_contour([(0.0, 0.0), (50.0, 0.0), (50.0, 50.0), (0.0, 50.0)])
         pred = make_contour([(25.0, 0.0), (75.0, 0.0), (75.0, 50.0), (25.0, 50.0)])
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"gt": [gt], "pred": [pred]},
             schema={"gt": CONTOUR_SCHEMA, "pred": CONTOUR_SCHEMA},
         )
-        result = df.select(iou=pl.col("gt").contour.iou(pl.col("pred")))
+        result = lf.select(iou=pl.col("gt").contour.iou(pl.col("pred"))).collect()
         iou = result["iou"][0]
         # Intersection = 25*50 = 1250, Union = 50*50 + 50*50 - 1250 = 3750
         expected = 1250.0 / 3750.0
@@ -111,7 +111,7 @@ class TestRegionProportion:
         """Area of contour / total image area gives region proportion."""
         # 40x40 rectangle in a 100x100 image = 16%
         contour = make_contour([(30.0, 20.0), (70.0, 20.0), (70.0, 60.0), (30.0, 60.0)])
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"contour": [contour], "img_w": [100], "img_h": [100]},
             schema={
                 "contour": CONTOUR_SCHEMA,
@@ -119,10 +119,10 @@ class TestRegionProportion:
                 "img_h": pl.Int64,
             },
         )
-        result = df.select(
+        result = lf.select(
             proportion=pl.col("contour").contour.area()
             / (pl.col("img_w") * pl.col("img_h"))
-        )
+        ).collect()
         proportion = result["proportion"][0]
         expected = (40 * 40) / (100 * 100)  # 0.16
         assert abs(proportion - expected) < 0.01
@@ -133,7 +133,7 @@ class TestMaskedPixelStatistics:
 
     def test_masked_mean_heatmap_score(self, synthetic_data):
         """Mean heatmap value within the GT lesion region."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "heatmap": [synthetic_data["heatmap_bytes"]],
                 "gt_contour": [synthetic_data["gt_contour"]],
@@ -156,9 +156,9 @@ class TestMaskedPixelStatistics:
         mask_node = pl.col("gt_contour").cv.pipe(mask_pipe)
         masked = heatmap_node.apply_mask(mask_node)
 
-        result = df.select(
+        result = lf.select(
             mean_score=masked.pipe(Pipeline().reduce("mean")).sink(),
-        )
+        ).collect()
 
         mean_score = result["mean_score"][0]
         # The mean should be > 0 (there are non-zero pixels inside the mask)
@@ -168,7 +168,7 @@ class TestMaskedPixelStatistics:
 
     def test_masked_percentile(self, synthetic_data):
         """P95 heatmap value within the GT lesion region."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "heatmap": [synthetic_data["heatmap_bytes"]],
                 "gt_contour": [synthetic_data["gt_contour"]],
@@ -190,11 +190,11 @@ class TestMaskedPixelStatistics:
         mask_node = pl.col("gt_contour").cv.pipe(mask_pipe)
         masked = heatmap_node.apply_mask(mask_node)
 
-        result = df.select(
+        result = lf.select(
             p95=masked.pipe(Pipeline().reduce("p95")).sink(),
             p50=masked.pipe(Pipeline().reduce("p50")).sink(),
             p5=masked.pipe(Pipeline().reduce("p5")).sink(),
-        )
+        ).collect()
 
         # P95 >= P50 >= P5
         assert result["p95"][0] >= result["p50"][0]
@@ -208,12 +208,12 @@ class TestPercentileReduction:
         """Percentile values should match numpy.percentile."""
         data = np.arange(1, 101, dtype=np.uint8).reshape(10, 10)
         png = encode_png(data)
-        df = pl.DataFrame({"image": [png]})
+        lf = pl.LazyFrame({"image": [png]})
         pipe_base = Pipeline().source("image_bytes").grayscale()
 
         for q in [0, 25, 50, 75, 100]:
             pipe = pipe_base.reduce(pl.format("p{}", float(q)))
-            result = df.select(val=pl.col("image").cv.pipe(pipe).sink())
+            result = lf.select(val=pl.col("image").cv.pipe(pipe).sink()).collect()
             expected = np.percentile(data.flatten(), q)
             assert abs(result["val"][0] - expected) < 1e-6, (
                 f"q={q}: got {result['val'][0]}, expected {expected}"
@@ -223,26 +223,26 @@ class TestPercentileReduction:
         """p0 should equal reduce("min")."""
         data = np.array([[5, 10, 15], [20, 25, 30]], dtype=np.uint8)
         png = encode_png(data)
-        df = pl.DataFrame({"image": [png]})
+        lf = pl.LazyFrame({"image": [png]})
         pipe_base = Pipeline().source("image_bytes").grayscale()
 
-        result = df.select(
+        result = lf.select(
             p0=pl.col("image").cv.pipe(pipe_base.reduce("p0")).sink(),
             min_val=pl.col("image").cv.pipe(pipe_base.reduce("min")).sink(),
-        )
+        ).collect()
         assert result["p0"][0] == result["min_val"][0]
 
     def test_percentile_100_equals_max(self, encode_png):
         """p100 should equal reduce("max")."""
         data = np.array([[5, 10, 15], [20, 25, 30]], dtype=np.uint8)
         png = encode_png(data)
-        df = pl.DataFrame({"image": [png]})
+        lf = pl.LazyFrame({"image": [png]})
         pipe_base = Pipeline().source("image_bytes").grayscale()
 
-        result = df.select(
+        result = lf.select(
             p100=pl.col("image").cv.pipe(pipe_base.reduce("p100")).sink(),
             max_val=pl.col("image").cv.pipe(pipe_base.reduce("max")).sink(),
-        )
+        ).collect()
         assert result["p100"][0] == result["max_val"][0]
 
 
@@ -255,7 +255,7 @@ class TestAnnotationCounts:
         c2 = make_contour([(20.0, 20.0), (30.0, 20.0), (30.0, 30.0)])
         c3 = make_contour([(50.0, 50.0), (60.0, 50.0), (60.0, 60.0)])
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "image_id": ["img1", "img1", "img2"],
                 "contour": [c1, c2, c3],
@@ -267,12 +267,13 @@ class TestAnnotationCounts:
         )
 
         counts = (
-            df.group_by("image_id")
+            lf.group_by("image_id")
             .agg(
                 n_annotations=pl.col("contour").count(),
                 total_area=pl.col("contour").contour.area().sum(),
             )
             .sort("image_id")
+            .collect()
         )
 
         assert counts["n_annotations"].to_list() == [2, 1]
@@ -286,17 +287,17 @@ class TestGlobalPixelStatistics:
         """Extract multiple statistics from a single image in one query."""
         data = np.arange(0, 100, dtype=np.uint8).reshape(10, 10)
         png = encode_png(data)
-        df = pl.DataFrame({"image": [png]})
+        lf = pl.LazyFrame({"image": [png]})
         pipe_base = Pipeline().source("image_bytes").grayscale()
 
-        result = df.select(
+        result = lf.select(
             mean=pl.col("image").cv.pipe(pipe_base.reduce("mean")).sink(),
             std=pl.col("image").cv.pipe(pipe_base.reduce("std")).sink(),
             min_val=pl.col("image").cv.pipe(pipe_base.reduce("min")).sink(),
             max_val=pl.col("image").cv.pipe(pipe_base.reduce("max")).sink(),
             p25=pl.col("image").cv.pipe(pipe_base.reduce("p25")).sink(),
             p75=pl.col("image").cv.pipe(pipe_base.reduce("p75")).sink(),
-        )
+        ).collect()
 
         expected = data.flatten().astype(float)
         assert abs(result["mean"][0] - expected.mean()) < 1e-6

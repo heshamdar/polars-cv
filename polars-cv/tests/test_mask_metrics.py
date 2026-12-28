@@ -18,6 +18,7 @@ import pytest
 from PIL import Image
 
 from polars_cv import Pipeline, mask_dice, mask_iou
+from tests._rows import tall
 
 if TYPE_CHECKING:
     pass
@@ -518,19 +519,21 @@ class TestMaskMetricsBatch:
         right_mask = [[0] * 5 + [255] * 5 for _ in range(10)]
         top_mask = [[255] * 10 for _ in range(5)] + [[0] * 10 for _ in range(5)]
 
-        lf = pl.LazyFrame(
-            {
-                "pred": [
-                    create_mask_bytes(full_mask),
-                    create_mask_bytes(left_mask),
-                    create_mask_bytes(left_mask),
-                ],
-                "target": [
-                    create_mask_bytes(full_mask),
-                    create_mask_bytes(right_mask),
-                    create_mask_bytes(top_mask),
-                ],
-            }
+        lf = tall(
+            pl.LazyFrame(
+                {
+                    "pred": [
+                        create_mask_bytes(full_mask),
+                        create_mask_bytes(left_mask),
+                        create_mask_bytes(left_mask),
+                    ],
+                    "target": [
+                        create_mask_bytes(full_mask),
+                        create_mask_bytes(right_mask),
+                        create_mask_bytes(top_mask),
+                    ],
+                }
+            )
         )
 
         pipe = Pipeline().source("image_bytes").grayscale()

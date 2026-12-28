@@ -11,6 +11,7 @@ import polars as pl
 
 # Import the point namespace to register it
 import polars_cv.geometry.points  # noqa: F401
+from tests._rows import tall
 from tests.conftest import plugin_required
 
 
@@ -162,19 +163,21 @@ class TestPointDistances:
     @plugin_required
     def test_euclidean_distance_multiple(self):
         """Test distance with multiple point pairs."""
-        lf = pl.LazyFrame(
-            {
-                "p1": [
-                    {"x": 0.0, "y": 0.0},
-                    {"x": 1.0, "y": 1.0},
-                    {"x": 0.0, "y": 0.0},
-                ],
-                "p2": [
-                    {"x": 1.0, "y": 0.0},
-                    {"x": 1.0, "y": 1.0},
-                    {"x": 10.0, "y": 0.0},
-                ],
-            }
+        lf = tall(
+            pl.LazyFrame(
+                {
+                    "p1": [
+                        {"x": 0.0, "y": 0.0},
+                        {"x": 1.0, "y": 1.0},
+                        {"x": 0.0, "y": 0.0},
+                    ],
+                    "p2": [
+                        {"x": 1.0, "y": 0.0},
+                        {"x": 1.0, "y": 1.0},
+                        {"x": 10.0, "y": 0.0},
+                    ],
+                }
+            )
         )
         result = lf.with_columns(
             dist=pl.col("p1").point.distance(pl.col("p2"))
@@ -582,11 +585,13 @@ class TestNullHandling:
     @plugin_required
     def test_distance_with_null(self):
         """Test distance operations handle nulls correctly."""
-        lf = pl.LazyFrame(
-            {
-                "p1": [{"x": 0.0, "y": 0.0}, None, {"x": 0.0, "y": 0.0}],
-                "p2": [{"x": 3.0, "y": 4.0}, {"x": 1.0, "y": 1.0}, None],
-            }
+        lf = tall(
+            pl.LazyFrame(
+                {
+                    "p1": [{"x": 0.0, "y": 0.0}, None, {"x": 0.0, "y": 0.0}],
+                    "p2": [{"x": 3.0, "y": 4.0}, {"x": 1.0, "y": 1.0}, None],
+                }
+            )
         )
         result = lf.with_columns(
             dist=pl.col("p1").point.distance(pl.col("p2"))

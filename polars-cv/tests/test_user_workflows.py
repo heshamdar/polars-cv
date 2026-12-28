@@ -17,6 +17,8 @@ import numpy as np
 import polars as pl
 
 from polars_cv import Pipeline, numpy_from_struct
+from tests._eager import eager_call
+from tests._rows import tall
 from tests.conftest import plugin_required
 
 # ---------------------------------------------------------------------------
@@ -69,7 +71,7 @@ class TestMLPreprocessingPipeline:
     def test_output_shape_and_dtype(self) -> None:
         """resize(256) + crop(224) + cast(f32) + scale + normalize → (224,224,3) f32."""
         img = _png(_solid(300, 300, (200, 100, 50)))
-        df = pl.DataFrame({"img": [img]})
+        lf = pl.LazyFrame({"img": [img]})
 
         pipe = (
             Pipeline()
@@ -83,7 +85,7 @@ class TestMLPreprocessingPipeline:
                 std=[0.229, 0.224, 0.225],
             )
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = _decode(result.row(0)[0])
 
         assert out.shape == (224, 224, 3)
@@ -92,7 +94,7 @@ class TestMLPreprocessingPipeline:
     def test_pixel_values_in_normalized_range(self) -> None:
         """After ImageNet normalization, values should be in roughly [-3, 3]."""
         img = _png(_solid(300, 300, (200, 100, 50)))
-        df = pl.DataFrame({"img": [img]})
+        lf = pl.LazyFrame({"img": [img]})
 
         pipe = (
             Pipeline()
@@ -105,7 +107,7 @@ class TestMLPreprocessingPipeline:
                 std=[0.229, 0.224, 0.225],
             )
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = _decode(result.row(0)[0])
 
         assert float(out.min()) > -4.0, "Min value suspiciously low"
@@ -115,7 +117,7 @@ class TestMLPreprocessingPipeline:
         """Different input images must produce different outputs in the same batch."""
         colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (128, 128, 0), (0, 128, 128)]
         pngs = [_png(_solid(64, 64, c)) for c in colors]
-        df = pl.DataFrame({"img": pngs})
+        lf = tall(pl.LazyFrame({"img": pngs}))
 
         pipe = (
             Pipeline()
@@ -124,7 +126,7 @@ class TestMLPreprocessingPipeline:
             .cast("f32")
             .scale(1.0 / 255.0)
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         outputs = [_decode(result.row(i)[0]) for i in range(len(colors))]
         # Each row must differ from all other rows
@@ -141,7 +143,7 @@ class TestMLPreprocessingPipeline:
         the serialized struct — CHW permutation is left to the consumer.
         """
         img = _png(_solid(64, 64, (100, 150, 200)))
-        df = pl.DataFrame({"img": [img]})
+        lf = pl.LazyFrame({"img": [img]})
 
         pipe = (
             Pipeline()
@@ -150,7 +152,7 @@ class TestMLPreprocessingPipeline:
             .cast("f32")
             .scale(1.0 / 255.0)
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = _decode(result.row(0)[0])
 
         assert out.shape == (32, 32, 3), (
@@ -172,14 +174,14 @@ class TestPerRowColumnArguments:
         """Each row should be resized to its own target dimensions."""
         sizes = [32, 64, 96, 128]
         pngs = [_png(_solid(200, 200, (128, 128, 128))) for _ in sizes]
-        df = pl.DataFrame({"img": pngs, "h": sizes, "w": sizes})
+        lf = tall(pl.LazyFrame({"img": pngs, "h": sizes, "w": sizes}))
 
         pipe = (
             Pipeline()
             .source("image_bytes")
             .resize(height=pl.col("h"), width=pl.col("w"))
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         for i, s in enumerate(sizes):
             out = _decode(result.row(i)[0])
@@ -192,10 +194,10 @@ class TestPerRowColumnArguments:
         # All images are solid gray 100
         pngs = [_png(_solid(20, 20, (100, 100, 100)))] * 3
         thresholds = [50, 128, 200]
-        df = pl.DataFrame({"img": pngs, "thresh": thresholds})
+        lf = tall(pl.LazyFrame({"img": pngs, "thresh": thresholds}))
 
         pipe = Pipeline().source("image_bytes").grayscale().threshold(pl.col("thresh"))
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         # thresh=50:  100 > 50  → all pixels = 255
         out0 = _decode(result.row(0)[0])
@@ -215,10 +217,10 @@ class TestPerRowColumnArguments:
         arr = np.zeros((40, 40, 3), dtype=np.uint8)
         arr[:, 20:] = 255
         pngs = [_png(arr), _png(arr)]
-        df = pl.DataFrame({"img": pngs, "sigma": [0.5, 4.0]})
+        lf = tall(pl.LazyFrame({"img": pngs, "sigma": [0.5, 4.0]}))
 
         pipe = Pipeline().source("image_bytes").grayscale().blur(pl.col("sigma"))
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         out_soft = _decode(result.row(0)[0]).astype(float)
         out_heavy = _decode(result.row(1)[0]).astype(float)
@@ -243,14 +245,14 @@ class TestPerRowColumnArguments:
 
         tops = [0, 5, 10, 20]
         lefts = [0, 3, 8, 15]
-        df = pl.DataFrame({"img": [png] * 4, "top": tops, "left": lefts})
+        lf = tall(pl.LazyFrame({"img": [png] * 4, "top": tops, "left": lefts}))
 
         pipe = (
             Pipeline()
             .source("image_bytes")
             .crop(top=pl.col("top"), left=pl.col("left"), height=10, width=10)
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         for i in range(4):
             out = _decode(result.row(i)[0])
@@ -264,10 +266,10 @@ class TestPerRowColumnArguments:
         """resize(height=expr, width=literal) should work."""
         heights = [32, 64, 96]
         pngs = [_png(_solid(200, 200, (100, 100, 100)))] * len(heights)
-        df = pl.DataFrame({"img": pngs, "h": heights})
+        lf = tall(pl.LazyFrame({"img": pngs, "h": heights}))
 
         pipe = Pipeline().source("image_bytes").resize(height=pl.col("h"), width=48)
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         for i, h in enumerate(heights):
             out = _decode(result.row(i)[0])
@@ -303,7 +305,7 @@ class TestBinaryImageAlgebra:
         la = pl.col("img_a").cv.pipe(pipe)
         lb = pl.col("img_b").cv.pipe(pipe)
         op_method = getattr(la, op_name)
-        result = df.select(out=op_method(lb).sink("tensor"))
+        result = df.lazy().select(out=op_method(lb).sink("tensor")).collect()
         out = _decode(result.row(0)[0])
         assert out.dtype == np.uint8
         assert int(out[0, 0, 0]) == expected_val, (
@@ -349,7 +351,7 @@ class TestBinaryImageAlgebra:
         mask_arr = np.zeros((h, w, 3), dtype=np.uint8)
         mask_arr[: h // 2] = 255
 
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "img": [_png(img_arr)],
                 "mask": [_png(mask_arr)],
@@ -359,7 +361,7 @@ class TestBinaryImageAlgebra:
         img_expr = pl.col("img").cv.pipe(pipe)
         mask_expr = pl.col("mask").cv.pipe(pipe)
 
-        result = df.select(out=img_expr.apply_mask(mask_expr).sink("tensor"))
+        result = lf.select(out=img_expr.apply_mask(mask_expr).sink("tensor")).collect()
         out = _decode(result.row(0)[0])
 
         # Top half: original values preserved (saturating multiply by 255/255)
@@ -380,7 +382,7 @@ class TestMultiOutputBranching:
     def test_gray_and_threshold_branch(self) -> None:
         """Common prefix (resize) shared between gray and threshold branches."""
         img = _png(_solid(100, 100, (150, 150, 150)))
-        df = pl.DataFrame({"img": [img]})
+        lf = pl.LazyFrame({"img": [img]})
 
         gray_pipe = (
             Pipeline().source("image_bytes").resize(height=50, width=50).grayscale()
@@ -399,7 +401,7 @@ class TestMultiOutputBranching:
         result_expr = gray_expr.merge_pipe(thresh_expr).sink(
             {"gray": "tensor", "thresh": "tensor"}
         )
-        result = df.select(out=result_expr)
+        result = lf.select(out=result_expr).collect()
 
         gray_out = _decode(result["out"].struct.field("gray")[0])
         thresh_out = _decode(result["out"].struct.field("thresh")[0])
@@ -417,7 +419,7 @@ class TestMultiOutputBranching:
         """Three aliases sunk to dict should all produce valid outputs."""
         # Use a checkerboard so blur changes pixel values (blur of a constant is identity)
         img = _png(_checkerboard(60, 60, tile=8))
-        df = pl.DataFrame({"img": [img]})
+        lf = pl.LazyFrame({"img": [img]})
 
         base_pipe = Pipeline().source("image_bytes").resize(height=32, width=32)
         gray_pipe = (
@@ -434,7 +436,7 @@ class TestMultiOutputBranching:
         result_expr = a.merge_pipe(b, c).sink(
             {"base": "tensor", "gray": "tensor", "blur": "tensor"}
         )
-        result = df.select(out=result_expr)
+        result = lf.select(out=result_expr).collect()
 
         base_out = _decode(result["out"].struct.field("base")[0])
         gray_out = _decode(result["out"].struct.field("gray")[0])
@@ -464,7 +466,7 @@ class TestContourPipeline:
         arr = np.zeros((h, w, 3), dtype=np.uint8)
         arr[20:60, 20:80] = 255  # 40 rows × 60 cols = 2400 px white rect
 
-        df = pl.DataFrame({"img": [_png(arr)]})
+        lf = pl.LazyFrame({"img": [_png(arr)]})
 
         pipe = (
             Pipeline()
@@ -474,7 +476,7 @@ class TestContourPipeline:
             .extract_contours()
             .area()
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink()).collect()
 
         # area() now returns a List[f64] — one area per detected contour.
         # The largest contour is the rectangle boundary (Shoelace area ≈ 2301).
@@ -493,7 +495,7 @@ class TestContourPipeline:
         # 40×40 square centered at (50, 50)
         arr[30:70, 30:70] = 255
 
-        df = pl.DataFrame({"img": [_png(arr)]})
+        lf = pl.LazyFrame({"img": [_png(arr)]})
 
         pipe = (
             Pipeline()
@@ -503,7 +505,7 @@ class TestContourPipeline:
             .extract_contours(min_area=1000.0)  # select only the main square
             .centroid()
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink())
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink()).collect()
 
         # centroid() returns [cx₀, cy₀, cx₁, cy₁, ...]; with min_area=1000 there
         # is exactly one contour so the vector is [cx, cy].
@@ -528,7 +530,7 @@ class TestComplexChainedPipelines:
     def test_edge_detection_pipeline(self) -> None:
         """Checkerboard → resize → gray → blur → canny should detect edges."""
         arr = _checkerboard(128, 128, tile=16)
-        df = pl.DataFrame({"img": [_png(arr)]})
+        lf = pl.LazyFrame({"img": [_png(arr)]})
 
         pipe = (
             Pipeline()
@@ -538,7 +540,7 @@ class TestComplexChainedPipelines:
             .blur(sigma=1.0)
             .canny(low_threshold=30.0, high_threshold=90.0)
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = _decode(result.row(0)[0])
 
         assert out.shape == (64, 64, 1), f"Expected (64,64,1), got {out.shape}"
@@ -556,7 +558,7 @@ class TestComplexChainedPipelines:
         arr[10:40, 10:40] = 255  # large object
         arr[3, 3] = 255  # isolated noise pixel
 
-        df = pl.DataFrame({"img": [_png(arr)]})
+        lf = pl.LazyFrame({"img": [_png(arr)]})
 
         pipe_open = (
             Pipeline()
@@ -567,8 +569,12 @@ class TestComplexChainedPipelines:
         )
         pipe_orig = Pipeline().source("image_bytes").grayscale().threshold(128)
 
-        result_open = df.select(out=pl.col("img").cv.pipe(pipe_open).sink("tensor"))
-        result_orig = df.select(out=pl.col("img").cv.pipe(pipe_orig).sink("tensor"))
+        result_open = lf.select(
+            out=pl.col("img").cv.pipe(pipe_open).sink("tensor")
+        ).collect()
+        result_orig = lf.select(
+            out=pl.col("img").cv.pipe(pipe_orig).sink("tensor")
+        ).collect()
 
         out_open = _decode(result_open.row(0)[0])
         out_orig = _decode(result_orig.row(0)[0])
@@ -589,12 +595,12 @@ class TestComplexChainedPipelines:
         """Non-square image letter-boxed to square: content in center, borders zero."""
         # Wide image: 100×200 solid red
         arr = _solid(100, 200, (200, 50, 50))
-        df = pl.DataFrame({"img": [_png(arr)]})
+        lf = pl.LazyFrame({"img": [_png(arr)]})
 
         pipe = (
             Pipeline().source("image_bytes").letterbox(height=200, width=200, value=0)
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = _decode(result.row(0)[0])
 
         assert out.shape == (200, 200, 3), f"Expected (200,200,3), got {out.shape}"
@@ -614,7 +620,7 @@ class TestComplexChainedPipelines:
     def test_dtype_chain_u8_to_f32_and_back(self) -> None:
         """u8 → cast(f32) → scale(1/255) → scale(255) → cast(u8) round-trips within ±1."""
         arr = np.array([[[50, 100, 200], [10, 230, 127]]], dtype=np.uint8)
-        df = pl.DataFrame({"img": [_png(arr)]})
+        lf = pl.LazyFrame({"img": [_png(arr)]})
 
         pipe = (
             Pipeline()
@@ -624,7 +630,7 @@ class TestComplexChainedPipelines:
             .scale(255.0)
             .cast("u8")
         )
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = _decode(result.row(0)[0])
 
         assert out.dtype == np.uint8
@@ -642,10 +648,10 @@ class TestComplexChainedPipelines:
             [[[20, 100, 200], [80, 40, 160], [255, 0, 128]]],
             dtype=np.uint8,
         )
-        df = pl.DataFrame({"img": [_png(arr)]})
+        lf = pl.LazyFrame({"img": [_png(arr)]})
 
         pipe = Pipeline().source("image_bytes").cast("f32").normalize(method="minmax")
-        result = df.select(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        result = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         out = _decode(result.row(0)[0])
 
         assert out.dtype == np.float32
@@ -665,7 +671,8 @@ class TestStreamingVsEager:
     def _run_both(
         self, df: pl.DataFrame, expr: pl.Expr
     ) -> tuple[pl.DataFrame, pl.DataFrame]:
-        eager = df.select(out=expr)
+        with eager_call("compared with the streaming engine"):
+            eager = df.select(out=expr)
         streaming = df.lazy().select(out=expr).collect(engine="streaming")
         return eager, streaming
 

@@ -21,6 +21,7 @@ import pytest
 from PIL import Image
 
 from polars_cv import Pipeline, numpy_from_struct
+from tests._rows import tall
 
 from .conftest import plugin_required
 
@@ -87,7 +88,7 @@ def test_a_per_row_crop_decodes_down_to_each_rows_window() -> None:
     data, full = _png("RGB", 40, 30)
     pipe = APPROX.crop(top=pl.col("t"), height=6)
     out = (
-        pl.LazyFrame({"img": [data] * 3, "t": [0, 10, 34]})
+        tall(pl.LazyFrame({"img": [data] * 3, "t": [0, 10, 34]}))
         .select(pl.col("img").cv.pipe(pipe).sink("tensor"))
         .collect()
     )
@@ -96,11 +97,11 @@ def test_a_per_row_crop_decodes_down_to_each_rows_window() -> None:
     # Of a file cut off halfway, only the windows that need the rest fail.
     cut, whole = _cut()
     rows = (
-        pl.LazyFrame({"img": [cut] * 3, "t": [90, 380, 0]})
+        tall(pl.LazyFrame({"img": [cut] * 3, "t": [90, 380, 0]}))
         .select(o=pl.col("img").cv.pipe(pipe.on_error("null")).sink("tensor"))
         .collect()["o"]
     )
-    assert rows.is_null().to_list() == [False, True, False]
+    assert rows.head(3).is_null().to_list() == [False, True, False]
     np.testing.assert_array_equal(numpy_from_struct(rows[0]), whole[90:96])
 
 

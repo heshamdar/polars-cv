@@ -15,6 +15,7 @@ import polars as pl
 import pytest
 from PIL import Image
 
+from ._eager import eager_call
 from .conftest import make_rect_png, plugin_required
 
 
@@ -46,20 +47,22 @@ def files(tmp_path) -> dict[str, str]:
 @plugin_required
 class TestMetadataFromPaths:
     def test_paths_agree_with_bytes(self, files) -> None:
-        df = pl.DataFrame({"p": [files["png"], None, files["jpeg"]]})
+        lf = pl.LazyFrame({"p": [files["png"], None, files["jpeg"]]})
         raw = pl.col("p").cv.read_bytes(allowed_roots=["*"])
         for method in ("width", "height", "channels", "image_dtype"):
-            by_path = df.select(
-                getattr(pl.col("p").cv, method)(allowed_roots=["*"])
-            ).to_series()
-            by_bytes = df.select(getattr(raw.cv, method)()).to_series()
+            by_path = (
+                lf.select(getattr(pl.col("p").cv, method)(allowed_roots=["*"]))
+                .collect()
+                .to_series()
+            )
+            by_bytes = lf.select(getattr(raw.cv, method)()).collect().to_series()
             assert by_path.to_list() == by_bytes.to_list(), method
-        widths = df.select(pl.col("p").cv.width(allowed_roots=["*"]))
+        widths = lf.select(pl.col("p").cv.width(allowed_roots=["*"])).collect()
         assert widths.to_series().to_list() == [50, None, 70]
 
     def test_image_info_is_every_field_from_one_read(self, files) -> None:
-        df = pl.DataFrame({"p": [files["png"], files["jpeg"]]})
-        out = df.select(pl.col("p").cv.image_info(allowed_roots=["*"]))
+        lf = pl.LazyFrame({"p": [files["png"], files["jpeg"]]})
+        out = lf.select(pl.col("p").cv.image_info(allowed_roots=["*"])).collect()
         assert out.schema["p"] == pl.Struct(
             {
                 "width": pl.Int64,
@@ -87,10 +90,12 @@ class TestMetadataFromPaths:
         ]
 
     def test_image_info_over_bytes(self, files) -> None:
-        df = pl.DataFrame({"p": [files["png"]]})
-        out = df.select(
-            pl.col("p").cv.read_bytes(allowed_roots=["*"]).cv.image_info()
-        ).item()
+        lf = pl.LazyFrame({"p": [files["png"]]})
+        out = (
+            lf.select(pl.col("p").cv.read_bytes(allowed_roots=["*"]).cv.image_info())
+            .collect()
+            .item()
+        )
         assert out == {
             "width": 50,
             "height": 30,
@@ -100,22 +105,25 @@ class TestMetadataFromPaths:
         }
 
     def test_an_unreadable_path_raises_or_nulls(self, tmp_path) -> None:
-        df = pl.DataFrame({"p": [str(tmp_path / "missing.png")]})
+        lf = pl.LazyFrame({"p": [str(tmp_path / "missing.png")]})
         with pytest.raises(pl.exceptions.ComputeError, match="missing.png"):
-            df.select(pl.col("p").cv.width(allowed_roots=[str(tmp_path)]))
-        nulled = df.select(
+            lf.select(pl.col("p").cv.width(allowed_roots=[str(tmp_path)])).collect()
+        nulled = lf.select(
             pl.col("p").cv.width(on_error="null", allowed_roots=[str(tmp_path)])
-        )
+        ).collect()
         assert nulled.item() is None
 
     def test_allowed_roots_sandbox_the_read(self, files, tmp_path) -> None:
-        df = pl.DataFrame({"p": [files["png"]]})
+        lf = pl.LazyFrame({"p": [files["png"]]})
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir()
         with pytest.raises(pl.exceptions.ComputeError, match="allowed"):
-            df.select(pl.col("p").cv.width(allowed_roots=[str(elsewhere)]))
+            lf.select(pl.col("p").cv.width(allowed_roots=[str(elsewhere)])).collect()
         assert (
-            df.select(pl.col("p").cv.width(allowed_roots=[str(tmp_path)])).item() == 50
+            lf.select(pl.col("p").cv.width(allowed_roots=[str(tmp_path)]))
+            .collect()
+            .item()
+            == 50
         )
 
     def test_a_number_that_the_end_of_a_read_cuts_is_read_whole(self, tmp_path) -> None:
@@ -136,25 +144,27 @@ class TestMetadataFromPaths:
         assert pl.select(pl.lit(b"P4\n8 480\n").cv.height()).item() == 480
 
     def test_path_options_on_a_binary_column_are_refused(self, files) -> None:
-        df = pl.DataFrame({"p": [files["png"]]})
-        with pytest.raises(pl.exceptions.ComputeError, match="path column"):
-            df.select(pl.col("p").cv.read_bytes().cv.width(on_error="null"))
+        lf = pl.LazyFrame({"p": [files["png"]]})
+        raw = pl.col("p").cv.read_bytes(allowed_roots=["*"])
+        with pytest.raises(pl.exceptions.ComputeError, match="apply to a path column"):
+            lf.select(raw.cv.width(on_error="null")).collect()
 
     def test_many_paths_keep_row_order_and_the_first_error(self, tmp_path) -> None:
         # Enough rows for the call to split them over the pool: each row's
         # value must still be its own file's, and an error the earliest row's.
+        # One call, so an eager one: streaming makes a call of every morsel.
         paths = []
         for i in range(400):
             p = tmp_path / f"{i}.png"
             Image.new("L", (i + 1, 2)).save(p)
             paths.append(str(p))
-        df = pl.DataFrame({"p": paths})
-        widths = df.select(pl.col("p").cv.width(allowed_roots=["*"])).to_series()
+        width = pl.col("p").cv.width(allowed_roots=["*"])
+        with eager_call("the in-memory engine gives the plugin every row at once"):
+            widths = pl.DataFrame({"p": paths}).select(width).to_series()
         assert widths.to_list() == list(range(1, 401))
         broken = paths.copy()
         broken[150] = str(tmp_path / "missing-150.png")
         broken[350] = str(tmp_path / "missing-350.png")
         with pytest.raises(pl.exceptions.ComputeError, match="missing-150"):
-            pl.DataFrame({"p": broken}).select(
-                pl.col("p").cv.width(allowed_roots=["*"])
-            )
+            with eager_call("the in-memory engine gives the plugin every row at once"):
+                pl.DataFrame({"p": broken}).select(width)

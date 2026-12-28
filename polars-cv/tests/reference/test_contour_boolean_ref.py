@@ -28,6 +28,7 @@ import pytest
 
 from polars_cv import Pipeline, numpy_from_column
 from polars_cv.geometry.schemas import CONTOUR_SCHEMA, CONTOUR_SET_SCHEMA
+from tests._rows import tall
 from tests.conftest import plugin_required
 
 pytestmark = plugin_required
@@ -336,12 +337,14 @@ def test_single_contour_columns_give_a_set() -> None:
     tolerance="exact",
 )
 def test_a_null_side_nulls_the_row() -> None:
-    lf = pl.LazyFrame(
-        {"a": [[SQUARE], None, [SQUARE]], "b": [[SQUARE], [SQUARE], None]},
-        schema={"a": CONTOUR_SET_SCHEMA, "b": CONTOUR_SET_SCHEMA},
+    lf = tall(
+        pl.LazyFrame(
+            {"a": [[SQUARE], None, [SQUARE]], "b": [[SQUARE], [SQUARE], None]},
+            schema={"a": CONTOUR_SET_SCHEMA, "b": CONTOUR_SET_SCHEMA},
+        )
     )
     out = lf.select(pl.col("a").contour.intersection(pl.col("b"))).collect().to_series()
-    assert out.null_count() == 2 and out[0] is not None
+    assert out.head(3).null_count() == 2 and out[0] is not None
 
 
 @pytest.mark.parity(

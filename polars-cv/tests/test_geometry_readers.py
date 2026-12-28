@@ -13,6 +13,7 @@ from __future__ import annotations
 import polars as pl
 import pytest
 
+from tests._rows import tall
 from tests.conftest import plugin_required
 
 pytestmark = plugin_required
@@ -104,19 +105,22 @@ def test_a_null_point_row_is_a_null_result() -> None:
 
 
 def test_rotate_with_a_null_origin_is_null() -> None:
-    lf = pl.LazyFrame(
-        {
-            "p": [{"x": 1.0, "y": 0.0}, {"x": 1.0, "y": 0.0}],
-            "o": [{"x": 1.0, "y": 1.0}, None],
-        },
-        schema={
-            "p": pl.Struct({"x": pl.Float64, "y": pl.Float64}),
-            "o": pl.Struct({"x": pl.Float64, "y": pl.Float64}),
-        },
+    lf = tall(
+        pl.LazyFrame(
+            {
+                "p": [{"x": 1.0, "y": 0.0}, {"x": 1.0, "y": 0.0}],
+                "o": [{"x": 1.0, "y": 1.0}, None],
+            },
+            schema={
+                "p": pl.Struct({"x": pl.Float64, "y": pl.Float64}),
+                "o": pl.Struct({"x": pl.Float64, "y": pl.Float64}),
+            },
+        )
     )
     out = (
         lf.select(pl.col("p").point.rotate(0.0, origin=pl.col("o")))
         .collect()["p"]
+        .head(2)
         .to_list()
     )
     # A zero rotation about any origin leaves the point; a null origin is no
@@ -218,7 +222,7 @@ def test_a_length_one_operand_broadcasts(call, expected) -> None:  # noqa: ANN00
 def test_a_length_one_order_broadcasts() -> None:
     # `correspond`'s `order` is a data operand read outside the geometry
     # readers; a literal one is every row's order, as a full column would be.
-    df = _frame()
+    df = tall(_frame())
     gt = pl.concat_list(_lit_square())
     literal = pl.lit([0], dtype=pl.List(pl.UInt32))
     column = pl.col("p").map_batches(

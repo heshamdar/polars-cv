@@ -16,6 +16,7 @@ import pytest
 from polars_cv import Pipeline
 from polars_cv.geometry.schemas import CONTOUR_SET_SCHEMA
 from polars_cv.lazy import LazyPipelineExpr
+from tests._rows import tall
 
 from .conftest import plugin_required
 
@@ -137,13 +138,6 @@ class TestLabelReduce:
     def test_a_percentile_is_spelled_pNN(self, reduction: str, match: str) -> None:
         with pytest.raises(ValueError, match=match):
             Pipeline().source("array").label_reduce(pl.col("c"), reduction=reduction)
-
-
-def _reduce(pipe: Pipeline) -> np.ndarray:
-    out = _frame().select(pl.col("a").cv.pipe(pipe).sink("tensor")).item()
-    from polars_cv import numpy_from_struct
-
-    return numpy_from_struct(out)
 
 
 def _reduced(arr: np.ndarray, pipe: Pipeline) -> np.ndarray:
@@ -270,9 +264,8 @@ class TestMasked:
     def test_a_per_row_reduction_may_mix_percentiles_and_statistics(self) -> None:
         """The percentile is part of the reduction's value, so a column of
         them is one parameter; a separate ``q`` could only fit one kind."""
-        frame = pl.concat([_masked_frame(), _masked_frame()]).with_columns(
-            r=pl.Series(["p90", "mean"])
-        )
+        two = pl.concat([_masked_frame(), _masked_frame()])
+        frame = tall(two.with_columns(r=pl.Series(["p90", "mean"])))
         img = pl.col("a").cv.pipe(Pipeline().source("array"))
         mask = pl.col("m").cv.pipe(Pipeline().source("array"))
         got = (
@@ -282,7 +275,7 @@ class TestMasked:
             .to_series()
         )
         np.testing.assert_allclose(
-            got.to_list(),
+            got.head(2).to_list(),
             [_numpy_masked(IMG, MASK > 0, "p90"), _numpy_masked(IMG, MASK > 0, "mean")],
         )
 

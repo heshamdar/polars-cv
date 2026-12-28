@@ -16,6 +16,7 @@ import pytest
 
 from polars_cv import BBOX_SCHEMA, CONTOUR_SCHEMA
 from polars_cv.geometry import BoxFormat, bbox_from_coords
+from tests._rows import tall
 
 from .conftest import plugin_required
 
@@ -117,17 +118,16 @@ def test_each_accessor_is_its_definition_on_boxes_and_on_sets(name: str) -> None
     single, sets = _frames()
     want = [np.asarray(definition(b), dtype=float) for b in _XYWH]
 
-    out = single.select(call(pl.col("b")))
-    assert (
-        out.lazy().collect_schema()
-        == single.lazy().select(call(pl.col("b"))).collect_schema()
-    )
+    query = single.lazy().select(call(pl.col("b")))
+    out = query.collect()
+    assert out.schema == query.collect_schema()
     *values, null = out["b"].to_list()
     assert null is None
     np.testing.assert_allclose([numbers(v) for v in values], want, rtol=1e-12)
 
-    out = sets.select(call(pl.col("b")))
-    assert out.schema == sets.lazy().select(call(pl.col("b"))).collect_schema()
+    query = sets.lazy().select(call(pl.col("b")))
+    out = query.collect()
+    assert out.schema == query.collect_schema()
     first, second, null = out["b"].to_list()
     assert null is None
     got = [numbers(v) for v in first + second]
@@ -137,22 +137,34 @@ def test_each_accessor_is_its_definition_on_boxes_and_on_sets(name: str) -> None
 @pytest.mark.parametrize("fmt", [f.value for f in BoxFormat])
 def test_to_coords_and_bbox_from_coords_round_trip_exactly(fmt: str) -> None:
     single, _ = _frames()
-    back = single.select(
-        bbox_from_coords(pl.col("b").bbox.to_coords(fmt), format=fmt).alias("b")
+    back = (
+        single.lazy()
+        .select(
+            bbox_from_coords(pl.col("b").bbox.to_coords(fmt), format=fmt).alias("b")
+        )
+        .collect()
     )
     assert back.equals(single)
 
 
 def test_to_contour_is_the_box_as_a_region() -> None:
     single, _ = _frames()
-    out = single.select(
-        pl.col("b").bbox.to_contour().alias("c"),
-        pl.col("b").bbox.area().alias("a"),
+    out = (
+        single.lazy()
+        .select(
+            pl.col("b").bbox.to_contour().alias("c"),
+            pl.col("b").bbox.area().alias("a"),
+        )
+        .collect()
     )
     assert out.schema["c"] == CONTOUR_SCHEMA
-    region = out.select(
-        pl.col("c").contour.area().alias("area"),
-        pl.col("c").contour.bounding_box().alias("box"),
+    region = (
+        out.lazy()
+        .select(
+            pl.col("c").contour.area().alias("area"),
+            pl.col("c").contour.bounding_box().alias("box"),
+        )
+        .collect()
     )
     assert region["area"].to_list() == out["a"].to_list()
     assert region["box"].to_list()[:-1] == single["b"].to_list()[:-1]
@@ -161,8 +173,11 @@ def test_to_contour_is_the_box_as_a_region() -> None:
 def test_a_parameter_may_be_per_row() -> None:
     single, _ = _frames()
     dx = pl.Series("dx", np.arange(len(single), dtype=float))
-    out = single.with_columns(dx).select(
-        pl.col("b").bbox.translate(dx=pl.col("dx"), dy=0.0)
+    out = (
+        single.with_columns(dx)
+        .lazy()
+        .select(pl.col("b").bbox.translate(dx=pl.col("dx"), dy=0.0))
+        .collect()
     )
     xs = [v["x"] for v in out["b"].to_list()[:-1]]
     assert xs == list(_XYWH[:, 0] + np.arange(len(_XYWH)))
@@ -182,13 +197,13 @@ def test_a_parameter_may_be_per_row() -> None:
 def test_a_result_no_box_can_have_is_refused(call: Callable, message: str) -> None:
     single, _ = _frames()
     with pytest.raises(pl.exceptions.ComputeError, match=message):
-        single.select(call(pl.col("b")))
+        single.lazy().select(call(pl.col("b"))).collect()
 
 
 def test_an_unknown_format_is_refused_naming_the_formats() -> None:
     single, _ = _frames()
     with pytest.raises((ValueError, pl.exceptions.ComputeError), match="xyxy"):
-        single.select(pl.col("b").bbox.to_coords("yxyx"))
+        single.lazy().select(pl.col("b").bbox.to_coords("yxyx")).collect()
 
 
 class TestNms:
@@ -203,18 +218,21 @@ class TestNms:
         df = self._frame(boxes, [0.8, 0.9, 0.1]).with_columns(
             labels=pl.lit(["a", "b", "c"])
         )
-        out = df.with_columns(kept=pl.col("b").bbox.nms(pl.col("s"))).select(
-            pl.col("kept"), pl.col("labels").list.gather(pl.col("kept"))
+        out = (
+            df.lazy()
+            .with_columns(kept=pl.col("b").bbox.nms(pl.col("s")))
+            .select(pl.col("kept"), pl.col("labels").list.gather(pl.col("kept")))
+            .collect()
         )
         assert out.to_dicts() == [{"kept": [1, 2], "labels": ["b", "c"]}]
 
     def test_one_box_per_row_is_refused(self) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"b": [_box([0, 0, 1, 1])], "s": [[1.0]]},
             schema={"b": BBOX_SCHEMA, "s": pl.List(pl.Float64)},
         )
         with pytest.raises(pl.exceptions.ComputeError, match="set of boxes"):
-            df.select(pl.col("b").bbox.nms(pl.col("s")))
+            lf.select(pl.col("b").bbox.nms(pl.col("s"))).collect()
 
     @pytest.mark.parametrize(
         ("scores", "message"),
@@ -227,27 +245,31 @@ class TestNms:
     def test_scores_must_match_the_boxes(self, scores, message) -> None:
         df = self._frame([_box([0, 0, 1, 1]), _box([5, 5, 1, 1])], scores)
         with pytest.raises(pl.exceptions.ComputeError, match=message):
-            df.select(pl.col("b").bbox.nms(pl.col("s")))
+            df.lazy().select(pl.col("b").bbox.nms(pl.col("s"))).collect()
 
     def test_a_null_box_in_the_set_is_refused(self) -> None:
         df = self._frame([_box([0, 0, 1, 1]), None], [0.5, 0.4])
         with pytest.raises(
             pl.exceptions.ComputeError, match="box 1 of the row is null"
         ):
-            df.select(pl.col("b").bbox.nms(pl.col("s")))
+            df.lazy().select(pl.col("b").bbox.nms(pl.col("s"))).collect()
 
     @pytest.mark.parametrize("threshold", [-0.1, 1.5])
     def test_a_threshold_outside_the_unit_interval_is_refused(self, threshold) -> None:
         df = self._frame([_box([0, 0, 1, 1])], [0.5])
         with pytest.raises(pl.exceptions.ComputeError, match=r"\[0, 1\]"):
-            df.select(pl.col("b").bbox.nms(pl.col("s"), iou_threshold=threshold))
+            df.lazy().select(
+                pl.col("b").bbox.nms(pl.col("s"), iou_threshold=threshold)
+            ).collect()
 
     def test_a_null_row_is_null(self) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"b": [None], "s": [None]},
             schema={"b": pl.List(BBOX_SCHEMA), "s": pl.List(pl.Float64)},
         )
-        assert df.select(pl.col("b").bbox.nms(pl.col("s")))["b"].to_list() == [None]
+        assert lf.select(pl.col("b").bbox.nms(pl.col("s"))).collect()[
+            "b"
+        ].to_list() == [None]
 
 
 class TestCropBox:
@@ -265,9 +287,11 @@ class TestCropBox:
 
         buf = io.BytesIO()
         Image.fromarray(self._IMG).save(buf, "PNG")
-        df = pl.DataFrame(
-            {"img": [buf.getvalue()] * len(boxes), "bbox": boxes},
-            schema={"img": pl.Binary, "bbox": BBOX_SCHEMA},
+        lf = tall(
+            pl.LazyFrame(
+                {"img": [buf.getvalue()] * len(boxes), "bbox": boxes},
+                schema={"img": pl.Binary, "bbox": BBOX_SCHEMA},
+            )
         )
         pipe = (
             Pipeline()
@@ -275,8 +299,8 @@ class TestCropBox:
             .crop_box(pl.col("bbox"))
             .on_null_param("null")
         )
-        out = df.select(pl.col("img").cv.pipe(pipe).sink("tensor"))["img"]
-        return numpy_from_column(out)
+        out = lf.select(pl.col("img").cv.pipe(pipe).sink("tensor")).collect()["img"]
+        return numpy_from_column(out.head(len(boxes)))
 
     def test_a_fractional_box_takes_every_pixel_it_touches(self) -> None:
         (got,) = self._crop([_box([2.5, 3.2, 4.0, 5.0])])

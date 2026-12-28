@@ -10,6 +10,7 @@ import pytest
 from PIL import Image
 
 from polars_cv import Pipeline
+from tests._rows import tall
 
 from .conftest import plugin_required
 
@@ -55,9 +56,11 @@ class TestMinAreaFraction:
         assert _areas(df, pipe) == [[100.0]]
 
     def test_a_per_row_fraction(self) -> None:
-        df = pl.DataFrame({"img": [_blobs(40), _blobs(40)], "f": [1 / 1600, 50 / 1600]})
+        df = tall(
+            pl.DataFrame({"img": [_blobs(40), _blobs(40)], "f": [1 / 1600, 50 / 1600]})
+        )
         pipe = _BASE.extract_contours(min_area_fraction=pl.col("f"))
-        assert _areas(df, pipe) == [[4.0, 16.0, 100.0], [100.0]]
+        assert _areas(df, pipe)[:2] == [[4.0, 16.0, 100.0], [100.0]]
 
     @pytest.mark.parametrize("fraction", [0.0, -0.1, 1.5])
     def test_a_fraction_outside_zero_one_is_refused(self, fraction: float) -> None:
@@ -120,9 +123,9 @@ class TestLargest:
         assert out.schema["c"] == pl.List(CONTOUR_SCHEMA)
 
     def test_a_per_row_k(self) -> None:
-        df = pl.DataFrame({"img": [_blobs(40), _blobs(40)], "k": [1, 3]})
+        df = tall(pl.DataFrame({"img": [_blobs(40), _blobs(40)], "k": [1, 3]}))
         pipe = _BASE.extract_contours().largest(k=pl.col("k"))
-        assert _areas(df, pipe) == [[100.0], [4.0, 16.0, 100.0]]
+        assert _areas(df, pipe)[:2] == [[100.0], [4.0, 16.0, 100.0]]
 
     def test_k_zero_is_refused(self) -> None:
         with pytest.raises(ValueError, match="k"):

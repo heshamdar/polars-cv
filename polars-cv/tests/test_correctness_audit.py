@@ -26,6 +26,7 @@ import pytest
 
 from polars_cv import CONTOUR_SCHEMA, Pipeline, numpy_from_struct
 from tests._plan_view import ops_of
+from tests._rows import tall
 from tests.conftest import plugin_required
 
 # ---------------------------------------------------------------------------
@@ -1561,12 +1562,14 @@ class TestDynamicParameterCorrectness:
         """Each row should get its own resize dimensions."""
         arr1 = _make_solid(100, 100, (128, 128, 128))
         arr2 = _make_solid(200, 200, (64, 64, 64))
-        lf = pl.LazyFrame(
-            {
-                "img": [encode_png(arr1), encode_png(arr2)],
-                "h": [50, 30],
-                "w": [60, 40],
-            }
+        lf = tall(
+            pl.LazyFrame(
+                {
+                    "img": [encode_png(arr1), encode_png(arr2)],
+                    "h": [50, 30],
+                    "w": [60, 40],
+                }
+            )
         )
 
         pipe = (
@@ -1587,11 +1590,13 @@ class TestDynamicParameterCorrectness:
         # Image with uniform gray of 128
         arr = _make_solid(10, 10, (128, 128, 128))
         png = encode_png(arr)
-        lf = pl.LazyFrame(
-            {
-                "img": [png, png],
-                "thresh": [100, 200],  # Below and above 128
-            }
+        lf = tall(
+            pl.LazyFrame(
+                {
+                    "img": [png, png],
+                    "thresh": [100, 200],  # Below and above 128
+                }
+            )
         )
 
         pipe = Pipeline().source("image_bytes").grayscale().threshold(pl.col("thresh"))

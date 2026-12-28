@@ -15,6 +15,7 @@ import polars as pl
 import pytest
 
 from polars_cv import Pipeline, numpy_from_column
+from tests._rows import tall
 
 from .conftest import plugin_required
 
@@ -84,9 +85,9 @@ def test_a_resized_crop_matches_resizing_the_window() -> None:
 
 
 def test_one_bbox_per_row_and_a_null_row() -> None:
-    df = pl.DataFrame({"img": [PNG, PNG], "b": [_box(1, 1, 4, 4), None]})
+    df = tall(pl.DataFrame({"img": [PNG, PNG], "b": [_box(1, 1, 4, 4), None]}))
     stacks = _crops(df, "b", height=2, width=2)
-    assert [s.shape for s in stacks] == [(1, 2, 2, 3), (0, 2, 2, 3)]
+    assert [s.shape for s in stacks[:2]] == [(1, 2, 2, 3), (0, 2, 2, 3)]
 
 
 def test_a_contour_is_cropped_by_its_bounding_box() -> None:
@@ -141,9 +142,11 @@ def test_the_planned_schema_is_what_runs_and_explodes_to_one_row_per_crop() -> N
 
 
 def test_per_row_sizes() -> None:
-    df = pl.DataFrame({"img": [PNG, PNG], "b": [[_box(0, 0, 9, 9)]] * 2, "s": [2, 5]})
+    df = tall(
+        pl.DataFrame({"img": [PNG, PNG], "b": [[_box(0, 0, 9, 9)]] * 2, "s": [2, 5]})
+    )
     stacks = _crops(df, "b", height=pl.col("s"), width=pl.col("s"))
-    assert [s.shape for s in stacks] == [(1, 2, 2, 3), (1, 5, 5, 3)]
+    assert [s.shape for s in stacks[:2]] == [(1, 2, 2, 3), (1, 5, 5, 3)]
 
 
 def test_a_region_outside_the_image_is_the_rows_error() -> None:

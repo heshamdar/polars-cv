@@ -129,21 +129,31 @@ def _flat_list(value: Any) -> list[float]:
 
 def _refusal(error: Exception) -> str:
     """A refusal in the step's own words: without the pipeline's wrapping
-    (``Pipeline execution failed (...):``, ``Op resolution error:``), the
-    accessor's `` (row n)`` and polars' expression trace."""
+    (``Pipeline execution failed (...):``, ``Op resolution error:``) and polars'
+    expression trace."""
     message = str(error).split("\n\nThis error occurred")[0]
     message = message.replace("the plugin failed with message: ", "")
     message = re.sub(r"Pipeline execution failed \(.*?\): ", "", message)
     message = message.replace("Op resolution error: ", "")
-    message = re.sub(r" \(row \d+\)$", "", message)
     return f"{type(error).__name__}: {message}"
 
 
-def _outcome(run) -> tuple[str, Any]:
-    try:
-        return "rows", run().to_series().to_list()
-    except (pl.exceptions.ComputeError, pl.exceptions.SchemaError) as e:
-        return "refused", _refusal(e)
+def _outcome(lf: pl.LazyFrame, expr: pl.Expr) -> tuple[str, Any]:
+    """The rows; if the query is refused, what each row is refused for on its
+    own: of several such rows, streaming reports any one."""
+
+    def run(frame: pl.LazyFrame) -> tuple[str, Any]:
+        try:
+            return "rows", frame.select(expr).collect().to_series().to_list()
+        except (pl.exceptions.ComputeError, pl.exceptions.SchemaError) as e:
+            return "refused", _refusal(e)
+
+    outcome = run(lf)
+    if outcome[0] == "refused":
+        rows = range(lf.select(pl.len()).collect().item())
+        alone = [run(lf.slice(i, 1)) for i in rows]
+        outcome = ("refused", [why if o == "refused" else None for o, why in alone])
+    return outcome
 
 
 @property_lanes(weight=3, rows=_contour_rows(), data=st.data())
@@ -158,11 +168,11 @@ def test_an_accessor_answers_as_its_pipeline_op(rows, data) -> None:
         )
     )
     on_error = data.draw(st.sampled_from(["raise", "null"]), label="on_error")
-    frame = pl.DataFrame({"c": rows}, schema={"c": CONTOUR_SET_SCHEMA})
+    frame = pl.LazyFrame({"c": rows}, schema={"c": CONTOUR_SET_SCHEMA})
     pipe = getattr(Pipeline().source("contour").on_error(on_error), method)(**params)
-    by_pipeline = _outcome(lambda: frame.select(pl.col("c").cv.pipe(pipe).sink()))
+    by_pipeline = _outcome(frame, pl.col("c").cv.pipe(pipe).sink())
     namespace = pl.col("c").contour.on_error(on_error)
-    by_accessor = _outcome(lambda: frame.select(getattr(namespace, accessor)(**params)))
+    by_accessor = _outcome(frame, getattr(namespace, accessor)(**params))
     event(f"{method}: {by_pipeline[0]}")
     if by_pipeline[0] == "rows" and by_accessor[0] == "rows":
         vector = method in OPS and OPS[method].domain_out == "vector"

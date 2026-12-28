@@ -13,7 +13,7 @@ import polars as pl
 import pytest
 
 from polars_cv.geometry import CONTOUR_SCHEMA, POINT_SCHEMA
-from tests._rows import assert_names_row
+from tests._rows import assert_names_row, tall
 from tests.conftest import plugin_required
 
 if TYPE_CHECKING:
@@ -593,16 +593,18 @@ class TestContourContainsPoint:
 
     def test_multiple_points(self, square_contour: dict) -> None:
         """Test multiple points at once."""
-        lf = pl.LazyFrame(
-            {
-                "contour": [square_contour, square_contour, square_contour],
-                "point": [
-                    {"x": 50.0, "y": 50.0},  # Inside
-                    {"x": 150.0, "y": 50.0},  # Outside
-                    {"x": 0.0, "y": 0.0},  # On boundary (corner)
-                ],
-            },
-            schema={"contour": CONTOUR_SCHEMA, "point": POINT_SCHEMA},
+        lf = tall(
+            pl.LazyFrame(
+                {
+                    "contour": [square_contour, square_contour, square_contour],
+                    "point": [
+                        {"x": 50.0, "y": 50.0},  # Inside
+                        {"x": 150.0, "y": 50.0},  # Outside
+                        {"x": 0.0, "y": 0.0},  # On boundary (corner)
+                    ],
+                },
+                schema={"contour": CONTOUR_SCHEMA, "point": POINT_SCHEMA},
+            )
         )
         result = lf.with_columns(
             contains=pl.col("contour").contour.contains_point(pl.col("point"))

@@ -15,6 +15,7 @@ import polars as pl
 import pytest
 
 from polars_cv import Pipeline, numpy_from_column
+from tests._rows import tall
 from tests.conftest import make_image_png, plugin_required
 
 
@@ -64,16 +65,24 @@ class TestShapesMustMatch:
         np.testing.assert_array_equal(out, a * 3)
 
     def test_a_per_row_mismatch_fails_only_its_row(self) -> None:
-        lf = pl.LazyFrame(
-            {
-                "a": [make_image_png(4, 5, 3, seed=1), make_image_png(4, 5, 3, seed=2)],
-                "b": [make_image_png(4, 5, 3, seed=3), make_image_png(6, 5, 3, seed=4)],
-            }
+        lf = tall(
+            pl.LazyFrame(
+                {
+                    "a": [
+                        make_image_png(4, 5, 3, seed=1),
+                        make_image_png(4, 5, 3, seed=2),
+                    ],
+                    "b": [
+                        make_image_png(4, 5, 3, seed=3),
+                        make_image_png(6, 5, 3, seed=4),
+                    ],
+                }
+            )
         )
         a = pl.col("a").cv.pipe(Pipeline().source("image_bytes").on_error("null"))
         b = pl.col("b").cv.pipe(Pipeline().source("image_bytes"))
         out = lf.select(a.add(b).sink("tensor")).collect().to_series()
-        assert out.is_null().to_list() == [False, True]
+        assert out.head(2).is_null().to_list() == [False, True]
         with pytest.raises(Exception, match=r"same shape"):
             plain = pl.col("a").cv.pipe(Pipeline().source("image_bytes"))
             lf.select(plain.add(b).sink("tensor")).collect()

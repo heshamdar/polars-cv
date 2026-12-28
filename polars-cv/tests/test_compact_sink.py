@@ -19,6 +19,7 @@ import pytest
 from polars_cv import Pipeline, numpy_from_column
 from polars_cv._lib import binary_rows
 
+from ._eager import eager_call
 from .conftest import plugin_required
 
 pytestmark = plugin_required
@@ -63,9 +64,12 @@ def _fields(column: pl.Series) -> pl.DataFrame:
 def _sink(
     frame: pl.DataFrame, pipe: Pipeline, sink: str, **kwargs: object
 ) -> pl.Series:
-    return frame.select(
-        out=pl.col("raw").cv.pipe(pipe).sink(sink, **kwargs)
-    ).to_series()
+    return (
+        frame.lazy()
+        .select(out=pl.col("raw").cv.pipe(pipe).sink(sink, **kwargs))
+        .collect()
+        .to_series()
+    )
 
 
 def _assert_compact(column: pl.Series, label: str) -> None:
@@ -104,7 +108,12 @@ def test_compact_rows_hold_exactly_their_elements(layout: str, sink: str) -> Non
 
 
 def test_compact_blob_rows_drop_the_header() -> None:
-    blobs = _raw_frame().select(raw=pl.col("raw").cv.pipe(RAW).sink("blob"))
+    blobs = (
+        _raw_frame()
+        .lazy()
+        .select(raw=pl.col("raw").cv.pipe(RAW).sink("blob"))
+        .collect()
+    )
     pipe = Pipeline().source("blob")
     _assert_compact(_sink(blobs, pipe, "tensor", compact=True), "blob")
 
@@ -128,7 +137,11 @@ def test_compact_rows_that_already_are_stay_in_place(layout: str) -> None:
     inputs = [
         (addr, addr + n) for _, addr, n in filter(None, binary_rows(frame["raw"]))
     ]
-    out = _fields(_sink(frame, LAYOUTS[layout], "tensor", compact=True))["data"]
+    compact = pl.col("raw").cv.pipe(LAYOUTS[layout]).sink("tensor", compact=True)
+    with eager_call(
+        "streaming cuts so few rows into batches of one, which polars copies"
+    ):
+        out = _fields(frame.select(compact).to_series())["data"]
     for i, row in enumerate(binary_rows(out)):
         if row is None:
             continue

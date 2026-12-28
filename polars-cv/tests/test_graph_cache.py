@@ -19,6 +19,7 @@ import polars as pl
 import pytest
 
 from polars_cv import Pipeline, numpy_from_struct
+from tests._rows import tall
 from tests.conftest import plugin_required
 
 
@@ -54,13 +55,13 @@ class TestCacheHeterogeneousData:
 
     def test_same_pipeline_different_dataframes(self) -> None:
         pipe = Pipeline().source("image_bytes").grayscale()
-        df_small = pl.LazyFrame({"img": [_png(8, 8)]})
-        df_large = pl.LazyFrame({"img": [_png(32, 16)]})
+        lf_small = pl.LazyFrame({"img": [_png(8, 8)]})
+        lf_large = pl.LazyFrame({"img": [_png(32, 16)]})
 
-        out_small = df_small.with_columns(
+        out_small = lf_small.with_columns(
             out=pl.col("img").cv.pipe(pipe).sink("tensor")
         ).collect()
-        out_large = df_large.with_columns(
+        out_large = lf_large.with_columns(
             out=pl.col("img").cv.pipe(pipe).sink("tensor")
         ).collect()
 
@@ -84,8 +85,8 @@ class TestCacheHeterogeneousData:
         out8 = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         assert numpy_from_struct(out8["out"][0]).dtype == np.uint8
 
-        df16 = pl.LazyFrame({"img": [_png_u16(4, 4)]})
-        out16 = df16.with_columns(
+        lf16 = pl.LazyFrame({"img": [_png_u16(4, 4)]})
+        out16 = lf16.with_columns(
             out=pl.col("img").cv.pipe(pipe).sink("tensor")
         ).collect()
         assert numpy_from_struct(out16["out"][0]).dtype == np.uint16
@@ -127,14 +128,14 @@ class TestCacheNullSafety:
         # An all-null batch first must not poison the cached graph for a
         # following all-valid batch (and vice versa).
         pipe = Pipeline().source("image_bytes").grayscale()
-        df_null = pl.LazyFrame({"img": [None, None]}, schema={"img": pl.Binary})
-        out_null = df_null.with_columns(
+        lf_null = pl.LazyFrame({"img": [None, None]}, schema={"img": pl.Binary})
+        out_null = lf_null.with_columns(
             out=pl.col("img").cv.pipe(pipe).sink("tensor")
         ).collect()
         assert out_null["out"].ext.storage().struct.field("data").null_count() == 2
 
-        df_ok = pl.LazyFrame({"img": [_png(4, 4)]})
-        out_ok = df_ok.with_columns(
+        lf_ok = pl.LazyFrame({"img": [_png(4, 4)]})
+        out_ok = lf_ok.with_columns(
             out=pl.col("img").cv.pipe(pipe).sink("tensor")
         ).collect()
         assert out_ok["out"].ext.storage().struct.field("data").null_count() == 0
@@ -150,12 +151,14 @@ class TestCacheDynamicParams:
             .source("image_bytes")
             .resize(height=pl.col("h"), width=pl.col("w"))
         )
-        lf = pl.LazyFrame(
-            {
-                "img": [_png(16, 16), _png(16, 16), _png(16, 16)],
-                "h": [4, 8, 2],
-                "w": [6, 3, 9],
-            }
+        lf = tall(
+            pl.LazyFrame(
+                {
+                    "img": [_png(16, 16), _png(16, 16), _png(16, 16)],
+                    "h": [4, 8, 2],
+                    "w": [6, 3, 9],
+                }
+            )
         )
         out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
         assert _shape_of(out["out"][0]) == [4, 6, 3]
@@ -314,9 +317,9 @@ class TestGraphVersionField:
             args=[pl.col("img")],
             kwargs={"graph_json": json.dumps(spec)},
         )
-        df = pl.DataFrame({"img": [_png(4, 4)]})
+        lf = pl.LazyFrame({"img": [_png(4, 4)]})
         with pytest.raises(pl.exceptions.ComputeError, match="version"):
-            df.with_columns(out=expr)
+            lf.with_columns(out=expr).collect()
 
 
 @plugin_required
@@ -340,8 +343,8 @@ class TestGraphStructureValidation:
             args=[pl.col("img")],
             kwargs={"graph_json": json.dumps(spec)},
         )
-        df = pl.DataFrame({"img": [_png(4, 4)]})
-        return df.with_columns(out=expr)
+        lf = pl.LazyFrame({"img": [_png(4, 4)]})
+        return lf.with_columns(out=expr).collect()
 
     def test_output_referencing_unknown_node_errors(self) -> None:
         # Previously this silently produced an all-null output column.

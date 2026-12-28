@@ -20,6 +20,7 @@ import polars as pl
 import pytest
 
 from polars_cv import Pipeline, numpy_from_struct
+from tests._rows import tall
 from tests.conftest import plugin_required
 
 if TYPE_CHECKING:
@@ -334,11 +335,13 @@ class TestMultiUpstreamWorkflows:
             ),
         ]
 
-        lf = pl.LazyFrame(
-            {
-                "img1": [r[0] for r in rows],
-                "img2": [r[1] for r in rows],
-            }
+        lf = tall(
+            pl.LazyFrame(
+                {
+                    "img1": [r[0] for r in rows],
+                    "img2": [r[1] for r in rows],
+                }
+            )
         )
 
         pipe = Pipeline().source("image_bytes")

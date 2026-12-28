@@ -2,9 +2,10 @@
 
 A call splits its rows into ranges that run on the plugin's thread pool.
 These pin what that must not change, on a frame large enough to be
-split and held in a single chunk (the in-memory engine hands such a frame to
-the plugin in one call): row order, which error ``on_error="raise"`` reports,
-and which rows the null policies null.
+split: row order, which error ``on_error="raise"`` reports, and which rows the
+null policies null. They are about one call, so they query eagerly
+(:func:`_one_call`): the streaming engine makes a call of every morsel, and of
+two failing morsels it reports whichever fails first.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import pytest
 from polars_cv import Pipeline, numpy_from_struct
 
 from ._damaged_files import exr
+from ._eager import eager_call
 from .conftest import make_test_png, plugin_required
 
 N = 300
@@ -30,10 +32,12 @@ BAD_EARLY, BAD_LATE = 120, 250
 def _blobs() -> list[bytes]:
     """N distinct f32 blobs, via the plugin's own blob sink."""
     arrays = [np.full((3, 2), i, dtype=np.float32) for i in range(N)]
-    df = pl.DataFrame({"a": pl.Series("a", np.stack(arrays))})
-    return df.select(b=pl.col("a").cv.pipe(Pipeline().source("array")).sink("blob"))[
-        "b"
-    ].to_list()
+    lf = pl.LazyFrame({"a": pl.Series("a", np.stack(arrays))})
+    return (
+        lf.select(b=pl.col("a").cv.pipe(Pipeline().source("array")).sink("blob"))
+        .collect()["b"]
+        .to_list()
+    )
 
 
 def _frame(*, corrupt: bool) -> pl.DataFrame:
@@ -47,6 +51,12 @@ def _frame(*, corrupt: bool) -> pl.DataFrame:
     return df
 
 
+def _one_call(frame: pl.DataFrame, expr: pl.Expr) -> pl.DataFrame:
+    """*expr* over *frame* in one plugin call."""
+    with eager_call("the in-memory engine gives the plugin a whole chunk at once"):
+        return frame.select(expr)
+
+
 def _sums(series: pl.Series) -> list[float | None]:
     return [
         None if row is None else float(np.sum(numpy_from_struct(row)))
@@ -58,13 +68,15 @@ def _sums(series: pl.Series) -> list[float | None]:
 class TestParallelRows:
     def test_rows_come_back_in_order(self) -> None:
         pipe = Pipeline().source("blob", dtype="f32").scale(2.0)
-        out = _frame(corrupt=False).select(o=pl.col("b").cv.pipe(pipe).sink("tensor"))
+        out = _one_call(
+            _frame(corrupt=False), pl.col("b").cv.pipe(pipe).sink("tensor").alias("o")
+        )
         assert _sums(out["o"]) == [12.0 * i for i in range(N)]
 
     def test_raise_reports_the_earliest_failing_row(self) -> None:
         pipe = Pipeline().source("blob", dtype="f32").scale(2.0)
         with pytest.raises(pl.exceptions.ComputeError) as excinfo:
-            _frame(corrupt=True).select(o=pl.col("b").cv.pipe(pipe).sink("tensor"))
+            _one_call(_frame(corrupt=True), pl.col("b").cv.pipe(pipe).sink("tensor"))
         message = str(excinfo.value)
         assert "magic" in message
         assert "too short" not in message
@@ -76,7 +88,9 @@ class TestParallelRows:
             .scale(2.0)
             .on_error("null_with_message")
         )
-        out = _frame(corrupt=True).select(o=pl.col("b").cv.pipe(pipe).sink("tensor"))
+        out = _one_call(
+            _frame(corrupt=True), pl.col("b").cv.pipe(pipe).sink("tensor").alias("o")
+        )
         rows = out.unnest("o")
         expected = [None if i in (BAD_EARLY, BAD_LATE) else 12.0 * i for i in range(N)]
         assert _sums(rows["_output"]) == expected
@@ -108,7 +122,7 @@ class TestParallelRows:
         pipe = Pipeline().source("image_bytes").resize(height=64, width=64).blur(1.5)
         expr = pl.col("image").cv.pipe(pipe).sink("tensor").alias("o")
         streamed = df.lazy().select(expr).collect(engine="streaming")
-        eager = df.select(expr)
+        eager = _one_call(df, expr)
         assert lib._last_split_workers() > 1
         assert eager.equals(streamed)
 
@@ -136,13 +150,13 @@ class TestRowParallelismSwitch:
         df = pl.DataFrame({"image": images})
         pipe = Pipeline().source("image_bytes").resize(height=64, width=64).blur(1.5)
         expr = pl.col("image").cv.pipe(pipe).sink("tensor").alias("o")
-        split = df.select(expr)
+        split = _one_call(df, expr)
         assert lib._last_split_workers() > 1
         previous = polars_cv.set_row_parallelism(False)
         try:
             assert previous is True
             assert polars_cv.row_parallelism() is False
-            alone = df.select(expr)
+            alone = _one_call(df, expr)
             assert lib._last_split_workers() == 1
         finally:
             assert polars_cv.set_row_parallelism(previous) is False
@@ -163,6 +177,7 @@ warnings.filterwarnings("ignore")
 import numpy as np, polars as pl
 from polars_cv import Pipeline
 noise = np.random.default_rng(0).integers(0, 256, (20, 600, 600), np.uint8)
+# eager: polars' own streaming engine hangs in a forked child, plugin or not
 df = pl.DataFrame({"a": pl.Series("a", noise)})
 means = pl.col("a").cv.pipe(Pipeline().source("array").blur(sigma=3.0).reduce("mean")).sink()
 want = df.select(means)

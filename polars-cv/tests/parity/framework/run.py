@@ -2,9 +2,9 @@
 
 A *case* is some input images (one per row, ``None`` for a null row) and a
 sequence of :class:`Step` s. How it is executed is an :class:`Axes` value:
-which source carries the images, which sink reads the result back, eager or
-lazy, which streaming engine, whether parameters are literals or expressions,
-how the pipeline is composed, and whether the optimizer runs.
+which source carries the images, which sink reads the result back, which
+engine runs it (or the eager API), whether parameters are literals or
+expressions, how the pipeline is composed, and whether the optimizer runs.
 
 The invariance suite asserts the result does not depend on the axes. The
 reference suite executes along the default axes and compares against NumPy,
@@ -15,6 +15,7 @@ exercised by one and silently skipped by the other.
 from __future__ import annotations
 
 import inspect
+import os
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
 
@@ -23,6 +24,7 @@ import polars as pl
 
 from polars_cv import OptFlags, Pipeline
 from polars_cv._optimize import PASS_NAMES
+from tests._eager import eager_call
 from tests._expr_param_cases import expression_eligible_parameters
 from tests._plan_view import planned
 from tests.parity.framework.io import (
@@ -132,9 +134,13 @@ def _sequence_depth(annotation: str) -> int:
 # Axes
 # ---------------------------------------------------------------------------
 
-#: ``eager`` is ``DataFrame.select`` under the lane's engine affinity (see
-#: :func:`_collect`); the others are ``LazyFrame.collect(engine=...)``.
-ENGINES = ("eager", "in-memory", "streaming")
+#: ``eager`` is ``DataFrame.select``, which polars runs in memory in every lane;
+#: the others are ``LazyFrame.collect(engine=...)``.
+ENGINES = ("streaming", "in-memory", "eager")
+
+#: What a case runs on unless its axes say otherwise: the lane's engine, as a
+#: bare ``collect()`` would (``conftest.py`` sets it).
+LANE_ENGINE = os.environ.get("POLARS_ENGINE_AFFINITY", "streaming")
 
 #: How a parameter reaches the op.
 #:
@@ -198,7 +204,7 @@ class Axes:
 
     source: str = "array"
     sink: str = "tensor"
-    engine: str = "eager"
+    engine: str = LANE_ENGINE
     params: str = "literal"
     composition: str = "chain"
     optimize: str = "all"
@@ -454,16 +460,11 @@ def execute(
 def _collect(
     frame: pl.DataFrame, query: pl.LazyFrame, expr: pl.Expr, engine: str
 ) -> pl.DataFrame:
-    """Run *expr* on *engine*.
-
-    ``eager`` is the DataFrame API under the lane's engine affinity: the
-    streaming lane runs it streaming and the in-memory lane in memory, so
-    between the two lanes it covers both. It is not pinned to in-memory: a
-    pin would run it in memory in both lanes (``tests/test_engine_pin_guard.py``).
-    """
-    if engine != "eager":
-        return query.collect(engine=engine)
-    return frame.select(out=expr)
+    """Run *expr* over *frame*, or the *query* that does, on *engine*."""
+    if engine == "eager":
+        with eager_call("the eager API is one of the engines compared"):
+            return frame.select(out=expr)
+    return query.collect(engine=engine)
 
 
 def _alias(k: int) -> str:
@@ -584,7 +585,7 @@ class BinaryCase:
 
 
 def execute_binary(
-    case: BinaryCase, *, engine: str = "eager", optimize: str = "all"
+    case: BinaryCase, *, engine: str = LANE_ENGINE, optimize: str = "all"
 ) -> Result:
     """Execute a :class:`BinaryCase` (``array`` source, ``numpy`` sink)."""
     source = SOURCES["array"]

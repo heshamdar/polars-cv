@@ -30,16 +30,42 @@ uv run pytest tests/reference/ -v                   # reference tests
 python scripts/test_multiple_python.py --all        # multi-Python (3.11-3.13)
 ```
 
-### Engines: never pin in-memory
+### Engines: query lazily, never pin in-memory
 
 The suite runs under the lane's engine: streaming by default (`conftest.py`),
-in-memory in `verify.sh`'s second lane. **A test never switches to the
-in-memory engine on its own** — that runs it in memory in both lanes and hides
-exactly the failures only streaming shows (a `(row n)` that was a batch's index
-shipped that way). Run both engines explicitly when comparing them; otherwise
-call `.collect()` and let the lane decide. An assertion about a row number uses
-`tests/_rows.py::assert_names_row`, which holds on every engine.
-`test_engine_pin_guard.py` rejects a pin.
+in-memory in `verify.sh`'s second lane. A test that runs in memory in *both*
+lanes hides exactly the failures only streaming shows (a `(row n)` that was a
+batch's index shipped that way). There are two ways to do that, and both are
+refused:
+
+- **An eager query of the plugin.** The lane's engine is the default of lazy
+  queries alone; Polars runs an eager `DataFrame.select` in memory whatever it
+  is. Write `lf.select(...).collect()`. A test that is about eager calls, or
+  about one plugin call that holds many rows (a chunk is one call in memory),
+  says so, and `tests/_eager.py` lets it through:
+
+  ```python
+  with eager_call("the in-memory engine gives the plugin every row at once"):
+      out = df.select(expr)
+  ```
+
+  `test_eager_guard.py` reads what does not run there: guides, docstrings,
+  scripts, tests no lane runs, and programs for a child process, where
+  `# eager: <why>` marks a wanted one.
+- **A pin.** Run both engines explicitly when comparing them; otherwise call
+  `.collect()` and let the lane decide. `test_engine_pin_guard.py` rejects a
+  pin.
+
+Streaming cuts a frame of *n* rows into calls of about *n* / threads rows, so a
+small frame reaches the plugin one row at a time there, and what goes wrong
+between the rows of a call (a parameter read from its first row, say) shows in
+the in-memory lane alone. A test of how rows differ within a call wraps its
+frame in `tests/_rows.py::tall`, which repeats it until every call holds several
+of its rows, and looks at the first ones.
+
+An assertion about a row number uses `tests/_rows.py::assert_names_row`, which
+holds on every engine. Of several failing rows streaming may report any one, so
+a test of which error is reported has one failing row, or is about one call.
 
 The compiled plugin (`.so`/`.pyd`) must exist at `python/polars_cv/_lib.abi3.so`:
 build it with `maturin develop` (debug).
@@ -262,7 +288,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Callable
 import polars as pl
 import pytest
-from polars_cv import Pipeline
+from polars_cv import NdArrayType, Pipeline
 from tests.conftest import plugin_required
 
 if TYPE_CHECKING:
@@ -275,11 +301,12 @@ class TestMyFeature:
 
     def test_end_to_end(self, create_test_png: Callable) -> None:
         """Verify end-to-end execution."""
-        png_bytes = create_test_png(100, 100)
-        df = pl.DataFrame({"image": [png_bytes]})
+        lf = pl.LazyFrame({"image": [create_test_png(100, 100)]})
         pipe = Pipeline().source("image_bytes").my_op(param=42)
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
-        assert result["output"].dtype == pl.Struct(...)
+        result = lf.select(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
+        assert result["output"].dtype == NdArrayType()
 ```
 
 ### Shared Fixtures Are Mandatory

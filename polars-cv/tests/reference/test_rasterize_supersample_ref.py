@@ -22,6 +22,7 @@ from matplotlib.path import Path
 
 from polars_cv import Pipeline, numpy_from_column
 from polars_cv.geometry.schemas import CONTOUR_SET_SCHEMA
+from tests._rows import tall
 from tests.conftest import plugin_required
 
 pytestmark = plugin_required
@@ -178,19 +179,16 @@ def test_a_sample_count_no_row_can_use_is_refused(n: int) -> None:
 )
 def test_a_per_row_sample_count() -> None:
     rect = _contour([(0.5, 0.0), (2.0, 0.0), (2.0, 1.0), (0.5, 1.0)])
-    lf = pl.LazyFrame(
-        {"c": [[rect], [rect]], "n": [1, 2]},
-        schema={"c": CONTOUR_SET_SCHEMA, "n": pl.UInt32},
+    lf = tall(
+        pl.LazyFrame(
+            {"c": [[rect], [rect]], "n": [1, 2]},
+            schema={"c": CONTOUR_SET_SCHEMA, "n": pl.UInt32},
+        )
     )
     pipe = (
         Pipeline()
         .source("contour")
         .rasterize(width=2, height=1, supersample=pl.col("n"))
     )
-    out = (
-        lf.select(pl.col("c").cv.pipe(pipe).sink("list"))
-        .collect()
-        .to_series()
-        .to_list()
-    )
-    assert out == [[[[255], [255]]], [[[128], [255]]]]
+    out = lf.select(pl.col("c").cv.pipe(pipe).sink("list")).collect().to_series()
+    assert out.head(2).to_list() == [[[[255], [255]]], [[[128], [255]]]]

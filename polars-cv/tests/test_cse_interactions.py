@@ -25,6 +25,7 @@ from hypothesis import example
 from hypothesis import strategies as st
 
 from polars_cv import LazyPipelineExpr, OptFlags, Pipeline, numpy_from_struct
+from tests._rows import tall
 from tests.conftest import plugin_required
 from tests.parity.framework.budget import property_lanes
 
@@ -152,7 +153,14 @@ class TestWithPerRowParameters:
         a = img.pipe(base.invert()).alias("a")
         b = img.pipe(base.flip_h()).alias("b")
         fmt = {"a": "tensor", "b": "tensor"}
-        out = df.lazy().select(o=a.merge_pipe(b).sink(fmt)).collect().unnest("o")
+        out = (
+            tall(df)
+            .lazy()
+            .select(o=a.merge_pipe(b).sink(fmt))
+            .collect()
+            .unnest("o")
+            .head(3)
+        )
         assert out["a"].is_null().to_list() == [False, True, False]
         assert out["b"].is_null().to_list() == [False, True, False]
         _assert_same_outputs(df, a.merge_pipe(b), fmt)
@@ -166,7 +174,7 @@ class TestWithPerRowParameters:
         b = img.pipe(U8.grayscale().invert())
         fmt = {"a": "tensor", "b": "tensor"}
         expr = a.alias("a").merge_pipe(b.alias("b"))
-        out = df.lazy().select(o=expr.sink(fmt)).collect().unnest("o")
+        out = tall(df).lazy().select(o=expr.sink(fmt)).collect().unnest("o").head(3)
         assert out["a"].is_null().to_list() == [False, True, False]
         assert out["b"].is_null().to_list() == [False, False, False]
         _assert_same_outputs(df, expr, fmt)
@@ -340,12 +348,11 @@ class TestDeterminism:
 def test_streaming_matches_in_memory(df: pl.DataFrame) -> None:
     expr, fmt = _branching()
     big = pl.concat([df] * 40)
-    eager = big.lazy().select(o=expr.sink(fmt)).collect().unnest("o")
-    streamed = (
-        big.lazy().select(o=expr.sink(fmt)).unnest("o").collect(engine="streaming")
-    )
+    query = big.lazy().select(o=expr.sink(fmt)).unnest("o")
+    streamed = query.collect(engine="streaming")
+    in_memory = query.collect(engine="in-memory")
     for alias in fmt:
-        assert streamed[alias].to_list() == eager[alias].to_list(), alias
+        assert streamed[alias].to_list() == in_memory[alias].to_list(), alias
 
 
 # ---------------------------------------------------------------------------
@@ -657,7 +664,14 @@ class TestExpressionArguments:
         a = _resized(pl.col("w")).alias("a")
         b = _resized(pl.col("w") + 1).alias("b")
         fmt = {"a": "tensor", "b": "tensor"}
-        out = df.lazy().select(o=a.merge_pipe(b).sink(fmt)).collect().unnest("o")
+        out = (
+            tall(df)
+            .lazy()
+            .select(o=a.merge_pipe(b).sink(fmt))
+            .collect()
+            .unnest("o")
+            .head(3)
+        )
         widths = [
             (numpy_from_struct(x).shape[1], numpy_from_struct(y).shape[1])
             for x, y in zip(out["a"], out["b"], strict=True)

@@ -60,10 +60,12 @@ class TestHttpSources:
 
     def test_http_url_basic(self, placeholder_url: str) -> None:
         """Basic HTTP URL should load and decode as image."""
-        df = pl.DataFrame({"url": [placeholder_url]})
+        lf = pl.LazyFrame({"url": [placeholder_url]})
 
         pipe = Pipeline().source("file_path", allowed_roots=ALLOWED_ROOTS)
-        result = df.with_columns(out=pl.col("url").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            out=pl.col("url").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         # Should produce a valid image array
         arr = numpy_from_struct(result["out"][0])
@@ -73,10 +75,12 @@ class TestHttpSources:
 
     def test_https_url(self, placeholder_url: str) -> None:
         """HTTPS URL should work (most common case)."""
-        df = pl.DataFrame({"url": [placeholder_url]})
+        lf = pl.LazyFrame({"url": [placeholder_url]})
 
         pipe = Pipeline().source("file_path", allowed_roots=ALLOWED_ROOTS).grayscale()
-        result = df.with_columns(out=pl.col("url").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            out=pl.col("url").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         # Should produce grayscale output
         arr = numpy_from_struct(result["out"][0])
@@ -84,7 +88,7 @@ class TestHttpSources:
 
     def test_http_url_pipeline_operations(self, placeholder_url: str) -> None:
         """HTTP URL source should work with pipeline operations."""
-        df = pl.DataFrame({"url": [placeholder_url]})
+        lf = pl.LazyFrame({"url": [placeholder_url]})
 
         pipe = (
             Pipeline()
@@ -92,7 +96,7 @@ class TestHttpSources:
             .resize(width=5, height=5)
             .grayscale()
         )
-        result = df.with_columns(out=pl.col("url").cv.pipe(pipe).sink("png"))
+        result = lf.with_columns(out=pl.col("url").cv.pipe(pipe).sink("png")).collect()
 
         # Should produce PNG bytes
         assert result["out"].dtype == pl.Binary
@@ -104,10 +108,12 @@ class TestHttpSources:
     def test_http_url_multiple_rows(self, placeholder_url: str) -> None:
         """Multiple HTTP URLs should process correctly."""
         # Use same URL twice to test batch processing
-        df = pl.DataFrame({"url": [placeholder_url, placeholder_url]})
+        lf = pl.LazyFrame({"url": [placeholder_url, placeholder_url]})
 
         pipe = Pipeline().source("file_path", allowed_roots=ALLOWED_ROOTS)
-        result = df.with_columns(out=pl.col("url").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            out=pl.col("url").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         assert len(result) == 2
         arr1 = numpy_from_struct(result["out"][0])
@@ -116,10 +122,10 @@ class TestHttpSources:
 
     def test_http_url_with_null(self, placeholder_url: str) -> None:
         """DataFrame with null URL should handle gracefully."""
-        df = pl.DataFrame({"url": [placeholder_url, None]})
+        lf = pl.LazyFrame({"url": [placeholder_url, None]})
 
         pipe = Pipeline().source("file_path", allowed_roots=ALLOWED_ROOTS)
-        result = df.with_columns(out=pl.col("url").cv.pipe(pipe).sink("png"))
+        result = lf.with_columns(out=pl.col("url").cv.pipe(pipe).sink("png")).collect()
 
         # First row should have data
         assert result["out"][0] is not None
@@ -139,23 +145,23 @@ class TestHttpErrorHandling:
 
     def test_invalid_url_format(self) -> None:
         """Invalid URL should produce an error (not crash)."""
-        df = pl.DataFrame({"url": ["http://not-a-valid-url-12345.invalid/image.png"]})
+        lf = pl.LazyFrame({"url": ["http://not-a-valid-url-12345.invalid/image.png"]})
 
         pipe = Pipeline().source("file_path", allowed_roots=ALLOWED_ROOTS)
 
         # Should raise an error during execution, not crash
         with pytest.raises(pl.exceptions.ComputeError, match="HTTP request failed"):
-            df.with_columns(out=pl.col("url").cv.pipe(pipe).sink("png"))
+            lf.with_columns(out=pl.col("url").cv.pipe(pipe).sink("png")).collect()
 
     def test_404_url(self) -> None:
         """404 URL should produce a meaningful error."""
-        df = pl.DataFrame({"url": ["https://httpbin.org/status/404"]})
+        lf = pl.LazyFrame({"url": ["https://httpbin.org/status/404"]})
 
         pipe = Pipeline().source("file_path", allowed_roots=ALLOWED_ROOTS)
 
         # Should raise an error with meaningful message
         with pytest.raises(pl.exceptions.ComputeError) as exc_info:
-            df.with_columns(out=pl.col("url").cv.pipe(pipe).sink("png"))
+            lf.with_columns(out=pl.col("url").cv.pipe(pipe).sink("png")).collect()
 
         # Error message should mention HTTP status or the URL
         error_msg = str(exc_info.value).lower()

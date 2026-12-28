@@ -515,9 +515,9 @@ class TestAlphaEncoding:
         assert isinstance(tiff_bytes, bytes)
         assert len(tiff_bytes) > 0
 
-        df2 = pl.LazyFrame({"image": [tiff_bytes]})
+        lf2 = pl.LazyFrame({"image": [tiff_bytes]})
         pipe2 = Pipeline().source("image_bytes")
-        result2 = df2.with_columns(
+        result2 = lf2.with_columns(
             output=pl.col("image").cv.pipe(pipe2).sink("tensor")
         ).collect()
         arr = numpy_from_struct(result2["output"][0])

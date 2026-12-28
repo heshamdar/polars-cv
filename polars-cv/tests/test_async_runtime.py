@@ -97,9 +97,9 @@ port = server.server_address[1]
 pl.read_csv(f"http://127.0.0.1:{port}/warm.csv", has_header=False)
 
 before = tokio_threads()
-http_read = pl.DataFrame({"p": [f"http://127.0.0.1:{port}/a.bin"]}).select(
+http_read = pl.LazyFrame({"p": [f"http://127.0.0.1:{port}/a.bin"]}).select(
     pl.col("p").cv.read_bytes(allowed_roots=["*"])
-)["p"][0]
+).collect()["p"][0]
 s3 = CloudOptions(
     anonymous=True,
     storage_options={
@@ -108,9 +108,9 @@ s3 = CloudOptions(
         "aws_region": "us-east-1",
     },
 )
-s3_read = pl.DataFrame({"p": ["s3://bucket/b.bin"]}).select(
+s3_read = pl.LazyFrame({"p": ["s3://bucket/b.bin"]}).select(
     pl.col("p").cv.read_bytes(cloud_options=s3, allowed_roots=["*"])
-)["p"][0]
+).collect()["p"][0]
 after = tokio_threads()
 server.shutdown()
 print(json.dumps({

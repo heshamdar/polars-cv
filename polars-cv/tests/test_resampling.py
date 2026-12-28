@@ -17,6 +17,7 @@ import pytest
 from PIL import Image
 
 from polars_cv import Pipeline, numpy_from_struct
+from tests._rows import tall
 
 from .conftest import plugin_required
 
@@ -238,7 +239,7 @@ class TestResizeLike:
         img = pl.col("img").cv.pipe(Pipeline().source("image_bytes"))
         heat = pl.col("heat").cv.pipe(Pipeline().source("list", dtype="f64"))
         out = (
-            self._frame(heats)
+            tall(self._frame(heats))
             .lazy()
             .select(img.resize_like(heat, filter="area").sink("tensor"))
             .collect()

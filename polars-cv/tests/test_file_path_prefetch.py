@@ -19,6 +19,7 @@ import polars as pl
 import pytest
 
 from polars_cv import CloudOptions, Pipeline, numpy_from_struct
+from tests._eager import eager_call
 from tests._plan_view import source_of
 from tests.conftest import plugin_required
 
@@ -206,9 +207,11 @@ class TestCloudOptionsRoundTrip:
 class TestRemotePrefetch:
     def test_http_sources_through_prefetch(self, http_image_server: str) -> None:
         urls = [f"{http_image_server}/img/{i}.png" for i in range(8)]
-        df = pl.DataFrame({"paths": urls})
+        lf = pl.LazyFrame({"paths": urls})
         pipe = Pipeline().source("file_path", allowed_roots=["*"]).grayscale()
-        out = df.with_columns(out=pl.col("paths").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(
+            out=pl.col("paths").cv.pipe(pipe).sink("tensor")
+        ).collect()
         for i in range(8):
             arr = numpy_from_struct(out["out"][i])
             assert arr.shape == (4 + i, 4 + i, 1)
@@ -219,7 +222,8 @@ class TestRemotePrefetch:
         url = f"{http_image_server}/img/3.png"
         df = pl.DataFrame({"paths": [url] * 20})
         pipe = Pipeline().source("file_path", allowed_roots=["*"])
-        out = df.with_columns(out=pl.col("paths").cv.pipe(pipe).sink("tensor"))
+        with eager_call("a call fetches a path once: here all rows are one call"):
+            out = df.with_columns(out=pl.col("paths").cv.pipe(pipe).sink("tensor"))
         ref = numpy_from_struct(out["out"][0])
         for i in range(20):
             np.testing.assert_array_equal(numpy_from_struct(out["out"][i]), ref)
@@ -229,35 +233,39 @@ class TestRemotePrefetch:
     ) -> None:
         good = f"{http_image_server}/img/1.png"
         missing = f"{http_image_server}/img/does-not-exist.png"
-        df = pl.DataFrame({"paths": [good, missing, good]})
+        lf = pl.LazyFrame({"paths": [good, missing, good]})
         pipe = (
             Pipeline()
             .source("file_path", on_error="null", allowed_roots=["*"])
             .grayscale()
         )
-        out = df.with_columns(out=pl.col("paths").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(
+            out=pl.col("paths").cv.pipe(pipe).sink("tensor")
+        ).collect()
         assert out["out"][0]["data"] is not None
         assert out["out"][1] is None
         assert out["out"][2]["data"] is not None
 
     def test_failing_url_raises_by_default(self, http_image_server: str) -> None:
-        df = pl.DataFrame({"paths": [f"{http_image_server}/img/nope.png"]})
+        lf = pl.LazyFrame({"paths": [f"{http_image_server}/img/nope.png"]})
         pipe = Pipeline().source("file_path", allowed_roots=["*"])
         with pytest.raises(pl.exceptions.ComputeError, match="remote file"):
-            df.with_columns(out=pl.col("paths").cv.pipe(pipe).sink("tensor"))
+            lf.with_columns(out=pl.col("paths").cv.pipe(pipe).sink("tensor")).collect()
 
     def test_mixed_local_and_remote_paths(
         self, http_image_server: str, tmp_path
     ) -> None:
         local = tmp_path / "local.png"
         local.write_bytes(_png(6, 6, 200))
-        df = pl.DataFrame({"paths": [str(local), f"{http_image_server}/img/2.png"]})
+        lf = pl.LazyFrame({"paths": [str(local), f"{http_image_server}/img/2.png"]})
         pipe = (
             Pipeline()
             .source("file_path", allowed_roots=[str(tmp_path), http_image_server])
             .grayscale()
         )
-        out = df.with_columns(out=pl.col("paths").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(
+            out=pl.col("paths").cv.pipe(pipe).sink("tensor")
+        ).collect()
         assert numpy_from_struct(out["out"][0]).shape == (6, 6, 1)
         assert numpy_from_struct(out["out"][1]).shape == (6, 6, 1)
 
@@ -286,15 +294,19 @@ class TestLocalFileUrls:
     def test_file_scheme_url_decodes(self, tmp_path) -> None:
         local = tmp_path / "img.png"
         local.write_bytes(_png(6, 4, 77))
-        df = pl.DataFrame({"paths": [f"file://{local}"]})
+        lf = pl.LazyFrame({"paths": [f"file://{local}"]})
         pipe = Pipeline().source("file_path", allowed_roots=[str(tmp_path)]).grayscale()
-        out = df.with_columns(out=pl.col("paths").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(
+            out=pl.col("paths").cv.pipe(pipe).sink("tensor")
+        ).collect()
         assert numpy_from_struct(out["out"][0]).shape == (4, 6, 1)
 
     def test_bare_local_path_still_works(self, tmp_path) -> None:
         local = tmp_path / "img.png"
         local.write_bytes(_png(6, 4, 77))
-        df = pl.DataFrame({"paths": [str(local)]})
+        lf = pl.LazyFrame({"paths": [str(local)]})
         pipe = Pipeline().source("file_path", allowed_roots=[str(tmp_path)]).grayscale()
-        out = df.with_columns(out=pl.col("paths").cv.pipe(pipe).sink("tensor"))
+        out = lf.with_columns(
+            out=pl.col("paths").cv.pipe(pipe).sink("tensor")
+        ).collect()
         assert numpy_from_struct(out["out"][0]).shape == (4, 6, 1)

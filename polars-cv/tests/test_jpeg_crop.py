@@ -23,6 +23,7 @@ from PIL import Image
 
 from polars_cv import Pipeline, numpy_from_struct
 from polars_cv import this as t
+from tests._rows import tall
 
 from .conftest import plugin_required
 
@@ -161,7 +162,7 @@ def test_a_per_row_crop_is_the_full_decodes(
         window = _window(rng, op, h // scale, w // scale)
         rows.append({"img": _damaged(rng, data) if damaged else data, **window})
     window = {name: pl.col(name) for name in ("top", "left", "height", "width")}
-    got, want = _run(pl.DataFrame(rows), source, op, window)
+    got, want = _run(tall(pl.DataFrame(rows)), source, op, window)
     arrays = _same(got, want, f"{op} {source}")
     # Most windows are inside, and damage seldom fails a row.
     assert arrays >= 25
@@ -210,7 +211,7 @@ def test_a_crop_of_a_turned_image(tag: int) -> None:
         )
     window = {name: pl.col(name) for name in ("top", "left", "height", "width")}
     source = {"orientation": "exif"}
-    got, want = _run(pl.DataFrame(rows), source, "crop", window)
+    got, want = _run(tall(pl.DataFrame(rows)), source, "crop", window)
     assert _same(got, want, f"tag {tag}") >= 5
 
 
@@ -219,7 +220,7 @@ def test_a_null_parameter_ends_the_row_after_its_decode() -> None:
     image is a decode error, and any other row the parameter's."""
     rng = np.random.default_rng(5)
     data = _jpeg(rng, 100, 100)
-    frame = pl.DataFrame({"img": [data, data, data[:30]], "top": [5, None, None]})
+    frame = tall(pl.DataFrame({"img": [data, data, data[:30]], "top": [5, None, None]}))
     pipe = Pipeline().source("image_bytes").crop(top=pl.col("top"), height=20)
     nulls = pipe.on_null_param("null").on_error("null_with_message")
     out = (

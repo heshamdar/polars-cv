@@ -32,6 +32,8 @@ if not _TEST_INSTALLED:
 # Pure Python; importing it loads no compiled code.
 import polars_cv  # noqa: E402, F401
 
+from . import _eager  # noqa: E402
+
 # Streaming is the project's default execution engine (see
 # docs/user-guide/concepts/streaming.md), and polars' too for lazy queries since
 # 2.0: the plugin only runs multi-threaded when the streaming engine slices input
@@ -44,10 +46,16 @@ import polars_cv  # noqa: E402, F401
 # `setdefault` lets a lane that exports POLARS_ENGINE_AFFINITY explicitly win
 # (the in-memory lane sets it before pytest starts), and `set_engine_affinity`
 # reloads polars' cached view of the variable in case polars was imported before
-# this ran. Tests that pass `engine=` explicitly (the streaming-vs-eager
+# this ran. Tests that pass `engine=` explicitly (the streaming-vs-in-memory
 # equivalence checks) are unaffected — the variable only changes the *default*.
+#
+# It is the default of *lazy* queries alone: polars runs an eager
+# `DataFrame.select` in memory whatever it says. So the suite queries the plugin
+# lazily, and an eager query of it fails its test unless the test says what it
+# needs one for (`tests/_eager.py`).
 _ENGINE_AFFINITY = os.environ.setdefault("POLARS_ENGINE_AFFINITY", "streaming")
 pl.Config.set_engine_affinity(_ENGINE_AFFINITY)  # type: ignore[arg-type]
+_eager.install()
 
 # No git a test starts reads the developer's or the machine's configuration:
 # the tests that build a throwaway repository commit in it, and a global

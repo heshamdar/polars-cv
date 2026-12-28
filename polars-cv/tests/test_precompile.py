@@ -19,6 +19,7 @@ import numpy as np
 import polars as pl
 
 from polars_cv import Pipeline, numpy_from_struct
+from tests._rows import tall
 from tests.conftest import make_test_png as create_test_png
 from tests.conftest import plugin_required
 
@@ -142,12 +143,14 @@ class TestExpressionPipelineCorrectness:
         )
 
         png_bytes = create_test_png(100, 100)
-        lf = pl.LazyFrame(
-            {
-                "images": [png_bytes, png_bytes, png_bytes],
-                "h": [10, 20, 30],
-                "w": [15, 25, 35],
-            }
+        lf = tall(
+            pl.LazyFrame(
+                {
+                    "images": [png_bytes, png_bytes, png_bytes],
+                    "h": [10, 20, 30],
+                    "w": [15, 25, 35],
+                }
+            )
         )
 
         result = lf.with_columns(
@@ -211,11 +214,18 @@ class TestExpressionPipelineCorrectness:
         )
 
         png_bytes = create_test_png(100, 100)
-        lf = pl.LazyFrame(
-            {
-                "images": [png_bytes, png_bytes, png_bytes, png_bytes],
-                "target_size": [10, 20, 30, 40],  # Each row should have different size
-            }
+        lf = tall(
+            pl.LazyFrame(
+                {
+                    "images": [png_bytes, png_bytes, png_bytes, png_bytes],
+                    "target_size": [
+                        10,
+                        20,
+                        30,
+                        40,
+                    ],  # Each row should have different size
+                }
+            )
         )
 
         result = lf.with_columns(
@@ -248,11 +258,13 @@ class TestMixedLiteralExpressionPipeline:
         )
 
         png_bytes = create_test_png(100, 100)
-        lf = pl.LazyFrame(
-            {
-                "images": [png_bytes, png_bytes, png_bytes],
-                "w": [20, 40, 60],
-            }
+        lf = tall(
+            pl.LazyFrame(
+                {
+                    "images": [png_bytes, png_bytes, png_bytes],
+                    "w": [20, 40, 60],
+                }
+            )
         )
 
         result = lf.with_columns(
@@ -310,8 +322,8 @@ class TestMixedLiteralExpressionPipeline:
 
 
 @plugin_required
-class TestStreamingVsEagerPrecompile:
-    """Test pre-compile behavior works with both streaming and eager execution."""
+class TestStreamingPrecompile:
+    """The same on the streaming engine, whichever engine the lane runs."""
 
     def test_literal_pipeline_streaming(self) -> None:
         """Literal pipeline with streaming execution."""

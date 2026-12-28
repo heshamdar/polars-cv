@@ -18,6 +18,7 @@ import pytest
 
 import polars_cv
 from polars_cv import CONTOUR_SCHEMA, Pipeline, numpy_from_struct
+from tests._rows import tall
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -611,12 +612,14 @@ class TestRasterizeShapeReference:
 
     def test_shape_reference_follows_per_row_dynamic_size(self) -> None:
         # The referenced node resizes per row; each row's mask must match.
-        lf = pl.LazyFrame(
-            {
-                "image": [self._png(40, 30), self._png(40, 30)],
-                "h": [8, 16],
-                "w": [10, 24],
-            }
+        lf = tall(
+            pl.LazyFrame(
+                {
+                    "image": [self._png(40, 30), self._png(40, 30)],
+                    "h": [8, 16],
+                    "w": [10, 24],
+                }
+            )
         )
         ref = pl.col("image").cv.pipe(
             Pipeline()
@@ -664,6 +667,6 @@ class TestRasterizeShapeReference:
             args=[pl.col("image")],
             kwargs={"graph_json": json.dumps(spec)},
         )
-        df = pl.DataFrame({"image": [self._png(16, 16)]})
+        lf = pl.LazyFrame({"image": [self._png(16, 16)]})
         with pytest.raises(pl.exceptions.ComputeError, match="'ghost'"):
-            df.with_columns(out=expr)
+            lf.with_columns(out=expr).collect()

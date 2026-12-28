@@ -11,6 +11,7 @@ import polars as pl
 import pytest
 
 from polars_cv import Pipeline
+from tests._eager import eager_call
 from tests.conftest import plugin_required
 
 
@@ -155,9 +156,10 @@ class TestF16SinkExecution:
             pipe = Pipeline().source("list", dtype="f32")
             if transpose:
                 pipe = pipe.transpose([1, 0])
-            out = df.with_columns(
-                out=pl.col("x").cv.pipe(pipe).sink("tensor", dtype="f16")
-            )
+            with eager_call("one call splits its rows over the row threads"):
+                out = df.with_columns(
+                    out=pl.col("x").cv.pipe(pipe).sink("tensor", dtype="f16")
+                )
             for row, value in zip(rows, out["out"], strict=True):
                 # 65520 and 1e10 overflow to infinity, as intended.
                 with np.errstate(over="ignore"):
@@ -177,11 +179,13 @@ class TestF16SinkExecution:
         from polars_cv import numpy_from_struct
 
         img = np.arange(0, 65536, 7, dtype=np.uint16)[: 90 * 100].reshape(90, 100)
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"x": [img.tolist()]}, schema={"x": pl.List(pl.List(pl.UInt16))}
         )
         pipe = Pipeline().source("list", dtype="u16")
-        out = df.with_columns(out=pl.col("x").cv.pipe(pipe).sink("tensor", dtype="f16"))
+        out = lf.with_columns(
+            out=pl.col("x").cv.pipe(pipe).sink("tensor", dtype="f16")
+        ).collect()
         got = numpy_from_struct(out["out"][0])
         want = img.astype(np.float32).astype(np.float16)
         np.testing.assert_array_equal(got.view(np.uint16), want.view(np.uint16))

@@ -12,7 +12,7 @@ import polars as pl
 import pytest
 
 from polars_cv.geometry import CONTOUR_SCHEMA, POINT_SCHEMA
-from tests._rows import assert_names_row
+from tests._rows import assert_names_row, tall
 from tests.conftest import plugin_required
 
 # ---------------------------------------------------------------------------
@@ -390,9 +390,9 @@ class TestContourEnumParamsAreRejectedNotDefaulted:
     """
 
     def test_a_miscased_winding_is_rejected(self, ccw_square: dict) -> None:
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
         with pytest.raises(ValueError, match="'direction': unknown Winding \"CW\""):
-            df.with_columns(x=pl.col("contour").contour.ensure_winding("CW"))
+            lf.with_columns(x=pl.col("contour").contour.ensure_winding("CW")).collect()
 
     def test_the_long_winding_spellings_still_work(self, ccw_square: dict) -> None:
         """The aliases the parser has always accepted are kept, not dropped.
@@ -413,21 +413,21 @@ class TestContourEnumParamsAreRejectedNotDefaulted:
         assert result["winding"][0] == "cw"
 
     def test_an_unknown_scale_origin_is_rejected(self, ccw_square: dict) -> None:
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
         with pytest.raises(
             ValueError, match="'origin': unknown ScaleOrigin \"top_left\""
         ):
-            df.with_columns(
+            lf.with_columns(
                 x=pl.col("contour").contour.scale(sx=2.0, sy=2.0, origin="top_left")
-            )
+            ).collect()
 
     def test_the_rejection_lists_what_is_accepted(self, ccw_square: dict) -> None:
         """A rejection that does not say what is valid invites a second guess."""
-        df = pl.DataFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
+        lf = pl.LazyFrame({"contour": [ccw_square]}, schema={"contour": CONTOUR_SCHEMA})
         with pytest.raises(ValueError, match="bbox_center"):
-            df.with_columns(
+            lf.with_columns(
                 x=pl.col("contour").contour.scale(sx=2.0, sy=2.0, origin="middle")
-            )
+            ).collect()
 
 
 # ---------------------------------------------------------------------------
@@ -995,21 +995,23 @@ class TestContourEnumParamsResolvePerRow:
     """
 
     def test_the_winding_direction_can_vary_by_row(self, ccw_square: dict) -> None:
-        lf = pl.LazyFrame(
-            {
-                "contour": [ccw_square] * 3,
-                # The third row uses a long alias, which rides in `NAMED` and so
-                # must resolve on the per-row path too.
-                "want": ["cw", "ccw", "clockwise"],
-            },
-            schema={"contour": CONTOUR_SCHEMA, "want": pl.String},
+        lf = tall(
+            pl.LazyFrame(
+                {
+                    "contour": [ccw_square] * 3,
+                    # The third row uses a long alias, which rides in `NAMED` and so
+                    # must resolve on the per-row path too.
+                    "want": ["cw", "ccw", "clockwise"],
+                },
+                schema={"contour": CONTOUR_SCHEMA, "want": pl.String},
+            )
         )
         result = lf.with_columns(
             got=pl.col("contour")
             .contour.ensure_winding(pl.col("want"))
             .contour.winding()
         ).collect()
-        assert result["got"].to_list() == ["cw", "ccw", "cw"]
+        assert result["got"].head(3).to_list() == ["cw", "ccw", "cw"]
 
     def test_the_scale_origin_can_vary_by_row(self, ccw_square: dict) -> None:
         """Each origin moves the centroid differently, so the row is observable.
@@ -1019,21 +1021,21 @@ class TestContourEnumParamsResolvePerRow:
         centroid or the bbox centre — the same point for this shape — leaves it
         where it was.
         """
-        lf = pl.LazyFrame(
-            {
-                "contour": [ccw_square] * 3,
-                "org": ["origin", "centroid", "bbox_center"],
-            },
-            schema={"contour": CONTOUR_SCHEMA, "org": pl.String},
+        lf = tall(
+            pl.LazyFrame(
+                {
+                    "contour": [ccw_square] * 3,
+                    "org": ["origin", "centroid", "bbox_center"],
+                },
+                schema={"contour": CONTOUR_SCHEMA, "org": pl.String},
+            )
         )
         result = lf.with_columns(
             c=pl.col("contour")
             .contour.scale(2.0, 2.0, origin=pl.col("org"))
             .contour.centroid()
         ).collect()
-        centroids = [
-            (round(p["x"], 6), round(p["y"], 6)) for p in result["c"].to_list()
-        ]
+        centroids = [(round(p["x"], 6), round(p["y"], 6)) for p in result["c"].head(3)]
         assert centroids == [(100.0, 100.0), (50.0, 50.0), (50.0, 50.0)]
 
     def test_an_unknown_per_row_value_is_rejected_by_the_same_table(
@@ -1149,7 +1151,7 @@ class TestContourSingle:
     def test_any_other_size_fails_naming_the_row(
         self, ccw_square: dict, n: int
     ) -> None:
-        df = self._sets([[ccw_square], [ccw_square] * n])
+        df = tall(self._sets([[ccw_square], [ccw_square] * n]))
         with pytest.raises(
             pl.exceptions.ComputeError, match=f"'img1' holds {n} contours, not one"
         ):

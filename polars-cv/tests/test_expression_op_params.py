@@ -8,10 +8,10 @@ engine as ``{"$slot": n}`` op fields, which is nearly every operation on ``Pipel
 The sweep is table-driven (``tests/_expr_param_cases.py``) and each case is
 checked three ways by ``tests/_expr_param_runner.py`` — against the literal
 pipeline, against its own neighbours, and across rows — because none of those
-three implies the others. On top of that every case is run through the
-streaming engine and its planned schema compared with what execution produced,
-since the lazy/streaming path is the one users are pointed at and the one where
-a parameter resolved from "the first row" would survive the eager tests.
+three implies the others. On top of that every case is run through both engines
+and its planned schema compared with what execution produced: streaming hands
+the plugin these few rows one or two at a time, the in-memory engine all at
+once, and only a call of several rows shows a parameter resolved from its first.
 
 ``test_every_expression_parameter_has_a_case`` is the ratchet: it reads the
 expression-eligible parameters off ``Pipeline``'s live signatures and fails if
@@ -42,6 +42,7 @@ from tests._expr_param_runner import (
     run,
     sink_for,
 )
+from tests._rows import tall
 from tests._schema_parity import assert_plan_equals_exec
 from tests.conftest import make_image_png, plugin_required
 
@@ -248,7 +249,7 @@ class TestParameterColumnDtypes:
     @staticmethod
     def _resize_to(heights: pl.Series) -> list[int]:
         df = pl.DataFrame({"image": [make_image_png(16, 16, 3, seed=1)] * len(heights)})
-        df = df.with_columns(h=heights)
+        df = tall(df.with_columns(h=heights))
         pipe = (
             Pipeline()
             .source("image_bytes", dtype="u8")
@@ -259,7 +260,7 @@ class TestParameterColumnDtypes:
             .with_columns(r=pl.col("image").cv.pipe(pipe).sink("list"))
             .collect()
         )
-        return [len(row) for row in out["r"].to_list()]
+        return [len(row) for row in out["r"].head(len(heights)).to_list()]
 
     @pytest.mark.parametrize(
         "dtype",

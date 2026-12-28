@@ -202,7 +202,7 @@ class TestLabelReducePrimitive:
 
     def test_label_reduce_rejects_an_unknown_region_mode(self) -> None:
         """Enum names come from the engine's NAMED table, shared with the graph path."""
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {"preds": [[_square(0.0, 0.0, 2.0)]], "image": [[[1.0, 2.0], [3.0, 4.0]]]},
             schema={
                 "preds": CONTOUR_SET_SCHEMA,
@@ -210,11 +210,11 @@ class TestLabelReducePrimitive:
             },
         )
         with pytest.raises(Exception, match="interior"):
-            df.with_columns(
+            lf.with_columns(
                 score=pl.col("preds").contour.label_reduce(
                     image=pl.col("image"), region_mode="nonsense"
                 )
-            )
+            ).collect()
 
     def test_label_reduce_accepts_array_input(self) -> None:
         """Contour label_reduce accepts fixed-size array image input."""

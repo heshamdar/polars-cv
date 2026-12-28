@@ -128,6 +128,11 @@ def cell_code(cell: str) -> str | None:
     return match.group(1) if match else None
 
 
+def python_fences(markdown: str) -> list[str]:
+    """The source of each ```python fence, in order, dedented."""
+    return [textwrap.dedent(block) for block in _PYTHON_FENCE.findall(markdown)]
+
+
 def fenced_python_method_calls(markdown: str) -> set[str]:
     """Every ``.name`` called inside a ```python fence.
 
@@ -135,7 +140,7 @@ def fenced_python_method_calls(markdown: str) -> set[str]:
     the guard's job is to check the code a reader would copy.
     """
     names: set[str] = set()
-    for block in _PYTHON_FENCE.findall(markdown):
+    for block in python_fences(markdown):
         names.update(_METHOD_CALL.findall(block))
     return names
 
@@ -150,8 +155,8 @@ def pipeline_chain_calls(markdown: str) -> list[ast.Call]:
     (``pipe.resize(...)``) are not followed.
     """
     calls: list[ast.Call] = []
-    for block in _PYTHON_FENCE.findall(markdown):
-        for node in ast.walk(ast.parse(textwrap.dedent(block))):
+    for block in python_fences(markdown):
+        for node in ast.walk(ast.parse(block)):
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)

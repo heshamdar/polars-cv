@@ -159,9 +159,9 @@ def _sweep_lazy_only(op: str, field: str, path: tuple[int, ...], value: float) -
         assert "expected value" not in str(e), e
         assert op in str(e) or field in str(e), f"refused without naming it: {e}"
         return
-    df = pl.DataFrame({"img": [make_rect_png(100, 200, 3)]})
+    lf = pl.LazyFrame({"img": [make_rect_png(100, 200, 3)]})
     try:
-        df.select(expr.sink("tensor"))
+        lf.select(expr.sink("tensor")).collect()
     except pl.exceptions.ComputeError as e:
         assert "panicked" not in str(e), e
 

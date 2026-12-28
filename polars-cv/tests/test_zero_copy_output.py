@@ -21,6 +21,7 @@ from PIL import Image
 
 import polars_cv
 from polars_cv import NUMPY_OUTPUT_SCHEMA, Pipeline, numpy_from_struct
+from tests._eager import eager_call
 
 if TYPE_CHECKING:
     pass
@@ -75,10 +76,12 @@ class TestNumpyOutputSchema:
 
     def test_tensor_sink_returns_ndarray_type(self, simple_rgb_bytes: bytes) -> None:
         """Tensor sink should return NdArrayType over the struct, not Binary."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes]})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes]})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         output_dtype = result["output"].dtype
         assert isinstance(output_dtype, polars_cv.NdArrayType), (
@@ -88,10 +91,12 @@ class TestNumpyOutputSchema:
 
     def test_tensor_sink_struct_fields(self, simple_rgb_bytes: bytes) -> None:
         """Tensor sink struct storage should have data, dtype, shape fields."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes]})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes]})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         assert isinstance(result["output"].dtype, polars_cv.NdArrayType)
         output_dtype = result["output"].ext.storage().dtype
@@ -113,10 +118,12 @@ class TestNumpyFromStruct:
 
     def test_basic_conversion(self, simple_rgb_bytes: bytes) -> None:
         """Basic struct to numpy conversion should work."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes]})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes]})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         row = result["output"][0]
         arr = numpy_from_struct(row)
@@ -127,10 +134,12 @@ class TestNumpyFromStruct:
 
     def test_conversion_with_resize(self, simple_rgb_bytes: bytes) -> None:
         """Conversion should work after resize operation."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes]})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes]})
 
         pipe = Pipeline().source("image_bytes").resize(height=8, width=8)
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         arr = numpy_from_struct(result["output"][0])
 
@@ -138,10 +147,12 @@ class TestNumpyFromStruct:
 
     def test_conversion_with_grayscale(self, simple_rgb_bytes: bytes) -> None:
         """Conversion should work after grayscale operation."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes]})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes]})
 
         pipe = Pipeline().source("image_bytes").grayscale()
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         arr = numpy_from_struct(result["output"][0])
 
@@ -150,10 +161,12 @@ class TestNumpyFromStruct:
 
     def test_conversion_with_cast(self, simple_rgb_bytes: bytes) -> None:
         """Conversion should preserve dtype after cast."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes]})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes]})
 
         pipe = Pipeline().source("image_bytes").cast("f32")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         arr = numpy_from_struct(result["output"][0])
 
@@ -162,10 +175,12 @@ class TestNumpyFromStruct:
 
     def test_conversion_with_normalize(self, simple_rgb_bytes: bytes) -> None:
         """Conversion should work with normalize operation."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes]})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes]})
 
         pipe = Pipeline().source("image_bytes").cast("f32").normalize(method="minmax")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         arr = numpy_from_struct(result["output"][0])
 
@@ -176,10 +191,12 @@ class TestNumpyFromStruct:
 
     def test_conversion_from_dict(self, simple_rgb_bytes: bytes) -> None:
         """Conversion should work from dict representation."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes]})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes]})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         # Access the tagged column's struct storage as dict via unnest
         struct_col = result["output"]
@@ -197,10 +214,12 @@ class TestNumpyFromStruct:
 
     def test_copy_parameter(self, simple_rgb_bytes: bytes) -> None:
         """copy=False should work (may share memory)."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes]})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes]})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         row = result["output"][0]
 
@@ -226,36 +245,39 @@ class TestExecutionModes:
         df = pl.DataFrame({"image": [simple_rgb_bytes]})
 
         pipe = Pipeline().source("image_bytes").resize(height=6, width=6)
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        with eager_call("the eager API gives the same column"):
+            result = df.with_columns(
+                output=pl.col("image").cv.pipe(pipe).sink("tensor")
+            )
 
         arr = numpy_from_struct(result["output"][0])
         assert arr.shape == (6, 6, 3)
 
     def test_lazy_pipeline(self, simple_rgb_bytes: bytes) -> None:
         """Lazy pipeline execution should produce correct struct output."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes]})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes]})
 
         # Use lazy API
         base = pl.col("image").cv.pipe(Pipeline().source("image_bytes"))
         resized = base.pipe(Pipeline().resize(height=6, width=6))
         expr = resized.sink("tensor")
 
-        result = df.with_columns(output=expr)
+        result = lf.with_columns(output=expr).collect()
 
         arr = numpy_from_struct(result["output"][0])
         assert arr.shape == (6, 6, 3)
 
     def test_lazy_with_multi_output(self, simple_rgb_bytes: bytes) -> None:
         """Lazy pipeline with multiple outputs should work."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes]})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes]})
 
         base = pl.col("image").cv.pipe(Pipeline().source("image_bytes"))
         resized = base.pipe(Pipeline().resize(height=8, width=8)).alias("resized")
         gray = resized.pipe(Pipeline().grayscale()).alias("gray")
 
-        result = df.with_columns(
+        result = lf.with_columns(
             outputs=gray.sink({"resized": "tensor", "gray": "tensor"})
-        )
+        ).collect()
 
         # Both outputs should be struct type
         outputs = result["outputs"]
@@ -282,10 +304,12 @@ class TestNullHandling:
 
     def test_null_input_produces_a_null_row(self, simple_rgb_bytes: bytes) -> None:
         """A null input is a null row, not a struct of null fields."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes, None, simple_rgb_bytes]})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes, None, simple_rgb_bytes]})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         # First and third rows should have data
         row0 = result["output"][0]
@@ -301,7 +325,11 @@ class TestNullHandling:
         df = pl.DataFrame({"image": [None]}).cast({"image": pl.Binary})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = (
+            df.lazy()
+            .with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+            .collect()
+        )
 
         row = result["output"][0]
         assert row is None
@@ -330,10 +358,12 @@ class TestMultipleRows:
             pil_img.save(buf, format="PNG")
             images.append(buf.getvalue())
 
-        df = pl.DataFrame({"image": images})
+        lf = pl.LazyFrame({"image": images})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         # Each output should match input value
         for i, expected_val in enumerate([100, 150, 200]):
@@ -343,10 +373,12 @@ class TestMultipleRows:
 
     def test_batch_processing_consistency(self, simple_rgb_bytes: bytes) -> None:
         """Batch processing should produce consistent results."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes] * 10})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes] * 10})
 
         pipe = Pipeline().source("image_bytes").resize(height=8, width=8)
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         # All outputs should be identical
         first_arr = numpy_from_struct(result["output"][0])
@@ -365,10 +397,12 @@ class TestDtypePreservation:
 
     def test_uint8_preserved(self, simple_rgb_bytes: bytes) -> None:
         """UInt8 dtype should be preserved."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes]})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes]})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         # Check dtype field directly
         unnested = result["output"].ext.storage().struct.unnest()
@@ -376,31 +410,37 @@ class TestDtypePreservation:
 
     def test_float32_after_cast(self, simple_rgb_bytes: bytes) -> None:
         """Float32 dtype should be correct after cast."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes]})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes]})
 
         pipe = Pipeline().source("image_bytes").cast("f32")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         unnested = result["output"].ext.storage().struct.unnest()
         assert unnested["dtype"][0] == "float32"
 
     def test_float32_preserved_through_ops(self, simple_rgb_bytes: bytes) -> None:
         """Float32 dtype should be preserved through operations."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes]})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes]})
 
         # Cast to f32 then apply ops - dtype should stay f32
         pipe = Pipeline().source("image_bytes").cast("f32").normalize(method="minmax")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         unnested = result["output"].ext.storage().struct.unnest()
         assert unnested["dtype"][0] == "float32"
 
     def test_shape_field_correct(self, simple_rgb_bytes: bytes) -> None:
         """Shape field should contain correct dimensions."""
-        df = pl.DataFrame({"image": [simple_rgb_bytes]})
+        lf = pl.LazyFrame({"image": [simple_rgb_bytes]})
 
         pipe = Pipeline().source("image_bytes").resize(height=10, width=20)
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         unnested = result["output"].ext.storage().struct.unnest()
         shape = unnested["shape"][0].to_list()
@@ -435,10 +475,12 @@ class TestMemoryEfficiency:
             pil_img.save(buf, format="PNG")
             images.append(buf.getvalue())
 
-        df = pl.DataFrame({"image": images})
+        lf = pl.LazyFrame({"image": images})
 
         pipe = Pipeline().source("image_bytes").resize(height=16, width=16)
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         # Verify all outputs are correct
         assert len(result) == 50
@@ -460,10 +502,12 @@ class TestMemoryEfficiency:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"image": [img_bytes]})
+        lf = pl.LazyFrame({"image": [img_bytes]})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         arr = numpy_from_struct(result["output"][0])
 
@@ -481,10 +525,12 @@ class TestMemoryEfficiency:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"image": [img_bytes]})
+        lf = pl.LazyFrame({"image": [img_bytes]})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         arr = numpy_from_struct(result["output"][0])
 
@@ -512,12 +558,14 @@ class TestStridedPipeline:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"image": [img_bytes]})
+        lf = pl.LazyFrame({"image": [img_bytes]})
 
         # Flip then grayscale should work on strided buffer
         # axes=[0] is vertical flip (along height axis)
         pipe = Pipeline().source("image_bytes").flip(axes=[0]).grayscale()
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         arr = numpy_from_struct(result["output"][0])
         assert arr.shape == (10, 10, 1)
@@ -534,7 +582,7 @@ class TestStridedPipeline:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"image": [img_bytes]})
+        lf = pl.LazyFrame({"image": [img_bytes]})
 
         pipe = (
             Pipeline()
@@ -542,7 +590,9 @@ class TestStridedPipeline:
             .flip(axes=[1])  # horizontal flip (along width axis)
             .resize(height=10, width=10)
         )
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         arr = numpy_from_struct(result["output"][0])
         assert arr.shape == (10, 10, 3)
@@ -555,7 +605,7 @@ class TestStridedPipeline:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"image": [img_bytes]})
+        lf = pl.LazyFrame({"image": [img_bytes]})
 
         pipe = (
             Pipeline()
@@ -563,7 +613,9 @@ class TestStridedPipeline:
             .crop(top=5, left=5, height=10, width=10)
             .grayscale()
         )
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         arr = numpy_from_struct(result["output"][0])
         assert arr.shape == (10, 10, 1)
@@ -576,7 +628,7 @@ class TestStridedPipeline:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"image": [img_bytes]})
+        lf = pl.LazyFrame({"image": [img_bytes]})
 
         pipe = (
             Pipeline()
@@ -585,7 +637,9 @@ class TestStridedPipeline:
             .grayscale()
             .resize(height=16, width=16)
         )
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         arr = numpy_from_struct(result["output"][0])
         assert arr.shape == (16, 16, 1)
@@ -598,7 +652,7 @@ class TestStridedPipeline:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"image": [img_bytes]})
+        lf = pl.LazyFrame({"image": [img_bytes]})
 
         pipe = (
             Pipeline()
@@ -607,7 +661,9 @@ class TestStridedPipeline:
             .cast("f32")
             .normalize(method="minmax")
         )
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         arr = numpy_from_struct(result["output"][0])
         assert arr.dtype == np.float32
@@ -624,7 +680,7 @@ class TestStridedPipeline:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"image": [img_bytes]})
+        lf = pl.LazyFrame({"image": [img_bytes]})
 
         pipe = (
             Pipeline()
@@ -637,7 +693,9 @@ class TestStridedPipeline:
             .grayscale()
             .resize(height=40, width=40)
         )
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         arr = numpy_from_struct(result["output"][0])
         assert arr.shape == (40, 40, 1)
@@ -671,11 +729,13 @@ class TestStridedZeroCopyOutput:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"image": [img_bytes]})
+        lf = pl.LazyFrame({"image": [img_bytes]})
 
         # Simple resize produces contiguous output
         pipe = Pipeline().source("image_bytes").resize(height=16, width=16)
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         # Access raw struct fields
         struct_data = result["output"].ext.storage().struct.unnest()
@@ -697,10 +757,12 @@ class TestStridedZeroCopyOutput:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"image": [img_bytes]})
+        lf = pl.LazyFrame({"image": [img_bytes]})
 
         pipe = Pipeline().source("image_bytes").grayscale()
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         struct_data = result["output"].ext.storage().struct.unnest()
         shape = struct_data["shape"][0].to_list()
@@ -719,10 +781,12 @@ class TestStridedZeroCopyOutput:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"image": [img_bytes]})
+        lf = pl.LazyFrame({"image": [img_bytes]})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         # Get array with copy=False
         arr = numpy_from_struct(result["output"][0], copy=False)
@@ -740,10 +804,12 @@ class TestStridedZeroCopyOutput:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"image": [img_bytes]})
+        lf = pl.LazyFrame({"image": [img_bytes]})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         # Get array with copy=True (default)
         arr = numpy_from_struct(result["output"][0], copy=True)
@@ -764,10 +830,12 @@ class TestStridedZeroCopyOutput:
         pil_img.save(buf, format="PNG")
         img_bytes = buf.getvalue()
 
-        df = pl.DataFrame({"image": [img_bytes]})
+        lf = pl.LazyFrame({"image": [img_bytes]})
 
         pipe = Pipeline().source("image_bytes")
-        result = df.with_columns(output=pl.col("image").cv.pipe(pipe).sink("tensor"))
+        result = lf.with_columns(
+            output=pl.col("image").cv.pipe(pipe).sink("tensor")
+        ).collect()
 
         # Test both copy modes produce same result
         arr_copy = numpy_from_struct(result["output"][0], copy=True)

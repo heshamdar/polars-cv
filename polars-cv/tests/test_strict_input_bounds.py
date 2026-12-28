@@ -16,6 +16,7 @@ import polars as pl
 import pytest
 
 from polars_cv import Pipeline
+from tests._rows import tall
 
 from .conftest import plugin_required
 
@@ -89,7 +90,7 @@ class TestCropBounds:
             df.lazy().select(o=pl.col("a").cv.pipe(pipe).sink("tensor")).collect()
 
     def test_an_overrunning_row_is_nulled_under_on_error_null(self) -> None:
-        df = pl.concat([_image_frame()] * 2).with_columns(t=pl.Series([0, 15]))
+        df = tall(pl.concat([_image_frame()] * 2).with_columns(t=pl.Series([0, 15])))
         pipe = (
             Pipeline()
             .source("array")

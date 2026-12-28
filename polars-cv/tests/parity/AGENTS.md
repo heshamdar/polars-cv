@@ -29,7 +29,7 @@ guarantees. This suite searches around them.
 | rows | `cases.batches` | 1–4 rows, optional nulls, optional mixed sizes |
 | source | `io.SOURCES` | PNG, PNG with no declared dtype, TIFF, WebP, JPEG (lossy), file path, `auto` over bytes and lists, `list`, `array`, `raw`, `blob` |
 | sink | `io.SINKS` | `numpy`, `ndarray`, `torch` (if installed), `list`, `array`, `blob`, PNG / TIFF / WebP / JPEG, `own` (no format: the output's own type) |
-| engine | `run.ENGINES` | eager (`DataFrame.select`, pinned to in-memory), lazy in-memory, lazy streaming |
+| engine | `run.ENGINES` | lazy streaming, lazy in-memory, eager (`DataFrame.select`, always in memory); a case runs on the lane's (`run.LANE_ENGINE`) unless its axes say otherwise |
 | parameters | `run.PARAM_STYLES` | literal, `pl.col`, `pl.lit`, a computed expression; per-row values (`PerRow`) |
 | composition | `run.COMPOSITIONS` | one pipeline, `.pipe()` continuation, every prefix aliased, every step materialized through `blob` |
 | optimizer | `run.OPTIMIZATION` | all, none, and each pass in `PASS_NAMES` alone (`only:`) and removed (`without:`) |
@@ -38,11 +38,11 @@ guarantees. This suite searches around them.
 Codec sinks decode through OpenCV, not polars-cv (Pillow cannot hold 16-bit
 colour). `blob` is the one format only the engine can read or write.
 
-The suite's `conftest.py` defaults every bare collect to the streaming engine
-(and CI runs a second in-memory lane). A `DataFrame.select` follows that
-default, so the harness pins each engine explicitly (`run._collect`).
-Otherwise "eager" would silently mean streaming, which is how two row-mixing
-bugs first hid from these tests.
+The harness names the engine of every run (`run._collect`). Eager is a variant,
+not the default: polars runs a `DataFrame.select` in memory in every lane, so
+with a default of eager every run that named no engine (the two-branch reference
+checks, the baseline that the invariance suites compare with) was in memory in
+both.
 
 ## The reference table (`framework/oracle.py`)
 

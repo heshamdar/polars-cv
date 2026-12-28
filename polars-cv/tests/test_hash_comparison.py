@@ -14,6 +14,7 @@ import pytest
 from PIL import Image
 
 from polars_cv import Pipeline, hamming_distance, hash_similarity
+from tests._rows import tall
 
 
 def create_test_image(width: int, height: int, color: tuple[int, int, int]) -> bytes:
@@ -539,21 +540,21 @@ class TestHashColumns:
             assert got.to_list() == expected.to_list()
 
     def test_a_pipeline_and_a_column_mix(self) -> None:
-        df = self._hashes()
+        df = tall(self._hashes())
         pipe = Pipeline().source("image_bytes").perceptual_hash()
         out = (
             df.lazy()
             .select(hamming_distance(pl.col("image").cv.pipe(pipe), "hash").sink())
             .collect()
         )
-        assert out.to_series().to_list() == [0.0, 0.0]
+        assert out.to_series().unique().to_list() == [0.0]
         # The XOR is a vector when a pipeline's hash comes first, a buffer when
         # a stored one does; a stored hash's dtype is its column's to supply
         # either way, on whichever side it is.
         hashed = pl.col("image").cv.pipe(pipe)
         for a, b in [(hashed, "hash"), ("hash", hashed), ("hash", "hash")]:
             out = df.lazy().select(hash_similarity(a, b).sink()).collect()
-            assert out.to_series().to_list() == [100.0, 100.0]
+            assert out.to_series().unique().to_list() == [100.0]
 
     def test_array_hash_columns(self) -> None:
         df = self._hashes().with_columns(pl.col("hash").list.to_array(8))
@@ -565,17 +566,16 @@ class TestHashColumns:
         assert out.to_series().to_list()[0] > 0
 
     def test_near_duplicate_pairs_by_cross_join(self) -> None:
-        h = self._hashes().select("name", "hash")
+        h = self._hashes().lazy().select("name", "hash")
         pairs = (
             h.join(h, how="cross", suffix="_b")
             .filter(pl.col("name") <= pl.col("name_b"))
-            .lazy()
             .with_columns(
                 bits=hamming_distance("hash", "hash_b").sink(),
                 similarity=hash_similarity("hash", "hash_b").sink(),
             )
-            .collect()
             .sort("name", "name_b")
+            .collect()
         )
         assert pairs["bits"].to_list()[0] == 0.0  # h with itself
         assert pairs["bits"].to_list()[1] > 0  # h with v
