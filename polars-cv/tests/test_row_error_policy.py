@@ -21,6 +21,7 @@ import polars as pl
 import pytest
 
 from polars_cv import Pipeline, numpy_from_struct
+from tests._rows import tall
 from tests.conftest import plugin_required
 
 
@@ -81,7 +82,7 @@ class TestOnErrorNull:
             .resize(height=pl.col("h"), width=pl.col("h"))
             .on_error("null")
         )
-        lf = pl.LazyFrame({"img": [_png(), _png(), _png()], "h": [8, -1, 4]})
+        lf = tall(pl.LazyFrame({"img": [_png(), _png(), _png()], "h": [8, -1, 4]}))
         out = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()
 
         assert list(numpy_from_struct(out["out"][0]).shape) == [8, 8, 3]

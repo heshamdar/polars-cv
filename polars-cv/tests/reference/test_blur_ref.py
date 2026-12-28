@@ -20,6 +20,7 @@ import polars as pl
 import pytest
 
 from polars_cv import Pipeline, numpy_from_struct
+from tests._rows import tall
 from tests.conftest import plugin_required
 
 # On smooth images the two implementations are essentially identical; these
@@ -115,7 +116,9 @@ class TestBlurSigmaDomain:
         np.testing.assert_array_equal(out, arr)
 
     def test_zero_sigma_per_row_is_the_identity(self, smooth_gray: np.ndarray) -> None:
-        lf = pl.LazyFrame({"img": [_encode_png(smooth_gray)] * 2, "s": [0.0, 1.0]})
+        lf = tall(
+            pl.LazyFrame({"img": [_encode_png(smooth_gray)] * 2, "s": [0.0, 1.0]})
+        )
         pipe = Pipeline().source("image_bytes").blur(pl.col("s"))
         rows = lf.select(out=pl.col("img").cv.pipe(pipe).sink("tensor")).collect()[
             "out"

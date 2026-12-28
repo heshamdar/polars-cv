@@ -152,8 +152,9 @@ def test_the_package_works_without_the_viz_extra() -> None:
         import polars as pl
         from polars_cv import Pipeline
         pipe = Pipeline().source("array").scale(2.0)
-        df = pl.DataFrame({{"a": [[1.0, 2.0]]}}).cast({{"a": pl.Array(pl.Float32, 2)}})
-        assert df.select(pl.col("a").cv.pipe(pipe).sink("list"))["a"][0].to_list() == [2.0, 4.0]
+        lf = pl.LazyFrame({{"a": [[1.0, 2.0]]}}).cast({{"a": pl.Array(pl.Float32, 2)}})
+        out = lf.select(pl.col("a").cv.pipe(pipe).sink("list")).collect()
+        assert out["a"][0].to_list() == [2.0, 4.0]
         try:
             pl.col("a").cv.pipe(pipe).show_graph("list")
         except ImportError as e:

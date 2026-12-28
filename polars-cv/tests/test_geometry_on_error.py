@@ -14,7 +14,7 @@ import polars as pl
 import pytest
 
 from polars_cv.geometry import contour_from_coords
-from tests._rows import ROW
+from tests._rows import ROW, tall
 from tests.conftest import plugin_required
 
 LINES = [
@@ -66,13 +66,15 @@ class TestGeometryOnError:
         assert out.to_list() == [50.0, None]
 
     def test_point_accessor_nulls_an_invalid_row(self) -> None:
-        lf = pl.LazyFrame(
-            {"p": [{"x": 1.0, "y": 2.0}] * 2, "w": [2.0, 0.0], "h": [4.0, 4.0]}
+        lf = tall(
+            pl.LazyFrame(
+                {"p": [{"x": 1.0, "y": 2.0}] * 2, "w": [2.0, 0.0], "h": [4.0, 4.0]}
+            )
         )
         out = lf.select(
             pl.col("p").point.on_error("null").normalize(pl.col("w"), pl.col("h"))
         ).collect()["p"]
-        assert out.to_list() == [{"x": 0.5, "y": 0.5}, None]
+        assert out.head(2).to_list() == [{"x": 0.5, "y": 0.5}, None]
 
     def test_a_column_error_still_raises_under_null(self) -> None:
         # A contour set where one contour per row is expected is the column's
@@ -96,7 +98,11 @@ class TestGeometryOnError:
     def test_on_error_and_on_null_compose(self) -> None:
         # Row 0 is valid, row 1 is invalid data, row 2 has a null parameter.
         df = (
-            pl.LazyFrame({"l": [LINES[0], LINES[1], LINES[0]], "w": [40.0, 40.0, None]})
+            tall(
+                pl.LazyFrame(
+                    {"l": [LINES[0], LINES[1], LINES[0]], "w": [40.0, 40.0, None]}
+                )
+            )
             .with_columns(c=contour_from_coords(pl.col("l"), order="yx", closed=False))
             .collect()
         )
@@ -111,4 +117,4 @@ class TestGeometryOnError:
             )
             .collect()["c"]
         )
-        assert out.to_list() == [50.0, None, None]
+        assert out.head(3).to_list() == [50.0, None, None]

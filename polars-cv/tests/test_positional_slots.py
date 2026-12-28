@@ -20,6 +20,7 @@ import numpy as np
 import polars as pl
 
 from polars_cv import Pipeline, numpy_from_struct
+from tests._rows import tall
 from tests.conftest import make_image_png, plugin_required
 
 
@@ -78,7 +79,7 @@ class TestSlotsAcrossPipelines:
         pa = Pipeline().source("image_bytes").resize(height=pl.col("a"), width=4)
         pb = Pipeline().source("image_bytes").resize(height=pl.col("b"), width=4)
         out = (
-            self._frame()
+            tall(self._frame())
             .lazy()
             .select(
                 pl.col("img")
@@ -95,7 +96,7 @@ class TestSlotsAcrossPipelines:
                 numpy_from_struct(row["x"]).shape[0],
                 numpy_from_struct(row["y"]).shape[0],
             )
-            for row in out["o"].to_list()
+            for row in out["o"].head(2).to_list()
         ]
         assert heights == [(4, 8), (6, 10)]
 
@@ -109,11 +110,11 @@ class TestSlotsAcrossPipelines:
         slots = [p for p in _params(spec) if isinstance(p, dict) and "$slot" in p]
         assert slots == [{"$slot": 1}, {"$slot": 1}]
         out = (
-            self._frame()
+            tall(self._frame())
             .lazy()
             .select(pl.col("img").cv.pipe(pipe).sink("tensor"))
             .collect()
         )
-        shapes = [numpy_from_struct(r).shape[:2] for r in out["img"].to_list()]
+        shapes = [numpy_from_struct(r).shape[:2] for r in out["img"].head(2).to_list()]
         assert shapes == [(4, 4), (6, 6)]
         assert np.all(np.array(shapes) > 0)

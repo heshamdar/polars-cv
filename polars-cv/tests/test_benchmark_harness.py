@@ -26,6 +26,7 @@ from benchmarks.regression.config import SuiteConfig
 from benchmarks.regression.run_suite import main as run_suite_main
 from benchmarks.regression.run_suite import run_suite
 
+from tests._eager import eager_call
 from tests.conftest import plugin_required
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -228,7 +229,8 @@ def _tiny(sel: str) -> SuiteConfig:
 @plugin_required
 def test_the_suite_runs_exactly_the_selected_cases() -> None:
     cfg = _tiny("single_ops:invert,pipelines:light_pipeline,targeted:geom_point_*")
-    results = run_suite(cfg, allow_debug_build=True)
+    with eager_call("the suite times the eager API"):
+        results = run_suite(cfg, allow_debug_build=True)
     ops = {r.operation for r in results}
     assert ops == {
         "invert",
@@ -322,7 +324,8 @@ def test_compare_refuses_debug_build_results(
     args = ["--out", str(out), "--select", "single_ops:invert", "--allow-debug-build"]
     args += ["--counts", "4", "--sizes", "32", "--repeats", "1", "--warmup", "0"]
     args += ["--iterations", "1", "--quiet"]
-    assert run_suite_main(args) == 0
+    with eager_call("the suite times the eager API"):
+        assert run_suite_main(args) == 0
     meta = json.loads(out.with_suffix(".json.meta.json").read_text())
     assert meta["debug_build"] is True
     assert meta["build_profile"] == lib.__build_profile__

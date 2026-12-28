@@ -67,6 +67,7 @@ server = Server(("127.0.0.1", 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 base = f"http://127.0.0.1:{server.server_address[1]}"
 # Row i reads path i % DISTINCT: with DISTINCT < N a path's uses are far apart.
+# eager: the window is one call's, and so the call holds all N rows
 df = pl.DataFrame({"p": [f"{base}/{i % DISTINCT}.png" for i in range(N)]})
 
 out = {}

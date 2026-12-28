@@ -71,7 +71,7 @@ class TestSpillCapableOperatorsDownstream:
             Pipeline().source("image_bytes").resize(height=4, width=4).grayscale()
         )
         df = df.with_columns(key=pl.col("key") % 11)
-        lf = df.with_columns(b=pl.col("img").cv.pipe(blob_pipe).sink("blob")).lazy()
+        lf = df.lazy().with_columns(b=pl.col("img").cv.pipe(blob_pipe).sink("blob"))
 
         streamed = (
             lf.group_by("key")
@@ -95,7 +95,7 @@ class TestSpillCapableOperatorsDownstream:
         blob_pipe = (
             Pipeline().source("image_bytes").resize(height=4, width=4).grayscale()
         )
-        lf = df.with_columns(b=pl.col("img").cv.pipe(blob_pipe).sink("blob")).lazy()
+        lf = df.lazy().with_columns(b=pl.col("img").cv.pipe(blob_pipe).sink("blob"))
 
         streamed = (
             lf.group_by("key").agg(pl.col("b")).sort("key").collect(engine="streaming")
@@ -113,10 +113,10 @@ class TestSpillCapableOperatorsDownstream:
         blob_pipe = (
             Pipeline().source("image_bytes").resize(height=4, width=4).grayscale()
         )
-        lf = df.with_columns(
+        lf = df.lazy().with_columns(
             s=pl.col("img").cv.pipe(sum_pipe).sink(),
             b=pl.col("img").cv.pipe(blob_pipe).sink("blob"),
-        ).lazy()
+        )
 
         streamed = lf.sort("s").collect(engine="streaming")
         eager = lf.sort("s").collect(engine="in-memory")
@@ -132,14 +132,12 @@ class TestSpillCapableOperatorsDownstream:
 
         left = _make_df(n).rename({"img": "img1"})
         right_imgs = [_png(i + 1000) for i in range(n)]
-        right = pl.DataFrame({"img2": right_imgs, "key": left["key"]})
+        right = pl.LazyFrame({"img2": right_imgs, "key": left["key"]})
 
-        left_lf = left.with_columns(
+        left_lf = left.lazy().with_columns(
             b1=pl.col("img1").cv.pipe(blob_pipe).sink("blob")
-        ).lazy()
-        right_lf = right.with_columns(
-            b2=pl.col("img2").cv.pipe(blob_pipe).sink("blob")
-        ).lazy()
+        )
+        right_lf = right.with_columns(b2=pl.col("img2").cv.pipe(blob_pipe).sink("blob"))
 
         joined = left_lf.join(right_lf, on="key")
         streamed = joined.collect(engine="streaming").sort("key")
@@ -167,10 +165,12 @@ class TestSpillCapableOperatorsUpstream:
         )
 
         direct = (
-            df.with_columns(out=pl.col("img").cv.pipe(blob_pipe).sink("blob"))
+            df.lazy()
+            .with_columns(out=pl.col("img").cv.pipe(blob_pipe).sink("blob"))
             .group_by("key")
             .agg(pl.col("out").first())
             .sort("key")
+            .collect(engine="in-memory")
         )
         assert post_groupby.select("key", "out").equals(direct.select("key", "out"))
 
@@ -188,8 +188,11 @@ class TestSpillCapableOperatorsUpstream:
             .with_columns(out=pl.col("img").cv.pipe(blob_pipe).sink("blob"))
             .collect(engine="streaming")
         )
-        direct = df.sort("key").with_columns(
-            out=pl.col("img").cv.pipe(blob_pipe).sink("blob")
+        direct = (
+            df.sort("key")
+            .lazy()
+            .with_columns(out=pl.col("img").cv.pipe(blob_pipe).sink("blob"))
+            .collect(engine="in-memory")
         )
         assert sorted_first.equals(direct)
 
@@ -211,7 +214,7 @@ class TestCompiledGraphCacheAcrossSpillCapableOps:
         blob_pipe = (
             Pipeline().source("image_bytes").resize(height=4, width=4).grayscale()
         )
-        lf = df.with_columns(b=pl.col("img").cv.pipe(blob_pipe).sink("blob")).lazy()
+        lf = df.lazy().with_columns(b=pl.col("img").cv.pipe(blob_pipe).sink("blob"))
 
         streamed = (
             lf.group_by("key")

@@ -245,7 +245,7 @@ class TestMixedDtypePromotion:
         assert ref.dtype == np.int16
 
     def test_bitwise_without_a_common_integer_is_refused(self) -> None:
-        df = pl.DataFrame(
+        lf = pl.LazyFrame(
             {
                 "a": pl.Series(
                     [np.ones((1, 1, 1), np.uint64)],
@@ -265,7 +265,7 @@ class TestMixedDtypePromotion:
         with pytest.raises(
             (ValueError, pl.exceptions.ComputeError), match="no common integer"
         ):
-            df.select(expr)
+            lf.select(expr).collect()
 
 
 # ---------------------------------------------------------------------------

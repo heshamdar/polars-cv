@@ -16,6 +16,7 @@ import pytest
 
 from polars_cv import Pipeline, numpy_from_column
 from tests._plan_view import planned
+from tests._rows import tall
 from tests.conftest import plugin_required
 
 pytestmark = [
@@ -112,9 +113,11 @@ def test_the_plan_knows_the_shape_and_dtype() -> None:
 
 def test_a_per_row_normalized_flag() -> None:
     image = np.zeros((2, 4), np.uint8)
-    lf = pl.LazyFrame(
-        {"m": [image, image], "n": [False, True]},
-        schema={"m": pl.Array(pl.UInt8, (2, 4)), "n": pl.Boolean},
+    lf = tall(
+        pl.LazyFrame(
+            {"m": [image, image], "n": [False, True]},
+            schema={"m": pl.Array(pl.UInt8, (2, 4)), "n": pl.Boolean},
+        )
     )
     pipe = Pipeline().source("array").coordinate_grid(normalized=pl.col("n"))
     out = numpy_from_column(

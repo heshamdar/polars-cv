@@ -225,10 +225,10 @@ class TestResizeChannelLimit:
     @pytest.mark.parametrize("op", sorted(RESIZES))
     def test_five_channels_are_refused_when_known_at_plan_time(self, op: str) -> None:
         img = np.arange(4 * 5 * 5, dtype=np.uint8).reshape(4, 5, 5)
-        df = pl.DataFrame({"x": [img]}, schema={"x": pl.Array(pl.UInt8, (4, 5, 5))})
+        lf = pl.LazyFrame({"x": [img]}, schema={"x": pl.Array(pl.UInt8, (4, 5, 5))})
         pipe = self.RESIZES[op](Pipeline().source("array", dtype="u8"))
         with pytest.raises(pl.exceptions.ComputeError, match="at most 4 channels"):
-            df.with_columns(o=pl.col("x").cv.pipe(pipe).sink("tensor"))
+            lf.with_columns(o=pl.col("x").cv.pipe(pipe).sink("tensor")).collect()
 
     @pytest.mark.parametrize("op", sorted(RESIZES))
     def test_five_channels_are_refused_per_row(self, op: str) -> None:

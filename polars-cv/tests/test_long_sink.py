@@ -42,7 +42,7 @@ def _want(maps: dict[str, np.ndarray], where: str | None = None) -> pl.DataFrame
 
 
 def _long(frame: pl.DataFrame, expr: pl.Expr) -> pl.DataFrame:
-    return frame.lazy().select(expr.alias("p")).collect().explode("p").unnest("p")
+    return frame.lazy().select(expr.alias("p")).explode("p").unnest("p").collect()
 
 
 class TestLongSink:
@@ -113,7 +113,7 @@ class TestLongSinkRefusals:
         # The channel count is the column's, so the query's plan refuses it.
         expr = _src("h").channel_merge(_src("m")).sink("long", names=["heat"])
         with pytest.raises(pl.exceptions.ComputeError, match="2 channels.*1 name"):
-            _frame(h=HEAT, m=MASK).select(expr)
+            _frame(h=HEAT, m=MASK).lazy().select(expr).collect()
 
     def test_where_must_be_one_of_the_names(self) -> None:
         with pytest.raises(ValueError, match="'where'.*'mask'.*not one of"):
@@ -139,4 +139,4 @@ def test_channel_merge_of_mixed_dtypes_says_to_cast() -> None:
         pl.col("m").cv.pipe(Pipeline().source("array").cast("u8"))
     )
     with pytest.raises(pl.exceptions.ComputeError, match="cast them to one"):
-        _frame(h=HEAT, m=MASK).select(expr.sink("tensor"))
+        _frame(h=HEAT, m=MASK).lazy().select(expr.sink("tensor")).collect()

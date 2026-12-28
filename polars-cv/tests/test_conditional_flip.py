@@ -11,6 +11,7 @@ import numpy as np
 import polars as pl
 
 from polars_cv import Pipeline, numpy_from_struct
+from tests._rows import tall
 
 from .conftest import plugin_required
 
@@ -20,11 +21,11 @@ IMG = np.arange(4 * 5 * 3, dtype=np.uint8).reshape(4, 5, 3)
 
 
 def _run(pipe: Pipeline, views: list[str]) -> list[np.ndarray]:
-    frame = pl.LazyFrame(
-        {"a": pl.Series("a", np.stack([IMG] * len(views))), "view": views}
+    frame = tall(
+        pl.LazyFrame({"a": pl.Series("a", np.stack([IMG] * len(views))), "view": views})
     )
     out = frame.select(pl.col("a").cv.pipe(pipe).sink("tensor")).collect().to_series()
-    return [numpy_from_struct(row) for row in out]
+    return [numpy_from_struct(row) for row in out.head(len(views))]
 
 
 def test_a_column_decides_each_rows_flip() -> None:

@@ -11,6 +11,7 @@ import polars_cv  # noqa: F401 — registers .cv namespace
 from polars_cv import Pipeline
 from polars_cv._types import SlotTable
 from tests._plan_view import source_of
+from tests._rows import tall
 from tests.conftest import plugin_required
 
 if TYPE_CHECKING:
@@ -74,11 +75,11 @@ class TestOnErrorRaise:
 
     def test_corrupt_bytes_raises(self) -> None:
         """Corrupt bytes with default on_error='raise' raises an error."""
-        df = pl.DataFrame({"img": [b"not a valid image"]})
+        lf = pl.LazyFrame({"img": [b"not a valid image"]})
         pipe = Pipeline().source("image_bytes").grayscale()
         expr = pl.col("img").cv.pipe(pipe).sink("png")
         with pytest.raises(pl.exceptions.ComputeError):
-            df.with_columns(out=expr).collect()
+            lf.with_columns(out=expr).collect()
 
 
 @plugin_required
@@ -87,20 +88,20 @@ class TestOnErrorNull:
 
     def test_corrupt_bytes_null(self) -> None:
         """Corrupt bytes with on_error='null' produces null output."""
-        df = pl.DataFrame({"img": [b"not a valid image"]})
+        lf = pl.LazyFrame({"img": [b"not a valid image"]})
         pipe = Pipeline().source("image_bytes", on_error="null").grayscale()
         expr = pl.col("img").cv.pipe(pipe).sink("png")
-        result = df.with_columns(out=expr)
+        result = lf.with_columns(out=expr).collect()
         assert result["out"][0] is None
 
     def test_mixed_valid_corrupt(self, create_test_png: Callable) -> None:
         """Mix of valid and corrupt rows: valid rows processed, corrupt rows null."""
         good = create_test_png(width=10, height=10)
         bad = b"garbage data"
-        df = pl.DataFrame({"img": [good, bad, good]})
+        lf = pl.LazyFrame({"img": [good, bad, good]})
         pipe = Pipeline().source("image_bytes", on_error="null").grayscale()
         expr = pl.col("img").cv.pipe(pipe).sink("png")
-        result = df.with_columns(out=expr)
+        result = lf.with_columns(out=expr).collect()
 
         assert result["out"][0] is not None
         assert result["out"][1] is None
@@ -108,36 +109,36 @@ class TestOnErrorNull:
 
     def test_all_corrupt_null(self) -> None:
         """All corrupt rows produces all null outputs."""
-        df = pl.DataFrame({"img": [b"bad1", b"bad2"]})
+        lf = pl.LazyFrame({"img": [b"bad1", b"bad2"]})
         pipe = Pipeline().source("image_bytes", on_error="null")
         expr = pl.col("img").cv.pipe(pipe).sink("png")
-        result = df.with_columns(out=expr)
+        result = lf.with_columns(out=expr).collect()
         assert result["out"].null_count() == 2
 
     def test_null_input_still_null(self) -> None:
         """Explicit null input remains null (unchanged behaviour)."""
-        df = pl.DataFrame({"img": [None]}, schema={"img": pl.Binary})
+        lf = pl.LazyFrame({"img": [None]}, schema={"img": pl.Binary})
         pipe = Pipeline().source("image_bytes", on_error="null")
         expr = pl.col("img").cv.pipe(pipe).sink("png")
-        result = df.with_columns(out=expr)
+        result = lf.with_columns(out=expr).collect()
         assert result["out"][0] is None
 
     def test_file_path_bad_path(self) -> None:
         """Bad file path with on_error='null' produces null."""
-        df = pl.DataFrame({"path": ["/no/such/file.png"]})
+        lf = pl.LazyFrame({"path": ["/no/such/file.png"]})
         pipe = Pipeline().source("file_path", on_error="null", allowed_roots=["*"])
         expr = pl.col("path").cv.pipe(pipe).sink("png")
-        result = df.with_columns(out=expr)
+        result = lf.with_columns(out=expr).collect()
         assert result["out"][0] is None
 
     def test_numpy_sink_with_on_error(self, create_test_png: Callable) -> None:
         """on_error='null' works correctly with numpy sink (struct output)."""
         good = create_test_png(width=10, height=10)
         bad = b"corrupt"
-        df = pl.DataFrame({"img": [good, bad]})
+        lf = pl.LazyFrame({"img": [good, bad]})
         pipe = Pipeline().source("image_bytes", on_error="null")
         expr = pl.col("img").cv.pipe(pipe).sink("tensor")
-        result = df.with_columns(out=expr)
+        result = lf.with_columns(out=expr).collect()
 
         row0 = result["out"][0]
         assert row0 is not None
@@ -151,10 +152,10 @@ class TestOnErrorNull:
     def test_backwards_compatible(self, create_test_png: Callable) -> None:
         """Omitting on_error keeps existing behaviour (raise on error)."""
         good = create_test_png(width=10, height=10)
-        df = pl.DataFrame({"img": [good]})
+        lf = pl.LazyFrame({"img": [good]})
         pipe = Pipeline().source("image_bytes")
         expr = pl.col("img").cv.pipe(pipe).sink("png")
-        result = df.with_columns(out=expr)
+        result = lf.with_columns(out=expr).collect()
         assert result["out"][0] is not None
 
 
@@ -197,11 +198,16 @@ class TestEnginePanicsFollowTheRowPolicy:
         assert out["o"].is_null().to_list() == [False, True]
 
     def test_null_with_message_records_the_panic(self) -> None:
-        out = _mismatched_shapes_frame().select(o=self._expr("null_with_message"))
+        out = (
+            tall(_mismatched_shapes_frame())
+            .lazy()
+            .select(o=self._expr("null_with_message"))
+            .collect()
+        )
         errors = out["o"].struct.field("_error").to_list()
         assert errors[0] is None
         assert errors[1] is not None and "broadcast" in errors[1]
 
     def test_raise_policy_still_raises(self) -> None:
         with pytest.raises(pl.exceptions.ComputeError, match="broadcast"):
-            _mismatched_shapes_frame().select(o=self._expr("raise"))
+            _mismatched_shapes_frame().lazy().select(o=self._expr("raise")).collect()

@@ -359,11 +359,11 @@ class TestStreaming:
         lf = pl.LazyFrame({"path": paths}).with_columns(
             raw=pl.col("path").cv.read_bytes(allowed_roots=["*"])
         )
-        eager = lf.collect()["raw"].to_list()
+        in_memory = lf.collect(engine="in-memory")["raw"].to_list()
         streamed = lf.collect(engine="streaming")["raw"].to_list()
 
-        assert eager == streamed
-        assert eager == [Path(p).read_bytes() for p in paths]
+        assert in_memory == streamed
+        assert in_memory == [Path(p).read_bytes() for p in paths]
 
 
 # ============================================================

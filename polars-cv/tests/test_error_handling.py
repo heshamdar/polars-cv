@@ -18,6 +18,7 @@ import polars as pl
 import pytest
 
 from polars_cv import Pipeline
+from tests._rows import tall
 from tests.conftest import make_test_png as create_test_png
 from tests.conftest import plugin_required
 
@@ -180,7 +181,7 @@ class TestNullHandling:
         pipe = Pipeline().source("image_bytes").resize(height=50, width=50)
 
         png_bytes = create_test_png(100, 100)
-        lf = pl.LazyFrame({"images": [None, png_bytes, png_bytes]})
+        lf = tall(pl.LazyFrame({"images": [None, png_bytes, png_bytes]}))
 
         result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("blob")
@@ -200,7 +201,7 @@ class TestNullHandling:
         pipe = Pipeline().source("image_bytes").resize(height=50, width=50)
 
         png_bytes = create_test_png(100, 100)
-        lf = pl.LazyFrame({"images": [png_bytes, None, None, png_bytes]})
+        lf = tall(pl.LazyFrame({"images": [png_bytes, None, None, png_bytes]}))
 
         result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("blob")
@@ -221,7 +222,7 @@ class TestNullHandling:
         pipe = Pipeline().source("image_bytes").resize(height=50, width=50)
 
         png_bytes = create_test_png(100, 100)
-        lf = pl.LazyFrame({"images": [png_bytes, png_bytes, None]})
+        lf = tall(pl.LazyFrame({"images": [png_bytes, png_bytes, None]}))
 
         result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("blob")
@@ -241,7 +242,9 @@ class TestNullHandling:
         pipe = Pipeline().source("image_bytes").resize(height=50, width=50)
 
         png_bytes = create_test_png(100, 100)
-        lf = pl.LazyFrame({"images": [png_bytes, None, png_bytes, None, png_bytes]})
+        lf = tall(
+            pl.LazyFrame({"images": [png_bytes, None, png_bytes, None, png_bytes]})
+        )
 
         result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("blob")
@@ -269,7 +272,7 @@ class TestNullHandling:
         png2 = create_test_png(100, 100, (0, 255, 0))  # Green
         png3 = create_test_png(100, 100, (0, 0, 255))  # Blue
 
-        lf = pl.LazyFrame({"images": [png1, None, png2, None, png3]})
+        lf = tall(pl.LazyFrame({"images": [png1, None, png2, None, png3]}))
 
         result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("blob")
@@ -294,7 +297,7 @@ class TestNullHandling:
 
         # Use the SAME bytes object for all rows
         shared_png = create_test_png(100, 100)
-        lf = pl.LazyFrame({"images": [shared_png, None, shared_png]})
+        lf = tall(pl.LazyFrame({"images": [shared_png, None, shared_png]}))
 
         result = lf.with_columns(
             processed=pl.col("images").cv.pipe(pipe).sink("blob")

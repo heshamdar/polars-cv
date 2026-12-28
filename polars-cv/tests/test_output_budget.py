@@ -18,6 +18,7 @@ import pytest
 from PIL import Image
 
 from polars_cv import CONTOUR_SCHEMA, Pipeline
+from tests._rows import tall
 
 from .conftest import plugin_required
 
@@ -89,12 +90,12 @@ def test_an_absurd_per_row_size_is_the_rows_error(name: str, size: int) -> None:
     run; the process is still here to say so."""
     pipe, image = SIZED_BY_A_ROW[name]
     out = (
-        _frame(image, [24, size, 24])
+        tall(_frame(image, [24, size, 24]))
         .lazy()
         .select(o=pl.col("img").cv.pipe(pipe.on_error("null")).sink("tensor"))
         .collect()
     )
-    assert out["o"].is_null().to_list() == [False, True, False]
+    assert out["o"].head(3).is_null().to_list() == [False, True, False]
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -209,10 +210,10 @@ class TestTheLimitIsConfigurable:
             "densify": {"max_segment_length": 1.0},
         }.get(step, {})
         ring = [{"x": 0.0, "y": 0.0}, {"x": 4.0, "y": 0.0}, {"x": 4.0, "y": 4.0}]
-        contours = pl.DataFrame(
+        contours = pl.LazyFrame(
             {"c": [{"exterior": ring, "holes": [], "is_closed": True}]},
             schema={"c": CONTOUR_SCHEMA},
         )
         monkeypatch.setenv("POLARS_CV_MAX_OUTPUT_BYTES", "not a number")
-        out = contours.select(o=getattr(pl.col("c").contour, step)(**args))
+        out = contours.select(o=getattr(pl.col("c").contour, step)(**args)).collect()
         assert out["o"].null_count() == 0

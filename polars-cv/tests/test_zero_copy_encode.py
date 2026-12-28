@@ -26,6 +26,7 @@ import pytest
 from PIL import Image
 
 from polars_cv import Pipeline, numpy_from_struct
+from tests._eager import eager_call
 from tests.conftest import plugin_required
 
 pytestmark = plugin_required
@@ -49,14 +50,16 @@ class TestBlobBufferRegistration:
         """image -> blob (registered buffers) -> decode must reproduce pixels."""
         n = 40
         imgs = [_png(i, h=6, w=10) for i in range(n)]
-        df = pl.DataFrame({"img": imgs})
+        lf = pl.LazyFrame({"img": imgs})
 
         to_blob = Pipeline().source("image_bytes")
         from_blob = Pipeline().source("blob", dtype="u8")
 
-        out = df.with_columns(
-            blob=pl.col("img").cv.pipe(to_blob).sink("blob")
-        ).with_columns(arr=pl.col("blob").cv.pipe(from_blob).sink("tensor"))
+        out = (
+            lf.with_columns(blob=pl.col("img").cv.pipe(to_blob).sink("blob"))
+            .with_columns(arr=pl.col("blob").cv.pipe(from_blob).sink("tensor"))
+            .collect()
+        )
 
         for i in range(n):
             decoded = numpy_from_struct(out["arr"][i])
@@ -72,14 +75,16 @@ class TestBlobBufferRegistration:
         image's storage length, reading past the end for a crop below row 0.
         """
         img = _png(3, h=6, w=10)
-        df = pl.DataFrame({"img": [img]})
+        lf = pl.LazyFrame({"img": [img]})
         crop = Pipeline().source("image_bytes").crop(top=top, height=2)
-        out = df.with_columns(
-            blob=pl.col("img").cv.pipe(crop).sink("blob")
-        ).with_columns(
-            arr=pl.col("blob")
-            .cv.pipe(Pipeline().source("blob", dtype="u8"))
-            .sink("tensor")
+        out = (
+            lf.with_columns(blob=pl.col("img").cv.pipe(crop).sink("blob"))
+            .with_columns(
+                arr=pl.col("blob")
+                .cv.pipe(Pipeline().source("blob", dtype="u8"))
+                .sink("tensor")
+            )
+            .collect()
         )
         expected = np.array(Image.open(io.BytesIO(img)))[top : top + 2]
         header = 64 + 2 * 3 * 8  # fixed header, then u64 shape and i64 strides
@@ -97,31 +102,29 @@ class TestBlobBufferRegistration:
         eager = lf.collect(engine="in-memory")
         assert streamed.equals(eager)
         # And byte-identical to evaluating on the eager DataFrame directly.
-        direct = df.with_columns(b=pl.col("img").cv.pipe(pipe).sink("blob"))
+        with eager_call("compared with the lazy engines"):
+            direct = df.with_columns(b=pl.col("img").cv.pipe(pipe).sink("blob"))
         assert eager.equals(direct)
 
     def test_blob_preserves_nulls(self) -> None:
         """Null inputs yield null blobs; non-null rows stay correct."""
         imgs = [_png(i) if i % 4 else None for i in range(60)]
-        df = pl.DataFrame({"img": imgs}, schema={"img": pl.Binary})
         pipe = Pipeline().source("image_bytes").grayscale()
+        lf = pl.LazyFrame({"img": imgs}, schema={"img": pl.Binary}).with_columns(
+            b=pl.col("img").cv.pipe(pipe).sink("blob")
+        )
 
-        out = df.with_columns(b=pl.col("img").cv.pipe(pipe).sink("blob"))
+        out = lf.collect(engine="in-memory")
         nulls = out["b"].is_null().to_list()
         assert nulls == [i % 4 == 0 for i in range(60)]
         # Streaming agrees on the null pattern and bytes.
-        streamed = (
-            df.lazy()
-            .with_columns(b=pl.col("img").cv.pipe(pipe).sink("blob"))
-            .collect(engine="streaming")
-        )
-        assert streamed.equals(out)
+        assert lf.collect(engine="streaming").equals(out)
 
     def test_blob_all_null_morsel(self) -> None:
         """A column of all-null inputs encodes to an all-null Binary column."""
-        df = pl.DataFrame({"img": [None] * 32}, schema={"img": pl.Binary})
+        lf = pl.LazyFrame({"img": [None] * 32}, schema={"img": pl.Binary})
         pipe = Pipeline().source("image_bytes").grayscale()
-        out = df.with_columns(b=pl.col("img").cv.pipe(pipe).sink("blob"))
+        out = lf.with_columns(b=pl.col("img").cv.pipe(pipe).sink("blob")).collect()
         assert out["b"].null_count() == 32
         assert out["b"].dtype == pl.Binary
 
@@ -146,7 +149,11 @@ class TestTypedListArrayEncoding:
         rows = [[[1, 2, 3], [4, 5, 6]], [[7, 8, 9], [10, 11, 12]]]
         df = pl.DataFrame({"arr": rows}).cast({"arr": pl.List(pl.List(pl_dtype))})
         pipe = Pipeline().source("list", dtype=vb_dtype)
-        out = df.with_columns(out=pl.col("arr").cv.pipe(pipe).sink("list"))
+        out = (
+            df.lazy()
+            .with_columns(out=pl.col("arr").cv.pipe(pipe).sink("list"))
+            .collect()
+        )
         assert out["out"].to_list() == rows
 
     def test_array_sink_streaming_matches_in_memory(self) -> None:
@@ -169,7 +176,7 @@ class TestTypedListArrayEncoding:
 
     def test_list_sink_preserves_nulls(self) -> None:
         imgs = [_png(i) if i % 3 else None for i in range(45)]
-        df = pl.DataFrame({"img": imgs}, schema={"img": pl.Binary})
+        lf = pl.LazyFrame({"img": imgs}, schema={"img": pl.Binary})
         pipe = (
             Pipeline()
             .source("image_bytes")
@@ -177,5 +184,5 @@ class TestTypedListArrayEncoding:
             .grayscale()
             .cast("u8")
         )
-        out = df.with_columns(v=pl.col("img").cv.pipe(pipe).sink("list"))
+        out = lf.with_columns(v=pl.col("img").cv.pipe(pipe).sink("list")).collect()
         assert out["v"].is_null().to_list() == [i % 3 == 0 for i in range(45)]

@@ -23,6 +23,7 @@ import polars_cv
 from polars_cv import Pipeline, numpy_from_struct
 from polars_cv.geometry import CONTOUR_SCHEMA, CONTOUR_SET_SCHEMA
 from tests._plan_view import EXPR, planned
+from tests._rows import tall
 from tests.conftest import plugin_required
 
 if TYPE_CHECKING:
@@ -263,15 +264,17 @@ class TestContourSourceDynamicDims:
 
     def test_dynamic_width_height(self) -> None:
         """Width and height from column expressions."""
-        df = pl.DataFrame(
-            {
-                "contour": [
-                    create_square_contour(5, 5, 20),
-                    create_square_contour(10, 10, 30),
-                ],
-                "w": [50, 100],
-                "h": [50, 100],
-            }
+        df = tall(
+            pl.DataFrame(
+                {
+                    "contour": [
+                        create_square_contour(5, 5, 20),
+                        create_square_contour(10, 10, 30),
+                    ],
+                    "w": [50, 100],
+                    "h": [50, 100],
+                }
+            )
         ).cast({"contour": CONTOUR_SCHEMA})
 
         pipe = (

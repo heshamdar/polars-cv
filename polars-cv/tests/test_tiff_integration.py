@@ -125,9 +125,9 @@ class TestTiffSinkSupport:
         data_f64 = [1.0, 0.7071067811865476, 0.5, 0.3535533905932738]
         raw_bytes_f64 = b"".join([struct.pack("<d", x) for x in data_f64])
 
-        df_f64 = pl.LazyFrame({"data": [raw_bytes_f64]})
+        lf_f64 = pl.LazyFrame({"data": [raw_bytes_f64]})
         pipe_f64 = Pipeline().source("raw", dtype="f64").reshape([2, 2])
-        result_f64 = df_f64.with_columns(
+        result_f64 = lf_f64.with_columns(
             tiff=pl.col("data").cv.pipe(pipe_f64).sink("tiff")
         ).collect()
 
@@ -142,9 +142,9 @@ class TestTiffSinkSupport:
         data_u8 = [255, 128, 64, 32]
         raw_bytes_u8 = bytes(data_u8)
 
-        df_u8 = pl.LazyFrame({"data": [raw_bytes_u8]})
+        lf_u8 = pl.LazyFrame({"data": [raw_bytes_u8]})
         pipe_u8 = Pipeline().source("raw", dtype="u8").reshape([2, 2])
-        result_u8 = df_u8.with_columns(
+        result_u8 = lf_u8.with_columns(
             tiff=pl.col("data").cv.pipe(pipe_u8).sink("tiff")
         ).collect()
 
@@ -195,10 +195,10 @@ class TestTiffSinkSupport:
                 medical_data.append(intensity)
 
         medical_bytes = b"".join([struct.pack("<f", x) for x in medical_data])
-        df_medical = pl.LazyFrame({"scan": [medical_bytes]})
+        lf_medical = pl.LazyFrame({"scan": [medical_bytes]})
 
         pipe_medical = Pipeline().source("raw", dtype="f32").reshape([size, size])
-        result_medical = df_medical.with_columns(
+        result_medical = lf_medical.with_columns(
             tiff=pl.col("scan").cv.pipe(pipe_medical).sink("tiff")
         ).collect()
 

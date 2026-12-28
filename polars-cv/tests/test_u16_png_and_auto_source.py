@@ -20,6 +20,7 @@ import pytest
 from polars_cv import Pipeline
 from polars_cv._types import SourceFormat
 from tests._plan_view import source_of
+from tests._rows import tall
 from tests.conftest import make_test_png as create_test_png
 from tests.conftest import plugin_required
 
@@ -71,7 +72,7 @@ class TestU16PngEncoding:
         """A Binary column mixing an 8-bit and a 16-bit PNG sinks both rows."""
         u16_png, u16_arr = _make_u16_png()
         u8_png = create_test_png(4, 4, (200, 100, 50))
-        lf = pl.LazyFrame({"img": [u8_png, u16_png]})
+        lf = tall(pl.LazyFrame({"img": [u8_png, u16_png]}))
 
         pipe = Pipeline().source("image_bytes")
         result = lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("png")).collect()
@@ -232,11 +233,11 @@ class TestAutoSource:
         # dtype at plan time, so a typed `list` sink must still error clearly —
         # deferred to Rust's schema resolution.
         png = create_test_png(4, 4)
-        df = pl.DataFrame({"img": [png]})
+        lf = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("auto")
         with pytest.raises(Exception, match="dtype|auto"):
-            df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("list"))
+            lf.with_columns(out=pl.col("img").cv.pipe(pipe).sink("list")).collect()
 
     def test_auto_image_list_sink_is_refused_even_with_an_explicit_dtype(self) -> None:
         # This test used to assert the opposite: that an explicit dtype "lets
@@ -252,19 +253,19 @@ class TestAutoSource:
         # whose rank it cannot name; the divergence is guarded from the other
         # side by tests/test_schema_parity_sources.py.
         png = create_test_png(4, 4)
-        df = pl.DataFrame({"img": [png]})
+        frame = pl.LazyFrame({"img": [png]})
 
         pipe = Pipeline().source("auto", dtype="u8")
         with pytest.raises(Exception, match="rank at planning time"):
-            df.with_columns(out=pl.col("img").cv.pipe(pipe).sink("list"))
+            frame.with_columns(out=pl.col("img").cv.pipe(pipe).sink("list")).collect()
 
         # The two documented ways out both work: name the source, so the rank
         # is known, or use a sink that does not encode the rank in its dtype.
         named = Pipeline().source("image_bytes", dtype="u8")
-        lf = df.lazy().with_columns(out=pl.col("img").cv.pipe(named).sink("list"))
+        lf = frame.with_columns(out=pl.col("img").cv.pipe(named).sink("list"))
         assert lf.collect_schema()["out"] == lf.collect()["out"].dtype
 
-        lf = df.lazy().with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
+        lf = frame.with_columns(out=pl.col("img").cv.pipe(pipe).sink("tensor"))
         assert lf.collect_schema()["out"] == lf.collect()["out"].dtype
 
     def test_auto_blob_roundtrip(self) -> None:

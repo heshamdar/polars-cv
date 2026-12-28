@@ -16,6 +16,7 @@ import polars as pl
 import pytest
 
 from polars_cv import OptFlags, Pipeline, Sink, this
+from tests._rows import tall
 from tests.conftest import make_image_png, plugin_required
 
 pytestmark = plugin_required
@@ -143,8 +144,8 @@ def test_a_null_operand_nulls_the_row_before_a_step_reading_this(null_in: str) -
         .multiply(_src(null_in, dtype="u8"))
         .blur(this.width / 30)
     )
-    rows = _same_optimized(expr, TENSOR, frame)
-    assert [row is None for row in rows] == [False, True, False]
+    rows = _same_optimized(expr, TENSOR, tall(frame))
+    assert [row is None for row in rows[:3]] == [False, True, False]
 
 
 def test_a_graph_changed_after_optimizing_is_optimized_again() -> None:

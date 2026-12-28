@@ -34,6 +34,7 @@ from matplotlib.path import Path
 
 from polars_cv import Pipeline, numpy_from_column
 from polars_cv.geometry.schemas import CONTOUR_SET_SCHEMA
+from tests._rows import tall
 from tests.conftest import plugin_required
 
 pytestmark = plugin_required
@@ -353,13 +354,15 @@ class TestOffset:
         tolerance="pytest.approx rel 1e-6",
     )
     def test_a_per_row_distance(self) -> None:
-        lf = pl.LazyFrame(
-            {"c": [[_region(SQUARE)], [_region(SQUARE)]], "d": [1.0, -1.0]},
-            schema={"c": CONTOUR_SET_SCHEMA, "d": pl.Float64},
+        lf = tall(
+            pl.LazyFrame(
+                {"c": [[_region(SQUARE)], [_region(SQUARE)]], "d": [1.0, -1.0]},
+                schema={"c": CONTOUR_SET_SCHEMA, "d": pl.Float64},
+            )
         )
         pipe = Pipeline().source("contour").offset(pl.col("d"), join="miter").area()
         out = lf.select(pl.col("c").cv.pipe(pipe).sink()).collect().to_series()
-        assert out.to_list() == [pytest.approx([144.0]), pytest.approx([64.0])]
+        assert out.head(2).to_list() == [pytest.approx([144.0]), pytest.approx([64.0])]
 
 
 # ---------------------------------------------------------------------------

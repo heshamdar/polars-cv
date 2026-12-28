@@ -18,6 +18,7 @@ from polars_cv import OptFlags, Pipeline
 from polars_cv._ops_generated import OP_DOMAINS
 from polars_cv.lazy import LazyPipelineExpr
 from tests._op_cases import OP_CASES
+from tests._rows import tall
 from tests.conftest import plugin_required
 
 VALUES = [[3.0, -1.5, 4.25], [0.0, 2.0, 0.5]]
@@ -103,9 +104,9 @@ def test_an_op_maps_a_scalar_as_a_one_value_buffer(op: str) -> None:
 )
 def test_two_scalars_combine(op: str, fn) -> None:
     a, b = _lazy("a").reduce("sum"), _lazy("b").reduce("max")
-    out = _frame().lazy().select(v=getattr(a, op)(b).sink()).collect()["v"]
+    out = tall(_frame()).lazy().select(v=getattr(a, op)(b).sink()).collect()["v"]
     want = [fn(np.sum(x), np.max(y)) for x, y in zip(VALUES, _frame()["b"].to_list())]
-    np.testing.assert_array_equal(out.to_numpy(), np.asarray(want, np.float64))
+    np.testing.assert_array_equal(out.head(2).to_numpy(), np.asarray(want, np.float64))
 
 
 #: Integers for scalars: some that wrap or saturate, and for 64 bits some whose

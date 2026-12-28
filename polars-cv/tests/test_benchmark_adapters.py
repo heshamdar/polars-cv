@@ -24,6 +24,7 @@ compared; ``grayscale`` is compared on colour, at its own tolerance.
 from __future__ import annotations
 
 import io
+from contextlib import nullcontext
 
 import numpy as np
 import pytest
@@ -31,6 +32,7 @@ from benchmarks.frameworks import get_adapter
 from benchmarks.scenarios.single_ops import get_single_op_benchmarks
 from PIL import Image
 
+from tests._eager import eager_call
 from tests.conftest import plugin_required
 
 cv2 = pytest.importorskip("cv2")
@@ -179,8 +181,10 @@ BENCHMARKS = {b.name: b for b in get_single_op_benchmarks(H, W)}
 def _run(adapter_name: str, name: str) -> np.ndarray:
     adapter = get_adapter(adapter_name)
     img = GRAY_AS_RGB if name in _GRAY_FIRST else COLOUR
-    out = adapter.run_pipeline_batch([_png(img)], [BENCHMARKS[name].params])[0]
-    arr = np.asarray(adapter.to_numpy(out))
+    ours = adapter_name.startswith("polars-cv")
+    with eager_call("the benchmarks time the eager API") if ours else nullcontext():
+        out = adapter.run_pipeline_batch([_png(img)], [BENCHMARKS[name].params])[0]
+        arr = np.asarray(adapter.to_numpy(out))
     return arr[..., 0] if arr.ndim == 3 and arr.shape[2] == 1 else arr
 
 

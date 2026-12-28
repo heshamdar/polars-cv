@@ -16,7 +16,9 @@ must accept, calling the *same* helper the sweeps call:
 
 from __future__ import annotations
 
+import inspect
 import math
+import os
 from typing import ClassVar
 
 import numpy as np
@@ -536,6 +538,19 @@ class TestChecksCatchDefects:
             check_invariant(
                 [self._IMAGE], [Step("flip_h")], Axes(), [Axes(sink="list")]
             )
+
+
+class TestEngineAxis:
+    """A case runs on the lane's engine unless its axes name another. With
+    ``eager`` for a default, a run that named none was in memory in both lanes."""
+
+    def test_the_default_is_the_lanes(self) -> None:
+        from tests.parity.framework.run import ENGINES, Axes, execute_binary
+
+        lane = os.environ["POLARS_ENGINE_AFFINITY"]
+        assert Axes().engine == lane
+        assert inspect.signature(execute_binary).parameters["engine"].default == lane
+        assert {"streaming", "in-memory", "eager"} == set(ENGINES)
 
 
 class TestOptimizationAxis:

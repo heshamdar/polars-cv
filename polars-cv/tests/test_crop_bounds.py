@@ -16,6 +16,7 @@ import pytest
 from PIL import Image
 
 from polars_cv import OptFlags, Pipeline, numpy_from_struct
+from tests._rows import tall
 
 from .conftest import plugin_required
 
@@ -33,9 +34,9 @@ def _png(arr: np.ndarray) -> bytes:
 
 def _run(pipe: Pipeline, **columns: list) -> list[np.ndarray]:
     rows = len(next(iter(columns.values()))) if columns else 1
-    frame = pl.LazyFrame({"img": [_png(IMAGE)] * rows, **columns})
+    frame = tall(pl.LazyFrame({"img": [_png(IMAGE)] * rows, **columns}))
     out = frame.select(pl.col("img").cv.pipe(pipe).sink("tensor")).collect().to_series()
-    return [numpy_from_struct(row) for row in out]
+    return [numpy_from_struct(row) for row in out.head(rows)]
 
 
 def _crop(**kwargs) -> Pipeline:
@@ -161,13 +162,13 @@ class TestRefused:
         """A window is over the image plane. A 1-D buffer has none: refused
         as the pipeline is built (the rank is known), where it used to reach
         the engine and panic placing the window."""
-        frame = pl.DataFrame(
+        frame = pl.LazyFrame(
             {"a": pl.Series([[1, 2, 3, 4]], dtype=pl.Array(pl.UInt8, 4))}
         )
         with pytest.raises((ValueError, pl.exceptions.ComputeError)) as err:
             frame.select(
                 pl.col("a").cv.pipe(build(Pipeline().source("array"))).sink("list")
-            )
+            ).collect()
         assert "panicked" not in str(err.value), str(err.value)
         assert "[H, W]" in str(err.value), str(err.value)
 

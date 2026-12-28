@@ -130,9 +130,9 @@ class TestStatisticsVariants:
     def test_unsunk_statistics_are_not_an_expression(self) -> None:
         """Polars refuses it rather than coercing it to a literal."""
         expr = pl.col("img").cv.pipe(Pipeline().source("image_bytes"))
-        frame = pl.DataFrame({"img": [b""]})
+        frame = pl.LazyFrame({"img": [b""]})
         with pytest.raises(TypeError, match="LazyPipelineExpr"):
-            frame.with_columns(stats=expr.statistics())
+            frame.with_columns(stats=expr.statistics()).collect()
 
     def test_prefix_names_every_field(self) -> None:
         expr = pl.col("img").cv.pipe(Pipeline().source("image_bytes"))

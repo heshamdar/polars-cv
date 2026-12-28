@@ -21,7 +21,7 @@ import math
 import polars as pl
 import pytest
 
-from tests._rows import assert_names_row
+from tests._rows import assert_names_row, tall
 from tests.conftest import plugin_required
 
 # A CCW unit square, 100x100 at the origin.
@@ -62,10 +62,11 @@ JAGGED = {
 }
 
 
-def _two_rows(**columns: list) -> pl.DataFrame:
-    """Build a two-row frame; every column must have exactly two values."""
+def _two_rows(**columns: list | pl.Series) -> pl.DataFrame:
+    """Two rows, over and over, so that a call holds both; every column must have
+    exactly two values."""
     assert all(len(v) == 2 for v in columns.values())
-    return pl.DataFrame(columns)
+    return tall(pl.DataFrame(columns))
 
 
 @plugin_required
@@ -329,7 +330,7 @@ class TestDetectionMatchingThreshold:
             df.lazy().with_columns(
                 m=pl.col("p").bbox.correspond(pl.col("g"), threshold=pl.col("thr"))
             ).collect()
-        assert_names_row(str(err.value), 1, 2)
+        assert_names_row(str(err.value), 1, df.height)
 
 
 @plugin_required
@@ -365,11 +366,10 @@ class TestGeometryParamEdgeCases:
 
     def test_integer_column_is_accepted_for_a_float_parameter(self) -> None:
         """Parameter columns go through `ParamCol`, which spans every numeric dtype."""
-        lf = pl.LazyFrame(
-            {"c": [SQUARE, SQUARE], "w": pl.Series([100, 200], dtype=pl.Int32)}
-        )
+        df = _two_rows(c=[SQUARE, SQUARE], w=pl.Series([100, 200], dtype=pl.Int32))
         out = (
-            lf.with_columns(n=pl.col("c").contour.normalize(pl.col("w"), 100))
+            df.lazy()
+            .with_columns(n=pl.col("c").contour.normalize(pl.col("w"), 100))
             .collect()["n"]
             .to_list()
         )

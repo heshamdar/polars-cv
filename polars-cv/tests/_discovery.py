@@ -217,6 +217,14 @@ def doc_pages() -> list[Path]:
     )
 
 
+def doc_scripts() -> list[Path]:
+    """Every ``.py`` under ``polars-cv/docs/``: what draws the guides' pictures."""
+    return discovered(
+        sorted((REPO_ROOT / "polars-cv" / "docs").rglob("*.py")),
+        "documentation scripts",
+    )
+
+
 def doc_page(relative: str) -> Path:
     """One documentation page, by path relative to ``docs/``.
 

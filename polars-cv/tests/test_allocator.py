@@ -35,6 +35,7 @@ def test_polars_counts_the_plugins_memory() -> None:
     Run in a subprocess so the count starts clean. ``_estimate_memory_usage``
     is polars-private, so this reads it at its one place.
     """
+    import os
     import subprocess
     import sys
     import textwrap
@@ -54,20 +55,27 @@ def test_polars_counts_the_plugins_memory() -> None:
         buf = io.BytesIO()
         Image.fromarray(np.zeros((4, 4, 3), np.uint8)).save(buf, format="PNG")
         # Many rows, each below polars' 4 MB per-thread batching threshold.
-        src = pl.DataFrame({"x": [buf.getvalue()] * 40})
+        src = pl.LazyFrame({"x": [buf.getvalue()] * 40})
         pipe = Pipeline().source("image_bytes").resize(height=512, width=512)
         before = count()
-        out = src.select(pl.col("x").cv.pipe(pipe.cast("f32")).sink("blob"))
+        blob = pl.col("x").cv.pipe(pipe.cast("f32")).sink("blob")
+        out = src.select(blob).collect()
         size = out["x"].bin.size().sum()
         held = count() - before
         del out
         print(size, held, count() - before)
         """
     )
+    # Each thread holds back up to 4 MB of its count: few threads, little slack.
+    env = {**os.environ, "POLARS_MAX_THREADS": "4"}
     r = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
     )
     size, held, after = map(int, r.stdout.split())
-    slack = 64 * 2**20  # polars' per-thread batching, over a few threads
+    slack = 64 * 2**20
     assert abs(held - size) < slack, (size, held)
     assert abs(after) < slack, (size, after)

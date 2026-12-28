@@ -379,13 +379,13 @@ class TestNativeSinkTypes:
         Native sink is only for scalar/contour/vector domains, not buffer.
         Users should explicitly specify numpy/png/jpeg/etc for buffers.
         """
-        df = pl.DataFrame({"image": [simple_image_bytes]})
+        lf = pl.LazyFrame({"image": [simple_image_bytes]})
 
         pipe = Pipeline().source("image_bytes").grayscale()
 
         # Refused where the sink is written (`.sink()` checks the graph).
         with pytest.raises(ValueError) as exc_info:
-            df.with_columns(output=pl.col("image").cv.pipe(pipe).sink())
+            lf.with_columns(output=pl.col("image").cv.pipe(pipe).sink()).collect()
 
         # Should mention that buffer requires explicit format
         error_msg = str(exc_info.value).lower()
