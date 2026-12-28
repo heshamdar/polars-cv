@@ -165,6 +165,14 @@ def test_a_server_that_ignores_range_still_answers(server) -> None:
         honour["on"] = True
 
 
+def test_an_object_that_is_no_image_is_not_read_to_its_end(server) -> None:
+    """Its first bytes tell, and it may be a video of gigabytes."""
+    base, _, log, _ = server
+    log.clear()
+    assert _info(f"{base}/junk.bin") is None
+    assert log == [("/junk.bin", f"bytes=0-{PREFIX - 1}", PREFIX)]
+
+
 def test_a_whole_body_is_not_fetched_twice(server) -> None:
     """A server that ignores ``Range`` sent the whole object already: with
     no header in it there is nothing more to read."""

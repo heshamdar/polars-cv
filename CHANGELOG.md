@@ -134,7 +134,10 @@ is in the git history of this file.
   EXIF block lies across the end of the first 64 KiB. It, `width()`, `height()` and
   `image_dtype()` could also misread a PNM or HDR file with a comment of that length.
 - `image_info()` and `source(orientation="exif")` read the orientation of WebP files
-  written by sharp or libvips; they took it for missing.
+  written by sharp or libvips; they took it for missing. An EXIF block that the file's
+  header does not name is no longer read, as in Pillow.
+- `width()`, `image_info()` and the like read 64 KiB of a file that is no image, not all
+  of it: a video of gigabytes took as much memory, or was downloaded whole.
 - An out-of-bounds crop after a filter is refused with the crop as written, not
   with the optimizer's grown window.
 - A 4:4:0 JPEG decoded as luma (`decode_from_plan="approximate"` before a

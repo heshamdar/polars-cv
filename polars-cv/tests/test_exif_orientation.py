@@ -290,6 +290,19 @@ def test_a_tag_that_the_end_of_a_read_cuts_is_read(read: int, tmp_path: Path) ->
     assert from_paths == from_bytes
 
 
+def test_a_webp_block_that_the_header_does_not_name_is_no_tag(tmp_path: Path) -> None:
+    """As for Pillow. A path was not read as far as the block, so the tag was missing
+    there and not for the same file as bytes."""
+    data = bytearray(make_webp_tagged_at(2 * 65_536))
+    flags = data.index(b"VP8X") + 8
+    assert data[flags] & 8, "the header names the block"
+    data[flags] &= ~8
+    assert 0x0112 not in Image.open(io.BytesIO(data)).getexif()
+    (from_bytes,), (from_path,) = _infos([bytes(data)], tmp_path)
+    assert from_bytes["orientation"] is None
+    assert from_path == from_bytes
+
+
 def test_a_file_that_ends_within_its_exif_block_has_no_tag(tmp_path: Path) -> None:
     """There is no more to read, and its size is as readable as ever."""
     data = _encode("WEBP", 6)

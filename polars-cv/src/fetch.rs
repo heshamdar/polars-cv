@@ -863,6 +863,15 @@ impl<'a> Fetcher<'a> {
     }
 }
 
+/// Why the beginning of a file gave no header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoHeader {
+    /// Nothing that is read here begins like it, whatever follows.
+    Unknown,
+    /// More of the file may give one.
+    Unfinished,
+}
+
 /// The fetcher for header-only reads: its window fetches each remote
 /// object's first [`HEADER_PREFIX`] bytes, as a local file's header is read,
 /// rather than the whole object. It has no `bytes`: its window holds
@@ -890,12 +899,12 @@ impl<'a> HeaderFetcher<'a> {
     }
 
     /// Read row `row`'s path only as far as `parse` needs: `parse` over the
-    /// file's leading bytes, and whether they are all of it; `None` when it
-    /// cannot tell from them or the path is null.
+    /// file's leading bytes, and whether they are all of it; `None` when they
+    /// hold no header or the path is null.
     ///
     /// A local file is read in a growing prefix (64 KiB, then four times as
-    /// much each time `parse` cannot tell yet) until `parse` answers or the
-    /// file ends — an image header is usually in the first few KiB, but a
+    /// much each time `parse` is [`Unfinished`](NoHeader::Unfinished)) until it
+    /// answers or the file ends — an image header is usually in the first few KiB, but a
     /// JPEG's frame header may sit behind large EXIF/comment segments. A
     /// remote file's prefix is what the window fetched; when it cannot tell
     /// from that, the whole object is read once. The [`PathPolicy`] check
@@ -903,8 +912,9 @@ impl<'a> HeaderFetcher<'a> {
     pub fn header<T>(
         &self,
         row: usize,
-        parse: impl Fn(&[u8], bool) -> Option<T>,
+        parse: impl Fn(&[u8], bool) -> Result<T, NoHeader>,
     ) -> Result<Option<T>, String> {
+        let is_answer = |found: &_| !matches!(found, Err(NoHeader::Unfinished));
         let window = &self.window;
         let Some(path) = window.ca.get(row) else {
             return Ok(None);
@@ -919,8 +929,8 @@ impl<'a> HeaderFetcher<'a> {
             // makes of it is the answer.
             let whole = prefix.len() != HEADER_PREFIX;
             let found = parse(&prefix, whole);
-            if found.is_some() || whole {
-                return Ok(found);
+            if is_answer(&found) || whole {
+                return Ok(found.ok());
             }
             drop(prefix);
             // Rare (a header behind a large segment), so read in line;
@@ -933,7 +943,7 @@ impl<'a> HeaderFetcher<'a> {
                     window.policy,
                 ))
                 .map_err(|e| format!("Failed to read remote file '{path}': {e}"))?;
-            return Ok(parse(&object, true));
+            return Ok(parse(&object, true).ok());
         }
         let Admitted::Local(file) = window.policy.check(path)? else {
             return Err(format!("internal: remote path '{path}' has no fetch"));
@@ -958,8 +968,8 @@ impl<'a> HeaderFetcher<'a> {
                 .map_err(failed)?;
             let whole = read < more;
             let found = parse(&bytes, whole);
-            if found.is_some() || whole {
-                return Ok(found);
+            if is_answer(&found) || whole {
+                return Ok(found.ok());
             }
             limit = limit.saturating_mul(4);
         }
@@ -1514,13 +1524,14 @@ mod tests {
         let ca = column(&[Some("/dev/zero")]);
         let p = open();
         let err = HeaderFetcher::new(&ca, None, &p)
-            .header(0, |_, _| None::<()>)
+            .header(0, |_, _| Err::<(), _>(NoHeader::Unfinished))
             .unwrap_err();
         assert!(err.contains("not a regular file"), "{err}");
     }
 
     /// The parse of a local file's beginning is told whether that is all of the
-    /// file, also where the file ends just where the read does.
+    /// file, also where the file ends just where the read does. One that says no
+    /// more can help is not asked again.
     #[test]
     fn a_header_parse_knows_whether_it_has_the_whole_file() {
         let path = std::env::temp_dir().join(format!("polars_cv_whole_{}", std::process::id()));
@@ -1534,13 +1545,18 @@ mod tests {
         ] {
             std::fs::write(&path, vec![7; size]).unwrap();
             let (ca, p) = (column(&[path.to_str()]), open());
-            let calls = std::cell::RefCell::new(vec![]);
-            let answer = HeaderFetcher::new(&ca, None, &p).header(0, |bytes, whole| {
-                calls.borrow_mut().push((bytes.len(), whole));
-                None::<()>
-            });
-            assert_eq!(answer, Ok(None));
-            assert_eq!(calls.into_inner(), expected, "{size} bytes");
+            for (no, expected) in [
+                (NoHeader::Unknown, &expected[..1]),
+                (NoHeader::Unfinished, &expected[..]),
+            ] {
+                let calls = std::cell::RefCell::new(vec![]);
+                let answer = HeaderFetcher::new(&ca, None, &p).header(0, |bytes, whole| {
+                    calls.borrow_mut().push((bytes.len(), whole));
+                    Err::<(), _>(no)
+                });
+                assert_eq!(answer, Ok(None));
+                assert_eq!(calls.into_inner(), expected, "{size} bytes, {no:?}");
+            }
         }
         std::fs::remove_file(&path).ok();
     }

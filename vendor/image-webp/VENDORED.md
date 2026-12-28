@@ -82,6 +82,9 @@ release has it. The first two change which files are refused.
   for all that an EXIF chunk claims, up to 4 GiB, before it reads any of it. Here room is
   made for what is there. Pull request 3135 of `image`, open, describes it, and would hold
   the claim to the caller's limit, 512 MiB.
+- **An EXIF chunk that the header does not name** (`exif_metadata` in `src/decoder.rs`):
+  the release gives it if it has read that far, which it does only for a file that is
+  all there. Here there is none, as for libwebp. Not reported upstream.
 - **An assertion** (`blend_channel_nonpremult` in `src/alpha_blending.rs`) that is false
   for an alpha of 1 over one of 0 with a channel of 255, where the result is right. It
   stopped builds with debug assertions. Not reported upstream.
