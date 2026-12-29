@@ -84,6 +84,9 @@ Upgrading from 0.44: see the [migration guide](https://heshamdar.github.io/polar
 - Two-input ops on two such reductions use their dtype: a result outside it was
   null, `blend` gave a wrong value, and the `bitwise_*` ops failed. Their 64-bit
   results are exact past 2^53; the reduction itself is still computed in `f64`.
+- `reduce(f"p{q}")` and `reduce(pl.format("p{}", pl.col("q")))` take a percentile near 0,
+  which Python and Polars write with an exponent (`"p1e-05"`); it was refused, or failed
+  the row.
 - `pad`, `pad_to_size`, `letterbox` and `crop_pad` round a fractional fill value
   for an integer image, as `rotate` does; 7.5 was stored as 7.
 - Sums by `block_reduce`, `label_reduce` and a mask along an axis are `0.0` over

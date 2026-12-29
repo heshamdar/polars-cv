@@ -13,9 +13,9 @@ result:
 Each takes the same reduction names: `"sum"`, `"mean"`, `"min"`, `"max"`,
 `"std"` (population, NumPy's default), `"sample_std"` (`ddof=1`, Polars'
 default), `"median"`, `"count"`, or a percentile `"pNN"` (`"p90"`,
-`"p62.5"`: digits only, NumPy's linear interpolation). Every percentile —
-`"pNN"`, `rank_filter(q)`, `normalize_percentile`'s edges — is refused
-outside [0, 100] by the same rule. Over no values each is NaN, except
+`"p62.5"`, or `"p1e-05"` as an f-string writes a small float; NumPy's linear
+interpolation). Every percentile — `"pNN"`, `rank_filter(q)`,
+`normalize_percentile`'s edges — is refused outside [0, 100] by the same rule. Over no values each is NaN, except
 `"sum"` and `"count"` (0); `"sample_std"` is NaN over one value.
 
 ## `reduce`

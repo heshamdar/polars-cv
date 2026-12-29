@@ -127,7 +127,8 @@ class TestLabelReduce:
             ("percentile", r"unknown reduction 'percentile'.*p90"),
             ("p150", r"p150.*outside \[0, 100\]"),
             ("pmax", "unknown reduction 'pmax'"),
-            # The digits of a percentile only: no sign, exponent or space.
+            # The digits of a percentile only: no sign, space or exponent
+            # that is not negative.
             ("p+50", "unknown reduction 'p\\+50'"),
             ("p5e1", "unknown reduction 'p5e1'"),
             ("p 50", "unknown reduction 'p 50'"),
@@ -676,6 +677,19 @@ class TestOnePercentileRule:
             IMG.astype(np.float32), Pipeline().source("array").reduce("p33.333")
         )
         np.testing.assert_allclose(got, np.percentile(IMG, 33.333), rtol=1e-12)
+
+    @pytest.mark.parametrize("q", [1e-05, 9e-06, 1.234e-07, 1e-300])
+    def test_a_percentile_near_0_is_taken_as_a_float_is_written(self, q) -> None:
+        """Python and Polars write a small float with an exponent, so an
+        f-string and ``pl.format`` do."""
+        want = np.percentile(IMG, q)
+        x = IMG.astype(np.float32)
+        literal = _reduced(x, Pipeline().source("array").reduce(f"p{q}"))
+        np.testing.assert_allclose(literal, want, rtol=1e-12)
+        pipe = Pipeline().source("array").reduce(pl.format("p{}", pl.col("q")))
+        frame = _frame().with_columns(q=pl.lit(q))
+        got = frame.lazy().select(pl.col("a").cv.pipe(pipe).sink()).collect().item()
+        np.testing.assert_allclose(got, want, rtol=1e-12)
 
     def test_a_per_row_q_outside_0_100_names_its_op_and_field(self) -> None:
         frame = _frame().with_columns(q=pl.lit(150.0))
