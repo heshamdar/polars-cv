@@ -199,8 +199,9 @@ is in the git history of this file.
 - `u8` conversions to and from HSV are 9x as fast and `to_lab` 5x; RGB to HSV of
   other dtypes is about 2x, and YCbCr 1.1x to 1.7x.
 - `sharpen`, `convolve2d`, `sobel` and `laplacian` no longer clear the memory of
-  their result before they write it. On an M4 Max they are up to 1.1x as fast, and
-  `sobel` and `laplacian` 1.2x on 1024-pixel images with 14 cores.
+  their result before they write it: 1.2x to 4x as fast on x86-64 Linux with one
+  core, most on large images, and 1.1x to 2.7x with 16. On an M4 Max up to 1.1x, and
+  1.2x for `sobel` and `laplacian` at 1024 pixels with 14 cores.
 - `threshold` is 3x to 16x as fast on integer images other than `u8`, and 2x on
   `f32`.
 - A crop whose offsets are columns runs before the filters it follows, as a
