@@ -402,3 +402,83 @@ fn every_op_declared_a_view_shares_its_inputs_storage() {
         checked.len()
     );
 }
+
+/// The other half of what the planner trusts: it packs a buffer after a view
+/// step only, so every other op must hand on a packed one, also when it has
+/// nothing to do and its input is a crop. Driven by the catalogue's samples,
+/// and by the parameters that ask for nothing, which no sample has.
+#[test]
+fn every_op_that_is_no_view_hands_on_a_packed_buffer() {
+    use view_buffer::execution::{ExecutionPlan, PlanStep};
+    use view_buffer::mode::{Literals, Resolve, Wire};
+    use view_buffer::ops::{
+        ColorConvertOp, ColorSpace, ConvolveOp, Footprint, ImageOp, ImageOpKind,
+    };
+    use view_buffer::ViewDto;
+
+    fn resolved<W: Resolve>(
+        samples: Vec<W>,
+        op: impl Fn(W::Exec) -> ViewDto,
+    ) -> impl Iterator<Item = ViewDto> {
+        let resolve = |wire: W| wire.resolve(&Literals).expect("a sample resolves");
+        samples.into_iter().map(resolve).map(op)
+    }
+    let erode = |ksize, iterations| ImageOpKind::Erode {
+        ksize,
+        iterations,
+        footprint: Footprint::Square,
+    };
+    let nothing_to_do: [ViewDto; 4] = [
+        ImageOp { kind: erode(1, 1) }.into(),
+        ImageOp { kind: erode(3, 0) }.into(),
+        ColorConvertOp {
+            from_space: ColorSpace::Rgb,
+            to_space: ColorSpace::Rgb,
+        }
+        .into(),
+        ComputeOp::Cast { dtype: DType::U8 }.into(),
+    ];
+    let ops = resolved(ComputeOp::<Wire>::samples(), ViewDto::Compute)
+        .chain(resolved(ImageOpKind::<Wire>::samples(), |kind| {
+            ViewDto::Image(ImageOp { kind })
+        }))
+        .chain(resolved(ColorConvertOp::<Wire>::samples(), ViewDto::Color))
+        .chain(resolved(ConvolveOp::<Wire>::samples(), ViewDto::Filter))
+        .chain(nothing_to_do);
+
+    // Crops, of three channels and of one: rows packed, but not each other.
+    let crop = |c: usize| {
+        ViewBuffer::from_vec_with_shape((0..400 * c).map(|v| v as u8).collect(), vec![20, 20, c])
+            .slice(&[2, 3, 0], &[18, 17, c])
+    };
+    let inputs = [crop(3), crop(1)];
+    let mut checked = 0;
+    for op in ops {
+        let input = inputs
+            .iter()
+            .find(|i| validate_concrete(op.as_op(), &[i.shape()], &[i.dtype()]).is_ok())
+            .unwrap_or_else(|| panic!("{op:?} fits no probe input"));
+        assert!(!input.layout_facts().is_contiguous());
+        // As the planner lowers it, but run even where the planner removes it.
+        let plan = ViewExpr::new_source(input.clone())
+            .apply_op(op.clone())
+            .plan();
+        if let Some(PlanStep::Op(ViewDto::View(_))) = plan.steps.last() {
+            continue; // a rotation by a right angle
+        }
+        let steps = match plan.steps.is_empty() {
+            true => vec![PlanStep::Op(op.clone())],
+            false => plan.steps,
+        };
+        let source = plan.source;
+        let out = ExecutionPlan { source, steps }.execute();
+        assert!(
+            out.layout_facts().is_contiguous(),
+            "{op:?} of a crop is not packed: strides {:?} for {:?}",
+            out.strides_bytes(),
+            out.shape()
+        );
+        checked += 1;
+    }
+    assert!(checked >= 40, "only {checked} ops checked");
+}

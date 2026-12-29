@@ -131,13 +131,16 @@ impl ViewDto {
         if let Some(empty) = self.empty_output(&buf) {
             return empty;
         }
-        match self {
-            ViewDto::View(op) => apply_view(buf, op),
+        let out = match self {
+            ViewDto::View(op) => return apply_view(buf, op),
             ViewDto::Compute(op) => apply_compute_inner(buf, op),
             ViewDto::Image(op) => apply_image_inner(buf, op),
             ViewDto::Color(op) => apply_color_convert(&buf, &op),
             ViewDto::Filter(op) => apply_convolve2d(&buf, &op),
-        }
+        };
+        // The planner packs after a view only (`materialize_if_needed`). An op with
+        // nothing to do (an erosion of size 1) gives its input back, strides and all.
+        out.to_contiguous()
     }
 
     /// What this op makes of an empty buffer, if that is an empty one too, by its
