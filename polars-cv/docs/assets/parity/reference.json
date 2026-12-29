@@ -1,8 +1,8 @@
 {
- "generated": "2026-12-24",
- "commit": "f0c4c1c0",
+ "generated": "2026-12-29",
+ "commit": "8fcd3bdc",
  "versions": {
-  "polars-cv": "0.44.0",
+  "polars-cv": "0.45.0",
   "polars": "2.2.0",
   "numpy": "2.5.3",
   "opencv-python": "5.1.0.95",

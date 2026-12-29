@@ -5,8 +5,8 @@
 polars-cv's outputs are checked against independent implementations: OpenCV,
 SciPy, NumPy, PIL and imagehash, or a written definition where
 no library computes the same thing. 1,222 tests over 115 ops ran and
-passed at commit `f0c4c1c0` on 2026-12-24, with
-polars-cv 0.44.0, polars 2.2.0, numpy 2.5.3, opencv-python 5.1.0.95, scipy 1.16.3, pillow 13.0.0, imagehash 4.3.2.
+passed at commit `8fcd3bdc` on 2026-12-29, with
+polars-cv 0.45.0, polars 2.2.0, numpy 2.5.3, opencv-python 5.1.0.95, scipy 1.16.3, pillow 13.0.0, imagehash 4.3.2.
 
 Every test declares what it compares and the tolerance it asserts
 (`@pytest.mark.parity` in `tests/reference/`). A reference test without a
@@ -45,8 +45,8 @@ PIL's output before anything is timed. Mean / worst difference from PIL:
 Where the differences come from (from `benchmarks/bench/parity.py`):
 
 - **JPEG decoding.** PIL, OpenCV and torchvision use libjpeg-turbo, and
-  polars-cv gives its pixels: these figures are from the development version
-  after 0.44.0. Daft's pure-Rust decoder is a level or two off at chroma edges,
+  polars-cv gives its pixels: these figures are from a build of `main` shortly
+  before 0.45.0. Daft's pure-Rust decoder is a level or two off at chroma edges,
   as was polars-cv's up to 0.44.0.
 - **Resize.** PIL, torchvision, polars-cv and Daft widen the bilinear filter
   when downscaling. OpenCV's `INTER_LINEAR` doesn't, so it aliases on a 640 to
