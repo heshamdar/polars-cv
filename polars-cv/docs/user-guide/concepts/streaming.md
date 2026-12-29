@@ -151,6 +151,12 @@ reach inside a call. So a query's peak memory is roughly:
 rows per call  x  output bytes per row  x  calls at once (about POLARS_MAX_THREADS)
 ```
 
+A JPEG decode adds to that. Each thread keeps 2 to 4 MB of working memory for the
+next image, the threads of both Polars and the plugin's pool, and while idle threads share
+a JPEG of over about a megapixel, its coefficients take once or twice as much as its
+pixels. None of it grows with the rows. On a machine with many cores,
+[`set_row_parallelism(False)`](#turning-the-plugins-pool-off) saves the pool's part of it.
+
 Polars sizes morsels by **rows**, not bytes (`POLARS_IDEAL_MORSEL_SIZE`,
 100,000 by default). For image rows that matters:
 

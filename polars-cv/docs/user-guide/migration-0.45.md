@@ -76,9 +76,10 @@ of the size to twice as large. OpenCV and Pillow read them; check any other
 reader you use.
 
 **Do not compare encoded files by checksum across the upgrade.** TIFF files
-always differ, WebP ones often do for the same pixels, and any file made from a
-JPEG source follows its new pixels. `sink("png")` and `sink("jpeg")` write the
-same bytes for the same pixels.
+always differ, WebP ones often do for the same pixels, PNG ones do where an image
+has flat areas (a mask, an overlay), and any file made from a JPEG source follows
+its new pixels. Only `sink("jpeg")` writes the same bytes for the same pixels.
+Compare the decoded pixels instead.
 
 ## Refused where it is written
 
