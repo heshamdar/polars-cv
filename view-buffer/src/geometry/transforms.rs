@@ -973,7 +973,9 @@ fn stroke_path(points: &[Point], closed: bool, style: &Stroke) -> Vec<Contour> {
             StrokeStyle::new(style.width).line_join(geo_join(style.join, radius)),
             true,
         );
-        let mut parts: Vec<Contour> = shapes
+        // The whole band, whichever the join and however the path crosses or
+        // doubles back on itself (`a_ring_stroke_is_its_segments_and_corners`).
+        return shapes
             .iter()
             .filter_map(|shape| {
                 let mut rings = shape
@@ -982,17 +984,6 @@ fn stroke_path(points: &[Point], closed: bool, style: &Stroke) -> Vec<Contour> {
                 Some(Contour::with_holes(rings.next()?, rings.collect()))
             })
             .collect();
-        // Where the stroke is wider than the ring's interior, `i_overlay`
-        // turns the ring's inward side inside out and leaves a hole the band
-        // covers. The band round a ring is also its region grown by the
-        // half-width less that region shrunk by it, which `offset` gives
-        // exactly; that misses only what has no area (a doubled segment, a
-        // spike), which the stroke above covers. Together they are the band.
-        let region = [Contour::new(points.to_vec())];
-        let grown = offset(&region, radius, style.join).expect("a checked width is finite");
-        let shrunk = offset(&region, -radius, style.join).expect("a checked width is finite");
-        parts.extend(boolean(&grown, &shrunk, RegionOp::Difference));
-        return parts;
     }
     let cap = match style.cap {
         LineCap::Round => GeoCap::Round(arc_step(radius)),
@@ -1039,7 +1030,10 @@ pub fn stroke<O: Borrow<Outline>>(outlines: &[O], style: &Stroke) -> Result<Vec<
 #[cfg(test)]
 mod shaping_tests {
     use super::*;
+    use crate::core::buffer::ViewBuffer;
+    use crate::geometry::extract::extract_contours;
     use crate::geometry::measures::area;
+    use crate::geometry::ops::{ApproxMethod, ExtractMode};
     use crate::geometry::predicates::contains_point;
 
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Contour {
@@ -1247,6 +1241,176 @@ mod shaping_tests {
         };
         let band = stroke(&[Outline::Closed(rect(5.0, 5.0, 6.0, 6.0))], &miter).unwrap();
         assert!((total_area(&band) - 25.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_round_stroke_of_a_traced_ring_has_one_arc_a_corner() {
+        // A disc's outline: right angles only. Each has an arc on its outer
+        // side and a point on its inner one. Two constructions of one band
+        // cut their arcs at other points, and their union keeps both.
+        let (side, r) = (220, 100.0);
+        let inside = |i: usize| {
+            let (y, x) = ((i / side) as f64 - 110.0, (i % side) as f64 - 110.0);
+            x.hypot(y) <= r
+        };
+        let mask = (0..side * side).map(|i| u8::from(inside(i))).collect();
+        let traced = extract_contours(
+            &ViewBuffer::from_vec_with_shape(mask, vec![side, side, 1]),
+            ExtractMode::External,
+            ApproxMethod::Simple,
+            None,
+        )
+        .unwrap();
+        let corners = traced[0].exterior.len();
+        let style = Stroke {
+            width: 2.7,
+            cap: LineCap::Round,
+            join: LineJoin::Round,
+        };
+        let band = stroke(&[Outline::Closed(traced[0].clone())], &style).unwrap();
+        let vertices: usize = band
+            .iter()
+            .map(|c| c.exterior.len() + c.holes.iter().map(Vec::len).sum::<usize>())
+            .sum();
+        let arc = (std::f64::consts::FRAC_PI_2 / arc_step(1.35)).ceil() as usize + 1;
+        assert!(
+            vertices <= corners * (arc + 1),
+            "{vertices} vertices for {corners} corners of at most {arc} + 1"
+        );
+    }
+
+    /// `p`'s signed distance to a convex polygon's edges: negative inside.
+    fn outside_convex(p: Point, polygon: &[Point]) -> f64 {
+        let ring = Contour::new(polygon.to_vec());
+        let sign = match contour_winding(&ring) {
+            Winding::CounterClockwise => -1.0,
+            _ => 1.0,
+        };
+        polygon
+            .iter()
+            .zip(polygon.iter().cycle().skip(1))
+            // A mitred wedge has its point twice, but for a rounding error.
+            .filter(|(a, b)| a.distance_to(b) > 1e-9)
+            .map(|(a, b)| {
+                let cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+                sign * cross / a.distance_to(b)
+            })
+            .fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    /// A closed path's stroke by definition, for the `join`s with straight
+    /// edges: a rectangle about each segment, and at each corner the wedge
+    /// between the two on its outer side.
+    fn stroke_pieces(path: &[Point], r: f64, join: LineJoin) -> Vec<Vec<Point>> {
+        let n = path.len();
+        let along = |i: usize| {
+            let (a, b) = (path[i % n], path[(i + 1) % n]);
+            let length = a.distance_to(&b);
+            ((b.x - a.x) / length, (b.y - a.y) / length)
+        };
+        let mut pieces = Vec::new();
+        for i in 0..n {
+            let (a, b) = (path[i], path[(i + 1) % n]);
+            let (d, e) = (along(i), along(i + 1));
+            // `from` moved by `t` along `v` and by `s` to its left.
+            let at = |from: Point, v: (f64, f64), t: f64, s: f64| {
+                Point::new(from.x + v.0 * t - v.1 * s, from.y + v.1 * t + v.0 * s)
+            };
+            pieces.push(vec![
+                at(a, d, 0.0, r),
+                at(b, d, 0.0, r),
+                at(b, d, 0.0, -r),
+                at(a, d, 0.0, -r),
+            ]);
+            let (cross, dot) = (d.0 * e.1 - d.1 * e.0, d.0 * e.0 + d.1 * e.1);
+            if cross.abs() < 1e-9 {
+                continue;
+            }
+            let outer = -r * cross.signum();
+            let mut wedge = vec![b, at(b, d, 0.0, outer)];
+            if join == LineJoin::Miter {
+                // How far each edge runs on to where they meet, or, past the
+                // limit, as far as at a corner that just keeps to it.
+                let meet = r * cross.abs() / (1.0 + dot);
+                let run = meet.min(r * (MITER_LIMIT * MITER_LIMIT - 1.0).sqrt());
+                wedge.extend([at(b, d, run, outer), at(b, e, -run, outer)]);
+            }
+            wedge.push(at(b, e, 0.0, outer));
+            pieces.push(wedge);
+        }
+        pieces
+    }
+
+    /// `p`'s distance to a closed path.
+    fn to_path(p: Point, path: &[Point]) -> f64 {
+        path.iter()
+            .zip(path.iter().cycle().skip(1))
+            .map(|(a, b)| {
+                let (dx, dy) = (b.x - a.x, b.y - a.y);
+                let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy);
+                let t = t.clamp(0.0, 1.0);
+                p.distance_to(&Point::new(a.x + t * dx, a.y + t * dy))
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    #[test]
+    fn a_ring_stroke_is_its_segments_and_corners() {
+        // Closed paths on whole points, which cross themselves, double back
+        // and run over their own edges, stroked thin and far wider than they
+        // are: a point is painted where the definition has it.
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut below = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        for _ in 0..200 {
+            let mut path: Vec<Point> = (0..3 + below(8))
+                .map(|_| Point::new(below(12) as f64, below(12) as f64))
+                .collect();
+            path.dedup();
+            if path.first() == path.last() {
+                path.pop();
+            }
+            if path.len() < 2 {
+                continue;
+            }
+            let r = [0.5, 1.35, 3.0, 8.0][below(4) as usize];
+            for join in [LineJoin::Round, LineJoin::Miter, LineJoin::Bevel] {
+                let style = Stroke {
+                    width: 2.0 * r,
+                    cap: LineCap::Butt,
+                    join,
+                };
+                let ring = Outline::Closed(Contour::new(path.clone()));
+                let band = stroke(&[ring], &style).unwrap();
+                let pieces = stroke_pieces(&path, r, join);
+                for i in 0..24 * 24 {
+                    let p = Point::new(
+                        (i % 24) as f64 * 1.51 - 12.013,
+                        (i / 24) as f64 * 1.51 - 12.017,
+                    );
+                    let outside = match join {
+                        LineJoin::Round => to_path(p, &path) - r,
+                        _ => pieces
+                            .iter()
+                            .map(|piece| outside_convex(p, piece))
+                            .fold(f64::INFINITY, f64::min),
+                    };
+                    // Nearer the border than an arc keeps to it.
+                    if outside.abs() < 2.0 * ARC_TOLERANCE {
+                        continue;
+                    }
+                    assert_eq!(
+                        band.iter().any(|c| contains_point(c, p.x, p.y)),
+                        outside < 0.0,
+                        "{join:?}, r = {r}: {p:?}, {outside} outside the stroke of {path:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// Points from a flat `x0, y0, x1, y1, ...` list.
