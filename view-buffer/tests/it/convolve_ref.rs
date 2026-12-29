@@ -521,6 +521,46 @@ fn first_mismatch<F: RefAcc>(a: &ViewBuffer, b: &ViewBuffer) -> Option<(usize, u
         .map(|i| (i, a.as_slice::<F>()[i].bits(), b.as_slice::<F>()[i].bits()))
 }
 
+/// The kernel hands out its result without clearing it first, so an element it
+/// left out would be memory nobody wrote. Miri reports reading one, and this is
+/// the one test of this module it runs (`scripts/miri.sh`), so it is small:
+/// sums in `i16`, `f32` and `f64`, over rows with no interior, one shorter than
+/// every chunk, one for each chunk and one that ends in an overlapping chunk,
+/// and then each other kernel size with a loop of its own.
+#[test]
+fn every_element_of_the_result_is_written() {
+    let rows = [
+        (3, 0),
+        (3, 1),
+        (3, 9),
+        (3, 17),
+        (3, 67),
+        (5, 9),
+        (7, 9),
+        (9, 9),
+    ];
+    for (dtype, kernel_kind) in [(DType::U8, 0), (DType::U8, 1), (DType::F64, 1)] {
+        for (side, interior) in rows {
+            let img = prop_image(side, side - 1 + interior, 1, dtype, 7);
+            let op = ConvolveOp {
+                kernel: prop_kernel(side, kernel_kind, 11),
+                normalize: false,
+                border: BorderMode::Reflect,
+            };
+            let want = naive_convolve_reference(&img, &op);
+            let got = apply_convolve2d(&img, &op);
+            let mismatch = match want.dtype() {
+                DType::F64 => first_mismatch::<f64>(&got, &want),
+                _ => first_mismatch::<f32>(&got, &want),
+            };
+            assert_eq!(
+                mismatch, None,
+                "{dtype:?} side={side} kernel={kernel_kind} interior={interior}"
+            );
+        }
+    }
+}
+
 /// Integer kernels over u8/i8 images at their extremes (every pixel 255, or
 /// -128), with the absolute coefficient sum either side of where 255 times it
 /// passes `i16::MAX` (128 and 129), in one sign and mixed: the largest sums

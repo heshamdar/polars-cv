@@ -36,7 +36,9 @@ unit='kind(lib) & test(/^core::(strided|units|map|buffer|convert|bytes|dispatch|
 # Integration tests (one binary, `tests/it`): the allocator contract, blob
 # parse/write, strides, zero-copy views, and the Polars buffer constructors.
 integration='binary(it) & test(/^(alignment_soundness|blob_write|stride_contract_fixes|zero_copy|tensor_view|polars_interop)::/)'
+# The convolution's result, which is not cleared before it is written.
+convolve='binary(it) & test(=convolve_ref::every_element_of_the_result_is_written)'
 
 # A selection that matches nothing fails the run (nextest's default).
 cargo +nightly miri nextest run -p view-buffer --all-features --lib --test it \
-    -j "$jobs" --no-fail-fast -E "$unit" -E "$integration"
+    -j "$jobs" --no-fail-fast -E "$unit" -E "$integration" -E "$convolve"
