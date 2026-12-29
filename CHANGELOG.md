@@ -39,13 +39,17 @@ Upgrading from 0.44: see the [migration guide](https://heshamdar.github.io/polar
   size, mostly at chroma edges, and visibly with `decode_max_size` (see Fixed).
 - `decode_max_size` applies to CMYK and to truncated JPEGs too, which decoded at
   full size before.
-- `sink("webp")` writes other bytes for some images; the pixels are the same.
+- `sink("webp")` writes other bytes for some images, and `sink("png")` for most with
+  flat areas, such as masks; the pixels are the same.
 - `sink("tiff")` compresses with Deflate, not LZW. The pixels are the same and
   most files smaller; masks and label maps are up to twice as large.
 - A damaged JPEG more often decodes as far as it goes, and an 8-bit lossless one
   decodes; both failed the row.
 - `decode_max_size` refuses JPEGs with a sampling factor of 3, as a full-size
   decode always has.
+- Decoding JPEGs on many threads takes more memory for its speed: 96 photos of 1024 x 768
+  peak at 210 MB on 14 cores, not 60, and at 32 MB on 4, not 23. It does not grow with the
+  rows. `set_row_parallelism(False)` halves it on the streaming engine.
 - Animated WebP frames with alpha blend as libwebp's do; they were one level
   off.
 - `erode`, `dilate`, `morphology_open`, `morphology_close` and
@@ -232,7 +236,7 @@ Upgrading from 0.44: see the [migration guide](https://heshamdar.github.io/polar
   percentile normalization 3x to 9x.
 - `sink("jpeg")` encodes about 4x as fast; the files are byte for byte the same.
 - `sink("tiff")` encodes 8- and 16-bit photos 6x to 8x as fast, floats 2x.
-- `sink("png")` encodes photos 2.3x as fast on ARM, to the same files.
+- `sink("png")` encodes photos 2.3x as fast on ARM.
 - `stroke()` of a region or a closed line with round joins, the default, is 3x as fast
   and gives about a third of the vertices, as few as before 0.43; `rasterize` after it
   is 2.3x as fast.

@@ -733,7 +733,7 @@ std::thread_local! {
     static LAST: RefCell<Option<Room>> = const { RefCell::new(None) };
 }
 
-/// Have `work` done in this thread's room. It is kept between images, one or two
+/// Have `work` done in this thread's room. It is kept between images, two to four
 /// megabytes: new memory costs a page fault for every few blocks.
 pub(crate) fn with_room<R>(work: impl FnOnce(&mut Room) -> R) -> R {
     let mut room = LAST.take().unwrap_or_else(Room::new);
