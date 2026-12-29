@@ -122,8 +122,9 @@ summary.
 
 - **CI** (`.github/workflows/ci.yml`) runs on every push and PR to `main`:
   ruff, rustfmt, clippy, `cargo deny`, the Rust and Python tests on Python
-  3.11–3.13 on Linux (macOS too on pushes to `main`), the declared dependency
-  floors, and a strict docs build. A weekly job runs the slow lane.
+  3.11–3.13 on Linux (on pushes to `main` on Windows too, and on macOS with
+  3.12), the declared dependency floors, and a strict docs build. A weekly job
+  runs the slow lane.
   `scripts/verify.sh` runs the same checks locally, and a test fails if CI
   gains a check that the script does not run.
 - **Publish** (`.github/workflows/publish.yml`) runs when a GitHub release is

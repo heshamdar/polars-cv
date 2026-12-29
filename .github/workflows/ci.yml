@@ -49,9 +49,17 @@ jobs:
         # and the same (streaming) lane, plus the coverage gate and the
         # in-memory lane. Running it here as well ran that lane twice per PR.
         # The Rust tests this job also runs are covered by its other cells;
-        # macOS on 3.13 (pushes to main) still runs here.
+        # Windows on 3.13 (pushes to main) still runs here.
         exclude:
           - os: ubuntu-latest
+            python-version: "3.13"
+          # macOS on 3.12 alone. GitHub cancels a job that finds no free Mac in
+          # 15 minutes, so each one more is a red run on main more often. The
+          # wheel lane tests macOS on 3.11 and 3.13; this cell is what runs the
+          # Rust tests there.
+          - os: macos-latest
+            python-version: "3.11"
+          - os: macos-latest
             python-version: "3.13"
           # numpy and scipy publish no win_arm64 wheel for 3.11, so the dev
           # environment cannot be installed there; the abi3 wheel still covers
