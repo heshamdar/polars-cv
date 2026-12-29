@@ -13,6 +13,13 @@ is in the git history of this file.
 
 ## [Unreleased]
 
+## [0.45.0] — 2026-12-29
+
+Images decode up to 5x as fast, most operations are faster too, and the new
+`StreamingEngine` streams photos in a quarter of the memory. JPEG pixels are now
+exactly libjpeg-turbo's, so results from JPEG files change slightly.
+Upgrading from 0.44: see the [migration guide](https://heshamdar.github.io/polars-cv/user-guide/migration-0.45/).
+
 ### Added
 
 - `polars_cv.StreamingEngine(rows=12)`: Polars' streaming engine with a few
@@ -2073,7 +2080,8 @@ image ops.
 _Releases earlier than 0.10.0 predate this changelog; see the git history for
 details._
 
-[Unreleased]: https://github.com/heshamdar/polars-cv/compare/v0.44.0...HEAD
+[Unreleased]: https://github.com/heshamdar/polars-cv/compare/v0.45.0...HEAD
+[0.45.0]: https://github.com/heshamdar/polars-cv/releases/tag/v0.45.0
 [0.44.0]: https://github.com/heshamdar/polars-cv/releases/tag/v0.44.0
 [0.43.0]: https://github.com/heshamdar/polars-cv/releases/tag/v0.43.0
 [0.42.0]: https://github.com/heshamdar/polars-cv/releases/tag/v0.42.0

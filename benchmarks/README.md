@@ -60,7 +60,7 @@ apart in the median and 10% at most. Raw cells:
 paragraph's facts in its `environment` block and each cell's other run.
 
 polars-cv here is a **development build**: a `maturin build --release` wheel of
-`main` at `00b876f5`, after 0.44.0. The published 0.44.0 runs these jobs at about
+`main` at `00b876f5`, shortly before 0.45.0. The published 0.44.0 runs these jobs at about
 half the speed. Streaming means `polars_cv.StreamingEngine()`, Polars' streaming
 engine with 12 images to a morsel, as polars-cv's guide advises; 0.44.0 and
 earlier do not have it and run `engine="streaming"`.
@@ -810,5 +810,4 @@ max 3); the installed version decides which bound applies.
   scale and do less work. That
   makes polars-cv's w2 numbers conservative.
 - **A development build, not the release.** The M4 Max numbers are from `main`
-  after 0.44.0 (see [Workflows](#workflows)). What `pip install` gives until the
-  next release is about half as fast.
+  shortly before 0.45.0 (see [Workflows](#workflows)). 0.44.0 is about half as fast.

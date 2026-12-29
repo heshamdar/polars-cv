@@ -23,7 +23,7 @@
 > breaking change is in the
 > [changelog](https://github.com/heshamdar/polars-cv/blob/main/CHANGELOG.md),
 > with a [migration guide](https://heshamdar.github.io/polars-cv/user-guide/migration/)
-> where code has to change, so pin a minor version (`polars-cv~=0.44.0`, say)
+> where code has to change, so pin a minor version (`polars-cv~=0.45.0`, say)
 > if you depend on it. It is developed largely with AI coding agents.
 
 ## Install
@@ -297,8 +297,8 @@ library is written the way its own documentation writes it, uses every core,
 and has to match PIL's output in the parity tests before anything is timed.
 torchvision also runs on the Mac's GPU; polars-cv has no GPU support.
 
-**These numbers are from `main` after 0.44.0, not from a release.** 0.44.0 runs
-these jobs at about half the speed.
+These numbers are from a build of `main` shortly before 0.45.0. 0.44.0 runs these
+jobs at about half the speed.
 
 **Dataset jobs.** One query does the decode, the pixels and the table.
 
@@ -392,8 +392,8 @@ from PIL (0–255 levels, or hash bits):
 
 OpenCV's larger gap is its `INTER_LINEAR` resize, which doesn't antialias when
 downscaling, not a bug; polars-cv's linear resize does the same, on purpose,
-and lands as far from PIL. The figures are from the development version after
-0.44.0, which decodes a JPEG to libjpeg-turbo's own pixels, as PIL, OpenCV and
+and lands as far from PIL. The figures are from a build of `main` shortly before
+0.45.0, which decodes a JPEG to libjpeg-turbo's own pixels, as PIL, OpenCV and
 torchvision do. Daft's decoder is a level or two off at chroma edges, as was
 polars-cv's up to 0.44.0.
 <!-- parity:end -->
