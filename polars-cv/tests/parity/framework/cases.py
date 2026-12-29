@@ -248,7 +248,8 @@ def candidate_specs(
     require_ref: bool,
     exclude: Sequence[str] = (),
 ) -> list[OpSpec]:
-    """The ops whose contract admits input *x* (in *domain*)."""
+    """The ops whose contract admits input *x* (in *domain*): an array, or in
+    the contour domain the rows' lists of contours."""
     out = []
     for spec in OPS.values():
         if spec.method in exclude or spec.domain_in != domain:
@@ -257,7 +258,7 @@ def candidate_specs(
             continue
         if require_ref and spec.ref is None:
             continue
-        if domain == "buffer" and not spec.accepts(x):
+        if not spec.accepts(x):
             continue
         out.append(spec)
     return out
@@ -327,7 +328,7 @@ def draw_batch_chain(
                 [] if uniform else [s.method for s in OPS.values() if s.uniform_rows]
             )
         else:
-            proxy, exclude = None, []
+            proxy, exclude = outputs, []
         step = draw_step(
             data,
             proxy,

@@ -22,13 +22,22 @@ import os
 from typing import ClassVar
 
 import numpy as np
+import polars as pl
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from tests.conftest import plugin_required
 from tests.parity.framework import known
 from tests.parity.framework.budget import DEEP_FACTOR, examples, lane_settings
-from tests.parity.framework.cases import Batch, _merge_per_row
-from tests.parity.framework.run import PerRow, Step
+from tests.parity.framework.cases import (
+    Batch,
+    _merge_per_row,
+    baseline_axes,
+    draw_params,
+)
+from tests.parity.framework.oracle import OPS
+from tests.parity.framework.run import PerRow, Step, execute
 from tests.parity.framework.tolerance import (
     EXACT,
     Tol,
@@ -703,3 +712,39 @@ class TestRefContents:
 
         with pytest.raises(ValueError, match="unknown content"):
             image_specs(contents=("speckle",))
+
+
+@plugin_required
+class TestLinesInAChain:
+    """``boundary`` gives open contours, and an op that needs a region refuses
+    one. A chain draws an op after it exactly when the engine takes it."""
+
+    SQUARE = np.pad(np.full((4, 4, 1), 255, np.uint8), ((2, 2), (2, 2), (0, 0)))
+    LINE: ClassVar = [
+        Step("extract_contours", {"mode": "external", "method": "none"}),
+        Step("boundary", {}),
+    ]
+
+    @pytest.mark.parametrize(
+        "method", [m for m, spec in OPS.items() if spec.domain_in == "contour"]
+    )
+    def test_an_op_is_drawn_after_boundary_when_the_engine_takes_it(self, method):
+        spec = OPS[method]
+        axes = baseline_axes((self.SQUARE,))
+        lines = execute((self.SQUARE,), self.LINE, axes.but(sink="own")).rows
+        assert not any(contour["is_closed"] for row in lines for contour in row)
+        accepts = spec.accepts(lines)
+        sink = "tensor" if spec.domain_out == "buffer" else "own"
+
+        @settings(max_examples=20, database=None, derandomize=True, deadline=None)
+        @given(st.data())
+        def check(data: st.DataObject) -> None:
+            args = data.draw(st.composite(lambda d: draw_params(d, spec, lines))())
+            chain = [*self.LINE, Step(method, args)]
+            if accepts:
+                execute((self.SQUARE,), chain, axes.but(sink=sink))
+            else:
+                with pytest.raises(pl.exceptions.ComputeError, match="open contour"):
+                    execute((self.SQUARE,), chain, axes.but(sink=sink))
+
+        check()

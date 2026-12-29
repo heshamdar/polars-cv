@@ -1795,17 +1795,30 @@ def _mask_like(x: np.ndarray) -> bool:
     return is_u8(x) and _single_channel(x) and x.shape[0] * x.shape[1] <= 32 * 32
 
 
+#: The contour ops that read a contour's inside, or trace the edge of it.
+_REGION_OPS = frozenset(
+    {"area", "centroid", "boundary", "offset", "union_all", "largest", "rasterize"}
+)
+
+
+def _regions(rows: list[list[dict[str, Any]]]) -> bool:
+    """Whether each contour of *rows* bounds a region. An open one, which
+    ``boundary`` gives, does not, and an op that reads the inside refuses it."""
+    return all(contour["is_closed"] for row in rows for contour in row)
+
+
 def _translate_params(draw: st.DrawFn, x: Any) -> Params:
     return {"dx": draw(_nice(-8, 8), label="dx"), "dy": draw(_nice(-8, 8), label="dy")}
 
 
 def _scale_contour_params(draw: st.DrawFn, x: Any) -> Params:
+    origins = ["centroid", "bbox_center", "origin"]
+    if x is not None and not _regions(x):  # None: for a suite that compares refusals
+        origins.remove("centroid")
     return {
         "sx": draw(_nice(0.25, 3), label="sx"),
         "sy": draw(_nice(0.25, 3), label="sy"),
-        "origin": draw(
-            st.sampled_from(["centroid", "bbox_center", "origin"]), label="origin"
-        ),
+        "origin": draw(st.sampled_from(origins), label="origin"),
     }
 
 
@@ -2608,6 +2621,7 @@ OPS: dict[str, OpSpec] = {
             _spec(
                 name,
                 params,
+                accepts=_regions if name in _REGION_OPS else _always,
                 domain_in="contour",
                 domain_out=out,
                 no_ref=_CONTOUR_NO_REF,
