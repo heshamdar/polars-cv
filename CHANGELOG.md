@@ -76,6 +76,8 @@ Upgrading from 0.44: see the [migration guide](https://heshamdar.github.io/polar
   `area`, and every filter but `nearest` on `f64` and 32- and 64-bit integers,
   cleared the colours under an alpha of 0; 64-bit integers above 2^53 were
   rounded, and `f64` images with alpha changed in the last bits.
+- `stroke()` with `join="miter"` or `"bevel"` of a ring that crosses itself or doubles
+  back no longer paints corners that the ring does not have.
 - A reduction cast to an integer dtype (`reduce("max").cast("u8")`) keeps it in
   the ops that follow, where asking for it as an output too, or turning an
   optimization off, changed later results.
@@ -228,6 +230,9 @@ Upgrading from 0.44: see the [migration guide](https://heshamdar.github.io/polar
 - `sink("jpeg")` encodes about 4x as fast; the files are byte for byte the same.
 - `sink("tiff")` encodes 8- and 16-bit photos 6x to 8x as fast, floats 2x.
 - `sink("png")` encodes photos 2.3x as fast on ARM, to the same files.
+- `stroke()` of a region or a closed line with round joins, the default, is 3x as fast
+  and gives about a third of the vertices, as few as before 0.43; `rasterize` after it
+  is 2.3x as fast.
 
 ## [0.44.0] — 2026-12-14
 

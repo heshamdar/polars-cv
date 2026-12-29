@@ -56,6 +56,12 @@ filter but `"nearest"` on `f64` images.
 animated ones by Pillow, where they have an orientation tag. It was taken for
 missing, by `image_info()` too.
 
+**`stroke()` gives other vertices.** With round joins, the default, a closed ring's
+stroke has about a third as many, for the same region to within the arcs' tolerance.
+With `join="miter"` or `"bevel"`, the stroke of a ring that crosses itself or
+doubles back no longer has corners that the ring does not. Re-record stored vertices
+and counts.
+
 **`convolve2d(border="reflect")` with a kernel over twice as wide as the image**
 reads other pixels at the edge, and **an RGB TIFF with an unlabelled fourth
 band**, tiled or with a predictor, has the right ones. **A sparse TIFF** is refused;
