@@ -90,6 +90,9 @@ is in the git history of this file.
 - `add`, `divide` and the other two-input ops work on areas, perimeters,
   shapes and `label_reduce` scores; they failed on every row.
 - `convert_color` from Lab to Lab no longer fails on images that are not `f32`.
+- `erode`, `dilate`, `morphology_open` and `morphology_close` with a `ksize` of 1 or
+  no iterations, and `convert_color` to the same space, no longer fail the row
+  between a crop and a `reshape`.
 - `block_reduce` with a block far larger than the image no longer aborts the
   process for lack of memory.
 - RGB TIFF files with more bands than the colours, such as the near infrared of
