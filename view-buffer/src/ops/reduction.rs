@@ -706,6 +706,16 @@ mod reduction_value_tests {
         );
         // `"p50.0"` is p50, spelled back the shortest way.
         assert_eq!(Reduction::parse("p50.0").unwrap().spelling(), "p50");
+        // As Python and Polars write a float near 0.
+        for (spelling, digits) in [
+            ("p1e-05", "p0.00001"),
+            ("p1.5e-7", "p0.00000015"),
+            ("p9e-6", "p0.000009"),
+        ] {
+            let r = Reduction::parse(spelling).unwrap();
+            assert_eq!(r, Reduction::parse(digits).unwrap());
+            assert_eq!(r.spelling(), digits);
+        }
     }
 
     #[test]
@@ -714,10 +724,19 @@ mod reduction_value_tests {
             ("percentile", "unknown reduction 'percentile'"),
             ("p150", "outside [0, 100]"),
             ("p-1", "unknown reduction 'p-1'"),
-            // The digits of a percentile only.
+            // The digits of a percentile, and an exponent only if negative.
             ("pnan", "unknown reduction 'pnan'"),
             ("p+50", "unknown reduction 'p+50'"),
             ("p5e1", "unknown reduction 'p5e1'"),
+            ("p5e+1", "unknown reduction 'p5e+1'"),
+            ("p5e-", "unknown reduction 'p5e-'"),
+            ("pe-5", "unknown reduction 'pe-5'"),
+            ("p5.e-5", "unknown reduction 'p5.e-5'"),
+            ("p5e-1.5", "unknown reduction 'p5e-1.5'"),
+            ("p5e-1e-1", "unknown reduction 'p5e-1e-1'"),
+            ("p-5e-1", "unknown reduction 'p-5e-1'"),
+            ("p5e--1", "unknown reduction 'p5e--1'"),
+            ("p2000e-1", "outside [0, 100]"),
             ("p50.", "unknown reduction 'p50.'"),
             ("p.5", "unknown reduction 'p.5'"),
             ("p", "unknown reduction 'p'"),

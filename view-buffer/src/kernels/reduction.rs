@@ -364,18 +364,18 @@ impl Reduction {
         if let Some(stat) = crate::naming::lookup(Statistic::NAMED, s) {
             return Ok(Reduction::Named(stat));
         }
-        // A percentile's digits only: no sign, exponent, space or bare dot,
-        // which `f64::from_str` would otherwise take.
-        let digits = s.strip_prefix('p').filter(|q| {
-            let mut parts = q.split('.');
-            let whole = parts.next().unwrap_or("");
-            let frac = parts.next();
-            parts.next().is_none()
-                && !whole.is_empty()
-                && whole.bytes().all(|b| b.is_ascii_digit())
-                && frac.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
+        // A percentile's digits, with a negative exponent if need be, as Python
+        // and Polars write a float near 0: no sign, other exponent, space or
+        // bare dot, which `f64::from_str` would otherwise take.
+        let are_digits = |d: &str| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit());
+        let percentile = s.strip_prefix('p').filter(|q| {
+            let (decimal, exponent) = q.split_once("e-").map_or((*q, None), |(d, e)| (d, Some(e)));
+            let (whole, frac) = decimal
+                .split_once('.')
+                .map_or((decimal, None), |(w, f)| (w, Some(f)));
+            are_digits(whole) && frac.is_none_or(are_digits) && exponent.is_none_or(are_digits)
         });
-        if let Some(q) = digits.and_then(|q| q.parse::<f64>().ok()) {
+        if let Some(q) = percentile.and_then(|q| q.parse::<f64>().ok()) {
             return Percent::new(q)
                 .map(Reduction::Percentile)
                 .map_err(|e| format!("reduction '{s}': {e}"));
