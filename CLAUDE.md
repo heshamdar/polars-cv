@@ -182,7 +182,7 @@ All commands should be run from the `polars-cv/` subdirectory unless noted other
 uv sync --group dev --no-install-project   # Python dev deps only; never a plain `uv sync`
 maturin develop                            # Compile Rust plugin (debug) — THE dev build
 maturin build --release                    # Build distributable wheels (rarely; CI does this)
-scripts/dev-clean.sh                        # Reclaim disk: drop target/release + wheels, keep debug
+../scripts/dev-clean.sh                     # Reclaim disk: drop target/release + wheels, keep debug
 ```
 
 If a build fails, check `rustc --version` against the crates' `rust-version`

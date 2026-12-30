@@ -94,7 +94,9 @@ what a null in a per-row expression parameter means. `.cv` deliberately has no
 │                        # benchmarks/ (regression suite over the checkout), examples/,
 │                        # docs/ (MkDocs user guide), scripts/ (generators and utilities)
 ├── polars-cv-macros/    # Proc macros: #[derive(Ops)], #[derive(Resolve)] for the typed catalogue
-├── scripts/             # Repo tooling: verify.sh, with-pyo3-env.sh, dev-clean.sh
+├── vendor/              # Patched copies of codec and resize crates; patches/README.md has the rules
+├── scripts/             # Repo tooling: verify.sh, with-pyo3-env.sh, dev-clean.sh, fuzz.sh, miri.sh,
+│                        # check_vendor.py
 ├── benchmarks/          # Published-wheel comparison against PIL, OpenCV and others
 ├── docker/              # Linux build container (Dockerfile, compose.yaml)
 └── .github/             # CI and publish workflows, issue and PR templates
@@ -273,6 +275,7 @@ change to one of them is a new decision, raised as a GitHub issue first.
   `extract_contours` traces. No built-in colormaps: `apply_lut` takes
   explicit tables. Line width, cap and join belong to `stroke()`, never to
   `rasterize`, which fills regions only; `offset` takes `join` alone.
+
 ## Changelog
 
 [`CHANGELOG.md`](CHANGELOG.md) is for **users deciding whether and how to
@@ -458,66 +461,9 @@ the same exported `named_variants!` and lands in `PLUGIN_REGISTRY`, which the
 enum catalogue chains onto the engine's `REGISTRY`. Registering is what
 generates its Python class; there is no FFI arm or Python mirror to add.
 
-## The Single-Authority Refactor
+## Where Open Work Is Tracked
 
-This is written down because it was not. The phased plan behind the
-single-authority work existed only in the agent session that produced it, so
-recovering it meant reading commit messages and the guards named by the
-invariant each checks (`test_plan_equals_exec.py`, `test_registry_parity.py`,
-`test_enum_parity.py`; all indexed by the Canonical Paths table).
-A plan that lives in a session is a plan that ends with it — keep this section
-current instead.
-
-**Done.**
-
-1. *The mandatory op-append contract.* One way to append an op, applying the
-   whole plan-time effect (now the Rust `Plan.push`). Fixed the `transpose` /
-   `channel_select` / `channel_merge` shape desyncs and the lazy continuation's
-   dead shape replay.
-2. *Deleting what nothing reached.* view-buffer's pipeline-composition layer
-   (`ops/io.rs`) and cost-reporting subsystem (`ops/cost.rs`),
-   `rasterize(anti_alias=)`, node-level `shape_hints`, the geometry validation
-   module.
-3. *One declaration per fact.* `dtype_table!`, the `naming::REGISTRY`,
-   the op registry (now the typed catalogue), input domains read from the
-   Rust contract.
-   Two planned items were examined and dropped as not real (a table-driven
-   `resolve_op`, a `node_outputs` newtype) — recorded here so they are not
-   re-proposed.
-4. *Guards that fail closed.* The dtype ratchet under its own fixtures (the
-   `resolve_op` arm scan went with `resolve_op` itself), `scripts/verify.sh` as
-   one verification entry point.
-5. *The sink contract.* `encode_node_output` keyed on the planned domain rather
-   than the runtime `NodeOutput` variant, so the dtype the planner publishes and
-   the value execution produces come from one key.
-6. *Path sandboxing (default-deny, #171).* `fetch::PathPolicy` and the
-   `allowed_roots` option on `source("file_path", ...)` (and an `auto` source
-   over a path column), `.cv.read_bytes(...)` and the header-metadata methods.
-   A path column is data, so a reader that is not told where it may read reads
-   nothing: an absent `allowed_roots` is an error naming the option and both
-   ways out (a list of roots, or `allowed_roots=["*"]`, the explicit
-   unrestricted opt-in), whatever `on_error` says, raised before any row is
-   read, for remote URLs as for local paths (#180). `[]` and `"*"` beside real
-   roots are refused too. `PathPolicy::resolve` is the only constructor (no
-   `Default`), and both fetch functions take the policy as a *required*
-   argument. Remote roots: an object-store root (`s3://`, `gs://`, …) is a URI
-   prefix; an `http(s)://` root is compared by scheme, host, port and whole
-   path segments (a query or fragment is not part of the path), and a
-   redirect's target is checked too. A remote path with a `.` or `..` segment,
-   as written or percent-decoded, is refused; local and remote roots never
-   admit each other's paths; `["*"]` admits both.
-
-7. *The typed op protocol (0.29.0).* One typed Rust definition per op, source and sink; a
-   generated Python builder, enums and pass flags; a Rust planner
-   (`Plan`, `check_graph`) with
-   symbolic shapes (`OpShape`). It replaces the name + untyped-param-map
-   protocol. It is not the "table-driven `resolve_op`" dropped above: that
-   kept the untyped map and moved the arms into a table; this removes the
-   untyped map, so the registries, parity tests and read-tracker that guard it
-   are deleted rather than re-tabulated. The 0.29.0 CHANGELOG entry records
-   what changed for users.
-
-**Where deferred work is tracked.** Verified *defects* — a behaviour the code
+Verified *defects* — a behaviour the code
 should have but does not — are pinned executably in
 `polars-cv/tests/test_known_gaps.py`, one `xfail(strict=True)` each, so a fix
 turns the suite red rather than passing unnoticed; prefer adding an entry there
@@ -529,7 +475,7 @@ holds no ledger or plan files, and code comments state the invariant rather
 than cite an issue id. Settled questions are in
 [Design decisions](#design-decisions).
 
-**Known non-defect gaps.**
+## Known Non-Defect Gaps
 
 - **`shear` / `rotate_and_scale` take `output_size` (and `center`) as required
   arguments.** This is by design, not a missing feature: the output shape is
