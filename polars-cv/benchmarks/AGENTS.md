@@ -53,6 +53,7 @@ benchmarks/
 ├── report_template.html            # The report page (draws what report.py computed)
 ├── inference_pipeline_comparison.py # Inference-focused comparisons
 ├── batch_throughput.py             # Batch decode/preprocess throughput benchmarks
+├── plan_build.py                   # Time to build a pipeline (no execution)
 ├── plugin_overhead.py              # Per-call plugin/dispatch overhead measurement
 ├── ingestion_overhead.py           # Per-row source decode cost (list/array/raw/blob)
 ├── frameworks/                     # Framework adapters
@@ -74,6 +75,7 @@ benchmarks/
 │   ├── data_gen.py                 # Synthetic test data generation
 │   ├── memory.py                   # Memory measurement
 │   ├── results.py                  # Result formatting and comparison
+│   ├── timing.py                   # Times one call, as every regression scenario reports it
 │   └── validation.py               # Cross-framework result validation
 ├── regression/                     # Performance-regression harness (commit-to-commit)
 │   ├── run_suite.py                # Run the regression suite

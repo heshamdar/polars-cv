@@ -183,9 +183,9 @@ A numeric per-row parameter may instead be `polars_cv.this` arithmetic
 expression reads (`plan::bound`, which both the planner's rules and the graph
 wire read, so a fully bound op reaches execution as a literal and resolves
 once), and otherwise resolved per row from the shape of the buffer the op reads
-(`mode::this_value`, one evaluation for both: `ThisExpr::eval_planned`), which
-`graph/compiled/run.rs` carries through a node's steps by their shape rules
-(`Carried::after`). A new attribute is a `ThisAttr` variant; a parameter takes
+(`mode::this_value`, one evaluation for both: `ThisExpr::eval_planned`):
+`graph/compiled/run.rs` runs the steps before such an op first, so the buffer
+exists. A new attribute is a `ThisAttr` variant; a parameter takes
 `this` only if its type says so (`WireScalar::TAKES_THIS`: not a percentile,
 bound, flag or name); integers round to nearest.
 

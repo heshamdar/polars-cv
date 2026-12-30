@@ -11,13 +11,12 @@ Every test in this module is ``xfail(strict=True)``. Each one:
 the suite goes **red** — which is the signal to delete the marker and let the
 test join the suite proper. A backlog that lives in prose is a backlog that
 rots; this one cannot silently become stale in either direction. It is the same
-reasoning as `AGENTS.md`'s "The Single-Authority Refactor: What Was Done, What
-Is Left" section, made executable.
+reasoning as `AGENTS.md`'s "Where Open Work Is Tracked" section, made
+executable.
 
-These are the items recorded as deferred in that review: the ones where a fix is
-a design change rather than a correction, and so wants its own commit. Adding a
-test here is not a way to avoid fixing something — it is a way to stop the
-knowledge evaporating between sessions.
+These are the ones where a fix is a design change rather than a correction, and
+so wants its own commit. Adding a test here is not a way to avoid fixing
+something — it is a way to stop the knowledge evaporating between sessions.
 
 Do **not** put a flaky or environment-dependent test here. `xfail` marks "known
 broken", never "sometimes fails".
