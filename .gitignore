@@ -20,9 +20,6 @@ target
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
-# Examples
-examples/*.png
-
 .cursor/
 
 # Python - ignore compiled artifacts but allow source files
@@ -51,40 +48,18 @@ polars-cv/python/**/*.pyc
 .DS_Store
 
 *-checkpoint.ipynb
-backup/**
 site/**
 polars-cv/site/**
 polars-cv/benchmark_data
-polars-cv/notebooks/wiki/*
 
 # Coverage artifacts (pytest-cov / coverage.py)
 .coverage
 .coverage.*
 htmlcov/
 
-
-polars-cv/notebooks/**/*.jpg
-polars-cv/notebooks/**/*.jpeg
-polars-cv/notebooks/**/*.png
-polars-cv/notebooks/**/*.tiff
-polars-cv/notebooks/**/*.webp
-polars-cv/notebooks/**/*.gif
-polars-cv/notebooks/**/*.bmp
-polars-cv/notebooks/**/*.ico
-polars-cv/notebooks/**/*.svg
-polars-cv/notebooks/**/*.webp
-polars-cv/notebooks/**/*.gif
-polars-cv/notebooks/**/*.bmp
-polars-cv/notebooks/wiki/*
-notebooks/wiki/*
-
-polars-cv/notebooks/*.ipynb_checkpoints
-polars-cv/notebooks/*.pq
-polars-cv/notebooks/*.parquet
-polars-cv/notebooks/wiki/*
 polars-cv/examples/outputs/*
 polars-cv/.cache/*
-.vscode/*
+.vscode/
 dist/
 
 # SessionStart hook runtime artifacts (see .claude/hooks/session-start.sh)
