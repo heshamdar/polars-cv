@@ -13,6 +13,13 @@ is in the git history of this file.
 
 ## [Unreleased]
 
+### Added
+
+- `examples/notebooks/one_minute_tour.ipynb`: a Colab-ready notebook on 128 COCO
+  images (a 7 MB download) that cuts every labelled object from one decode per
+  image, finds near-duplicates by perceptual hash, builds a training batch and
+  streams crops from one Parquet file to another.
+
 ## [0.45.0] — 2026-12-29
 
 Images decode up to 5x as fast, most operations are faster too, and the new
